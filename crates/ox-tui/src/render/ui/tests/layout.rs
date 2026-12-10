@@ -78,7 +78,7 @@ fn render_layout_slot_combinations() {
 #[test]
 fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
     let mut app = test_app();
-    app.set_statusline_lines(parse_ansi_lines("status-left"));
+    app.set_statusline_lines(parse_ansi_lines(["status-left"]));
     app.submit_user_message("hello world".into(), Vec::new());
 
     let screen = render_to_string(&app, 80, 12);
@@ -322,22 +322,28 @@ fn render_sizes_statusline_slot_for_multiline_external_command_output() {
     let mut app =
         test_app().with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
 
-    app.set_statusline_lines(parse_ansi_lines(concat!(
-        "\x1b[32m",
-        "ext-row-1\x1b[0m\n",
-        "\x1b[34m",
-        "ext-row-2\x1b[0m\n\n",
-    )));
+    app.set_statusline_lines(parse_ansi_lines(
+        concat!(
+            "\x1b[32m",
+            "ext-row-1\x1b[0m\n",
+            "\x1b[34m",
+            "ext-row-2\x1b[0m\n\n",
+        )
+        .lines(),
+    ));
     let two_rows = render_snapshot(&app, 60, 12);
 
-    app.set_statusline_lines(parse_ansi_lines(indoc! {"
-        line-1
-        line-2
-        line-3
-        line-4
-        line-5
+    app.set_statusline_lines(parse_ansi_lines(
+        indoc! {"
+            line-1
+            line-2
+            line-3
+            line-4
+            line-5
 
-    "}));
+        "}
+        .lines(),
+    ));
     let capped_four_rows = render_snapshot(&app, 60, 14);
 
     assert_snapshot!(render_snapshot_matrix([
@@ -632,7 +638,7 @@ fn render_pending_steering_strip_above_input() {
 #[test]
 fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
     let mut app = test_app();
-    app.set_statusline_lines(parse_ansi_lines(TEST_MODEL));
+    app.set_statusline_lines(parse_ansi_lines([TEST_MODEL]));
     let without_hint = render_snapshot(&app, 100, 20);
     let input_y_without = find_row(&without_hint, "Ask anything...");
     let status_y_without = find_row(&without_hint, TEST_MODEL);

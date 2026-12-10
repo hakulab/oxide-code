@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::markdown::render_markdown_with_base_style;
+use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
 
@@ -119,13 +119,11 @@ fn confirm_message_lines(
     ascii: bool,
 ) -> Vec<Line<'static>> {
     let width_opt = (content_width > 0).then_some(content_width);
-    let rendered = render_markdown_with_base_style(
-        message,
-        ctx.theme.overlay.title,
-        ctx.theme,
-        width_opt,
-        ascii,
-    );
+    let md_opts = MarkdownOptions::new(ctx.theme)
+        .base_style(ctx.theme.overlay.title)
+        .width(width_opt)
+        .ascii(ascii);
+    let rendered = render_markdown(message, &md_opts);
     let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
     if wrapped.is_empty() {
         return vec![Line::default()];

@@ -321,47 +321,28 @@ pub fn render_statusline(app: &App, frame: &mut Frame, area: Rect) {
     }
 }
 
-/// Parses the first line of an ANSI SGR-styled string into a Ratatui [`Line`].
-///
-/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard SGR
-/// modifiers and resets. Falls back to raw text if ANSI parsing fails.
-#[must_use]
-pub fn parse_ansi_line(input: &str) -> Line<'static> {
-    let first_line = input.lines().next().unwrap_or_default();
-    parse_single_ansi_line(first_line)
-}
-
 /// Parses up to [`MAX_EXTERNAL_STATUSLINE_LINES`] ANSI SGR-styled lines into Ratatui [`Line`]s.
 ///
-/// Drops empty trailing lines and falls back to raw text per line if ANSI parsing fails.
+/// Supports 16-color, 256-color, and 24-bit RGB foreground and background codes, plus standard SGR
+/// modifiers and resets. Drops empty trailing lines and falls back to raw text per line if ANSI
+/// parsing fails.
 #[must_use]
-pub fn parse_ansi_lines(input: &str) -> Vec<Line<'static>> {
-    split_external_lines(input)
+pub fn parse_ansi_lines<I, S>(lines: I) -> Vec<Line<'static>>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut items: Vec<S> = lines
         .into_iter()
-        .map(parse_single_ansi_line)
-        .collect()
-}
-
-/// Parses a slice of pre-split ANSI SGR-styled lines (for example from [`StatusLineOutput::lines`])
-/// into Ratatui [`Line`]s, capped at [`MAX_EXTERNAL_STATUSLINE_LINES`].
-#[must_use]
-pub fn parse_ansi_line_slice(lines: &[String]) -> Vec<Line<'static>> {
-    let mut end = lines.len().min(MAX_EXTERNAL_STATUSLINE_LINES);
-    while end > 0 && lines[end - 1].is_empty() {
-        end -= 1;
+        .take(MAX_EXTERNAL_STATUSLINE_LINES)
+        .collect();
+    while items.last().is_some_and(|line| line.as_ref().is_empty()) {
+        items.pop();
     }
-    lines[..end]
+    items
         .iter()
-        .map(|line| parse_single_ansi_line(line))
+        .map(|line| parse_single_ansi_line(line.as_ref()))
         .collect()
-}
-
-fn split_external_lines(input: &str) -> Vec<&str> {
-    let mut lines: Vec<&str> = input.lines().take(MAX_EXTERNAL_STATUSLINE_LINES).collect();
-    while lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
-    lines
 }
 
 fn parse_single_ansi_line(line: &str) -> Line<'static> {

@@ -700,7 +700,7 @@ fn composer_attachment_chips_click_removes_target_across_wrapped_rows_unless_bus
 #[test]
 fn clicking_readonly_statusline_does_not_toggle_expanded() {
     let mut app = test_app();
-    app.set_statusline_lines(parse_ansi_lines("model  expanded"));
+    app.set_statusline_lines(parse_ansi_lines(["model  expanded"]));
     app.handle_key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::CONTROL));
     assert!(app.expanded(), "starts expanded");
 

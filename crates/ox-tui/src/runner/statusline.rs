@@ -20,8 +20,7 @@ use tokio::time::Instant;
 
 use crate::app::App;
 use crate::render::statusline::{
-    StatusLineInput, StatusLineOutput, parse_ansi_line_slice, parse_ansi_lines,
-    run_statusline_command,
+    StatusLineInput, StatusLineOutput, parse_ansi_lines, run_statusline_command,
 };
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
@@ -141,7 +140,7 @@ impl StatuslineRefresher {
             let tx = self.result_tx.clone();
             tokio::task::spawn_blocking(move || {
                 let lines = run_statusline_command(&cmd, &input)
-                    .map(|raw| parse_ansi_lines(&raw))
+                    .map(|raw| parse_ansi_lines(raw.lines()))
                     .unwrap_or_default();
                 _ = tx.send(lines);
             });
@@ -293,7 +292,7 @@ where
     *next_id = next_id.wrapping_add(1);
     if let Some(conn) = transport.as_mut() {
         match tokio::time::timeout(timeout, conn.render(id, input)).await {
-            Ok(Ok(output)) => return parse_ansi_line_slice(&output.lines),
+            Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
             Ok(Err(err)) => {
                 tracing::debug!(
                     error = %format_args!("{err:#}"),
@@ -313,7 +312,7 @@ where
     *next_id = next_id.wrapping_add(1);
     if let Some(conn) = transport.as_mut() {
         match tokio::time::timeout(timeout, conn.render(retry_id, input)).await {
-            Ok(Ok(output)) => return parse_ansi_line_slice(&output.lines),
+            Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
             Ok(Err(err)) => {
                 tracing::debug!(
                     error = %format_args!("{err:#}"),

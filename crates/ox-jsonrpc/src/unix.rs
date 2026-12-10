@@ -124,7 +124,7 @@ pub fn verify_peer_uid(stream: &UnixStream) -> io::Result<()> {
 /// Verifies that the peer connected to `stream` has the expected Unix user ID.
 ///
 /// Returns `io::ErrorKind::PermissionDenied` when the peer's UID does not match `expected_uid`.
-pub fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Result<()> {
+fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Result<()> {
     let cred = stream.peer_cred()?;
     let peer_uid = cred.uid();
     if peer_uid != expected_uid {

@@ -301,17 +301,10 @@ impl CommandRegistry {
         self.commands.values().map(|cmd| &cmd.spec).collect()
     }
 
-    /// Dispatches a slash command input if `input` starts with `/`.
-    ///
-    /// Returns `None` for regular prompts that do not start with `/`.
-    pub fn dispatch(&self, input: &str, ctx: &CommandContext<'_>) -> Option<CommandEffect> {
-        self.dispatch_with_prefix(input, '/', ctx)
-    }
-
     /// Dispatches a command input if `input` starts with `prefix`.
     ///
     /// Returns `None` for regular prompts that do not start with `prefix`.
-    pub fn dispatch_with_prefix(
+    pub fn dispatch(
         &self,
         input: &str,
         prefix: char,
@@ -346,16 +339,8 @@ impl CommandRegistry {
     }
 
     /// Dispatches a slash command with an empty default [`CommandContext`].
-    pub fn dispatch_stateless(&self, input: &str) -> Option<CommandEffect> {
-        self.dispatch_stateless_with_prefix(input, '/')
-    }
-
-    /// Dispatches a command with `prefix` and an empty default [`CommandContext`].
-    pub fn dispatch_stateless_with_prefix(
-        &self,
-        input: &str,
-        prefix: char,
-    ) -> Option<CommandEffect> {
+    #[cfg(test)]
+    fn dispatch_stateless(&self, input: &str) -> Option<CommandEffect> {
         let keymap = Keymap::default();
         let ctx = CommandContext {
             entries: &[],
@@ -366,7 +351,7 @@ impl CommandRegistry {
             registry: self,
             now_secs: 0,
         };
-        self.dispatch_with_prefix(input, prefix, &ctx)
+        self.dispatch(input, '/', &ctx)
     }
 
     /// Formats the registered slash commands and active [`Keymap`] as Markdown tables.

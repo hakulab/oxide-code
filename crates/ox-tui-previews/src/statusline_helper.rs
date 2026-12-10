@@ -7,7 +7,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::OnceLock;
 
 use ox_jsonrpc::{Request, Response};
-use ox_tui::{App, StatusLineInput, StatusLineOutput, parse_ansi_line_slice};
+use ox_tui::{App, StatusLineInput, StatusLineOutput, parse_ansi_lines};
 use ratatui::text::Line;
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
@@ -86,7 +86,7 @@ impl StatuslineHelper {
             .expect("ox-plugin-statusline render returned an RPC error");
         let output: StatusLineOutput =
             serde_json::from_value(result).expect("valid StatusLineOutput payload");
-        parse_ansi_line_slice(&output.lines)
+        parse_ansi_lines(&output.lines)
     }
 }
 

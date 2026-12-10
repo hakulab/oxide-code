@@ -10,7 +10,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::{EditorOutcome, LoopHandlers, run_loop};
-use super::noop_loop_handlers;
+use super::{noop_loop_handlers, run_test_loop};
 use crate::app::TranscriptEntry;
 use crate::test_support::{key, test_app, test_app_with_sessions};
 
@@ -49,7 +49,7 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
     let mut events = Box::pin(stream::iter(key_events));
     let mut observed: Option<(usize, usize)> = None;
 
-    run_loop(
+    run_test_loop(
         &mut terminal,
         &mut app,
         &mut events,
@@ -94,7 +94,7 @@ async fn run_loop_with_fork_handles_ok_none_and_error() {
 
     let mut signals = futures_util::stream::pending();
     let mut call_idx = 0usize;
-    super::super::run_loop_with_fork(
+    run_loop(
         &mut terminal,
         &mut app,
         &mut events,

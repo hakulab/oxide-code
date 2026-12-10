@@ -10,9 +10,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 
-pub use self::cache::{
-    MarkdownCache, render_markdown_incremental, render_markdown_incremental_with_options,
-};
+pub use self::cache::{MarkdownCache, render_markdown_incremental};
 use self::links::push_autolinked_spans;
 pub use self::links::{Hyperlink, extract_links, format_osc8};
 use self::table::{ParsedTable, render_table};
@@ -83,7 +81,7 @@ pub fn extract_code_blocks(markdown: &str) -> Vec<CodeBlockSnippet> {
 
 /// Options controlling Markdown rendering.
 #[derive(Debug, Clone, Copy)]
-struct MarkdownOptions<'a> {
+pub struct MarkdownOptions<'a> {
     first_prefix: Option<(&'a str, Style)>,
     theme: &'a Theme,
     base_style: Style,
@@ -91,67 +89,56 @@ struct MarkdownOptions<'a> {
     ascii: bool,
 }
 
+impl<'a> MarkdownOptions<'a> {
+    /// Creates rendering options for `theme` using the assistant body style as the default base
+    /// style.
+    #[must_use]
+    pub const fn new(theme: &'a Theme) -> Self {
+        Self {
+            first_prefix: None,
+            theme,
+            base_style: theme.message.assistant_body,
+            width: None,
+            ascii: false,
+        }
+    }
+
+    /// Prepends a styled prefix to the first rendered line.
+    #[must_use]
+    pub const fn first_prefix(mut self, prefix: &'a str, style: Style) -> Self {
+        self.first_prefix = Some((prefix, style));
+        self
+    }
+
+    /// Overrides the base style used for normal paragraph text.
+    #[must_use]
+    pub const fn base_style(mut self, style: Style) -> Self {
+        self.base_style = style;
+        self
+    }
+
+    /// Sets the optional viewport width for horizontal rules and tables.
+    #[must_use]
+    pub const fn width(mut self, width: Option<u16>) -> Self {
+        self.width = width;
+        self
+    }
+
+    /// Enables or disables 7-bit ASCII chrome fallback.
+    #[must_use]
+    pub const fn ascii(mut self, ascii: bool) -> Self {
+        self.ascii = ascii;
+        self
+    }
+}
+
 /// Renders a Markdown string into styled Ratatui lines.
 ///
 /// Supports headings, ordered and unordered lists, task lists, blockquotes, thematic breaks, GFM
 /// tables, inline formatting, links, and syntax-highlighted code blocks.
-pub fn render_markdown(
-    text: &str,
-    first_prefix: Option<(&str, Style)>,
-    theme: &Theme,
-) -> Vec<Line<'static>> {
-    render_markdown_with_width(text, first_prefix, theme, None)
-}
-
-/// Renders a Markdown string into styled Ratatui lines using an optional viewport `width` for
-/// horizontal rules and tables.
-pub fn render_markdown_with_width(
-    text: &str,
-    first_prefix: Option<(&str, Style)>,
-    theme: &Theme,
-    width: Option<u16>,
-) -> Vec<Line<'static>> {
-    render_markdown_with_options(text, first_prefix, theme, width, false)
-}
-
-/// Renders a Markdown string into styled Ratatui lines using an optional viewport `width` and
-/// optional 7-bit ASCII chrome fallback.
-pub fn render_markdown_with_options(
-    text: &str,
-    first_prefix: Option<(&str, Style)>,
-    theme: &Theme,
-    width: Option<u16>,
-    ascii: bool,
-) -> Vec<Line<'static>> {
-    let opts = MarkdownOptions {
-        first_prefix,
-        theme,
-        base_style: theme.message.assistant_body,
-        width,
-        ascii,
-    };
-    let mut renderer = MarkdownRenderer::new(text, opts);
-    renderer.render();
-    renderer.finish()
-}
-
-/// Renders a Markdown string into styled Ratatui lines using `base_style` for normal text, an
-/// optional viewport `width`, and optional 7-bit ASCII chrome fallback.
-pub(crate) fn render_markdown_with_base_style(
-    text: &str,
-    base_style: Style,
-    theme: &Theme,
-    width: Option<u16>,
-    ascii: bool,
-) -> Vec<Line<'static>> {
-    let opts = MarkdownOptions {
-        first_prefix: None,
-        theme,
-        base_style,
-        width,
-        ascii,
-    };
-    let mut renderer = MarkdownRenderer::new(text, opts);
+#[must_use]
+pub fn render_markdown(text: &str, opts: &MarkdownOptions<'_>) -> Vec<Line<'static>> {
+    let mut renderer = MarkdownRenderer::new(text, *opts);
     renderer.render();
     renderer.finish()
 }

@@ -15,7 +15,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::ToolCallStatus;
 use crate::render::highlight::HighlightState;
-use crate::render::markdown::render_markdown_with_base_style;
+use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme};
@@ -1135,13 +1135,11 @@ fn render_markdown_block(
 
     if !content.is_empty() {
         let md_width = u16::try_from(gutter_ctx.body_width).ok().filter(|&w| w > 0);
-        let md_lines = render_markdown_with_base_style(
-            content,
-            gutter_ctx.theme.tool.body,
-            gutter_ctx.theme,
-            md_width,
-            gutter_ctx.ascii,
-        );
+        let md_opts = MarkdownOptions::new(gutter_ctx.theme)
+            .base_style(gutter_ctx.theme.tool.body)
+            .width(md_width)
+            .ascii(gutter_ctx.ascii);
+        let md_lines = render_markdown(content, &md_opts);
         for md_line in md_lines {
             push_gutter_line(out, md_line, gutter_ctx);
         }

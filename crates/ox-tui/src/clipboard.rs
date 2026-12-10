@@ -64,7 +64,7 @@ pub fn is_ssh_session() -> bool {
 
 /// Pure helper backing [`is_ssh_session`].
 #[must_use]
-pub fn is_ssh_session_from(ssh_connection: Option<&str>) -> bool {
+fn is_ssh_session_from(ssh_connection: Option<&str>) -> bool {
     ssh_connection.is_some_and(|val| !val.trim().is_empty())
 }
 
@@ -85,7 +85,7 @@ pub fn is_remote_session() -> bool {
 
 /// Pure helper backing [`is_remote_session`].
 #[must_use]
-pub fn is_remote_session_from(
+fn is_remote_session_from(
     ssh_connection: Option<&str>,
     ssh_client: Option<&str>,
     ssh_tty: Option<&str>,
@@ -105,7 +105,7 @@ pub fn detect_multiplexer() -> TerminalMultiplexer {
 
 /// Detects the active terminal multiplexer from explicit `TMUX` and `STY` values.
 #[must_use]
-pub fn detect_multiplexer_from(tmux: Option<&str>, sty: Option<&str>) -> TerminalMultiplexer {
+fn detect_multiplexer_from(tmux: Option<&str>, sty: Option<&str>) -> TerminalMultiplexer {
     if tmux.is_some_and(|val| !val.is_empty()) {
         return TerminalMultiplexer::Tmux;
     }
@@ -127,7 +127,7 @@ pub fn format_osc52(text: &str) -> String {
 /// BEL (`\x07`) inner terminator and ST (`\x1b\\`) outer terminator, which avoids doubled-ST
 /// parser issues in iTerm2.
 #[must_use]
-pub fn format_osc52_for(text: &str, multiplexer: TerminalMultiplexer) -> String {
+fn format_osc52_for(text: &str, multiplexer: TerminalMultiplexer) -> String {
     let encoded = STANDARD.encode(text.as_bytes());
     match multiplexer {
         TerminalMultiplexer::None => format!("\x1b]52;c;{encoded}\x07"),

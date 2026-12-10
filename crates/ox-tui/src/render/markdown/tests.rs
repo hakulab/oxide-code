@@ -4,8 +4,8 @@ use ratatui::text::Line;
 
 use super::cache::complete_blocks_len;
 use super::{
-    CodeBlockSnippet, MarkdownCache, THEMATIC_BREAK_RULE, extract_code_blocks, render_markdown,
-    render_markdown_incremental, render_markdown_with_width,
+    CodeBlockSnippet, MarkdownCache, MarkdownOptions, THEMATIC_BREAK_RULE, extract_code_blocks,
+    render_markdown, render_markdown_incremental,
 };
 use crate::style::theme::Theme;
 use crate::test_support::line_text;
@@ -25,7 +25,8 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
         ```"
     };
 
-    let lines = render_markdown(md, Some(("ox> ", theme.message.user_prefix)), &theme);
+    let opts = MarkdownOptions::new(&theme).first_prefix("ox> ", theme.message.user_prefix);
+    let lines = render_markdown(md, &opts);
     assert_eq!(lines.len(), 5);
 
     assert_eq!(lines[0].spans[0].content, "ox> ");
@@ -69,7 +70,7 @@ fn render_markdown_styles_blockquotes_and_thematic_breaks() {
         ___"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     assert_eq!(lines.len(), 6);
 
     assert_eq!(lines[0].spans[0].content, "│ ");
@@ -97,7 +98,8 @@ fn render_markdown_styles_blockquotes_and_thematic_breaks() {
 fn render_markdown_clamps_thematic_break_width_without_wrapping_below_12_cols() {
     let theme = Theme::default();
     for (viewport, expected_chars) in [(0_u16, 1), (1, 1), (5, 5), (11, 11), (12, 12), (80, 60)] {
-        let lines = render_markdown_with_width("---", None, &theme, Some(viewport));
+        let opts = MarkdownOptions::new(&theme).width(Some(viewport));
+        let lines = render_markdown("---", &opts);
         assert_eq!(lines.len(), 1);
         assert_eq!(
             lines[0].spans[0].content,
@@ -118,7 +120,7 @@ fn render_markdown_styles_ordered_nested_and_task_lists() {
         - [ ] Pending"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
 
     insta::assert_snapshot!(rendered_text(&lines), @"
     1. First
@@ -134,7 +136,7 @@ fn render_markdown_styles_italic_and_strikethrough() {
     let theme = Theme::default();
     let md = "Use *italic* and ~~removed~~ text.";
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     assert_eq!(lines.len(), 1);
     assert!(
         lines[0]
@@ -233,14 +235,18 @@ fn render_markdown_incremental_matches_full_rendering_across_streaming_chunks() 
     ];
 
     for (name, case_prefix, full) in cases {
+        let mut opts = MarkdownOptions::new(&theme);
+        if let Some((prefix, style)) = case_prefix {
+            opts = opts.first_prefix(prefix, style);
+        }
         let mut cache = MarkdownCache::new();
         for end in 0..=full.len() {
             if !full.is_char_boundary(end) {
                 continue;
             }
             let slice = &full[..end];
-            let incremental = render_markdown_incremental(&mut cache, slice, case_prefix, &theme);
-            let expected = render_markdown(slice, case_prefix, &theme);
+            let incremental = render_markdown_incremental(&mut cache, slice, &opts);
+            let expected = render_markdown(slice, &opts);
             assert_eq!(
                 incremental, expected,
                 "{name}: mismatch at byte offset {end}"
@@ -258,40 +264,28 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
     let mut cache = MarkdownCache::new();
 
     let first = "# One\n\nTwo";
-    let lines = render_markdown_incremental(&mut cache, first, None, &default_theme);
-    assert_eq!(lines, render_markdown(first, None, &default_theme));
+    let default_opts = MarkdownOptions::new(&default_theme);
+    let lines = render_markdown_incremental(&mut cache, first, &default_opts);
+    assert_eq!(lines, render_markdown(first, &default_opts));
     assert!(cache.cached_len() > 0);
 
-    let latte_lines = render_markdown_incremental(&mut cache, first, None, &latte_theme);
-    assert_eq!(latte_lines, render_markdown(first, None, &latte_theme));
+    let latte_opts = MarkdownOptions::new(&latte_theme);
+    let latte_lines = render_markdown_incremental(&mut cache, first, &latte_opts);
+    assert_eq!(latte_lines, render_markdown(first, &latte_opts));
 
-    let prefixed = render_markdown_incremental(
-        &mut cache,
-        first,
-        Some(("ox> ", latte_theme.message.user_prefix)),
-        &latte_theme,
-    );
-    assert_eq!(
-        prefixed,
-        render_markdown(
-            first,
-            Some(("ox> ", latte_theme.message.user_prefix)),
-            &latte_theme
-        )
-    );
+    let prefixed_opts = latte_opts.first_prefix("ox> ", latte_theme.message.user_prefix);
+    let prefixed = render_markdown_incremental(&mut cache, first, &prefixed_opts);
+    assert_eq!(prefixed, render_markdown(first, &prefixed_opts));
 
     let diverged = "# Different\n\nBody";
-    let diverged_lines = render_markdown_incremental(&mut cache, diverged, None, &latte_theme);
-    assert_eq!(
-        diverged_lines,
-        render_markdown(diverged, None, &latte_theme)
-    );
+    let diverged_lines = render_markdown_incremental(&mut cache, diverged, &latte_opts);
+    assert_eq!(diverged_lines, render_markdown(diverged, &latte_opts));
 }
 
 #[test]
 fn render_markdown_incremental_reuses_unchanged_trailing_code_block_and_commits_on_append() {
     let theme = Theme::default();
-    let prefix = Some(("ox> ", theme.message.user_prefix));
+    let opts = MarkdownOptions::new(&theme).first_prefix("ox> ", theme.message.user_prefix);
     let initial = indoc! {r#"
         Intro paragraph.
 
@@ -303,27 +297,27 @@ fn render_markdown_incremental_reuses_unchanged_trailing_code_block_and_commits_
     };
     let mut cache = MarkdownCache::new();
 
-    let first = render_markdown_incremental(&mut cache, initial, prefix, &theme);
-    let second = render_markdown_incremental(&mut cache, initial, prefix, &theme);
+    let first = render_markdown_incremental(&mut cache, initial, &opts);
+    let second = render_markdown_incremental(&mut cache, initial, &opts);
 
-    let expected_initial = render_markdown(initial, prefix, &theme);
+    let expected_initial = render_markdown(initial, &opts);
     assert_eq!(first, expected_initial);
     assert_eq!(second, expected_initial);
     assert_eq!(cache.cached_len(), "Intro paragraph.\n\n".len());
 
     let appended = format!("{initial}\n\nAfter code.");
-    let third = render_markdown_incremental(&mut cache, &appended, prefix, &theme);
-    let fourth = render_markdown_incremental(&mut cache, &appended, prefix, &theme);
+    let third = render_markdown_incremental(&mut cache, &appended, &opts);
+    let fourth = render_markdown_incremental(&mut cache, &appended, &opts);
 
-    let expected_appended = render_markdown(&appended, prefix, &theme);
+    let expected_appended = render_markdown(&appended, &opts);
     assert_eq!(third, expected_appended);
     assert_eq!(fourth, expected_appended);
     assert_eq!(cache.cached_len(), initial.len() + "\n\n".len());
 
     let edited_tail = format!("{initial}\n\nUpdated tail.");
-    let fifth = render_markdown_incremental(&mut cache, &edited_tail, prefix, &theme);
+    let fifth = render_markdown_incremental(&mut cache, &edited_tail, &opts);
 
-    assert_eq!(fifth, render_markdown(&edited_tail, prefix, &theme));
+    assert_eq!(fifth, render_markdown(&edited_tail, &opts));
 }
 
 #[test]
@@ -423,7 +417,8 @@ fn render_markdown_with_options_formats_code_blocks_with_fence_chrome() {
     let rendered = cases
         .into_iter()
         .map(|(name, md, ascii)| {
-            let lines = super::render_markdown_with_options(md, None, &theme, Some(20), ascii);
+            let opts = MarkdownOptions::new(&theme).width(Some(20)).ascii(ascii);
+            let lines = render_markdown(md, &opts);
             format!("=== {name} ===\n{}", rendered_text(&lines))
         })
         .collect::<Vec<_>>()
@@ -469,7 +464,7 @@ fn render_markdown_renders_gfm_table_borders_alignment_and_inline_styles() {
         | `ox` | **hi** | 7 |"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
 
     insta::assert_snapshot!(rendered_text(&lines), @"
     ┌──────┬────────┬───────┐
@@ -513,7 +508,7 @@ fn render_markdown_aligns_cjk_and_emoji_table_cells_by_display_width() {
         | Rust | ok |"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
     ┌────────┬─────┐
     │ Lang   │ Tag │
@@ -551,7 +546,8 @@ fn render_markdown_truncates_narrow_table_with_multibyte_utf8_without_panicking(
         | 日本語テスト | 🦀 very long description |"
     };
 
-    let lines = super::render_markdown_with_width(md, None, &theme, Some(20));
+    let opts = MarkdownOptions::new(&theme).width(Some(20));
+    let lines = render_markdown(md, &opts);
     let rendered = rendered_text(&lines);
     // cspell:ignore Descr
     insta::assert_snapshot!(rendered, @"
@@ -580,7 +576,7 @@ fn render_markdown_handles_uneven_table_row_column_counts() {
         | x | y | z | extra |"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
     ┌──────┬───┬───┐
     │ A    │ B │ C │
@@ -602,7 +598,7 @@ fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links(
         ```"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     let first_line = &lines[0];
     for span in &first_line.spans {
         assert!(
@@ -656,7 +652,7 @@ fn render_markdown_underlines_links_inside_gfm_tables() {
         | Plain | text |"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     assert_eq!(lines.len(), 6);
     for line in &lines {
         for span in &line.spans {
@@ -701,7 +697,7 @@ fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
             let x = 1;"
     };
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
     │ outer
     │ │ inner
@@ -729,7 +725,7 @@ fn render_markdown_preserves_blank_lines_after_multibyte_utf8_blocks() {
         Done…
     "};
 
-    let lines = render_markdown(md, None, &theme);
+    let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
     Hello 世界
 
