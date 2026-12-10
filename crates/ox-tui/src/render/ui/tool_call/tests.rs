@@ -1365,3 +1365,347 @@ fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
     );
     assert_eq!(line_text(&ansi_out[1]), "   │ ok    val");
 }
+
+#[test]
+fn summarize_args_handles_json_scalars_empty_collections_and_control_strings() {
+    assert_eq!(summarize_args(r#""   ""#), (None, None));
+    let (str_target, str_overflow) = summarize_args(r#""line1\nline2""#);
+    assert_eq!(str_target.as_deref(), Some("line1 line2"));
+    assert!(matches!(str_overflow, Some(DisplayBlock::Text { .. })));
+    assert_eq!(summarize_args("42"), (Some("42".to_owned()), None));
+    assert_eq!(summarize_args("false"), (Some("false".to_owned()), None));
+    assert_eq!(summarize_args("null"), (Some("null".to_owned()), None));
+
+    let (ctrl_target, ctrl_overflow) = summarize_args(r#"{"k":"\u0007\u0008"}"#);
+    assert_eq!(ctrl_target.as_deref(), Some(r#"k="""#));
+    assert!(matches!(ctrl_overflow, Some(DisplayBlock::Text { .. })));
+
+    let long_key = "k".repeat(super::MAX_SUMMARY_CHARS + 10);
+    let long_scalar_json = format!(r#"{{"{long_key}": 12345}}"#);
+    let (long_target, long_overflow) = summarize_args(&long_scalar_json);
+    assert!(long_target.is_some());
+    assert!(matches!(long_overflow, Some(DisplayBlock::Fields { .. })));
+
+    let (nested_target, nested_overflow) = summarize_args(r#"{"cfg":{"a":1,"b":2}}"#);
+    assert_eq!(nested_target.as_deref(), Some("cfg={2}"));
+    assert!(matches!(
+        &nested_overflow,
+        Some(DisplayBlock::Code {
+            lang: Some(lang),
+            ..
+        }) if lang == "json"
+    ));
+
+    assert_eq!(
+        summarize_args(r#"{"empty":{}}"#),
+        (Some("empty={}".to_owned()), None)
+    );
+    assert_eq!(
+        summarize_args(r#"{"list":[]}"#),
+        (Some("list=[]".to_owned()), None)
+    );
+}
+
+#[test]
+fn summarize_args_handles_multi_key_overflow_and_complex_arrays() {
+    let long_val = "x".repeat(super::MAX_SUMMARY_CHARS + 10);
+    let first_over = format!(r#"{{"first":"{long_val}","second":false}}"#);
+    let (target, overflow) = summarize_args(&first_over);
+    assert!(target.as_deref().is_some_and(|s| s.ends_with("+1")));
+    let Some(DisplayBlock::Fields { fields, .. }) = overflow else {
+        panic!("expected Fields overflow");
+    };
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[1].key, "second");
+    assert_eq!(fields[1].value, "false");
+
+    let mid_val = "y".repeat(super::MAX_SUMMARY_CHARS / 2 + 10);
+    let second_over = format!(r#"{{"a":"{mid_val}","b":"{mid_val}","c":1}}"#);
+    let (target2, overflow2) = summarize_args(&second_over);
+    assert!(target2.as_deref().is_some_and(|s| s.ends_with("+2")));
+    assert!(matches!(overflow2, Some(DisplayBlock::Fields { .. })));
+
+    let (ctrl_arr_target, ctrl_arr_overflow) =
+        summarize_args(r#"{"a_tags":["ok","bad\nline"],"b_objs":[{"x":1}],"c_ctrl":"\u0007"}"#);
+    assert_eq!(
+        ctrl_arr_target.as_deref(),
+        Some(r#"a_tags=[2] b_objs=[1] c_ctrl="""#)
+    );
+    assert_eq!(
+        summarize_args(r#"{"a":"plain","b":1}"#),
+        (Some("a=plain b=1".to_owned()), None)
+    );
+    assert!(matches!(
+        ctrl_arr_overflow,
+        Some(DisplayBlock::Fields { .. })
+    ));
+
+    let (scalar_arr_target, scalar_arr_overflow) =
+        summarize_args(r#"{"a":1,"b":2,"c":3,"z_arr":[1,false,"hi"]}"#);
+    assert_eq!(scalar_arr_target.as_deref(), Some("a=1 b=2 c=3 +1"));
+    let Some(DisplayBlock::Fields { fields, .. }) = scalar_arr_overflow else {
+        panic!("expected Fields overflow for omitted scalar array");
+    };
+    assert_eq!(fields[0].value, "1, false, hi");
+}
+
+#[test]
+fn summarize_args_handles_empty_mixed_and_truncated_arrays() {
+    assert_eq!(summarize_args("[]"), (Some("[]".to_owned()), None));
+
+    let (mixed_target, mixed_overflow) = summarize_args(r#"["", "line1\nline2", 42, false]"#);
+    assert_eq!(
+        mixed_target.as_deref(),
+        Some(r#""", line1 line2, 42, false"#)
+    );
+    assert!(matches!(mixed_overflow, Some(DisplayBlock::Text { .. })));
+
+    let (single_obj_target, single_obj_overflow) = summarize_args(r#"[{"a":1}]"#);
+    assert_eq!(single_obj_target.as_deref(), Some("[1 item]"));
+    assert!(matches!(
+        single_obj_overflow,
+        Some(DisplayBlock::Code { .. })
+    ));
+
+    let (str_arr_target, str_arr_overflow) =
+        summarize_args(r#"["", "\u0007", "hello world", "line1\nline2"]"#);
+    assert_eq!(
+        str_arr_target.as_deref(),
+        Some(r#""" "" "hello world" "line1 line2""#)
+    );
+    let Some(DisplayBlock::Text { content, .. }) = str_arr_overflow else {
+        panic!("expected Text overflow for lossy string array");
+    };
+    assert!(content.contains("\"hello world\""));
+}
+
+#[test]
+fn badge_covers_diff_only_stats_and_error_preview_override() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 60,
+        ascii: false,
+    };
+
+    let add_only = ToolDisplay {
+        summary: None,
+        preview: None,
+        blocks: vec![DisplayBlock::Diff {
+            path: None,
+            lang: None,
+            content: String::new(),
+            additions: Some(5),
+            deletions: None,
+            truncated: false,
+            omitted_lines: None,
+        }],
+    };
+    let del_only = ToolDisplay {
+        summary: None,
+        preview: Some("patch rejected".into()),
+        blocks: vec![DisplayBlock::Diff {
+            path: None,
+            lang: None,
+            content: String::new(),
+            additions: None,
+            deletions: Some(3),
+            truncated: false,
+            omitted_lines: None,
+        }],
+    };
+
+    let ok = ToolCallStatus::Ok(String::new());
+    let mut add_out = Vec::new();
+    render_tool_call(
+        &mut add_out,
+        ToolCallView {
+            name: "edit",
+            arguments: "",
+            summary: None,
+            status: &ok,
+            display: Some(&add_only),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert!(line_text(&add_out[0]).contains("+5"));
+
+    let err = ToolCallStatus::Error("raw failure".into());
+    let mut del_err_out = Vec::new();
+    render_tool_call(
+        &mut del_err_out,
+        ToolCallView {
+            name: "edit",
+            arguments: "",
+            summary: None,
+            status: &err,
+            display: Some(&del_only),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert!(line_text(&del_err_out[0]).contains("patch rejected"));
+    assert!(line_text(&del_err_out[1]).contains("raw failure"));
+}
+
+#[test]
+fn collapsed_error_covers_markdown_fallback_and_tiny_width() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 60,
+        ascii: false,
+    };
+    let err = ToolCallStatus::Error("raw failure".into());
+
+    let md_err_display = ToolDisplay {
+        summary: None,
+        preview: None,
+        blocks: vec![DisplayBlock::Markdown {
+            title: None,
+            content: "markdown error detail".into(),
+            truncated: false,
+            omitted_lines: None,
+        }],
+    };
+    let mut md_err_out = Vec::new();
+    render_tool_call(
+        &mut md_err_out,
+        ToolCallView {
+            name: "check",
+            arguments: "",
+            summary: None,
+            status: &err,
+            display: Some(&md_err_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert!(line_text(&md_err_out[1]).contains("markdown error detail"));
+
+    let tiny_ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 4,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 4,
+        ascii: false,
+    };
+    let mut tiny_out = Vec::new();
+    render_tool_call(
+        &mut tiny_out,
+        ToolCallView {
+            name: "check",
+            arguments: "",
+            summary: None,
+            status: &err,
+            display: Some(&md_err_display),
+            started_at: None,
+            duration: None,
+        },
+        tiny_ctx,
+    );
+    assert_eq!(tiny_out.len(), 1);
+}
+
+#[test]
+fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes() {
+    assert_eq!(strip_ansi_and_controls("\x1b(B hello\x1b7"), " hello");
+    assert_eq!(super::sanitize_body_line("\x1b[31m red\x1b[0m"), " red");
+
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ascii_ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 60,
+        ascii: true,
+    };
+
+    let diff_display = ToolDisplay {
+        summary: None,
+        preview: None,
+        blocks: vec![
+            DisplayBlock::Diff {
+                path: None,
+                lang: None,
+                content: "@@ -1,3 +1,3 @@\n\n+added\n\\ No newline at end of file\n@@ -10,1 +10,1 @@\n-old\n+new"
+                    .into(),
+                additions: Some(2),
+                deletions: Some(1),
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Diff {
+                path: Some("fallback".into()),
+                lang: None,
+                content: "--- a.rs\n+++ b.rs\n@@ invalid\n+plus\n-minus".into(),
+                additions: None,
+                deletions: None,
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Markdown {
+                title: Some("Notes".into()),
+                content: "hello".into(),
+                truncated: true,
+                omitted_lines: Some(4),
+            },
+            DisplayBlock::Fields {
+                title: Some("Empty".into()),
+                fields: vec![],
+            },
+        ],
+    };
+    let ok = ToolCallStatus::Ok(String::new());
+    let mut out = Vec::new();
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "patch",
+            arguments: "",
+            summary: None,
+            status: &ok,
+            display: Some(&diff_display),
+            started_at: None,
+            duration: None,
+        },
+        ascii_ctx,
+    );
+    let texts: Vec<String> = out.iter().map(line_text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|l| l.contains("No newline at end of file"))
+    );
+    assert!(texts.iter().any(|l| l.contains("...")));
+    assert!(texts.iter().any(|l| l.contains("@@ invalid")));
+    assert!(texts.iter().any(|l| l.contains("4 more lines")));
+    assert!(texts.iter().any(|l| l.contains("Empty")));
+}
