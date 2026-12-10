@@ -10,6 +10,7 @@ Deque
 devkit
 direnv
 doas
+dorny
 envrc
 esac
 esbuild

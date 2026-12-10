@@ -27,15 +27,21 @@ jobs:
     steps:
       - name: Check changed files
         id: filter
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          files=$(gh api --paginate "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --jq '.[].filename')
-          if grep -qvE '^(docs/|website/|\.cspell/|\.markdownlint|\.prettierrc\.json$|cspell\.json$|LICENSE$|\.github/workflows/docs|[^/]+\.md$)' <<< "$files"; then
-            echo "rust=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "rust=false" >> "$GITHUB_OUTPUT"
-          fi
+        uses: dorny/paths-filter@v4
+        with:
+          predicate-quantifier: some-with-excludes
+          filters: |
+            rust:
+              - '**'
+              - '!docs/**'
+              - '!website/**'
+              - '!.cspell/**'
+              - '!.markdownlint*'
+              - '!.prettierrc.json'
+              - '!cspell.json'
+              - '!LICENSE'
+              - '!.github/workflows/docs*.yml'
+              - '!*.md'
 
   nix:
     uses: hakulab/devkit/.github/workflows/nix.yml@v6
