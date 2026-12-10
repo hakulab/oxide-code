@@ -7,7 +7,8 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_tui::{
-    App, MarkdownCache, Theme, TuiConfig, render, render_markdown, render_markdown_incremental,
+    App, MarkdownCache, MarkdownOptions, Theme, TuiConfig, render, render_markdown,
+    render_markdown_incremental,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
@@ -56,22 +57,18 @@ const SAMPLE_MARKDOWN: &str = indoc! {r"
 
 fn bench_markdown(c: &mut Criterion) {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
+    let opts = MarkdownOptions::new(&theme);
     let mut group = c.benchmark_group("ox_tui/markdown");
 
     group.bench_function("render_markdown_multi_block", |b| {
-        b.iter(|| render_markdown(black_box(SAMPLE_MARKDOWN), None, black_box(&theme)));
+        b.iter(|| render_markdown(black_box(SAMPLE_MARKDOWN), black_box(&opts)));
     });
 
     let mut cache = MarkdownCache::default();
-    _ = render_markdown_incremental(&mut cache, SAMPLE_MARKDOWN, None, &theme);
+    _ = render_markdown_incremental(&mut cache, SAMPLE_MARKDOWN, &opts);
     group.bench_function("render_markdown_incremental_warm", |b| {
         b.iter(|| {
-            render_markdown_incremental(
-                &mut cache,
-                black_box(SAMPLE_MARKDOWN),
-                None,
-                black_box(&theme),
-            )
+            render_markdown_incremental(&mut cache, black_box(SAMPLE_MARKDOWN), black_box(&opts))
         });
     });
 

@@ -17,9 +17,8 @@ pub use app::{
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
-    copy_to_clipboard, detect_multiplexer, detect_multiplexer_from, format_osc52, format_osc52_for,
-    is_remote_session, is_remote_session_from, is_ssh_session, is_ssh_session_from, read_clipboard,
-    read_local_clipboard,
+    copy_to_clipboard, detect_multiplexer, format_osc52, is_remote_session, is_ssh_session,
+    read_clipboard, read_local_clipboard,
 };
 pub use hints::{
     ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, PLUGIN_HINT_MAX_CHARS,
@@ -38,16 +37,16 @@ pub use input::trigger::{
     expand_inline_skills,
 };
 pub use render::markdown::{
-    CodeBlockSnippet, Hyperlink, MarkdownCache, extract_code_blocks, extract_links, format_osc8,
-    render_markdown, render_markdown_incremental,
+    CodeBlockSnippet, Hyperlink, MarkdownCache, MarkdownOptions, extract_code_blocks,
+    extract_links, format_osc8, render_markdown, render_markdown_incremental,
 };
 pub use render::statusline::{
     ContextInput, GlyphsInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig,
-    StatusLineInput, StatusLineOutput, ThemeInput, ThemeStyle, parse_ansi_line,
-    parse_ansi_line_slice, parse_ansi_lines, render_statusline, run_statusline_command,
+    StatusLineInput, StatusLineOutput, ThemeInput, ThemeStyle, parse_ansi_lines, render_statusline,
+    run_statusline_command,
 };
 pub use render::ui::render;
-pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
+pub use runner::run_tui;
 pub use style::config::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig,
     TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiHintsConfig,

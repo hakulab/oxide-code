@@ -3,7 +3,7 @@
 use ratatui::style::Style;
 use ratatui::text::Line;
 
-use super::render_markdown_with_options;
+use super::{MarkdownOptions, render_markdown};
 use crate::style::theme::Theme;
 
 /// Incremental Markdown block cache for streaming assistant responses.
@@ -18,6 +18,7 @@ pub struct MarkdownCache {
     cached_tail: String,
     cached_tail_lines: Vec<Line<'static>>,
     theme: Option<Theme>,
+    base_style: Style,
     first_prefix: Option<(String, Style)>,
     width: Option<u16>,
     ascii: bool,
@@ -32,6 +33,7 @@ impl MarkdownCache {
             cached_tail: String::new(),
             cached_tail_lines: Vec::new(),
             theme: None,
+            base_style: Style::new(),
             first_prefix: None,
             width: None,
             ascii: false,
@@ -45,6 +47,7 @@ impl MarkdownCache {
         self.cached_tail.clear();
         self.cached_tail_lines.clear();
         self.theme = None;
+        self.base_style = Style::new();
         self.first_prefix = None;
         self.width = None;
         self.ascii = false;
@@ -60,26 +63,13 @@ impl MarkdownCache {
 ///
 /// Produces output identical to [`super::render_markdown`] while avoiding re-parsing closed blocks
 /// during streaming updates.
+#[must_use]
 pub fn render_markdown_incremental(
     cache: &mut MarkdownCache,
     text: &str,
-    first_prefix: Option<(&str, Style)>,
-    theme: &Theme,
+    opts: &MarkdownOptions<'_>,
 ) -> Vec<Line<'static>> {
-    render_markdown_incremental_with_options(cache, text, first_prefix, theme, None, false)
-}
-
-/// Incrementally renders a Markdown string using `cache`, an optional viewport `width`, and
-/// optional 7-bit ASCII chrome fallback.
-pub fn render_markdown_incremental_with_options(
-    cache: &mut MarkdownCache,
-    text: &str,
-    first_prefix: Option<(&str, Style)>,
-    theme: &Theme,
-    width: Option<u16>,
-    ascii: bool,
-) -> Vec<Line<'static>> {
-    let prefix_changed = match (&cache.first_prefix, first_prefix) {
+    let prefix_changed = match (&cache.first_prefix, opts.first_prefix) {
         (Some((cached_text, cached_style)), Some((prefix, style))) => {
             cached_text != prefix || *cached_style != style
         }
@@ -90,17 +80,21 @@ pub fn render_markdown_incremental_with_options(
     };
 
     let mut cache_reset = false;
-    if cache.theme.as_ref() != Some(theme)
-        || cache.width != width
-        || cache.ascii != ascii
+    if cache.theme.as_ref() != Some(opts.theme)
+        || cache.base_style != opts.base_style
+        || cache.width != opts.width
+        || cache.ascii != opts.ascii
         || prefix_changed
         || !text.starts_with(&cache.cached_prefix)
     {
         cache.clear();
-        cache.theme = Some(theme.clone());
-        cache.first_prefix = first_prefix.map(|(prefix, style)| (prefix.to_owned(), style));
-        cache.width = width;
-        cache.ascii = ascii;
+        cache.theme = Some(opts.theme.clone());
+        cache.base_style = opts.base_style;
+        cache.first_prefix = opts
+            .first_prefix
+            .map(|(prefix, style)| (prefix.to_owned(), style));
+        cache.width = opts.width;
+        cache.ascii = opts.ascii;
         cache_reset = true;
     }
 
@@ -111,29 +105,29 @@ pub fn render_markdown_incremental_with_options(
 
     let newly_closed = complete_blocks_len(remaining);
     if newly_closed > 0 {
-        let block_prefix = if cache.cached_lines.is_empty() {
-            first_prefix
-        } else {
-            None
+        let block_opts = MarkdownOptions {
+            first_prefix: cache
+                .cached_lines
+                .is_empty()
+                .then_some(opts.first_prefix)
+                .flatten(),
+            ..*opts
         };
-        let closed_lines = render_markdown_with_options(
-            &remaining[..newly_closed],
-            block_prefix,
-            theme,
-            width,
-            ascii,
-        );
+        let closed_lines = render_markdown(&remaining[..newly_closed], &block_opts);
         cache.cached_lines.extend(closed_lines);
         cache.cached_prefix.push_str(&remaining[..newly_closed]);
     }
 
     let tail = &text[cache.cached_prefix.len()..];
-    let tail_prefix = if cache.cached_lines.is_empty() {
-        first_prefix
-    } else {
-        None
+    let tail_opts = MarkdownOptions {
+        first_prefix: cache
+            .cached_lines
+            .is_empty()
+            .then_some(opts.first_prefix)
+            .flatten(),
+        ..*opts
     };
-    let tail_lines = render_markdown_with_options(tail, tail_prefix, theme, width, ascii);
+    let tail_lines = render_markdown(tail, &tail_opts);
     cache.cached_tail.clear();
     cache.cached_tail.push_str(tail);
     cache.cached_tail_lines = tail_lines;

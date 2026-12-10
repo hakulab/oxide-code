@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::{
     ContextInput, GlyphsInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig,
-    StatusLineInput, ThemeInput, ThemeStyle, parse_ansi_line, parse_ansi_line_slice,
-    parse_ansi_lines, render_statusline, run_statusline_command, statusline_height,
+    StatusLineInput, ThemeInput, ThemeStyle, parse_ansi_lines, parse_single_ansi_line,
+    render_statusline, run_statusline_command, statusline_height,
 };
 use crate::style::config::{TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
@@ -142,14 +142,14 @@ fn run_statusline_command_ignores_broken_pipe_and_reports_errors() {
 
 #[test]
 fn parse_ansi_lines_parses_sgr_and_caps_line_count() {
-    assert_eq!(line_text(&parse_ansi_line("")), "");
+    assert_eq!(parse_ansi_lines([""]), Vec::<Line<'static>>::new());
 
-    let multi = parse_ansi_line(concat!("\x1b[32m", "first\nsecond"));
-    assert_eq!(multi.spans.len(), 1);
-    assert_eq!(multi.spans[0].content.as_ref(), "first");
-    assert_eq!(multi.spans[0].style, Style::default().fg(Color::Green));
+    let single = parse_single_ansi_line(concat!("\x1b[32m", "first"));
+    assert_eq!(single.spans.len(), 1);
+    assert_eq!(single.spans[0].content.as_ref(), "first");
+    assert_eq!(single.spans[0].style, Style::default().fg(Color::Green));
 
-    let styled = parse_ansi_line(concat!(
+    let styled = parse_single_ansi_line(concat!(
         "\x1b[1;38;2;203;166;247;48;2;30;30;46m",
         "hello\x1b[0m"
     ));
@@ -158,11 +158,11 @@ fn parse_ansi_lines_parses_sgr_and_caps_line_count() {
     assert_eq!(styled.spans[0].style.bg, Some(Color::Rgb(30, 30, 46)));
     assert!(styled.spans[0].style.add_modifier.contains(Modifier::BOLD));
 
-    let capped = parse_ansi_lines("l1\nl2\nl3\nl4\nl5\n\n");
+    let capped = parse_ansi_lines("l1\nl2\nl3\nl4\nl5\n\n".lines());
     assert_eq!(capped.len(), MAX_EXTERNAL_STATUSLINE_LINES);
     assert_eq!(line_text(&capped[3]), "l4");
 
-    let sliced = parse_ansi_line_slice(&["a".into(), "b".into(), String::new()]);
+    let sliced = parse_ansi_lines(&["a".to_owned(), "b".to_owned(), String::new()]);
     assert_eq!(sliced.len(), 2);
 }
 

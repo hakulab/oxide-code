@@ -18,11 +18,11 @@ use tokio::sync::mpsc;
 use super::super::{
     EditorOutcome, FRAME_INTERVAL, LoopHandlers, RedrawState, SignalEvent, StatuslineRefresher,
     SyncOutputBackend, draw_synchronized, poll_unix_signals, prepare_and_render, run_loop,
-    run_loop_with_fork, unix_signal_stream,
+    unix_signal_stream,
 };
 use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, noop_loop_handlers,
-    run_loop_with_noop_handlers,
+    run_loop_with_noop_handlers, run_test_loop,
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
 use crate::render::statusline::StatusLineConfig;
@@ -50,7 +50,7 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
 
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
+        run_test_loop(
             &mut terminal,
             &mut app,
             &mut events,
@@ -101,7 +101,7 @@ async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
 
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
+        run_test_loop(
             &mut terminal,
             &mut app,
             &mut events,
@@ -244,7 +244,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
 
     // Ok path updates the input buffer with the edited text.
     let mut ok_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
-    run_loop(
+    run_test_loop(
         &mut terminal,
         &mut app,
         &mut ok_events,
@@ -259,7 +259,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     // Recoverable editor failure appends a system message without crashing.
     let mut err_app = test_app();
     let mut err_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
-    run_loop(
+    run_test_loop(
         &mut terminal,
         &mut err_app,
         &mut err_events,
@@ -279,7 +279,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     // Fatal terminal restore error propagates out of run_loop.
     let mut fatal_app = test_app();
     let mut fatal_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
-    let fatal_err = run_loop(
+    let fatal_err = run_test_loop(
         &mut terminal,
         &mut fatal_app,
         &mut fatal_events,
@@ -457,7 +457,7 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
 
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
+        run_test_loop(
             &mut terminal,
             &mut app,
             &mut events,
@@ -519,7 +519,7 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
     ]));
 
     let mut editor_seen: Option<String> = None;
-    run_loop(
+    run_test_loop(
         &mut terminal,
         &mut app,
         &mut events,
@@ -638,7 +638,7 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
 
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
+        run_test_loop(
             &mut terminal,
             &mut app,
             &mut events,
@@ -763,7 +763,7 @@ where
     let mut agent_rx_opt = Some((agent_rx, Some(delta_consumed_tx)));
 
     let (loop_res, ()) = tokio::join!(
-        run_loop(
+        run_test_loop(
             &mut terminal,
             &mut app,
             &mut events,
@@ -883,7 +883,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
     let mut busy_events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     tokio::time::timeout(
         RUN_LOOP_TEST_TIMEOUT,
-        run_loop(
+        run_test_loop(
             &mut busy_terminal,
             &mut busy_app,
             &mut busy_events,
@@ -1048,7 +1048,7 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
     };
 
     let (loop_res, ()) = tokio::join!(
-        run_loop(
+        run_test_loop(
             &mut terminal,
             &mut app,
             &mut events,
@@ -1152,7 +1152,7 @@ async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
 
     let (loop_res, cancel) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
         tokio::join!(
-            run_loop_with_fork(
+            run_loop(
                 &mut terminal,
                 &mut app,
                 &mut events,
@@ -1171,7 +1171,7 @@ async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
         )
     })
     .await
-    .expect("run_loop_with_fork should exit on SignalEvent::Terminate");
+    .expect("run_loop should exit on SignalEvent::Terminate");
 
     loop_res.expect("SignalEvent::Terminate should exit cleanly");
     assert!(cancel.is_cancelled());
@@ -1202,7 +1202,7 @@ async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
 
     let (loop_res, ()) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
         tokio::join!(
-            run_loop_with_fork(
+            run_loop(
                 &mut terminal,
                 &mut app,
                 &mut events,
@@ -1219,9 +1219,9 @@ async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
         )
     })
     .await
-    .expect("run_loop_with_fork should handle SignalEvent::Continue");
+    .expect("run_loop should handle SignalEvent::Continue");
 
-    loop_res.expect("run_loop_with_fork should exit cleanly");
+    loop_res.expect("run_loop should exit cleanly");
     assert_eq!(resume_calls, 1);
 }
 
@@ -1251,7 +1251,7 @@ async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
 
     let (loop_res, ()) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
         tokio::join!(
-            run_loop_with_fork(
+            run_loop(
                 &mut terminal,
                 &mut app,
                 &mut events,
@@ -1268,9 +1268,9 @@ async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
         )
     })
     .await
-    .expect("run_loop_with_fork should handle Ctrl+Z");
+    .expect("run_loop should handle Ctrl+Z");
 
-    loop_res.expect("run_loop_with_fork should exit cleanly");
+    loop_res.expect("run_loop should exit cleanly");
     assert_eq!(suspend_calls, 1);
 }
 
@@ -1309,7 +1309,7 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
 
     let (loop_res, ()) = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
         tokio::join!(
-            run_loop_with_fork(
+            run_loop(
                 &mut terminal,
                 &mut app,
                 &mut events,
@@ -1320,9 +1320,9 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
         )
     })
     .await
-    .expect("run_loop_with_fork should stay responsive after signal stream closes");
+    .expect("run_loop should stay responsive after signal stream closes");
 
-    loop_res.expect("run_loop_with_fork should exit cleanly on event EOF");
+    loop_res.expect("run_loop should exit cleanly on event EOF");
     assert_eq!(app.input(), "ok");
 }
 

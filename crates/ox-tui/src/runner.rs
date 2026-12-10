@@ -46,7 +46,6 @@ use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
 use crate::app::App;
 use crate::render::ui::render;
-use crate::style::theme::Theme;
 
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -95,23 +94,8 @@ where
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
 
-/// Runs the interactive terminal UI until the user quits.
-pub async fn run_tui(agent: Agent, model: impl Into<String>) -> Result<()> {
-    run_tui_with_theme(agent, model, Theme::default()).await
-}
-
-/// Runs the interactive terminal UI with a custom [`Theme`] until the user quits.
-pub async fn run_tui_with_theme(
-    agent: Agent,
-    model: impl Into<String>,
-    theme: Theme,
-) -> Result<()> {
-    let app = App::new(model).with_theme(theme);
-    run_tui_with_app(agent, app).await
-}
-
 /// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
-pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
+pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     if app.session_store().is_none()
         && let Some(store) = agent.session_store()
     {
@@ -125,7 +109,7 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     let mut signals = unix_signal_stream()?;
     let agent = tokio::sync::Mutex::new(agent);
     let agent_ref = &agent;
-    run_loop_with_fork(
+    run_loop(
         guard.terminal_mut(),
         &mut app,
         &mut events,
@@ -359,46 +343,7 @@ struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     shell_cancel: &'ctx CancelOnDrop,
 }
 
-#[cfg(test)]
-async fn run_loop<B, S, F, R, E>(
-    terminal: &mut Terminal<B>,
-    app: &mut App,
-    events: &mut S,
-    start_turn: F,
-    on_rewind: R,
-    open_editor: E,
-) -> Result<()>
-where
-    B: SyncOutputBackend,
-    B::Error: Send + Sync + 'static,
-    S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize, &[Message]) -> Result<(), String>,
-    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
-{
-    let mut signals = futures_util::stream::pending();
-    run_loop_with_fork(
-        terminal,
-        app,
-        events,
-        &mut signals,
-        LoopHandlers {
-            start_turn,
-            on_rewind,
-            open_editor,
-            fork_session: |_| Ok(None),
-            switch_session: |_: &str| anyhow::bail!("no session store configured"),
-            on_compact: |_, _| -> CompactFuture<'_> {
-                Box::pin(async { Err(CompactionError::NothingToCompact) })
-            },
-            on_suspend: |_: &mut Terminal<B>| Ok(()),
-            on_resume: |_: &mut Terminal<B>| Ok(()),
-        },
-    )
-    .await
-}
-
-async fn run_loop_with_fork<'a, B, S, Sig, F, R, E, K, W, C, U, M>(
+async fn run_loop<'a, B, S, Sig, F, R, E, K, W, C, U, M>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,

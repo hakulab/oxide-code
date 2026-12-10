@@ -739,7 +739,7 @@ impl App {
 
     fn dispatch_command(&self, input: &str, prefix: char) -> Option<CommandEffect> {
         let ctx = self.command_context();
-        self.commands.dispatch_with_prefix(input, prefix, &ctx)
+        self.commands.dispatch(input, prefix, &ctx)
     }
 
     fn command_context(&self) -> CommandContext<'_> {

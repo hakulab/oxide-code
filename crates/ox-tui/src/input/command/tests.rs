@@ -307,23 +307,23 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
     };
 
     assert!(matches!(
-        registry.dispatch("/copy", &ctx),
+        registry.dispatch("/copy", '/', &ctx),
         Some(CommandEffect::CopyToClipboard(text)) if text.contains("fn one()")
     ));
     assert!(matches!(
-        registry.dispatch("/copy code", &ctx),
+        registry.dispatch("/copy code", '/', &ctx),
         Some(CommandEffect::OpenCodeBlockPicker(blocks)) if blocks.len() == 2
     ));
     assert_eq!(
-        registry.dispatch("/copy code 2", &ctx),
+        registry.dispatch("/copy code 2", '/', &ctx),
         Some(CommandEffect::CopyToClipboard("def two(): pass\n".into()))
     );
     assert!(matches!(
-        registry.dispatch("/copy code 0", &ctx),
+        registry.dispatch("/copy code 0", '/', &ctx),
         Some(CommandEffect::SystemMessage(msg)) if msg.contains("invalid code block index")
     ));
     assert!(matches!(
-        registry.dispatch("/copy invalid", &ctx),
+        registry.dispatch("/copy invalid", '/', &ctx),
         Some(CommandEffect::SystemMessage(msg)) if msg.contains("usage: /copy [code [n]]")
     ));
 }
@@ -342,7 +342,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         now_secs: 1_700_000_000,
     };
     assert_eq!(
-        registry.dispatch("/export", &empty_ctx),
+        registry.dispatch("/export", '/', &empty_ctx),
         Some(CommandEffect::SystemMessage("Nothing to export yet".into()))
     );
 
@@ -360,7 +360,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
         now_secs: 1_700_000_000,
     };
 
-    let Some(CommandEffect::WriteFile { path, content }) = registry.dispatch("/export", &ctx)
+    let Some(CommandEffect::WriteFile { path, content }) = registry.dispatch("/export", '/', &ctx)
     else {
         panic!("expected WriteFile effect");
     };
@@ -369,14 +369,14 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     assert!(content.contains("## Assistant\n\nworld"));
 
     let Some(CommandEffect::WriteFile { path, .. }) =
-        registry.dispatch("/export out/chat.md", &ctx)
+        registry.dispatch("/export out/chat.md", '/', &ctx)
     else {
         panic!("expected WriteFile effect for relative path");
     };
     assert_eq!(path, PathBuf::from("/work/out/chat.md"));
 
     let Some(CommandEffect::WriteFile { path, .. }) =
-        registry.dispatch("/export /tmp/chat.md", &ctx)
+        registry.dispatch("/export /tmp/chat.md", '/', &ctx)
     else {
         panic!("expected WriteFile effect for absolute path");
     };

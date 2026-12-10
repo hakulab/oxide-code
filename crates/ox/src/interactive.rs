@@ -137,7 +137,7 @@ impl AcpSessionFactory {
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
     let (agent, app, plugins) = build_chat_agent(chat).await?;
-    let result = ox_tui::run_tui_with_app(agent, app).await;
+    let result = ox_tui::run_tui(agent, app).await;
     shutdown_plugins(&plugins).await;
     result
 }

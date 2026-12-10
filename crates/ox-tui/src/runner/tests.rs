@@ -106,6 +106,44 @@ fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> NoopLoopHandlers<'a, B> {
     }
 }
 
+async fn run_test_loop<B, S, F, R, E>(
+    terminal: &mut Terminal<B>,
+    app: &mut App,
+    events: &mut S,
+    start_turn: F,
+    on_rewind: R,
+    open_editor: E,
+) -> anyhow::Result<()>
+where
+    B: SyncOutputBackend,
+    B::Error: Send + Sync + 'static,
+    S: Stream<Item = io::Result<Event>> + Unpin,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
+    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    E: FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>,
+{
+    let mut signals = stream::pending();
+    super::run_loop(
+        terminal,
+        app,
+        events,
+        &mut signals,
+        LoopHandlers {
+            start_turn,
+            on_rewind,
+            open_editor,
+            fork_session: |_| Ok(None),
+            switch_session: |_: &str| anyhow::bail!("no session store configured"),
+            on_compact: |_, _| -> CompactFuture<'_> {
+                Box::pin(async { Err(CompactionError::NothingToCompact) })
+            },
+            on_suspend: |_: &mut Terminal<B>| Ok(()),
+            on_resume: |_: &mut Terminal<B>| Ok(()),
+        },
+    )
+    .await
+}
+
 async fn run_loop_with_noop_handlers<B, S>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -117,7 +155,7 @@ where
     S: Stream<Item = io::Result<Event>> + Unpin,
 {
     let mut signals = stream::pending();
-    super::run_loop_with_fork(
+    super::run_loop(
         terminal,
         app,
         events,

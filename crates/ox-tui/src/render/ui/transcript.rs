@@ -11,7 +11,7 @@ use ratatui::widgets::Paragraph;
 
 use crate::app::{App, RewindState, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
+use crate::render::markdown::{MarkdownCache, MarkdownOptions, render_markdown_incremental};
 use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -492,14 +492,10 @@ fn render_assistant_entry(
 ) {
     let prefix = &ctx.config.chrome.prefixes.assistant;
     let content_width = prefix.content_width(ctx.inner_width);
-    let md_lines = render_markdown_incremental_with_options(
-        cache,
-        text,
-        None,
-        ctx.render.theme,
-        Some(content_width),
-        ctx.ascii,
-    );
+    let md_opts = MarkdownOptions::new(ctx.render.theme)
+        .width(Some(content_width))
+        .ascii(ctx.ascii);
+    let md_lines = render_markdown_incremental(cache, text, &md_opts);
     push_prefixed_wrapped_lines(
         out,
         md_lines,
@@ -545,14 +541,10 @@ fn render_markdown_entry(
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
-    out.extend(render_markdown_incremental_with_options(
-        cache,
-        text,
-        None,
-        ctx.render.theme,
-        Some(ctx.inner_width),
-        ctx.ascii,
-    ));
+    let md_opts = MarkdownOptions::new(ctx.render.theme)
+        .width(Some(ctx.inner_width))
+        .ascii(ctx.ascii);
+    out.extend(render_markdown_incremental(cache, text, &md_opts));
 }
 
 fn render_shell_entry(
