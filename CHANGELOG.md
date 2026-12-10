@@ -4,6 +4,56 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.2] - 2026-12-11
+
+### Highlights
+
+- Bundled official plugins now auto-enable out of the box with `enabled = false` opt-out, joined by two new standalone plugins: `ox-plugin-tools` (`read`, `write`, `edit`, and `bash`) and `ox-plugin-statusline` (shared Unix-socket daemon renderer).
+- Interactive `/stats` now opens a 4-tab fullscreen ANSI view (`Overview`, `Models`, `Tools`, and `Context`) with `24h` / `7d` / `30d` / `All` timeframe filters and responsive layouts over the plugin fullscreen shell.
+- Rich tool call presentation (`ToolDisplay`) renders unified headers, diff highlighting, theme tokens, omitted-line notices, and structured MCP output across collapsed and expanded views.
+- TUI input and session ergonomics gain an atomic recallable steering queue with attachments, layered `Ctrl+C` / `Ctrl+D` exit confirmation, `SIGTERM` / `SIGHUP` / `Ctrl+Z` job control, and `Shift+Insert` clipboard paste.
+- `ox` is now Unix-only (Linux and macOS), with hardened atomic writes, `flock`-locked Unix sockets with `peer_cred` UID checks, and shared process-group cleanup across subprocesses.
+
+### Breaking changes
+
+- _(platform)_ Drop Windows support and Windows release archives (`x86_64-pc-windows-msvc` `.zip`), publishing `.tar.gz` archives for Linux (`x86_64-unknown-linux-gnu`) and macOS (`aarch64-apple-darwin`) only ([#1296](https://github.com/hakulab/oxide-code/pull/1296))
+- _(tools)_ Move `read`, `write`, `edit`, and `bash` out of `ox-core` into the auto-enabled `ox-plugin-tools` plugin, and require an `edits` array (`{ old_text, new_text, replace_all? }`) for `edit` tool calls (removing top-level `old_text`, `new_text`, and `replace_all` fields) ([#1367](https://github.com/hakulab/oxide-code/pull/1367), [#1373](https://github.com/hakulab/oxide-code/pull/1373), [#1375](https://github.com/hakulab/oxide-code/pull/1375))
+- _(tui)_ Replace `tui.chrome.message_style` and `tui.glyphs.accent_bar` with per-role `[tui.chrome.prefixes]` (`user`, `thinking`, `assistant`, `system`), and remove `Density::Relaxed`, the `compact` preset, `InputBorderStyle::Plain`, `ToolStyle::Card`, `chrome.transcript_border`, `chrome.show_dividers`, `layout.padding_x`, and `input.padding_x` ([#1320](https://github.com/hakulab/oxide-code/pull/1320), [#1323](https://github.com/hakulab/oxide-code/pull/1323), [#1378](https://github.com/hakulab/oxide-code/pull/1378))
+- _(tui)_ Remove Claude Code compatibility fields (`workspace`, `context_window`) from the external statusline JSON input schema, keeping only `ox`'s native `cwd`, `model`, `context`, and `status` fields ([#1272](https://github.com/hakulab/oxide-code/pull/1272))
+- _(core)_ Collapse `state.db` to a single schema v1 with telemetry columns (`reasoning_tokens`, `ttft_ms`, `is_error`, and `tool_events`) without v1-to-v2 migration, and remove undocumented `"none"` reasoning effort and `".."` compaction range aliases ([#1274](https://github.com/hakulab/oxide-code/pull/1274), [#1382](https://github.com/hakulab/oxide-code/pull/1382), [#1406](https://github.com/hakulab/oxide-code/pull/1406))
+
+### Added
+
+- _(plugins)_ Add `ox-plugin-tools` (`read`, `write`, `edit`, `bash`) with `read` continuation hints, `edit` fuzzy / CRLF / atomic batch edits, and `bash` process-group cleanup, spill files, and signal reporting ([#1347](https://github.com/hakulab/oxide-code/pull/1347), [#1348](https://github.com/hakulab/oxide-code/pull/1348), [#1367](https://github.com/hakulab/oxide-code/pull/1367))
+- _(plugins)_ Add standalone `ox-plugin-statusline` with shared Unix-socket daemon mode and priority-based segment hiding, and auto-enable bundled official plugins (`tools`, `compaction`, `stats`, `statusline`, and conditionally `mcp`) with `enabled = false` opt-out ([#1287](https://github.com/hakulab/oxide-code/pull/1287), [#1289](https://github.com/hakulab/oxide-code/pull/1289), [#1293](https://github.com/hakulab/oxide-code/pull/1293), [#1308](https://github.com/hakulab/oxide-code/pull/1308))
+- _(stats)_ Add an interactive 4-tab fullscreen `/stats` view (`Overview`, `Models`, `Tools`, `Context`) with activity heatmap, timeframe filters (`24h`, `7d`, `30d`, `All`), and responsive ANSI rendering over the plugin fullscreen shell ([#1382](https://github.com/hakulab/oxide-code/pull/1382), [#1388](https://github.com/hakulab/oxide-code/pull/1388), [#1389](https://github.com/hakulab/oxide-code/pull/1389), [#1416](https://github.com/hakulab/oxide-code/pull/1416))
+- _(tui)_ Add `ToolDisplay` presentation blocks with diff highlighting, theme tokens, omitted-line notices, structured MCP display, and unified header / argument summarization ([#1355](https://github.com/hakulab/oxide-code/pull/1355), [#1358](https://github.com/hakulab/oxide-code/pull/1358), [#1399](https://github.com/hakulab/oxide-code/pull/1399), [#1401](https://github.com/hakulab/oxide-code/pull/1401), [#1431](https://github.com/hakulab/oxide-code/pull/1431))
+- _(tui)_ Add an atomic recallable steering queue with attachment support and a dedicated queue UI strip ([#1369](https://github.com/hakulab/oxide-code/pull/1369))
+- _(tui)_ Add layered `Ctrl+C` / `Ctrl+D` exit confirmation and turn interruption (with a 2-second quit confirmation window and separate `quit`, `interrupt`, and `delete-or-eof` actions), `SIGTERM` / `SIGHUP` / `Ctrl+Z` job control handling, and `Shift+Insert` clipboard paste ([#1319](https://github.com/hakulab/oxide-code/pull/1319), [#1356](https://github.com/hakulab/oxide-code/pull/1356), [#1368](https://github.com/hakulab/oxide-code/pull/1368), [#1370](https://github.com/hakulab/oxide-code/pull/1370), [#1384](https://github.com/hakulab/oxide-code/pull/1384))
+- _(core)_ Make the plugin transport full-duplex with `$/cancelRequest` cancellation, per-call `cwd` forwarding, unbounded RPC timeout support (`timeout_ms = 0`), and shared Unix process-group cleanup across non-interactive subprocesses ([#1361](https://github.com/hakulab/oxide-code/pull/1361), [#1362](https://github.com/hakulab/oxide-code/pull/1362), [#1363](https://github.com/hakulab/oxide-code/pull/1363))
+- _(core)_ Harden file and socket security with atomic writes, private permissions, inode tracking, non-blocking opens, `flock` socket locking, and `peer_cred` UID verification ([#1353](https://github.com/hakulab/oxide-code/pull/1353), [#1354](https://github.com/hakulab/oxide-code/pull/1354))
+- _(core)_ Support YAML block scalars and sequences in `SKILL.md` frontmatter ([#1364](https://github.com/hakulab/oxide-code/pull/1364))
+- _(nix)_ Install bundled official plugins alongside `ox` by default in Nix packages and the Home Manager module ([#1286](https://github.com/hakulab/oxide-code/pull/1286))
+
+### Changed
+
+- _(compaction)_ Delegate conversation compaction exclusively to `ox-plugin-compaction` and remove the duplicate built-in compaction engine from `ox-core` ([#1294](https://github.com/hakulab/oxide-code/pull/1294))
+- _(tui)_ Delegate statusline rendering to `ox-plugin-statusline` and `/stats` to `ox-plugin-stats`, removing the duplicate built-in renderers from `ox-tui` ([#1293](https://github.com/hakulab/oxide-code/pull/1293), [#1307](https://github.com/hakulab/oxide-code/pull/1307))
+- _(tui)_ Hide lower-priority statusline segments cleanly on narrow terminals with configurable per-segment `priority`, truncating only the last remaining segment ([#1308](https://github.com/hakulab/oxide-code/pull/1308))
+
+### Fixed
+
+- _(runtime)_ Wire `host/complete` callbacks for workspace plugins across TUI, ACP, and headless runs, and fix cancel-unsafe line reading in `ox-acp` when `session/cancel` or `shutdown` arrives mid-stream ([#1300](https://github.com/hakulab/oxide-code/pull/1300))
+- _(core)_ Preserve the real tail of large `bash` `stderr` output beyond 64 KiB, avoid dangling newlines when truncating multi-byte UTF-8 memory snippets, and skip unregistered `.md` files in prompt override directories ([#1301](https://github.com/hakulab/oxide-code/pull/1301))
+- _(tui)_ Synchronize transcript rewind indices and hit-mapping when injected `!cmd` shell outputs sit between user turns ([#1307](https://github.com/hakulab/oxide-code/pull/1307))
+- _(tui)_ Inherit default `status_separator` in the `nerd` preset, gate Nerd Font PUA statusline caps and chevrons on the `nerd` preset, and align expanded tool call gutter rails directly under the status icon ([#1268](https://github.com/hakulab/oxide-code/pull/1268), [#1321](https://github.com/hakulab/oxide-code/pull/1321), [#1371](https://github.com/hakulab/oxide-code/pull/1371))
+
+### Dependencies
+
+- _(deps)_ Update `serde_json` to address `RUSTSEC-2026-0650` ([#1279](https://github.com/hakulab/oxide-code/pull/1279))
+
+[0.2.0-alpha.2]: https://github.com/hakulab/oxide-code/compare/v0.2.0-alpha.1...v0.2.0-alpha.2
+
 ## [0.2.0-alpha.1] - 2026-12-08
 
 ### Highlights
