@@ -273,18 +273,7 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
 async fn serve_propagates_host_complete_error() {
     let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
 
-    let params = CompactionRpcParams {
-        messages: vec![Message::user("Compact this")],
-        previous_summary: None,
-        focus: None,
-        hook_guidance: None,
-        trigger: "manual".to_owned(),
-        model: "test-model".to_owned(),
-        cwd: None,
-        prompt_file: None,
-        prompt_override: None,
-        active_skills: None,
-    };
+    let params = sample_compaction_params(vec![Message::user("Compact this")], "manual");
     write_message(
         &mut client_tx,
         &Request::new(

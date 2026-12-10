@@ -765,6 +765,7 @@ fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) ->
 mod tests {
     use std::fs;
 
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
@@ -842,7 +843,11 @@ mod tests {
                 Termination::Exited(0),
                 Some("[spill]"),
                 12,
-                "abcd\n... [output truncated]\n[spill]",
+                indoc! {"
+                    abcd
+                    ... [output truncated]
+                    [spill]"
+                },
             ),
             (
                 "stderr_tail_truncated",
@@ -852,7 +857,12 @@ mod tests {
                 Termination::Exited(2),
                 None,
                 29,
-                "stderr:\n... [stderr truncated]\nTAIL\n[exit status: 2]",
+                indoc! {"
+                    stderr:
+                    ... [stderr truncated]
+                    TAIL
+                    [exit status: 2]"
+                },
             ),
             (
                 "both_streams_preserve_short_stderr",
@@ -862,7 +872,14 @@ mod tests {
                 Termination::Exited(1),
                 None,
                 50,
-                "stdout:\n1234567890123\n... [output truncated]\nstderr:\nerr\n[exit status: 1]",
+                indoc! {"
+                    stdout:
+                    1234567890123
+                    ... [output truncated]
+                    stderr:
+                    err
+                    [exit status: 1]"
+                },
             ),
         ];
 
