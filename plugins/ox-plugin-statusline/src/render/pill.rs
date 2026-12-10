@@ -353,12 +353,37 @@ mod tests {
     use std::collections::BTreeMap;
 
     use insta::assert_snapshot;
+    use serde_json::Value;
     use unicode_width::UnicodeWidthStr as _;
 
     use super::super::render_statusline_line;
     use super::super::tests::{assert_no_pua_chrome, sample_input, strip_ansi};
-    use crate::color::parse_ansi_spans;
-    use crate::config::StatusLineConfig;
+    use super::context_usage_icon;
+    use crate::color::{Color, Modifiers, parse_ansi_spans};
+    use crate::config::{SegmentStyle, StatusLineConfig, StatusSegment};
+    use crate::protocol::{
+        ContextInput, GlyphsInput, ModelInput, StatusLineInput, ThemeInput, ThemeStyle,
+    };
+
+    fn synthetic_input() -> StatusLineInput {
+        StatusLineInput {
+            cwd: String::new(),
+            model: ModelInput {
+                id: "test-model".to_owned(),
+                display_name: Some("Test Model".to_owned()),
+            },
+            context: ContextInput {
+                used_tokens: 42_000,
+                window_size: Some(200_000),
+            },
+            status: "idle".to_owned(),
+            width: 50,
+            expanded: true,
+            theme: ThemeInput::default(),
+            glyphs: GlyphsInput::default(),
+            config: Value::Null,
+        }
+    }
 
     #[test]
     fn pill_mode_snapshots_unicode_nerd_and_ascii() {
@@ -401,5 +426,164 @@ mod tests {
             ascii_plain,
             @"[Sonnet 5.5] [21%]                      [expanded]"
         );
+    }
+
+    #[test]
+    fn pill_without_background_omits_caps_and_preserves_bold_fallback() {
+        let mut input = synthetic_input();
+        input.theme.selected = Some(ThemeStyle::default());
+        input.theme.border = Some(ThemeStyle::default());
+        input.theme.tool_ok = Some(ThemeStyle::default());
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::Model],
+            vec![StatusSegment::Expanded],
+        );
+
+        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+        let spans = parse_ansi_spans(&line);
+
+        assert_eq!(spans[0].text, "Test Model");
+        assert_eq!(spans[0].style.bg, None);
+        assert!(spans[0].style.add_modifier.contains(Modifiers::BOLD));
+
+        let expanded_span = spans
+            .iter()
+            .find(|span| span.text.ends_with("expanded"))
+            .expect("expanded span");
+        assert_eq!(expanded_span.style.bg, None);
+        assert!(!expanded_span.style.add_modifier.contains(Modifiers::BOLD));
+    }
+
+    #[test]
+    fn pill_override_preserves_explicit_fg_when_bg_is_also_overridden() {
+        let input = synthetic_input();
+        let cfg = StatusLineConfig::with_segments(
+            vec![StatusSegment::Model.with_style(SegmentStyle {
+                bg: Some("#11111b".to_owned()),
+                fg: Some("#a6e3a1".to_owned()),
+                ..SegmentStyle::default()
+            })],
+            vec![],
+        );
+
+        let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+        let spans = parse_ansi_spans(&line);
+        let model_span = spans
+            .iter()
+            .find(|span| span.text == "Test Model")
+            .expect("model span");
+
+        assert_eq!(model_span.style.bg, Some(Color::Rgb(0x11, 0x11, 0x1b)));
+        assert_eq!(model_span.style.fg, Some(Color::Rgb(0xa6, 0xe3, 0xa1)));
+    }
+
+    #[test]
+    fn context_usage_icon_maps_all_nerd_and_unicode_buckets() {
+        let nerd_cases: &[(u64, &str)] = &[
+            (0, "\u{f0130}"),
+            (5, "\u{f0130}"),
+            (6, "\u{f0a9e}"),
+            (18, "\u{f0a9e}"),
+            (19, "\u{f0a9f}"),
+            (30, "\u{f0a9f}"),
+            (31, "\u{f0aa0}"),
+            (43, "\u{f0aa0}"),
+            (44, "\u{f0aa1}"),
+            (55, "\u{f0aa1}"),
+            (56, "\u{f0aa2}"),
+            (68, "\u{f0aa2}"),
+            (69, "\u{f0aa3}"),
+            (80, "\u{f0aa3}"),
+            (81, "\u{f0aa4}"),
+            (93, "\u{f0aa4}"),
+            (94, "\u{f0aa5}"),
+            (100, "\u{f0aa5}"),
+        ];
+        for &(pct, expected) in nerd_cases {
+            assert_eq!(context_usage_icon(pct, true), expected, "nerd pct={pct}");
+        }
+
+        let unicode_cases: &[(u64, &str)] = &[
+            (0, "○"),
+            (11, "○"),
+            (12, "◔"),
+            (36, "◔"),
+            (37, "◑"),
+            (61, "◑"),
+            (62, "◕"),
+            (86, "◕"),
+            (87, "●"),
+            (100, "●"),
+        ];
+        for &(pct, expected) in unicode_cases {
+            assert_eq!(
+                context_usage_icon(pct, false),
+                expected,
+                "unicode pct={pct}"
+            );
+        }
+    }
+
+    #[test]
+    fn pill_context_without_window_formats_raw_tokens_in_unicode_and_ascii() {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::Context], vec![]);
+        let cases: &[(Option<u64>, u64, bool, &str)] = &[
+            (None, 0, false, " ◐ 0k "),
+            (None, 1_500, false, " ◐ 1.5k "),
+            (Some(0), 12_000, false, " ◐ 12k "),
+            (None, 12_500, true, "[12k]"),
+        ];
+
+        for &(window_size, used_tokens, ascii, expected) in cases {
+            let mut input = synthetic_input();
+            input.context.window_size = window_size;
+            input.context.used_tokens = used_tokens;
+            input.glyphs.ascii = ascii;
+
+            let plain = strip_ansi(&render_statusline_line(&cfg, &input, &BTreeMap::new()));
+            assert_eq!(
+                plain, expected,
+                "window={window_size:?} tokens={used_tokens} ascii={ascii}"
+            );
+        }
+    }
+
+    #[test]
+    fn pill_status_renders_all_states_in_unicode_and_ascii() {
+        let cfg = StatusLineConfig::with_segments(vec![StatusSegment::Status], vec![]);
+        let cases: &[(&str, bool, &str)] = &[
+            ("idle", false, ""),
+            ("idle", true, ""),
+            ("thinking", false, " ◌ thinking "),
+            ("thinking", true, "[thinking]"),
+            ("streaming", false, " ▸ streaming "),
+            ("streaming", true, "[streaming]"),
+            ("tool:bash", false, " › bash "),
+            ("tool:bash", true, "[bash]"),
+        ];
+
+        for &(status, ascii, expected) in cases {
+            let mut input = synthetic_input();
+            input.status = status.to_owned();
+            input.glyphs.ascii = ascii;
+
+            let line = render_statusline_line(&cfg, &input, &BTreeMap::new());
+            let plain = strip_ansi(&line);
+            assert_eq!(plain, expected, "status={status} ascii={ascii}");
+
+            if !expected.is_empty() && !ascii {
+                let theme = input.theme.resolve();
+                let expected_bg = if status == "streaming" {
+                    theme.tool_ok.fg
+                } else {
+                    theme.tool_running.fg
+                };
+                let spans = parse_ansi_spans(&line);
+                assert_eq!(
+                    spans[1].style.bg, expected_bg,
+                    "status={status} background color"
+                );
+            }
+        }
     }
 }
