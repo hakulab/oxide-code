@@ -489,30 +489,13 @@ fn set_kv_with<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use rusqlite::Connection;
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
 
     use super::{ModelUsageSummary, StateError, StateStore, ToolEvent, UsageEvent, UsageSummary};
-
-    fn sample_event(ts_ms: i64, model: &str, input: u64, output: u64) -> UsageEvent {
-        UsageEvent {
-            ts_ms,
-            session_id: Some("session-1".into()),
-            provider: "anthropic".into(),
-            model: model.into(),
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: 10,
-            cache_write_tokens: 5,
-            reasoning_tokens: 20,
-            cost_micros: Some(250),
-            duration_ms: Some(1200),
-            ttft_ms: Some(180),
-            is_error: false,
-        }
-    }
+    use crate::test_support::{TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER};
 
     #[test]
     fn record_usage_and_query_usage_since_aggregate_and_filter() {
@@ -522,13 +505,13 @@ mod tests {
         assert_eq!(empty, UsageSummary::default());
 
         store
-            .record_usage(&sample_event(1_000, "claude-opus", 100, 50))
+            .record_usage(&sample_event(1_000, TEST_MODEL, 100, 50))
             .expect("record first");
         store
-            .record_usage(&sample_event(2_000, "claude-opus", 200, 80))
+            .record_usage(&sample_event(2_000, TEST_MODEL, 200, 80))
             .expect("record second");
         store
-            .record_usage(&sample_event(3_000, "gemini-4-neon", 300, 120))
+            .record_usage(&sample_event(3_000, TEST_MODEL_ALT, 300, 120))
             .expect("record third");
 
         let all = store.query_usage_since(None).expect("query all");
@@ -543,7 +526,7 @@ mod tests {
             all.by_model,
             vec![
                 ModelUsageSummary {
-                    model: "claude-opus".into(),
+                    model: TEST_MODEL.into(),
                     turns: 2,
                     input_tokens: 300,
                     output_tokens: 130,
@@ -553,7 +536,7 @@ mod tests {
                     cost_micros: 500,
                 },
                 ModelUsageSummary {
-                    model: "gemini-4-neon".into(),
+                    model: TEST_MODEL_ALT.into(),
                     turns: 1,
                     input_tokens: 300,
                     output_tokens: 120,
@@ -583,8 +566,8 @@ mod tests {
             .record_usage(&UsageEvent {
                 ts_ms: 5_000,
                 session_id: Some("session-42".into()),
-                provider: "openai".into(),
-                model: "gpt-5".into(),
+                provider: TEST_PROVIDER.into(),
+                model: TEST_MODEL.into(),
                 input_tokens: 400,
                 output_tokens: 150,
                 cache_read_tokens: 50,
@@ -661,7 +644,7 @@ mod tests {
 
         {
             let conn = Connection::open(&db_path).expect("create v1 db");
-            conn.execute_batch(indoc! {"
+            conn.execute_batch(&formatdoc! {"
                 CREATE TABLE usage_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts_ms INTEGER NOT NULL,
@@ -682,7 +665,7 @@ mod tests {
                 );
                 INSERT INTO usage_events (
                     ts_ms, session_id, provider, model, input_tokens, output_tokens
-                ) VALUES (1000, 's1', 'anthropic', 'claude-opus', 120, 45);
+                ) VALUES (1000, 's1', '{TEST_PROVIDER}', '{TEST_MODEL}', 120, 45);
                 PRAGMA user_version = 1;
             "})
                 .expect("seed v1 schema");
@@ -803,5 +786,23 @@ mod tests {
                 max_supported: 2
             }
         ));
+    }
+
+    fn sample_event(ts_ms: i64, model: &str, input: u64, output: u64) -> UsageEvent {
+        UsageEvent {
+            ts_ms,
+            session_id: Some("session-1".into()),
+            provider: TEST_PROVIDER.into(),
+            model: model.into(),
+            input_tokens: input,
+            output_tokens: output,
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            reasoning_tokens: 20,
+            cost_micros: Some(250),
+            duration_ms: Some(1200),
+            ttft_ms: Some(180),
+            is_error: false,
+        }
     }
 }

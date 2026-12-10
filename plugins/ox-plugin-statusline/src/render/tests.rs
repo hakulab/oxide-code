@@ -14,7 +14,7 @@ pub(super) fn sample_input() -> StatusLineInput {
     StatusLineInput {
         cwd: String::new(),
         model: ModelInput {
-            id: "claude-sonnet-5-5".to_owned(),
+            id: "test-model".to_owned(),
             display_name: Some("Sonnet 5.5".to_owned()),
         },
         context: ContextInput {
@@ -106,7 +106,7 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     .with_style(StatusLineStyle::Plain);
 
     let mut input = sample_input();
-    input.model.display_name = Some("Sonnet 5.5".to_owned());
+    input.model.display_name = Some("Test Model".to_owned());
     input.status = "tool:bash".to_owned();
 
     let render_at = |width: u16| -> String {
@@ -117,9 +117,9 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
         plain
     };
 
-    // All 5 segments fit: " Sonnet 5.5 · bash · Ctx: 21% · main  expanded " = 47 cols.
+    // All 5 segments fit: " Test Model · bash · Ctx: 21% · main  expanded " = 47 cols.
     let full = render_at(47);
-    assert!(full.contains("Sonnet 5.5"));
+    assert!(full.contains("Test Model"));
     assert!(full.contains("bash"));
     assert!(full.contains("Ctx: 21%"));
     assert!(full.contains("main"));
@@ -131,31 +131,31 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     assert!(no_expanded.contains("main"));
     assert!(no_expanded.contains("Ctx: 21%"));
     assert!(no_expanded.contains("bash"));
-    assert!(no_expanded.contains("Sonnet 5.5"));
+    assert!(no_expanded.contains("Test Model"));
 
-    // 2. Command (40) hides next (" Sonnet 5.5 · bash · Ctx: 21% · main " = 37 cols).
+    // 2. Command (40) hides next (" Test Model · bash · Ctx: 21% · main " = 37 cols).
     let no_command = render_at(36);
     assert!(!no_command.contains("main"));
     assert!(no_command.contains("Ctx: 21%"));
     assert!(no_command.contains("bash"));
-    assert!(no_command.contains("Sonnet 5.5"));
+    assert!(no_command.contains("Test Model"));
 
-    // 3. Context (50) hides next (" Sonnet 5.5 · bash · Ctx: 21% " = 30 cols).
+    // 3. Context (50) hides next (" Test Model · bash · Ctx: 21% " = 30 cols).
     let no_context = render_at(29);
     assert!(!no_context.contains("Ctx: 21%"));
     assert!(no_context.contains("bash"));
-    assert!(no_context.contains("Sonnet 5.5"));
+    assert!(no_context.contains("Test Model"));
 
-    // 4. Status (60) hides next (" Sonnet 5.5 · bash " = 19 cols).
+    // 4. Status (60) hides next (" Test Model · bash " = 19 cols).
     let model_only = render_at(18);
     assert!(!model_only.contains("bash"));
-    assert!(model_only.contains("Sonnet 5.5"));
+    assert!(model_only.contains("Test Model"));
     assert!(!model_only.contains('…'));
 
-    // 5. Last remaining segment (Model, 100) truncates when it alone overflows (" Sonnet 5.5 " = 12 cols).
+    // 5. Last remaining segment (Model, 100) truncates when it alone overflows (" Test Model " = 12 cols).
     let truncated = render_at(10);
     assert!(truncated.contains('…'));
-    assert!(truncated.trim().starts_with("Sonnet"));
+    assert!(truncated.trim().starts_with("Test M"));
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     .with_style(StatusLineStyle::Plain);
 
     let mut input = sample_input();
-    input.model.display_name = Some("Sonnet".to_owned());
+    input.model.display_name = Some("ModelA".to_owned());
 
     let render_at = |width: u16| -> String {
         let mut framed = input.clone();
@@ -184,9 +184,9 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
         plain
     };
 
-    // Full: " Sonnet · Ctx: 21%  feat · expanded " = 36 cols.
+    // Full: " ModelA · Ctx: 21%  feat · expanded " = 36 cols.
     let full = render_at(36);
-    assert!(full.contains("Sonnet"));
+    assert!(full.contains("ModelA"));
     assert!(full.contains("Ctx: 21%"));
     assert!(full.contains("feat"));
     assert!(full.contains("expanded"));
@@ -194,19 +194,19 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     // Context (50, left) hides before right-side Command (80) and Expanded (120).
     let no_context = render_at(35);
     assert!(!no_context.contains("Ctx: 21%"));
-    assert!(no_context.contains("Sonnet"));
+    assert!(no_context.contains("ModelA"));
     assert!(no_context.contains("feat"));
     assert!(no_context.contains("expanded"));
 
-    // Command (80, right) hides next (" Sonnet  feat · expanded " = 25 cols).
+    // Command (80, right) hides next (" ModelA  feat · expanded " = 25 cols).
     let model_and_expanded = render_at(24);
     assert!(!model_and_expanded.contains("feat"));
-    assert!(model_and_expanded.contains("Sonnet"));
+    assert!(model_and_expanded.contains("ModelA"));
     assert!(model_and_expanded.contains("expanded"));
 
-    // Model (100, left) hides before Expanded (120, right) (" Sonnet  expanded " = 18 cols).
+    // Model (100, left) hides before Expanded (120, right) (" ModelA  expanded " = 18 cols).
     let expanded_only = render_at(17);
-    assert!(!expanded_only.contains("Sonnet"));
+    assert!(!expanded_only.contains("ModelA"));
     assert!(expanded_only.contains("expanded"));
 }
 

@@ -231,18 +231,6 @@ mod tests {
     use super::*;
     use crate::commands::CommandCache;
 
-    fn sample_render_params(cwd: &str, config: &Value) -> Value {
-        json!({
-            "cwd": cwd,
-            "model": { "id": "claude-sonnet-5-5", "display_name": "Sonnet 5.5" },
-            "context": { "used_tokens": 42_000, "window_size": 200_000 },
-            "status": "idle",
-            "width": 80,
-            "expanded": false,
-            "config": config,
-        })
-    }
-
     #[tokio::test]
     async fn stdio_serves_render_unknown_method_and_shutdown() {
         let engine = Arc::new(StatuslineEngine::new());
@@ -278,7 +266,7 @@ mod tests {
             .and_then(Value::as_array)
             .expect("lines array");
         assert_eq!(lines.len(), 1);
-        assert!(lines[0].as_str().expect("line str").contains("Sonnet 5.5"));
+        assert!(lines[0].as_str().expect("line str").contains("Test Model"));
         assert_eq!(
             responses[1].error.as_ref().map(|e| e.code),
             Some(METHOD_NOT_FOUND)
@@ -402,5 +390,17 @@ mod tests {
             .expect_err("non-socket path must return an error");
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(regular_file.exists());
+    }
+
+    fn sample_render_params(cwd: &str, config: &Value) -> Value {
+        json!({
+            "cwd": cwd,
+            "model": { "id": "test-model", "display_name": "Test Model" },
+            "context": { "used_tokens": 42_000, "window_size": 200_000 },
+            "status": "idle",
+            "width": 80,
+            "expanded": false,
+            "config": config,
+        })
     }
 }

@@ -581,6 +581,7 @@ mod tests {
     use super::*;
     use crate::hooks::{HookErrorPolicy, HookEvent};
     use crate::plugin::RPC_INVALID_PARAMS;
+    use crate::test_support::{TEST_MODEL, TEST_PROVIDER};
 
     #[test]
     fn plugin_config_timeout_uses_default_and_override() {
@@ -789,11 +790,11 @@ mod tests {
             state_db_path: None,
             session_id: Some("session-1".into()),
             cwd: None,
-            model: Some("claude-sonnet".into()),
-            provider: Some("anthropic".into()),
+            model: Some(TEST_MODEL.into()),
+            provider: Some(TEST_PROVIDER.into()),
             session_context: Some(SessionContextSnapshot {
-                model: "claude-sonnet".into(),
-                provider: Some("anthropic".into()),
+                model: TEST_MODEL.into(),
+                provider: Some(TEST_PROVIDER.into()),
                 session_id: Some("session-1".into()),
                 context_window: Some(200_000),
                 latest_context_tokens: 42_000,

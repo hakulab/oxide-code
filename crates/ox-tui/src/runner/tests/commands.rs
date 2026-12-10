@@ -12,6 +12,7 @@ use ox_core::plugin::{
     PluginError, PluginManifest,
 };
 use ox_core::state::StateStore;
+use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
 use ratatui::backend::TestBackend;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
@@ -219,7 +220,7 @@ fn format_shell_output_truncates_on_utf8_char_boundary() {
 
 #[test]
 fn record_turn_usage_persists_usage_when_state_store_is_attached() {
-    let app_without_store = App::new("gemini-4-hydrogen");
+    let app_without_store = App::new(TEST_MODEL);
     record_turn_usage(
         &app_without_store,
         Usage {
@@ -235,8 +236,8 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
     ));
-    let app = App::new("gemini-4-hydrogen")
-        .with_provider("google")
+    let app = App::new(TEST_MODEL)
+        .with_provider(TEST_PROVIDER)
         .with_session_id("session-1")
         .with_state_store(Arc::clone(&store));
     record_turn_usage(
@@ -273,8 +274,8 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
     let store = Arc::new(Mutex::new(
         StateStore::open(&db_path).expect("open state store"),
     ));
-    let mut app = App::new("claude-sonnet")
-        .with_provider("anthropic")
+    let mut app = App::new(TEST_MODEL)
+        .with_provider(TEST_PROVIDER)
         .with_session_id("session-42")
         .with_context_window(200_000)
         .with_auto_compact_threshold_pct(85)
@@ -320,8 +321,8 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
     let snapshot = ctx
         .session_context
         .expect("session_context should be populated");
-    assert_eq!(snapshot.model, "claude-sonnet");
-    assert_eq!(snapshot.provider.as_deref(), Some("anthropic"));
+    assert_eq!(snapshot.model, TEST_MODEL);
+    assert_eq!(snapshot.provider.as_deref(), Some(TEST_PROVIDER));
     assert_eq!(snapshot.session_id.as_deref(), Some("session-42"));
     assert_eq!(snapshot.context_window, Some(200_000));
     assert_eq!(snapshot.auto_compact_threshold_pct, Some(85));
@@ -335,8 +336,8 @@ fn handle_agent_event_records_multi_turn_ttft_duration_and_error_usage() {
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
     ));
-    let mut app = App::new("claude-sonnet")
-        .with_provider("anthropic")
+    let mut app = App::new(TEST_MODEL)
+        .with_provider(TEST_PROVIDER)
         .with_session_id("session-7")
         .with_state_store(Arc::clone(&store));
     let mut active_turn = idle_active_turn();

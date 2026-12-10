@@ -1,34 +1,32 @@
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_support::TEST_MODEL;
 
 #[test]
 fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
     let path = Path::new("/skills/rust/SKILL.md");
-    let (skill, _) = parse_skill_content(
-        path,
-        indoc! {"
-            ---
-            name: rust-role
-            description: Rust coding rules and reviewer role
-            activation: always
-            on_files: *.rs, Cargo.toml, docs/*
-            on_tools: edit, write, mcp__*
-            model: claude-sonnet-5-5
-            tools: read, grep, glob
-            ---
+    let content = formatdoc! {"
+        ---
+        name: rust-role
+        description: Rust coding rules and reviewer role
+        activation: always
+        on_files: *.rs, Cargo.toml, docs/*
+        on_tools: edit, write, mcp__*
+        model: {TEST_MODEL}
+        tools: read, grep, glob
+        ---
 
-            Always run clippy.
-        "},
-    )
-    .expect("parse extended frontmatter");
+        Always run clippy.
+    "};
+    let (skill, _) = parse_skill_content(path, &content).expect("parse extended frontmatter");
 
     assert_eq!(skill.activation, SkillActivation::Always);
     assert!(!skill.user_invocable);
     assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml", "docs/*"]);
     assert_eq!(skill.on_tools, vec!["edit", "write", "mcp__*"]);
-    assert_eq!(skill.model.as_deref(), Some("claude-sonnet-5-5"));
+    assert_eq!(skill.model.as_deref(), Some(TEST_MODEL));
     assert_eq!(
         skill.tools,
         Some(vec!["read".into(), "grep".into(), "glob".into()])

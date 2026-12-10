@@ -269,36 +269,69 @@ impl ModelCatalog {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::{NamedTempFile, TempDir};
 
     use super::*;
 
     #[test]
-    fn builtin_catalog_loads_expected_models() {
+    fn builtin_catalog_satisfies_structural_invariants() {
         let catalog = ModelCatalog::builtin();
+        let models: Vec<&CatalogModel> = catalog.models().collect();
+        assert!(!models.is_empty(), "builtin catalog must not be empty");
 
-        let carbon = catalog.get("gemini-4-carbon").unwrap();
-        assert_eq!(carbon.wire, ProviderWire::Google);
-        assert!(carbon.supports_reasoning);
-        assert_eq!(
-            carbon.input_modalities,
-            vec![
-                InputModality::Text,
-                InputModality::Image,
-                InputModality::Pdf
-            ]
-        );
+        let mut prev_id: Option<&str> = None;
 
-        let astra = catalog.get("gpt-6.2-astra").unwrap();
-        assert_eq!(astra.wire, ProviderWire::OpenAi);
-        assert!(astra.supports_media_type("image/png"));
+        for model in &models {
+            assert!(!model.id.is_empty(), "model id must be non-empty");
+            assert!(
+                !model.display_name().is_empty(),
+                "model `{}` display name must be non-empty",
+                model.id
+            );
+            assert!(
+                model.context_window > 0,
+                "model `{}` context_window must be positive",
+                model.id
+            );
+            assert!(
+                model.max_output_tokens > 0 && model.max_output_tokens <= model.context_window,
+                "model `{}` max_output_tokens ({}) must be in 1..={}",
+                model.id,
+                model.max_output_tokens,
+                model.context_window
+            );
+            assert!(
+                !model.input_modalities.is_empty() && model.supports_media_type("text/plain"),
+                "model `{}` must accept text/plain",
+                model.id
+            );
+            assert_eq!(
+                catalog.get(&model.id),
+                Some(*model),
+                "lookup round-trip failed for `{}`",
+                model.id
+            );
+            if let Some(prev) = prev_id {
+                assert!(
+                    prev < model.id.as_str(),
+                    "models() must be strictly sorted by id: `{prev}` >= `{}`",
+                    model.id
+                );
+            }
+            prev_id = Some(model.id.as_str());
+        }
 
-        let sonnet = catalog.get("claude-sonnet-5-5").unwrap();
-        assert_eq!(sonnet.wire, ProviderWire::Anthropic);
-        assert!(sonnet.supports_media_type("application/pdf"));
-
-        assert_eq!(catalog.models().count(), 9);
+        for wire in [
+            ProviderWire::Anthropic,
+            ProviderWire::OpenAi,
+            ProviderWire::Google,
+        ] {
+            assert!(
+                models.iter().any(|model| model.wire == wire),
+                "builtin catalog must include at least one {wire:?} model"
+            );
+        }
     }
 
     #[test]
@@ -355,9 +388,10 @@ mod tests {
     #[test]
     fn merge_overrides_existing_entries_and_adds_new_ones() {
         let mut catalog = ModelCatalog::builtin();
-        let overlay = ModelCatalog::from_toml(indoc! {r#"
+        let existing_id = catalog.models().next().unwrap().id.clone();
+        let overlay_toml = formatdoc! {r#"
             [[models]]
-            id = "gemini-4-carbon"
+            id = "{existing_id}"
             provider_wire = "google"
             context_window = 2097152
             max_output_tokens = 131072
@@ -369,15 +403,12 @@ mod tests {
             context_window = 131072
             max_output_tokens = 16384
             supports_reasoning = true
-        "#})
-        .unwrap();
+        "#};
+        let overlay = ModelCatalog::from_toml(&overlay_toml).unwrap();
 
         catalog.merge(overlay);
 
-        assert_eq!(
-            catalog.get("gemini-4-carbon").unwrap().context_window,
-            2_097_152
-        );
+        assert_eq!(catalog.get(&existing_id).unwrap().context_window, 2_097_152);
         assert_eq!(
             catalog.get("local-standard").unwrap().wire,
             ProviderWire::OpenAi
@@ -389,12 +420,13 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let user_path = dir.path().join("user-models.toml");
         let project_path = dir.path().join("project-models.toml");
+        let existing_id = ModelCatalog::builtin().models().next().unwrap().id.clone();
 
         std::fs::write(
             &user_path,
-            indoc! {r#"
+            formatdoc! {r#"
                 [[models]]
-                id = "gemini-4-carbon"
+                id = "{existing_id}"
                 provider_wire = "google"
                 context_window = 2000000
                 max_output_tokens = 65536
@@ -413,9 +445,9 @@ mod tests {
 
         std::fs::write(
             &project_path,
-            indoc! {r#"
+            formatdoc! {r#"
                 [[models]]
-                id = "gemini-4-carbon"
+                id = "{existing_id}"
                 provider_wire = "google"
                 context_window = 3000000
                 max_output_tokens = 65536
@@ -435,10 +467,10 @@ mod tests {
 
         let catalog = ModelCatalog::load_from(Some(&user_path), Some(&project_path)).unwrap();
 
-        let carbon = catalog.get("gemini-4-carbon").unwrap();
-        assert_eq!(carbon.context_window, 3_000_000);
+        let overridden = catalog.get(&existing_id).unwrap();
+        assert_eq!(overridden.context_window, 3_000_000);
         assert_eq!(
-            carbon.supported_efforts,
+            overridden.supported_efforts,
             vec![ReasoningEffort::Low, ReasoningEffort::High]
         );
 
@@ -470,9 +502,10 @@ mod tests {
         )
         .unwrap();
 
+        let builtin_id = ModelCatalog::builtin().models().next().unwrap().id.clone();
         let catalog = ModelCatalog::load_with_config_home(None, Some(dir.path())).unwrap();
         assert!(catalog.get("project-local-model").is_some());
-        assert!(catalog.get("gemini-4-carbon").is_some());
+        assert!(catalog.get(&builtin_id).is_some());
     }
 
     #[test]

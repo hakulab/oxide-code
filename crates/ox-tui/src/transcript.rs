@@ -253,7 +253,8 @@ fn safe_fence(content: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
+    use ox_core::test_support::TEST_MODEL;
 
     use super::*;
 
@@ -319,7 +320,7 @@ mod tests {
             TranscriptEntry::Markdown("# help".into()),
         ];
         let meta = ExportMetadata {
-            model: "claude-sonnet",
+            model: TEST_MODEL,
             session_id: None,
         };
 
@@ -350,15 +351,15 @@ mod tests {
             TranscriptEntry::Markdown("## ignored".into()),
         ];
         let meta = ExportMetadata {
-            model: "claude-sonnet",
+            model: TEST_MODEL,
             session_id: Some("session-abc12345"),
         };
 
         let rendered = format_transcript_markdown(&entries, &meta).expect("expected export");
-        let expected = indoc! {r#"
+        let expected = formatdoc! {r#"
             # Conversation Export
 
-            - **Model**: `claude-sonnet`
+            - **Model**: `{TEST_MODEL}`
             - **Session**: `session-abc12345`
 
             ## User
@@ -371,7 +372,7 @@ mod tests {
             ### Arguments
 
             ```json
-            {"cmd":"ls"}
+            {{"cmd":"ls"}}
             ```
 
             ### Output

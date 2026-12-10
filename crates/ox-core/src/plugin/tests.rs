@@ -10,7 +10,8 @@ use crate::agent::AgentEvent;
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, test_manifest, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL, TEST_PROVIDER, test_manifest,
+    tool_call_turn,
 };
 
 #[test]
@@ -348,7 +349,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         .on_request("command/invoke", |params| {
             assert_eq!(params["name"], json!("srv:review"));
             assert_eq!(params["args"], json!("42"));
-            assert_eq!(params["context"]["model"], json!("claude-sonnet"));
+            assert_eq!(params["context"]["model"], json!(TEST_MODEL));
             assert_eq!(
                 params["context"]["state_db_path"],
                 json!("/tmp/ox-state.db")
@@ -373,8 +374,8 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         state_db_path: Some(PathBuf::from("/tmp/ox-state.db")),
         session_id: Some("session-1".into()),
         cwd: None,
-        model: Some("claude-sonnet".into()),
-        provider: Some("anthropic".into()),
+        model: Some(TEST_MODEL.into()),
+        provider: Some(TEST_PROVIDER.into()),
         session_context: None,
     };
     let output = client
@@ -398,7 +399,7 @@ async fn invoke_command_forwards_session_context_and_clamps_view() {
         .on_request("command/invoke", |params| {
             assert_eq!(
                 params["context"]["session_context"]["model"],
-                json!("claude-sonnet")
+                json!(TEST_MODEL)
             );
             assert_eq!(
                 params["context"]["session_context"]["latest_context_tokens"],
@@ -419,7 +420,7 @@ async fn invoke_command_forwards_session_context_and_clamps_view() {
                                     "title": "Models",
                                     "items": [
                                         {
-                                            "label": "claude-sonnet",
+                                            "label": TEST_MODEL,
                                             "value_label": "12k",
                                             "share": 2.5
                                         }
@@ -437,7 +438,7 @@ async fn invoke_command_forwards_session_context_and_clamps_view() {
 
     let ctx = PluginCommandContext {
         session_context: Some(SessionContextSnapshot {
-            model: "claude-sonnet".into(),
+            model: TEST_MODEL.into(),
             latest_context_tokens: 12_000,
             ..SessionContextSnapshot::default()
         }),

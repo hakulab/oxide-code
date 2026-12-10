@@ -434,7 +434,7 @@ mod tests {
     use ox_core::memory::MemoryConfig;
     use ox_core::plugin::{HostCallback, PluginConfig, PluginManifest};
     use ox_core::prompt::PromptSection;
-    use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
+    use ox_core::test_support::{ScriptedPlugin, ScriptedReply, TEST_MODEL};
     use ox_core::trust::TrustDecision;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -485,7 +485,7 @@ mod tests {
                 plugins: &[],
                 skills: &skills,
                 wire: &wire,
-                wire_model: "gemini-4-hydrogen",
+                wire_model: TEST_MODEL,
                 max_turns: DEFAULT_MAX_TURNS,
                 hooks: Vec::new(),
                 state_db_path: None,

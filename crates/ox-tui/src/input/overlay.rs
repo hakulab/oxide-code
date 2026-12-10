@@ -499,6 +499,7 @@ fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent)
 #[cfg(test)]
 mod tests {
     use crossterm::event::KeyCode;
+    use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
     use crate::input::keymap::CommandId;
@@ -509,9 +510,9 @@ mod tests {
         let mut overlay = Overlay::select(
             "Choose model",
             vec![
-                "gemini-4-hydrogen".into(),
-                "claude-sonnet-5-5".into(),
-                "gpt-6.2".into(),
+                TEST_MODEL.into(),
+                "alpha-model".into(),
+                TEST_MODEL_ALT.into(),
             ],
         );
 
@@ -519,19 +520,20 @@ mod tests {
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
         assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
 
-        // Filter to "gpt"
-        overlay.handle_key(key('g'));
-        overlay.handle_key(key('p'));
-        assert_eq!(overlay.filtered_items(), vec!["gpt-6.2"]);
+        // Filter to "alt"
+        overlay.handle_key(key('a'));
+        overlay.handle_key(key('l'));
+        overlay.handle_key(key('t'));
+        assert_eq!(overlay.filtered_items(), vec![TEST_MODEL_ALT]);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
             Some(OverlayOutcome::Selected {
                 index: 2,
-                value: "gpt-6.2".into(),
+                value: TEST_MODEL_ALT.into(),
             })
         );
 
-        // Backspace restores items
+        // Backspace restores items matching "al"
         overlay.handle_key(key(KeyCode::Backspace));
         assert_eq!(overlay.filtered_items().len(), 2);
 

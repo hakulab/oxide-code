@@ -563,6 +563,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::TEST_MODEL;
 
     #[test]
     fn plugin_view_round_trips_all_block_variants_and_omits_defaults() {
@@ -600,7 +601,7 @@ mod tests {
                     ViewBlock::BarList {
                         title: "Top Models".into(),
                         items: vec![BarItem {
-                            label: "claude-sonnet".into(),
+                            label: TEST_MODEL.into(),
                             value_label: "120k".into(),
                             share: 0.75,
                             detail: Some("75%".into()),
@@ -620,7 +621,7 @@ mod tests {
                                 priority: 1,
                             },
                         ],
-                        rows: vec![vec!["claude-sonnet".into(), "42".into()]],
+                        rows: vec![vec![TEST_MODEL.into(), "42".into()]],
                         footer: Some(vec!["Total".into(), "42".into()]),
                     },
                     ViewBlock::Meter {

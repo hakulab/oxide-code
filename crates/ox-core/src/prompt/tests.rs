@@ -2,17 +2,20 @@ use indoc::indoc;
 use tempfile::TempDir;
 
 use super::*;
+use crate::test_support::TEST_MODEL;
 
 #[test]
 fn render_template_substitutes_known_placeholders_and_preserves_unknown_or_invalid() {
     let rendered = render_template(
         "cwd={{cwd}}, spaced={{  model  }}, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x",
-        &[("cwd", "/repo"), ("model", "claude-sonnet")],
+        &[("cwd", "/repo"), ("model", TEST_MODEL)],
     );
 
     assert_eq!(
         rendered,
-        "cwd=/repo, spaced=claude-sonnet, unknown={{unknown}}, dotted={{ matrix.os }}, upper={{UPPER}}, unclosed={{x"
+        format!(
+            "cwd=/repo, spaced={TEST_MODEL}, unknown={{{{unknown}}}}, dotted={{{{ matrix.os }}}}, upper={{{{UPPER}}}}, unclosed={{{{x"
+        )
     );
 }
 

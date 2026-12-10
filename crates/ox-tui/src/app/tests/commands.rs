@@ -5,7 +5,7 @@ use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-use ox_core::test_support::TEST_MODEL;
+use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
 use tempfile::TempDir;
 
 use super::super::{AppAction, TranscriptEntry};
@@ -338,7 +338,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
     use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 
     let mut app = test_app()
-        .with_provider("anthropic")
+        .with_provider(TEST_PROVIDER)
         .with_session_id("session-9")
         .with_context_window(200_000)
         .with_auto_compact_threshold_pct(85)
@@ -403,7 +403,7 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
 
     let snap = app.session_context_snapshot();
     assert_eq!(snap.model, TEST_MODEL);
-    assert_eq!(snap.provider.as_deref(), Some("anthropic"));
+    assert_eq!(snap.provider.as_deref(), Some(TEST_PROVIDER));
     assert_eq!(snap.session_id.as_deref(), Some("session-9"));
     assert_eq!(snap.context_window, Some(200_000));
     assert_eq!(snap.auto_compact_threshold_pct, Some(85));

@@ -3,17 +3,18 @@ use tempfile::tempdir;
 
 use super::schema::{CURRENT_SCHEMA_VERSION, sha256_hex};
 use super::*;
+use crate::test_support::TEST_MODEL;
 
 #[test]
 fn create_get_and_update_session() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     let created = store
-        .create_session("session-1", "Initial title", "claude-sonnet", "/tmp/work")
+        .create_session("session-1", "Initial title", TEST_MODEL, "/tmp/work")
         .expect("create session");
 
     assert_eq!(created.id, "session-1");
     assert_eq!(created.title, "Initial title");
-    assert_eq!(created.model, "claude-sonnet");
+    assert_eq!(created.model, TEST_MODEL);
     assert_eq!(created.working_dir, "/tmp/work");
 
     let fetched = store
@@ -683,7 +684,7 @@ fn append_message_rejects_invalid_base64_attachment() {
 fn fork_session_copies_metadata_messages_and_shares_blobs() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
-        .create_session("parent-1", "Original", "claude-sonnet", "/work")
+        .create_session("parent-1", "Original", TEST_MODEL, "/work")
         .expect("create parent");
 
     let raw_bytes = b"\x89PNG\r\n\x1a\nfork-blob";
@@ -715,7 +716,7 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
         .expect("get full fork")
         .expect("full fork exists");
     assert_eq!(full_meta.title, "Original");
-    assert_eq!(full_meta.model, "claude-sonnet");
+    assert_eq!(full_meta.model, TEST_MODEL);
     assert_eq!(full_meta.working_dir, "/work");
     assert_eq!(full_meta.parent_session_id.as_deref(), Some("parent-1"));
     assert_eq!(full_meta.forked_from_seq, Some(2));
@@ -774,7 +775,7 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
         .expect("fork at seq 1");
     assert_ne!(seq_fork.id, "parent-1");
     assert_eq!(seq_fork.title, "Original");
-    assert_eq!(seq_fork.model, "claude-sonnet");
+    assert_eq!(seq_fork.model, TEST_MODEL);
     assert_eq!(seq_fork.working_dir, "/work");
     assert_eq!(seq_fork.parent_session_id.as_deref(), Some("parent-1"));
     assert_eq!(seq_fork.forked_from_seq, Some(1));
