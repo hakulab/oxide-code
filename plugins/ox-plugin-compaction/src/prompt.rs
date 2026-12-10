@@ -236,7 +236,7 @@ mod tests {
 
         let rendered = resolve_compaction_prompt(
             Some(dir.path()),
-            Some("gpt-test"),
+            Some("test-model"),
             None,
             Some(template),
             false,
@@ -244,7 +244,7 @@ mod tests {
         .expect("render template");
         assert!(rendered.contains("compacting an ongoing coding agent conversation"));
         assert!(rendered.contains(&format!("CWD={}", dir.path().display())));
-        assert!(rendered.contains("MODEL=gpt-test"));
+        assert!(rendered.contains("MODEL=test-model"));
         assert!(rendered.contains("ESC={{cwd}}"));
         assert!(rendered.contains("UNKNOWN={{unknown}}"));
 

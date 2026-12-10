@@ -434,8 +434,10 @@ mod tests {
     use std::path::PathBuf;
 
     use indoc::{formatdoc, indoc};
+    use ox_core::catalog::ModelCatalog;
     use ox_core::client::ReasoningEffort;
     use ox_core::config::{ProviderConfig, ProviderWire};
+    use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
     use ox_tui::Theme;
     use tempfile::{NamedTempFile, TempDir};
 
@@ -444,18 +446,6 @@ mod tests {
         resolve_provider, resolve_provider_with_default, resolve_theme, resolve_tui_preset,
         resolve_workdir,
     };
-
-    async fn resolve_provider_from_toml(
-        toml: &str,
-        mut lookup: ProviderLookup<'_>,
-    ) -> anyhow::Result<ResolvedRuntime> {
-        let file = NamedTempFile::new().expect("create temp config");
-        tokio::fs::write(file.path(), toml)
-            .await
-            .expect("write config");
-        lookup.config_path = Some(file.path().to_path_buf());
-        resolve_provider(lookup).await
-    }
 
     #[test]
     fn resolve_workdir_validates_directory() {
@@ -533,7 +523,7 @@ mod tests {
         std::fs::create_dir_all(root.join("tui")).expect("mkdir tui");
         std::fs::write(
             root.join("config.toml"),
-            indoc! {r#"
+            formatdoc! {r#"
                 default_model = "m"
 
                 [providers.p]
@@ -542,7 +532,7 @@ mod tests {
 
                 [models.m]
                 provider = "p"
-                model = "gpt-test"
+                model = "{TEST_MODEL}"
 
                 [tui]
                 preset = "custom"
@@ -642,7 +632,9 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_loads_config_and_applies_overrides() {
-        let toml = indoc! {r#"
+        let google_model = builtin_model_id(ProviderWire::Google);
+        let anthropic_model = builtin_model_id(ProviderWire::Anthropic);
+        let toml = formatdoc! {r#"
             default_model = "fast"
             theme = "catppuccin-mocha"
 
@@ -656,11 +648,11 @@ mod tests {
 
             [models.claude]
             provider = "anthropic"
-            model = "claude-sonnet-5-5"
+            model = "{anthropic_model}"
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{google_model}"
             max_output_tokens = 2048
 
             [[hooks]]
@@ -675,7 +667,7 @@ mod tests {
 
         // Uses default_model, overrides base_url, and applies fallback api_key when config has none
         let runtime = resolve_provider_from_toml(
-            toml,
+            &toml,
             ProviderLookup {
                 base_url: Some("https://override.invalid".into()),
                 api_key: Some("cli-key".into()),
@@ -690,7 +682,7 @@ mod tests {
             Some("https://override.invalid")
         );
         assert_eq!(runtime.model.provider.api_key.as_deref(), Some("cli-key"));
-        assert_eq!(runtime.model.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.model.wire_model, google_model);
         assert_eq!(runtime.model.max_output_tokens, Some(2048));
         assert!(runtime.model.context_window.is_some());
         assert_eq!(runtime.model.reasoning_effort, None);
@@ -700,7 +692,7 @@ mod tests {
 
         // Explicit model with existing config credentials does not get overwritten by cli api_key
         let runtime = resolve_provider_from_toml(
-            toml,
+            &toml,
             ProviderLookup {
                 model_arg: Some("claude"),
                 api_key: Some("cli-key".into()),
@@ -714,7 +706,7 @@ mod tests {
             runtime.model.provider.api_key.as_deref(),
             Some("from-config")
         );
-        assert_eq!(runtime.model.wire_model, "claude-sonnet-5-5");
+        assert_eq!(runtime.model.wire_model, anthropic_model);
         assert!(runtime.model.max_output_tokens.is_some());
         assert!(runtime.model.context_window.is_some());
         assert_eq!(runtime.model.reasoning_effort, None);
@@ -722,8 +714,9 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_without_config_uses_google_and_requires_model() {
+        let google_model = builtin_model_id(ProviderWire::Google);
         let runtime = resolve_provider_with_default(ProviderLookup {
-            model_arg: Some("gemini-4-hydrogen"),
+            model_arg: Some(&google_model),
             base_url: Some("https://example.invalid".into()),
             api_key: Some("key".into()),
             ..ProviderLookup::default()
@@ -736,7 +729,7 @@ mod tests {
             Some("https://example.invalid")
         );
         assert_eq!(runtime.model.provider.api_key.as_deref(), Some("key"));
-        assert_eq!(runtime.model.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.model.wire_model, google_model);
         assert!(runtime.model.max_output_tokens.is_some());
         assert!(runtime.model.context_window.is_some());
         assert_eq!(runtime.model.reasoning_effort, None);
@@ -753,7 +746,7 @@ mod tests {
     #[tokio::test]
     async fn resolve_provider_with_default_discovers_or_falls_back() {
         let default_file = NamedTempFile::new().expect("create default config");
-        let default_toml = indoc! {r#"
+        let default_toml = formatdoc! {r#"
             default_model = "fast"
 
             [providers.google]
@@ -762,14 +755,14 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
         "#};
         tokio::fs::write(default_file.path(), default_toml)
             .await
             .expect("write default config");
 
         let explicit_file = NamedTempFile::new().expect("create explicit config");
-        let explicit_toml = indoc! {r#"
+        let explicit_toml = formatdoc! {r#"
             default_model = "smart"
 
             [providers.anthropic]
@@ -778,7 +771,7 @@ mod tests {
 
             [models.smart]
             provider = "anthropic"
-            model = "claude-sonnet-5-5"
+            model = "{TEST_MODEL_ALT}"
         "#};
         tokio::fs::write(explicit_file.path(), explicit_toml)
             .await
@@ -796,7 +789,7 @@ mod tests {
             runtime.model.provider.api_key.as_deref(),
             Some("default-key")
         );
-        assert_eq!(runtime.model.wire_model, "gemini-4-hydrogen");
+        assert_eq!(runtime.model.wire_model, TEST_MODEL);
 
         // Explicit config takes precedence over default config
         let runtime = resolve_provider_with_default(ProviderLookup {
@@ -811,7 +804,7 @@ mod tests {
             runtime.model.provider.api_key.as_deref(),
             Some("explicit-key")
         );
-        assert_eq!(runtime.model.wire_model, "claude-sonnet-5-5");
+        assert_eq!(runtime.model.wire_model, TEST_MODEL_ALT);
 
         // Missing explicit config returns an error even when default config exists
         let err = resolve_provider_with_default(ProviderLookup {
@@ -826,7 +819,7 @@ mod tests {
         // Missing default config falls back to built-in defaults
         let runtime = resolve_provider_with_default(ProviderLookup {
             default_config_path: Some(PathBuf::from("/nonexistent/default-ox.toml")),
-            model_arg: Some("gpt-6.2"),
+            model_arg: Some(TEST_MODEL),
             api_key: Some("cli-key".into()),
             ..ProviderLookup::default()
         })
@@ -834,7 +827,7 @@ mod tests {
         .expect("missing default config falls back to built-in defaults");
         assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
         assert_eq!(runtime.model.provider.api_key.as_deref(), Some("cli-key"));
-        assert_eq!(runtime.model.wire_model, "gpt-6.2");
+        assert_eq!(runtime.model.wire_model, TEST_MODEL);
     }
 
     #[tokio::test]
@@ -970,9 +963,9 @@ mod tests {
         .expect("write providers/openai.toml");
         tokio::fs::write(
             root.join("models/dir.toml"),
-            indoc! {r#"
+            formatdoc! {r#"
                 provider = "openai"
-                model = "gpt-dir"
+                model = "{TEST_MODEL}"
             "#},
         )
         .await
@@ -986,12 +979,13 @@ mod tests {
         .expect("load directory-only default config root");
         assert_eq!(runtime.model.provider.wire, ProviderWire::OpenAi);
         assert_eq!(runtime.model.provider.api_key.as_deref(), Some("dir-key"));
-        assert_eq!(runtime.model.wire_model, "gpt-dir");
+        assert_eq!(runtime.model.wire_model, TEST_MODEL);
     }
 
     #[tokio::test]
     async fn resolve_provider_supports_profiles_catalog_and_statusline() {
-        let toml = indoc! {r#"
+        let smart_model = builtin_model_id(ProviderWire::Anthropic);
+        let toml = formatdoc! {r#"
             default_model = "fast"
 
             [profiles]
@@ -1007,18 +1001,18 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
 
             [models.smart]
             provider = "anthropic"
-            model = "claude-sonnet-5-5"
+            model = "{smart_model}"
 
             [statusline]
             command = ["echo", "custom-status"]
         "#};
 
         let by_profile = resolve_provider_from_toml(
-            toml,
+            &toml,
             ProviderLookup {
                 profile_arg: Some("flagship"),
                 ..ProviderLookup::default()
@@ -1026,7 +1020,7 @@ mod tests {
         )
         .await
         .expect("resolve via --profile");
-        assert_eq!(by_profile.model.wire_model, "claude-sonnet-5-5");
+        assert_eq!(by_profile.model.wire_model, smart_model);
         assert!(by_profile.model.context_window.is_some());
         assert!(by_profile.model.max_output_tokens.is_some());
         assert_eq!(
@@ -1035,7 +1029,7 @@ mod tests {
         );
 
         let by_model_alias = resolve_provider_from_toml(
-            toml,
+            &toml,
             ProviderLookup {
                 model_arg: Some("flagship"),
                 ..ProviderLookup::default()
@@ -1043,10 +1037,10 @@ mod tests {
         )
         .await
         .expect("resolve profile name via --model");
-        assert_eq!(by_model_alias.model.wire_model, "claude-sonnet-5-5");
+        assert_eq!(by_model_alias.model.wire_model, smart_model);
 
         let fallback_profile = resolve_provider_from_toml(
-            toml,
+            &toml,
             ProviderLookup {
                 profile_arg: Some("unknown-profile"),
                 ..ProviderLookup::default()
@@ -1054,20 +1048,20 @@ mod tests {
         )
         .await
         .expect("unknown profile falls back to default_model");
-        assert_eq!(fallback_profile.model.wire_model, "gemini-4-hydrogen");
+        assert_eq!(fallback_profile.model.wire_model, TEST_MODEL);
 
-        let toml_no_default = indoc! {r#"
+        let toml_no_default = formatdoc! {r#"
             [providers.google]
             wire = "google"
             api_key = "test-key"
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
         "#};
 
         let err = resolve_provider_from_toml(
-            toml_no_default,
+            &toml_no_default,
             ProviderLookup {
                 profile_arg: Some("missing-profile"),
                 ..ProviderLookup::default()
@@ -1131,7 +1125,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_validates_tui_tables_and_ignores_blank_preset() {
-        let base = indoc! {r#"
+        let base = formatdoc! {r#"
             default_model = "fast"
 
             [providers.google]
@@ -1140,7 +1134,7 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
         "#};
 
         let blank_preset = formatdoc! {r#"
@@ -1187,6 +1181,27 @@ mod tests {
                 "expected `{expected_msg}`, got `{err:#}`"
             );
         }
+    }
+
+    fn builtin_model_id(wire: ProviderWire) -> String {
+        ModelCatalog::builtin()
+            .models()
+            .find(|model| model.wire == wire)
+            .expect("builtin catalog should include provider wire")
+            .id
+            .clone()
+    }
+
+    async fn resolve_provider_from_toml(
+        toml: &str,
+        mut lookup: ProviderLookup<'_>,
+    ) -> anyhow::Result<ResolvedRuntime> {
+        let file = NamedTempFile::new().expect("create temp config");
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+        lookup.config_path = Some(file.path().to_path_buf());
+        resolve_provider(lookup).await
     }
 
     async fn assert_clamped_efforts(

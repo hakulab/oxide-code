@@ -389,6 +389,7 @@ mod tests {
     use indoc::indoc;
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::session::SessionStore;
+    use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
         ActiveSession, SessionContext, SessionMode, default_session_db_path_from,
@@ -396,22 +397,6 @@ mod tests {
         resolve_session_db_path, run_sessions_delete, run_sessions_list, run_sessions_show,
     };
     use crate::SessionShowArgs;
-
-    fn run_prepare(
-        store: &SessionStore,
-        mode: &SessionMode,
-        prompt: &str,
-    ) -> anyhow::Result<(ActiveSession, String)> {
-        let mut stderr = Vec::new();
-        let ctx = SessionContext {
-            model: "gemini-4-hydrogen",
-            workdir: Path::new("/tmp/workspace"),
-            prompt,
-        };
-        let session = prepare_session(store, mode, &ctx, &mut stderr)?;
-        let stderr = String::from_utf8(stderr).expect("utf8");
-        Ok((session, stderr))
-    }
 
     #[test]
     fn resolve_session_db_path_honors_override_and_env_default() {
@@ -663,10 +648,10 @@ mod tests {
         );
 
         store
-            .create_session("session-1", "First task", "claude-sonnet-5-5", "/tmp")
+            .create_session("session-1", "First task", TEST_MODEL, "/tmp")
             .expect("create session-1");
         store
-            .create_session("session-2", "Second task", "gpt-6.2", "/tmp")
+            .create_session("session-2", "Second task", TEST_MODEL_ALT, "/tmp")
             .expect("create session-2");
 
         let mut stdout = Vec::new();
@@ -674,10 +659,10 @@ mod tests {
         let output = String::from_utf8(stdout).expect("utf8");
         assert!(output.contains("ID"));
         assert!(output.contains("session-1"));
-        assert!(output.contains("claude-sonnet-5-5"));
+        assert!(output.contains(TEST_MODEL));
         assert!(output.contains("First task"));
         assert!(output.contains("session-2"));
-        assert!(output.contains("gpt-6.2"));
+        assert!(output.contains(TEST_MODEL_ALT));
         assert!(output.contains("Second task"));
 
         let mut stdout = Vec::new();
@@ -703,7 +688,7 @@ mod tests {
     fn run_sessions_show_renders_active_full_epoch_and_grep() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
         store
-            .create_session("session-show", "Show test", "gpt-6.2", "/tmp")
+            .create_session("session-show", "Show test", TEST_MODEL, "/tmp")
             .expect("create session");
         persist_new_messages(
             &store,
@@ -794,7 +779,7 @@ mod tests {
     fn run_sessions_show_renders_all_content_block_variants() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
         store
-            .create_session("session-blocks", "Blocks test", "gpt-6.2", "/tmp")
+            .create_session("session-blocks", "Blocks test", TEST_MODEL, "/tmp")
             .expect("create session");
         persist_new_messages(
             &store,
@@ -897,7 +882,7 @@ mod tests {
     fn run_sessions_show_rejects_invalid_epoch_and_missing_session() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
         store
-            .create_session("session-show", "Show test", "gpt-6.2", "/tmp")
+            .create_session("session-show", "Show test", TEST_MODEL, "/tmp")
             .expect("create session");
         persist_new_messages(
             &store,
@@ -966,5 +951,21 @@ mod tests {
             format_timestamp_millis(1_773_578_096_500),
             "2026-03-15 12:34:56Z"
         );
+    }
+
+    fn run_prepare(
+        store: &SessionStore,
+        mode: &SessionMode,
+        prompt: &str,
+    ) -> anyhow::Result<(ActiveSession, String)> {
+        let mut stderr = Vec::new();
+        let ctx = SessionContext {
+            model: TEST_MODEL,
+            workdir: Path::new("/tmp/workspace"),
+            prompt,
+        };
+        let session = prepare_session(store, mode, &ctx, &mut stderr)?;
+        let stderr = String::from_utf8(stderr).expect("utf8");
+        Ok((session, stderr))
     }
 }

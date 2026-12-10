@@ -60,197 +60,6 @@ mod tests {
 
     use super::*;
 
-    struct BlockingWire;
-
-    #[async_trait]
-    impl Wire for BlockingWire {
-        async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
-            let pending = stream::pending();
-            Ok(Box::pin(pending))
-        }
-    }
-
-    struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
-
-    impl Drop for DropNotifier {
-        fn drop(&mut self) {
-            if let Some(tx) = self.0.take() {
-                _ = tx.send(());
-            }
-        }
-    }
-
-    struct BlockingTool {
-        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-        dropped: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-    }
-
-    #[async_trait]
-    impl ox_core::tools::Tool for BlockingTool {
-        fn spec(&self) -> ox_core::message::ToolSpec {
-            ox_core::message::ToolSpec {
-                name: "block_forever".into(),
-                description: "Blocks until cancelled.".into(),
-                input_schema: json!({ "type": "object" }),
-                deferred: false,
-                display_arg: None,
-            }
-        }
-
-        async fn execute(
-            &self,
-            _ctx: &ToolContext,
-            _args: Value,
-        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
-            if let Some(tx) = self.started.lock().unwrap().take() {
-                _ = tx.send(());
-            }
-            let _guard = DropNotifier(self.dropped.lock().unwrap().take());
-            std::future::pending::<()>().await;
-            Ok(ox_core::tools::ToolOutput::ok("unreachable"))
-        }
-    }
-
-    struct StubReadTool;
-
-    #[async_trait]
-    impl ox_core::tools::Tool for StubReadTool {
-        fn spec(&self) -> ox_core::message::ToolSpec {
-            ox_core::message::ToolSpec {
-                name: "read".into(),
-                description: "Reads a file relative to cwd.".into(),
-                input_schema: json!({
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } },
-                    "required": ["path"]
-                }),
-                deferred: false,
-                display_arg: Some("path".into()),
-            }
-        }
-
-        async fn execute(
-            &self,
-            ctx: &ToolContext,
-            args: Value,
-        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
-            let path = args["path"]
-                .as_str()
-                .ok_or_else(|| ox_core::tools::ToolError::InvalidArgs("missing path".into()))?;
-            let content = std::fs::read_to_string(ctx.resolve_path(path))?;
-            Ok(ox_core::tools::ToolOutput::ok(content))
-        }
-    }
-
-    fn make_agent(wire: Arc<dyn Wire>, cwd: PathBuf) -> Agent {
-        let mut tools = ToolRegistry::new();
-        tools.register(Arc::new(StubReadTool));
-        AgentTestBuilder::new(cwd).wire(wire).tools(tools).build()
-    }
-
-    struct TestHarness {
-        client_tx: Option<DuplexStream>,
-        client_rx: BufReader<DuplexStream>,
-        server_task: JoinHandle<Result<()>>,
-    }
-
-    impl TestHarness {
-        fn spawn_with_factory<F>(factory: F) -> Self
-        where
-            F: FnMut(Option<PathBuf>) -> Result<Agent> + Send + 'static,
-        {
-            let (client_tx, server_rx) = duplex(16 * 1024);
-            let (server_tx, client_rx) = duplex(16 * 1024);
-            let server_task =
-                tokio::spawn(async move { serve_stdio(server_rx, server_tx, factory).await });
-            Self {
-                client_tx: Some(client_tx),
-                client_rx: BufReader::new(client_rx),
-                server_task,
-            }
-        }
-
-        fn spawn_with_wire(wire: Arc<dyn Wire>, default_cwd: PathBuf) -> Self {
-            Self::spawn_with_factory(move |cwd| {
-                Ok(make_agent(
-                    Arc::clone(&wire),
-                    cwd.unwrap_or_else(|| default_cwd.clone()),
-                ))
-            })
-        }
-
-        async fn send(&mut self, value: &Value) -> Result<()> {
-            let tx = self
-                .client_tx
-                .as_mut()
-                .ok_or_else(|| anyhow!("client_tx already closed"))?;
-            ox_jsonrpc::write_message(tx, value).await?;
-            Ok(())
-        }
-
-        async fn send_rpc(&mut self, id: u64, method: &str, params: Option<Value>) -> Result<()> {
-            let mut req = json!({ "jsonrpc": "2.0", "id": id, "method": method });
-            if let Some(params) = params {
-                req["params"] = params;
-            }
-            self.send(&req).await
-        }
-
-        async fn new_session(&mut self, id: u64) -> Result<String> {
-            self.send_rpc(id, "session/new", None).await?;
-            let resp = self.read().await?;
-            assert_eq!(resp["id"], id);
-            Ok(resp["result"]["sessionId"]
-                .as_str()
-                .expect("sessionId")
-                .to_owned())
-        }
-
-        async fn send_prompt(&mut self, id: u64, session_id: &str, prompt: Value) -> Result<()> {
-            self.send_rpc(
-                id,
-                "session/prompt",
-                Some(json!({ "sessionId": session_id, "prompt": prompt })),
-            )
-            .await
-        }
-
-        async fn send_cancel(&mut self, id: u64, session_id: &str) -> Result<()> {
-            self.send_rpc(
-                id,
-                "session/cancel",
-                Some(json!({ "sessionId": session_id })),
-            )
-            .await
-        }
-
-        async fn send_raw(&mut self, bytes: &[u8]) -> Result<()> {
-            let tx = self
-                .client_tx
-                .as_mut()
-                .ok_or_else(|| anyhow!("client_tx already closed"))?;
-            tx.write_all(bytes).await?;
-            tx.flush().await?;
-            Ok(())
-        }
-
-        async fn read(&mut self) -> Result<Value> {
-            let line = ox_jsonrpc::read_line(&mut self.client_rx)
-                .await?
-                .ok_or_else(|| anyhow!("unexpected EOF from server"))?;
-            Ok(serde_json::from_str(&line)?)
-        }
-
-        fn close(&mut self) {
-            self.client_tx.take();
-        }
-
-        async fn finish(mut self) -> Result<()> {
-            self.close();
-            self.server_task.await?
-        }
-    }
-
     #[tokio::test]
     async fn initialize_session_prompt_and_shutdown_over_duplex() -> Result<()> {
         let dir = TempDir::new()?;
@@ -752,5 +561,196 @@ mod tests {
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
         harness.finish().await
+    }
+
+    struct TestHarness {
+        client_tx: Option<DuplexStream>,
+        client_rx: BufReader<DuplexStream>,
+        server_task: JoinHandle<Result<()>>,
+    }
+
+    impl TestHarness {
+        fn spawn_with_factory<F>(factory: F) -> Self
+        where
+            F: FnMut(Option<PathBuf>) -> Result<Agent> + Send + 'static,
+        {
+            let (client_tx, server_rx) = duplex(16 * 1024);
+            let (server_tx, client_rx) = duplex(16 * 1024);
+            let server_task =
+                tokio::spawn(async move { serve_stdio(server_rx, server_tx, factory).await });
+            Self {
+                client_tx: Some(client_tx),
+                client_rx: BufReader::new(client_rx),
+                server_task,
+            }
+        }
+
+        fn spawn_with_wire(wire: Arc<dyn Wire>, default_cwd: PathBuf) -> Self {
+            Self::spawn_with_factory(move |cwd| {
+                Ok(make_agent(
+                    Arc::clone(&wire),
+                    cwd.unwrap_or_else(|| default_cwd.clone()),
+                ))
+            })
+        }
+
+        async fn send(&mut self, value: &Value) -> Result<()> {
+            let tx = self
+                .client_tx
+                .as_mut()
+                .ok_or_else(|| anyhow!("client_tx already closed"))?;
+            ox_jsonrpc::write_message(tx, value).await?;
+            Ok(())
+        }
+
+        async fn send_rpc(&mut self, id: u64, method: &str, params: Option<Value>) -> Result<()> {
+            let mut req = json!({ "jsonrpc": "2.0", "id": id, "method": method });
+            if let Some(params) = params {
+                req["params"] = params;
+            }
+            self.send(&req).await
+        }
+
+        async fn new_session(&mut self, id: u64) -> Result<String> {
+            self.send_rpc(id, "session/new", None).await?;
+            let resp = self.read().await?;
+            assert_eq!(resp["id"], id);
+            Ok(resp["result"]["sessionId"]
+                .as_str()
+                .expect("sessionId")
+                .to_owned())
+        }
+
+        async fn send_prompt(&mut self, id: u64, session_id: &str, prompt: Value) -> Result<()> {
+            self.send_rpc(
+                id,
+                "session/prompt",
+                Some(json!({ "sessionId": session_id, "prompt": prompt })),
+            )
+            .await
+        }
+
+        async fn send_cancel(&mut self, id: u64, session_id: &str) -> Result<()> {
+            self.send_rpc(
+                id,
+                "session/cancel",
+                Some(json!({ "sessionId": session_id })),
+            )
+            .await
+        }
+
+        async fn send_raw(&mut self, bytes: &[u8]) -> Result<()> {
+            let tx = self
+                .client_tx
+                .as_mut()
+                .ok_or_else(|| anyhow!("client_tx already closed"))?;
+            tx.write_all(bytes).await?;
+            tx.flush().await?;
+            Ok(())
+        }
+
+        async fn read(&mut self) -> Result<Value> {
+            let line = ox_jsonrpc::read_line(&mut self.client_rx)
+                .await?
+                .ok_or_else(|| anyhow!("unexpected EOF from server"))?;
+            Ok(serde_json::from_str(&line)?)
+        }
+
+        fn close(&mut self) {
+            self.client_tx.take();
+        }
+
+        async fn finish(mut self) -> Result<()> {
+            self.close();
+            self.server_task.await?
+        }
+    }
+
+    fn make_agent(wire: Arc<dyn Wire>, cwd: PathBuf) -> Agent {
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(StubReadTool));
+        AgentTestBuilder::new(cwd).wire(wire).tools(tools).build()
+    }
+
+    struct StubReadTool;
+
+    #[async_trait]
+    impl ox_core::tools::Tool for StubReadTool {
+        fn spec(&self) -> ox_core::message::ToolSpec {
+            ox_core::message::ToolSpec {
+                name: "read".into(),
+                description: "Reads a file relative to cwd.".into(),
+                input_schema: json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+                deferred: false,
+                display_arg: Some("path".into()),
+            }
+        }
+
+        async fn execute(
+            &self,
+            ctx: &ToolContext,
+            args: Value,
+        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+            let path = args["path"]
+                .as_str()
+                .ok_or_else(|| ox_core::tools::ToolError::InvalidArgs("missing path".into()))?;
+            let content = std::fs::read_to_string(ctx.resolve_path(path))?;
+            Ok(ox_core::tools::ToolOutput::ok(content))
+        }
+    }
+
+    struct BlockingWire;
+
+    #[async_trait]
+    impl Wire for BlockingWire {
+        async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+            let pending = stream::pending();
+            Ok(Box::pin(pending))
+        }
+    }
+
+    struct BlockingTool {
+        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        dropped: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+    }
+
+    #[async_trait]
+    impl ox_core::tools::Tool for BlockingTool {
+        fn spec(&self) -> ox_core::message::ToolSpec {
+            ox_core::message::ToolSpec {
+                name: "block_forever".into(),
+                description: "Blocks until cancelled.".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _args: Value,
+        ) -> std::result::Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+            if let Some(tx) = self.started.lock().unwrap().take() {
+                _ = tx.send(());
+            }
+            let _guard = DropNotifier(self.dropped.lock().unwrap().take());
+            std::future::pending::<()>().await;
+            Ok(ox_core::tools::ToolOutput::ok("unreachable"))
+        }
+    }
+
+    struct DropNotifier(Option<tokio::sync::oneshot::Sender<()>>);
+
+    impl Drop for DropNotifier {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                _ = tx.send(());
+            }
+        }
     }
 }

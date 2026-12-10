@@ -342,6 +342,7 @@ mod tests {
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_core::session::SessionStore;
+    use ox_core::test_support::TEST_MODEL;
     use tempfile::TempDir;
 
     use super::{
@@ -355,7 +356,7 @@ mod tests {
             "ox",
             "acp",
             "-m",
-            "gemini-4-neon",
+            TEST_MODEL,
             "-C",
             "/tmp",
             "--max-turns",
@@ -364,7 +365,7 @@ mod tests {
         .expect("parse ox acp");
         match cli.command {
             Some(Command::Acp(acp)) => {
-                assert_eq!(acp.provider.model.as_deref(), Some("gemini-4-neon"));
+                assert_eq!(acp.provider.model.as_deref(), Some(TEST_MODEL));
                 assert_eq!(acp.cwd, Some(PathBuf::from("/tmp")));
                 assert_eq!(acp.max_turns, 8);
             }
@@ -422,7 +423,7 @@ mod tests {
             "ox",
             "chat",
             "-m",
-            "gemini-4-hydrogen",
+            TEST_MODEL,
             "-C",
             "/tmp",
             "--max-turns",
@@ -431,10 +432,7 @@ mod tests {
         .expect("parse ox chat");
         match cli.command {
             Some(Command::Chat(chat)) => {
-                assert_eq!(
-                    chat.workspace.provider.model.as_deref(),
-                    Some("gemini-4-hydrogen")
-                );
+                assert_eq!(chat.workspace.provider.model.as_deref(), Some(TEST_MODEL));
                 assert_eq!(chat.workspace.cwd, Some(PathBuf::from("/tmp")));
                 assert_eq!(chat.workspace.max_turns, 8);
             }
@@ -445,11 +443,11 @@ mod tests {
 
     #[test]
     fn cli_defaults_to_interactive_chat_without_subcommand() {
-        let cli = Cli::try_parse_from(["ox", "-m", "gpt-6.2"]).expect("parse default interactive");
+        let cli = Cli::try_parse_from(["ox", "-m", TEST_MODEL]).expect("parse default interactive");
         assert!(cli.command.is_none());
         assert_eq!(
             cli.chat.workspace.provider.model.as_deref(),
-            Some("gpt-6.2")
+            Some(TEST_MODEL)
         );
         assert_eq!(cli.chat.workspace.max_turns, DEFAULT_MAX_TURNS);
     }
@@ -462,7 +460,7 @@ mod tests {
             "-p",
             "hello",
             "-m",
-            "gemini",
+            TEST_MODEL,
             "-C",
             "/tmp",
             "--max-turns",
@@ -485,7 +483,7 @@ mod tests {
             })) => {
                 assert_eq!(prompt, "hello");
                 assert_eq!(attach, Vec::<PathBuf>::new());
-                assert_eq!(workspace.provider.model.as_deref(), Some("gemini"));
+                assert_eq!(workspace.provider.model.as_deref(), Some(TEST_MODEL));
                 assert_eq!(
                     workspace.provider.reasoning_effort,
                     Some(ReasoningEffort::High)
@@ -695,7 +693,7 @@ mod tests {
         let db_path = dir.path().join("sessions.db");
         let store = SessionStore::open(&db_path).expect("open store");
         store
-            .create_session("session-99", "CLI test", "gpt-6.2", "/tmp")
+            .create_session("session-99", "CLI test", TEST_MODEL, "/tmp")
             .expect("create session");
         drop(store);
 
@@ -704,7 +702,7 @@ mod tests {
             .expect("list sessions");
         let listed = String::from_utf8(stdout).expect("utf8");
         assert!(listed.contains("session-99"));
-        assert!(listed.contains("gpt-6.2"));
+        assert!(listed.contains(TEST_MODEL));
 
         let mut stdout = Vec::new();
         run_sessions_command(

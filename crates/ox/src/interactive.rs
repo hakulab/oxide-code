@@ -322,9 +322,11 @@ fn attach_chat_session(
 mod tests {
     use std::path::Path;
 
-    use indoc::{formatdoc, indoc};
+    use indoc::formatdoc;
     use ox_core::agent::DEFAULT_MAX_TURNS;
+    use ox_core::catalog::ModelCatalog;
     use ox_core::client::ReasoningEffort;
+    use ox_core::test_support::TEST_MODEL;
     use ox_tui::Theme;
     use tempfile::{NamedTempFile, TempDir};
 
@@ -332,20 +334,19 @@ mod tests {
     use crate::workspace::shutdown_plugins;
     use crate::{ChatArgs, ProviderArgs, SessionArgs, WorkspaceArgs};
 
-    fn ephemeral_session_args() -> SessionArgs {
-        SessionArgs {
-            no_session: true,
-            ..Default::default()
-        }
-    }
-
     #[tokio::test]
     async fn build_chat_agent_constructs_agent_and_validates_args() {
+        let builtin_model = ModelCatalog::builtin()
+            .models()
+            .next()
+            .expect("builtin catalog should not be empty")
+            .id
+            .clone();
         let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
-                        model: Some("gemini-4-hydrogen".into()),
+                        model: Some(builtin_model.clone()),
                         system: Some("be concise".into()),
                         api_key: Some("test-key".into()),
                         reasoning_effort: Some(ReasoningEffort::Low),
@@ -362,13 +363,13 @@ mod tests {
         )
         .await
         .expect("build_chat_agent should succeed");
-        assert_eq!(app.model(), "gemini-4-hydrogen");
+        assert_eq!(app.model(), builtin_model);
         assert_eq!(app.theme(), &Theme::default());
         assert!(app.context_window().is_some());
         assert!(plugins.is_empty());
 
         let cfg_file = NamedTempFile::new().expect("create temp config");
-        let cfg_toml = indoc! {r#"
+        let cfg_toml = formatdoc! {r#"
             default_model = "fast"
             theme = "catppuccin-mocha"
 
@@ -378,7 +379,7 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
         "#};
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
@@ -401,7 +402,7 @@ mod tests {
         )
         .await
         .expect("build_chat_agent with config should succeed");
-        assert_eq!(app.model(), "gemini-4-hydrogen");
+        assert_eq!(app.model(), TEST_MODEL);
         assert_eq!(
             app.theme(),
             &Theme::by_name("catppuccin-mocha").expect("builtin theme")
@@ -448,7 +449,7 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
 
             [[plugins]]
             name = "chat-plugin"
@@ -490,5 +491,12 @@ mod tests {
             shutdown_marker.exists(),
             "shutdown_plugins should cleanly shut down chat plugins"
         );
+    }
+
+    fn ephemeral_session_args() -> SessionArgs {
+        SessionArgs {
+            no_session: true,
+            ..Default::default()
+        }
     }
 }

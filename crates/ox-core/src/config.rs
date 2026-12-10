@@ -314,15 +314,16 @@ fn merge_toml_table(base: &mut toml::Table, overlay: toml::Table) {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
 
     use super::*;
     use crate::client::ReasoningEffort;
     use crate::memory::MemoryMode;
+    use crate::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     #[test]
     fn config_parses_from_toml() {
-        let raw = indoc! {r#"
+        let raw = formatdoc! {r#"
             default_model = "fast"
             theme = "catppuccin-mocha"
 
@@ -336,14 +337,14 @@ mod tests {
 
             [models.fast]
             provider = "google"
-            model = "gemini-4-hydrogen"
+            model = "{TEST_MODEL}"
             max_output_tokens = 4096
             reasoning_effort = "high"
 
             [profiles]
-            flagship = "gemini-4-carbon"
-            standard = "gemini-4-neon"
-            mini = "gemini-4-hydrogen"
+            flagship = "{TEST_MODEL_ALT}"
+            standard = "test-model-standard"
+            mini = "{TEST_MODEL}"
 
             [[hooks]]
             event = "PreToolUse"
@@ -355,25 +356,25 @@ mod tests {
             name = "demo"
             command = ["/bin/sh", "-c", "exit 0"]
             timeout_ms = 10000
-            env = { DEMO_FLAG = "1" }
+            env = {{ DEMO_FLAG = "1" }}
         "#};
 
-        let cfg = Config::from_toml(raw).unwrap();
+        let cfg = Config::from_toml(&raw).unwrap();
         assert_eq!(cfg.default_model.as_deref(), Some("fast"));
         assert_eq!(cfg.theme.as_deref(), Some("catppuccin-mocha"));
         assert_eq!(cfg.providers["google"].wire, ProviderWire::Google);
         assert_eq!(cfg.providers["google"].timeout_ms, Some(15000));
         assert_eq!(cfg.providers["google"].max_retries, Some(3));
         assert_eq!(cfg.providers["google"].retry_base_delay_ms, Some(500));
-        assert_eq!(cfg.models["fast"].model, "gemini-4-hydrogen");
+        assert_eq!(cfg.models["fast"].model, TEST_MODEL);
         assert_eq!(cfg.models["fast"].max_output_tokens, Some(4096));
         assert_eq!(
             cfg.models["fast"].reasoning_effort,
             Some(ReasoningEffort::High)
         );
-        assert_eq!(cfg.resolve_profile("flagship"), Some("gemini-4-carbon"));
-        assert_eq!(cfg.resolve_profile("standard"), Some("gemini-4-neon"));
-        assert_eq!(cfg.resolve_profile("mini"), Some("gemini-4-hydrogen"));
+        assert_eq!(cfg.resolve_profile("flagship"), Some(TEST_MODEL_ALT));
+        assert_eq!(cfg.resolve_profile("standard"), Some("test-model-standard"));
+        assert_eq!(cfg.resolve_profile("mini"), Some(TEST_MODEL));
         assert_eq!(cfg.resolve_profile("missing"), Some("fast"));
         assert_eq!(Config::default().resolve_profile("flagship"), None);
         assert_eq!(cfg.hooks.len(), 1);

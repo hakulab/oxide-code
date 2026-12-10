@@ -5,6 +5,7 @@ use std::time::Duration;
 use indoc::indoc;
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginCommand, PluginManifest};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
@@ -297,7 +298,7 @@ fn copy_slash_command_parses_message_and_code_block_variants() {
     )];
     let ctx = CommandContext {
         entries: &entries,
-        model: "claude-sonnet",
+        model: TEST_MODEL,
         session_id: None,
         cwd: None,
         keymap: &keymap,
@@ -333,7 +334,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     let keymap = Keymap::default();
     let empty_ctx = CommandContext {
         entries: &[],
-        model: "claude-sonnet",
+        model: TEST_MODEL,
         session_id: None,
         cwd: None,
         keymap: &keymap,
@@ -351,7 +352,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     ];
     let ctx = CommandContext {
         entries: &entries,
-        model: "claude-sonnet",
+        model: TEST_MODEL,
         session_id: Some("session-1234567890"),
         cwd: Some(Path::new("/work")),
         keymap: &keymap,

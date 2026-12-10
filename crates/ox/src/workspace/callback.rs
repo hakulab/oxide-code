@@ -638,7 +638,7 @@ mod tests {
                 focus: Some("keep file paths".into()),
                 hook_guidance: None,
                 trigger: "manual".into(),
-                model: "gemini-4-hydrogen".into(),
+                model: TEST_MODEL.into(),
                 cwd: Some(dir.path().to_path_buf()),
                 prompt_file: None,
                 prompt_override: None,
