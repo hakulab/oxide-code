@@ -52,7 +52,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+Y`                                    | `yank`               | Yank the most recently killed text at the cursor   |
 | `Ctrl+_`, `Ctrl+Shift+-`, `Alt+Z`, `Cmd+Z`  | `undo`               | Undo last input edit                               |
 | `Alt+Shift+Z`, `Cmd+Shift+Z`                | `redo`               | Redo last undone input edit                        |
-| `Ctrl+V`, `Alt+V`                           | `paste-clipboard`    | Paste an image or text from the local OS clipboard |
+| `Shift+Insert`, `Ctrl+V`, `Alt+V`           | `paste-clipboard`    | Paste an image or text from the local OS clipboard |
 
 ### History and Submission
 
