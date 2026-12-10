@@ -45,10 +45,14 @@ impl Agent {
         Ok(())
     }
 
-    /// Rewinds the conversation to `target`. When a [`SessionStore`] is attached, SQLite is
-    /// rewound and [`Agent::history`] is reloaded from the active session view so post-compaction
-    /// rewinds stay in sync and a storage failure leaves [`Agent::history`] unchanged. Returns the
-    /// number of removed messages.
+    /// Rewinds the conversation to `target`.
+    ///
+    /// When a [`SessionStore`] is attached, SQLite is rewound and [`Agent::history`] is reloaded
+    /// from the active session view so post-compaction rewinds stay in sync and a storage failure
+    /// leaves [`Agent::history`] unchanged. When no [`SessionStore`] is attached,
+    /// [`RewindTarget::AfterUserTurn`] and [`RewindTarget::BeforeUserTurn`] truncate
+    /// [`Agent::history`] in place, while [`RewindTarget::Message`] returns
+    /// [`SessionError::MessageNotFound`]. Returns the number of removed messages.
     pub fn rewind(&mut self, target: RewindTarget) -> Result<usize, SessionError> {
         if let Some((store, session_id)) = &self.runtime.session {
             let guard = crate::lock_unpoisoned(store);

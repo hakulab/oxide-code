@@ -355,7 +355,7 @@ async fn serve_with_socket_rejects_second_listener_on_live_socket() {
     server_task
         .await
         .expect("server task")
-        .expect("serve_with_socket succeeds");
+        .expect("serve_with_ready succeeds");
 }
 
 #[tokio::test]
@@ -385,7 +385,7 @@ async fn serve_with_socket_sets_0600_permissions_and_removes_socket_on_shutdown(
     server_task
         .await
         .expect("server task")
-        .expect("serve_with_socket succeeds");
+        .expect("serve_with_ready succeeds");
     assert!(!sock_path.exists(), "socket file should be removed on exit");
 }
 
@@ -447,7 +447,7 @@ async fn serve_with_socket_rejects_shutdown_on_socket_and_stays_alive() {
     server_task
         .await
         .expect("server task")
-        .expect("serve_with_socket succeeds");
+        .expect("serve_with_ready succeeds");
 }
 
 #[tokio::test]

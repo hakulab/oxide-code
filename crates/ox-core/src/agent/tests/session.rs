@@ -98,7 +98,20 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
         Message::user("turn 0"),
         Message::assistant("reply 0"),
         Message::user("turn 1"),
+        Message::assistant("reply 1"),
     ]);
+
+    let msg_err = agent
+        .rewind(RewindTarget::Message(1))
+        .expect_err("detached rewind by message id must fail");
+    assert!(matches!(
+        msg_err,
+        SessionError::MessageNotFound {
+            session_id,
+            message_id: 1,
+        } if session_id.is_empty()
+    ));
+    assert_eq!(agent.history().len(), 4);
 
     let oob_err = agent
         .rewind(RewindTarget::AfterUserTurn(2))
@@ -111,13 +124,70 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
             available_turns: 2,
         } if session_id.is_empty()
     ));
-    assert_eq!(agent.history().len(), 3);
+    assert_eq!(agent.history().len(), 4);
+
+    let removed_before = agent
+        .rewind(RewindTarget::BeforeUserTurn(1))
+        .expect("rewind before turn 1 in memory");
+    assert_eq!(removed_before, 2);
+    assert_eq!(
+        agent.history(),
+        &[Message::user("turn 0"), Message::assistant("reply 0")]
+    );
 
     let removed = agent
         .rewind(RewindTarget::AfterUserTurn(0))
-        .expect("rewind in memory");
-    assert_eq!(removed, 2);
+        .expect("rewind after turn 0 in memory");
+    assert_eq!(removed, 1);
     assert_eq!(agent.history(), &[Message::user("turn 0")]);
+
+    let cleared = agent
+        .rewind(RewindTarget::BeforeUserTurn(0))
+        .expect("rewind before turn 0 in memory");
+    assert_eq!(cleared, 1);
+    assert_eq!(agent.history(), []);
+}
+
+#[test]
+fn agent_rewind_by_message_id_syncs_attached_session_store() {
+    let dir = tempdir().expect("create tempdir");
+    let history = vec![
+        Message::user("turn 0"),
+        Message::assistant("reply 0"),
+        Message::user("turn 1"),
+    ];
+    let store = SessionSeed::new("session-msg")
+        .title("By Message")
+        .messages(history.clone())
+        .into_shared_store();
+    let stored = store
+        .lock()
+        .expect("lock store")
+        .load_messages("session-msg")
+        .expect("load messages");
+    let target_id = stored[1].id;
+
+    let mut agent = empty_agent(dir.path())
+        .with_session(Arc::clone(&store), "session-msg")
+        .with_history(history);
+
+    let deleted = agent
+        .rewind(RewindTarget::Message(target_id))
+        .expect("rewind to reply 0 by message id");
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        agent.history(),
+        &[Message::user("turn 0"), Message::assistant("reply 0")]
+    );
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .load_messages("session-msg")
+            .expect("load remaining messages")
+            .len(),
+        2
+    );
 }
 
 #[test]
