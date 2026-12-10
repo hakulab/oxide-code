@@ -321,6 +321,7 @@ fn format_color(color: Color) -> Option<String> {
 fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
     if let Some(hex) = color.strip_prefix('#')
         && hex.len() == 6
+        && hex.is_ascii()
     {
         let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
         let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
@@ -410,6 +411,12 @@ mod tests {
 
         let default_style = ThemeStyle::default();
         assert_eq!(default_style.to_ansi_sgr(), "");
+
+        let non_ascii_hex = ThemeStyle {
+            fg: Some("#a\u{00e9}a\u{00e9}".to_owned()),
+            ..ThemeStyle::default()
+        };
+        assert_eq!(non_ascii_hex.to_ansi_sgr(), "");
     }
 
     #[test]

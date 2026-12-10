@@ -548,16 +548,10 @@ fn flush_plugin_view_resize_debounce(
     terminal_size: (u16, u16),
     tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
 ) {
-    let Some(FullscreenMode::PluginView(state)) = app.fullscreen() else {
+    let Some((plugin, command, args, generation)) = app.begin_plugin_view_resize(terminal_size)
+    else {
         return;
     };
-    if state.rendered_viewport == terminal_size {
-        return;
-    }
-    let plugin = state.plugin_name.clone();
-    let command = state.command_name.clone();
-    let args = state.last_args.clone();
-    let generation = state.generation;
     actions::spawn_plugin_view_resize_refresh(
         app,
         tx,

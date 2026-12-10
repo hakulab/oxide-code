@@ -535,20 +535,20 @@ fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
 
 fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
-    let view = preview_stats_view(&app, (PREVIEW_COLS, 28));
+    let view = preview_stats_view(&app, (PREVIEW_COLS, 22));
     app.open_plugin_view(
         "stats".to_owned(),
         "stats".to_owned(),
         view,
         "30d".to_owned(),
-        (PREVIEW_COLS, 28),
+        (PREVIEW_COLS, 22),
     );
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
 
     render_app_svg(
         &mut app,
         statusline,
-        28,
+        22,
         "ox - /stats (context)",
         mocha_canvas(),
     )

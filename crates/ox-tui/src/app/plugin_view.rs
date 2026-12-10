@@ -17,6 +17,7 @@ impl PluginViewState {
         view: CachedPluginView,
         last_args: String,
         rendered_viewport: (u16, u16),
+        generation: u64,
     ) -> Self {
         Self {
             plugin_name,
@@ -24,7 +25,7 @@ impl PluginViewState {
             view,
             last_args,
             rendered_viewport,
-            generation: 1,
+            generation,
             active_tab: 0,
             scroll_offset: 0,
             max_scroll: Cell::new(0),
@@ -164,6 +165,11 @@ impl PluginViewState {
 }
 
 impl App {
+    fn next_plugin_view_generation(&mut self) -> u64 {
+        self.plugin_view_generation = self.plugin_view_generation.wrapping_add(1);
+        self.plugin_view_generation
+    }
+
     /// Opens or updates a fullscreen interactive plugin view.
     ///
     /// If already displaying the same `(plugin_name, command_name)`, updates the payload in place
@@ -180,6 +186,7 @@ impl App {
         if view.tabs.is_empty() {
             return;
         }
+        let generation = self.next_plugin_view_generation();
         if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut()
             && state.plugin_name == plugin_name
             && state.command_name == command_name
@@ -188,7 +195,7 @@ impl App {
             state.view = view;
             state.last_args = args;
             state.rendered_viewport = viewport;
-            state.generation = state.generation.wrapping_add(1);
+            state.generation = generation;
             state.scroll_offset = 0;
             return;
         }
@@ -201,7 +208,37 @@ impl App {
             view,
             args,
             viewport,
+            generation,
         )));
+    }
+
+    /// Reserves a fresh monotonic generation for an outgoing resize refresh when an active plugin
+    /// view's cached viewport differs from `viewport`.
+    ///
+    /// Advancing `state.generation` at spawn time ensures overlapping resizes drop older in-flight
+    /// responses instead of letting an earlier response invalidate a newer one.
+    pub(crate) fn begin_plugin_view_resize(
+        &mut self,
+        viewport: (u16, u16),
+    ) -> Option<(String, String, String, u64)> {
+        let needs_refresh = matches!(
+            self.fullscreen(),
+            Some(FullscreenMode::PluginView(state)) if state.rendered_viewport != viewport
+        );
+        if !needs_refresh {
+            return None;
+        }
+        let generation = self.next_plugin_view_generation();
+        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() else {
+            return None;
+        };
+        state.generation = generation;
+        Some((
+            state.plugin_name.clone(),
+            state.command_name.clone(),
+            state.last_args.clone(),
+            generation,
+        ))
     }
 
     /// Applies a resize-triggered plugin view refresh if the active view still matches
@@ -242,7 +279,6 @@ impl App {
         state.view = view;
         state.last_args = args;
         state.rendered_viewport = viewport;
-        state.generation = state.generation.wrapping_add(1);
         true
     }
 
@@ -498,14 +534,21 @@ mod tests {
         assert_eq!(plugin_state(&app).active_tab, 1);
         assert_eq!(plugin_state(&app).scroll_offset, 3);
 
-        let generation = plugin_state(&app).generation;
+        let (_, _, _, gen_a) = app
+            .begin_plugin_view_resize((90, 22))
+            .expect("first resize should reserve a generation");
+        let (_, _, _, gen_b) = app
+            .begin_plugin_view_resize((80, 20))
+            .expect("overlapping resize should reserve a newer generation");
+        assert!(gen_b > gen_a);
+
         assert!(!app.apply_plugin_view_resize(
             "ox-stats",
             "stats",
             sample_view(Some("week"), 3),
             "week".into(),
-            (80, 20),
-            generation + 99,
+            (90, 22),
+            gen_a,
         ));
         assert_eq!(plugin_state(&app).rendered_viewport, (104, 25));
 
@@ -515,13 +558,40 @@ mod tests {
             sample_view(Some("week"), 3),
             "week".into(),
             (80, 20),
-            generation,
+            gen_b,
         ));
         let state = plugin_state(&app);
         assert_eq!(state.active_tab, 1);
         assert_eq!(state.scroll_offset, 3);
         assert_eq!(state.rendered_viewport, (80, 20));
-        assert_eq!(state.generation, generation + 1);
+        assert_eq!(state.generation, gen_b);
+
+        let (_, _, _, gen_before_close) = app
+            .begin_plugin_view_resize((70, 18))
+            .expect("resize before close should reserve a generation");
+        app.handle_key(key('q'));
+        assert!(app.fullscreen().is_none());
+
+        app.open_plugin_view(
+            "ox-stats".into(),
+            "stats".into(),
+            sample_view(Some("all"), 3),
+            "all".into(),
+            (104, 25),
+        );
+        assert!(plugin_state(&app).generation > gen_before_close);
+        assert!(!app.apply_plugin_view_resize(
+            "ox-stats",
+            "stats",
+            sample_view(Some("week"), 3),
+            "week".into(),
+            (70, 18),
+            gen_before_close,
+        ));
+        assert_eq!(
+            plugin_state(&app).view.active_filter.as_deref(),
+            Some("all")
+        );
     }
 
     #[test]

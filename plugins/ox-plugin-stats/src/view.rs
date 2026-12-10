@@ -1,7 +1,5 @@
 //! Autonomous 4-tab ANSI fullscreen view renderer for `/stats`.
 
-use std::fmt::Write as _;
-
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr;
 
@@ -463,6 +461,7 @@ fn build_tools_tab(
 
         let table = TableSpec {
             title: Some("Tool Breakdown".to_owned()),
+            show_header: true,
             columns: vec![
                 TableCol::left("Tool", 0),
                 TableCol::right("Calls", 0),
@@ -472,6 +471,7 @@ fn build_tools_tab(
                 TableCol::right("Avg Out", 3),
             ],
             rows,
+            row_swatches: Vec::new(),
             footer: Some(vec![
                 "Total".to_owned(),
                 total_calls.to_string(),
@@ -635,7 +635,7 @@ fn render_kpi_strip(items: &[KpiItem], width: usize, ctx: DrawCtx) -> Vec<Styled
             ));
             value_spans.push(StyledSpan::styled(
                 pad_left(&item.value, col_w, ctx.glyphs.ascii),
-                ctx.theme.title.bold(),
+                ctx.theme.fg.bold(),
             ));
             if show_detail {
                 let detail = item.detail.as_deref().unwrap_or("");
@@ -1003,8 +1003,10 @@ impl TableCol {
 
 struct TableSpec {
     title: Option<String>,
+    show_header: bool,
     columns: Vec<TableCol>,
     rows: Vec<Vec<String>>,
+    row_swatches: Vec<Option<(&'static str, Style)>>,
     footer: Option<Vec<String>>,
 }
 
@@ -1045,8 +1047,10 @@ fn build_highlights_spec(report: &StatsReport) -> TableSpec {
 
     TableSpec {
         title: Some("Highlights".to_owned()),
+        show_header: false,
         columns: vec![TableCol::left("Metric", 0), TableCol::right("Value", 0)],
         rows,
+        row_swatches: Vec::new(),
         footer: None,
     }
 }
@@ -1092,6 +1096,7 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
 
     TableSpec {
         title: Some("Model Breakdown".to_owned()),
+        show_header: true,
         columns: vec![
             TableCol::left("Model", 0),
             TableCol::right("Turns", 1),
@@ -1102,6 +1107,7 @@ fn build_models_table_spec(usage: &UsageSummary) -> TableSpec {
             TableCol::right("Est. Cost", 2),
         ],
         rows,
+        row_swatches: Vec::new(),
         footer: Some(footer),
     }
 }
@@ -1141,28 +1147,33 @@ fn render_table(spec: &TableSpec, width: usize, ctx: DrawCtx) -> Vec<StyledLine>
             .collect();
     }
 
+    let swatch_pad: usize = if spec.row_swatches.is_empty() { 0 } else { 2 };
     let col_widths = compute_table_widths(
         &visible,
         &spec.columns,
         &spec.rows,
         spec.footer.as_deref(),
+        swatch_pad,
         width,
     );
     let total_table_w: usize =
         col_widths.iter().sum::<usize>() + TABLE_COL_GAP * col_widths.len().saturating_sub(1);
 
-    let header_cells: Vec<&str> = visible
-        .iter()
-        .map(|&idx| spec.columns[idx].header)
-        .collect();
-    lines.push(format_table_row(
-        &visible,
-        &spec.columns,
-        &col_widths,
-        &header_cells,
-        ctx.theme.table_header,
-        ctx.glyphs.ascii,
-    ));
+    if spec.show_header {
+        let header_cells: Vec<&str> = visible
+            .iter()
+            .map(|&idx| spec.columns[idx].header)
+            .collect();
+        lines.push(format_table_row(
+            &visible,
+            &spec.columns,
+            &col_widths,
+            &header_cells,
+            None,
+            ctx.theme.muted,
+            ctx.glyphs.ascii,
+        ));
+    }
 
     let rule: String = std::iter::repeat_n(ctx.glyphs.rule_h, total_table_w.min(width)).collect();
     lines.push(vec![StyledSpan::styled(
@@ -1173,16 +1184,18 @@ fn render_table(spec: &TableSpec, width: usize, ctx: DrawCtx) -> Vec<StyledLine>
     if spec.rows.is_empty() {
         lines.push(vec![StyledSpan::styled("No rows.", ctx.theme.muted)]);
     } else {
-        for row in &spec.rows {
+        for (row_idx, row) in spec.rows.iter().enumerate() {
             let cells: Vec<&str> = visible
                 .iter()
                 .map(|&idx| row.get(idx).map_or("", String::as_str))
                 .collect();
+            let swatch = spec.row_swatches.get(row_idx).copied().flatten();
             lines.push(format_table_row(
                 &visible,
                 &spec.columns,
                 &col_widths,
                 &cells,
+                swatch,
                 ctx.theme.fg,
                 ctx.glyphs.ascii,
             ));
@@ -1200,7 +1213,8 @@ fn render_table(spec: &TableSpec, width: usize, ctx: DrawCtx) -> Vec<StyledLine>
             &spec.columns,
             &col_widths,
             &cells,
-            ctx.theme.title,
+            None,
+            ctx.theme.fg.bold(),
             ctx.glyphs.ascii,
         ));
     }
@@ -1213,15 +1227,18 @@ fn compute_table_widths(
     columns: &[TableCol],
     rows: &[Vec<String>],
     footer: Option<&[String]>,
+    first_col_swatch_pad: usize,
     max_width: usize,
 ) -> Vec<usize> {
     let mut widths: Vec<usize> = visible
         .iter()
-        .map(|&idx| {
+        .enumerate()
+        .map(|(pos, &idx)| {
+            let extra = if pos == 0 { first_col_swatch_pad } else { 0 };
             let mut w = columns[idx].header.width();
             for row in rows {
                 if let Some(cell) = row.get(idx) {
-                    w = w.max(cell.width());
+                    w = w.max(cell.width() + extra);
                 }
             }
             if let Some(footer_row) = footer
@@ -1265,15 +1282,26 @@ fn format_table_row(
     columns: &[TableCol],
     col_widths: &[usize],
     cells: &[&str],
+    first_col_swatch: Option<(&'static str, Style)>,
     style: Style,
     ascii: bool,
 ) -> StyledLine {
-    let mut spans = Vec::with_capacity(visible.len() * 2);
+    let mut spans = Vec::with_capacity(visible.len() * 2 + 2);
     for (pos, (&col_idx, &col_w)) in visible.iter().zip(col_widths.iter()).enumerate() {
         if pos > 0 {
             spans.push(StyledSpan::raw("  "));
         }
         let raw = cells.get(pos).copied().unwrap_or("");
+        if pos == 0
+            && let Some((glyph, glyph_style)) = first_col_swatch
+        {
+            let swatch_w = glyph.width() + 1;
+            let text_w = col_w.saturating_sub(swatch_w);
+            spans.push(StyledSpan::styled(glyph, glyph_style));
+            spans.push(StyledSpan::raw(" "));
+            spans.push(StyledSpan::styled(pad_left(raw, text_w, ascii), style));
+            continue;
+        }
         let formatted = match columns[col_idx].align {
             ColAlign::Left => pad_left(raw, col_w, ascii),
             ColAlign::Right => pad_right(raw, col_w, ascii),
@@ -1301,9 +1329,7 @@ enum MeterTone {
 }
 
 struct MeterSegment {
-    label: &'static str,
     value: u64,
-    detail: Option<String>,
     tone: MeterTone,
 }
 
@@ -1379,23 +1405,24 @@ fn build_context_lines(
     ctx: DrawCtx,
 ) -> Vec<StyledLine> {
     let m = ContextMetrics::from_snapshot(snapshot);
-    let mut lines = render_context_meter(snapshot, &m, width, ctx);
+    let segments = build_context_meter_segments(snapshot, &m);
+    let mut lines = render_context_meter(snapshot, &m, &segments, width, ctx);
     lines.push(Vec::new());
-    let table = build_context_table_spec(snapshot, &m);
+    let table = build_context_table_spec(snapshot, &m, &segments, ctx);
     lines.extend(render_table(&table, width, ctx));
     lines.push(Vec::new());
     let (tone, text) = match m.status {
         MeterStatus::NearLimit => (
             NoticeTone::Warning,
-            "Context window is near capacity. Run /compact [focus] to summarize earlier turns, or /clear to start a fresh session.",
+            "Context is near capacity. Run /compact [focus] to summarize history or /clear to reset.",
         ),
         MeterStatus::Caution => (
             NoticeTone::Tip,
-            "Context usage is elevated. Run /compact [focus] to reclaim space before starting a new subtask, or /clear to reset.",
+            "Context usage is elevated. Run /compact [focus] to reclaim space or /clear to reset.",
         ),
         MeterStatus::Healthy => (
             NoticeTone::Tip,
-            "Context usage is healthy. Use /compact [focus] anytime to trim older history or /clear to start fresh.",
+            "Context usage is healthy. Run /compact [focus] to trim older history or /clear to reset.",
         ),
     };
     lines.extend(render_notice(tone, text, width, ctx));
@@ -1408,41 +1435,29 @@ fn build_context_meter_segments(
 ) -> Vec<MeterSegment> {
     let mut segments = vec![
         MeterSegment {
-            label: "System prompt",
             value: snapshot.system_tokens,
-            detail: None,
             tone: MeterTone::Primary,
         },
         MeterSegment {
-            label: "Tool definitions",
             value: snapshot.tool_schema_tokens,
-            detail: Some(m.tool_defs_detail.clone()),
             tone: MeterTone::Accent,
         },
         MeterSegment {
-            label: "Conversation messages",
             value: m.conversation_tokens,
-            detail: Some(m.conversation_detail.clone()),
             tone: MeterTone::Success,
         },
         MeterSegment {
-            label: "Tool outputs",
             value: snapshot.tool_output_tokens,
-            detail: Some(m.tool_out_detail.clone()),
             tone: MeterTone::Warning,
         },
         MeterSegment {
-            label: "Reasoning / thinking",
             value: snapshot.reasoning_tokens,
-            detail: None,
             tone: MeterTone::Error,
         },
     ];
     if snapshot.context_window.is_some() {
         segments.push(MeterSegment {
-            label: "Free space",
             value: m.free,
-            detail: None,
             tone: MeterTone::Muted,
         });
     }
@@ -1452,25 +1467,13 @@ fn build_context_meter_segments(
 fn render_context_meter(
     snapshot: &SessionContextSnapshot,
     m: &ContextMetrics,
+    segments: &[MeterSegment],
     width: usize,
     ctx: DrawCtx,
 ) -> Vec<StyledLine> {
-    let segments = build_context_meter_segments(snapshot, m);
-
     let model_label = match &snapshot.provider {
         Some(provider) => format!("{} ({provider})", snapshot.model),
         None => snapshot.model.clone(),
-    };
-    let subtitle = match m.fill_pct {
-        Some(pct) => format!(
-            "{model_label} · {} of {}",
-            format_pct(pct),
-            format_tokens(m.total)
-        ),
-        None => format!(
-            "{model_label} · {} used (window unknown)",
-            format_tokens(m.used)
-        ),
     };
 
     let (status_label, status_style) = match m.status {
@@ -1478,13 +1481,20 @@ fn render_context_meter(
         MeterStatus::Caution => ("Caution", ctx.theme.warn),
         MeterStatus::NearLimit => ("Near limit", ctx.theme.error),
     };
-    let pct = (ratio_f64(m.used, m.total) * 100.0).clamp(0.0, 999.9);
-    let summary = format!("{pct:.0}% ({}/{} tokens)", m.used, m.total);
+    let summary = match m.fill_pct {
+        Some(pct) => format!(
+            "{} ({} / {})",
+            format_pct(pct.clamp(0.0, 999.9)),
+            format_context_tokens(m.used),
+            format_context_capacity(m.total)
+        ),
+        None => format!("{} used (window unknown)", format_context_tokens(m.used)),
+    };
 
     let mut lines = Vec::new();
     let mut header_spans = vec![
         StyledSpan::styled("Context Window", ctx.theme.heading),
-        StyledSpan::styled(format!("{}{subtitle}", ctx.glyphs.sep), ctx.theme.muted),
+        StyledSpan::styled(format!("{}{model_label}", ctx.glyphs.sep), ctx.theme.muted),
     ];
     let left_w: usize = header_spans.iter().map(StyledSpan::width).sum();
     let badge_text = format!("[{status_label}]");
@@ -1498,7 +1508,7 @@ fn render_context_meter(
     } else {
         lines.push(section_heading(
             "Context Window",
-            Some(&subtitle),
+            Some(&model_label),
             width,
             ctx,
         ));
@@ -1523,15 +1533,17 @@ fn render_context_meter(
         m.total,
         m.used,
         status_style,
-        &segments,
+        segments,
         width,
         ctx,
     ));
-    lines.extend(render_meter_legend(m.total, &segments, width, ctx));
     lines
 }
 
 fn render_meter_threshold(threshold: f64, width: usize, ctx: DrawCtx) -> StyledLine {
+    if width == 0 {
+        return Vec::new();
+    }
     let clamped = threshold.clamp(0.0, 100.0);
     let marker_col = rounded_share_cells(clamped / 100.0, width.saturating_sub(1));
     let label = format!("auto-compact {clamped:.0}%");
@@ -1609,63 +1621,6 @@ fn render_meter_bar(
     bar_spans
 }
 
-fn render_meter_legend(
-    total: u64,
-    segments: &[MeterSegment],
-    width: usize,
-    ctx: DrawCtx,
-) -> Vec<StyledLine> {
-    let label_w = segments
-        .iter()
-        .map(|seg| seg.label.width())
-        .max()
-        .unwrap_or(0)
-        .min(width / 2);
-    let value_strings: Vec<String> = segments
-        .iter()
-        .map(|seg| {
-            let seg_pct = ratio_f64(seg.value, total) * 100.0;
-            let mut text = String::new();
-            _ = write!(text, "{} tokens ({seg_pct:.0}%)", seg.value);
-            text
-        })
-        .collect();
-    let val_w = value_strings
-        .iter()
-        .map(|s| s.width())
-        .max()
-        .unwrap_or(0)
-        .min(width / 2);
-
-    let mut lines = Vec::with_capacity(segments.len());
-    for (idx, (seg, val_text)) in segments.iter().zip(value_strings.iter()).enumerate() {
-        let glyph = ctx.glyphs.meter_segments[idx % ctx.glyphs.meter_segments.len()];
-        let mut spans = vec![
-            StyledSpan::styled(glyph, meter_tone_style(seg.tone, ctx.theme)),
-            StyledSpan::raw(" "),
-            StyledSpan::styled(pad_left(seg.label, label_w, ctx.glyphs.ascii), ctx.theme.fg),
-            StyledSpan::raw("  "),
-            StyledSpan::styled(
-                pad_right(val_text, val_w, ctx.glyphs.ascii),
-                ctx.theme.muted,
-            ),
-        ];
-        if let Some(detail) = &seg.detail {
-            let used_w: usize = spans.iter().map(StyledSpan::width).sum();
-            let rem = width.saturating_sub(used_w + 2);
-            if rem >= 4 {
-                spans.push(StyledSpan::raw("  "));
-                spans.push(StyledSpan::styled(
-                    truncate_to_width(detail, rem, ctx.glyphs.ascii),
-                    ctx.theme.muted,
-                ));
-            }
-        }
-        lines.push(spans);
-    }
-    lines
-}
-
 const fn meter_tone_style(tone: MeterTone, theme: RenderTheme) -> Style {
     match tone {
         MeterTone::Primary => theme.title.fg_only(),
@@ -1677,7 +1632,12 @@ const fn meter_tone_style(tone: MeterTone, theme: RenderTheme) -> Style {
     }
 }
 
-fn build_context_table_spec(snapshot: &SessionContextSnapshot, m: &ContextMetrics) -> TableSpec {
+fn build_context_table_spec(
+    snapshot: &SessionContextSnapshot,
+    m: &ContextMetrics,
+    segments: &[MeterSegment],
+    ctx: DrawCtx,
+) -> TableSpec {
     let share_denom = if m.total > 0 { m.total } else { m.used };
     let share_cell = |tokens: u64| {
         if share_denom > 0 {
@@ -1687,34 +1647,43 @@ fn build_context_table_spec(snapshot: &SessionContextSnapshot, m: &ContextMetric
         }
     };
 
+    let row_swatches: Vec<Option<(&'static str, Style)>> = segments
+        .iter()
+        .enumerate()
+        .map(|(idx, seg)| {
+            let glyph = ctx.glyphs.meter_segments[idx % ctx.glyphs.meter_segments.len()];
+            Some((glyph, meter_tone_style(seg.tone, ctx.theme)))
+        })
+        .collect();
+
     let mut rows = vec![
         vec![
             "System prompt".to_owned(),
-            format_tokens(snapshot.system_tokens),
+            format_context_tokens(snapshot.system_tokens),
             share_cell(snapshot.system_tokens),
             "Active system prompt".to_owned(),
         ],
         vec![
             "Tool definitions".to_owned(),
-            format_tokens(snapshot.tool_schema_tokens),
+            format_context_tokens(snapshot.tool_schema_tokens),
             share_cell(snapshot.tool_schema_tokens),
             m.tool_defs_detail.clone(),
         ],
         vec![
             "Conversation messages".to_owned(),
-            format_tokens(m.conversation_tokens),
+            format_context_tokens(m.conversation_tokens),
             share_cell(m.conversation_tokens),
             m.conversation_detail.clone(),
         ],
         vec![
             "Tool outputs".to_owned(),
-            format_tokens(snapshot.tool_output_tokens),
+            format_context_tokens(snapshot.tool_output_tokens),
             share_cell(snapshot.tool_output_tokens),
             m.tool_out_detail.clone(),
         ],
         vec![
             "Reasoning / thinking".to_owned(),
-            format_tokens(snapshot.reasoning_tokens),
+            format_context_tokens(snapshot.reasoning_tokens),
             share_cell(snapshot.reasoning_tokens),
             "Reasoning blocks".to_owned(),
         ],
@@ -1722,7 +1691,7 @@ fn build_context_table_spec(snapshot: &SessionContextSnapshot, m: &ContextMetric
     if snapshot.context_window.is_some() {
         rows.push(vec![
             "Free space".to_owned(),
-            format_tokens(m.free),
+            format_context_tokens(m.free),
             share_cell(m.free),
             "Remaining context window".to_owned(),
         ]);
@@ -1730,6 +1699,7 @@ fn build_context_table_spec(snapshot: &SessionContextSnapshot, m: &ContextMetric
 
     TableSpec {
         title: Some("Context Breakdown".to_owned()),
+        show_header: true,
         columns: vec![
             TableCol::left("Category", 0),
             TableCol::right("Tokens", 0),
@@ -1737,13 +1707,14 @@ fn build_context_table_spec(snapshot: &SessionContextSnapshot, m: &ContextMetric
             TableCol::left("Details", 2),
         ],
         rows,
+        row_swatches,
         footer: Some(vec![
             "Total Used".to_owned(),
-            format_tokens(m.used),
+            format_context_tokens(m.used),
             m.fill_pct.map_or_else(|| "--".to_owned(), format_pct),
             snapshot.context_window.map_or_else(
                 || "Window size unknown".to_owned(),
-                |w| format!("of {} window", format_tokens(w)),
+                |w| format!("of {} window", format_context_capacity(w)),
             ),
         ]),
     }
@@ -1828,6 +1799,22 @@ fn weighted_mean<T>(items: &[T], extract: impl Fn(&T) -> (u64, Option<f64>)) -> 
         None
     } else {
         Some(weighted_total / u64_to_f64(weight_sum))
+    }
+}
+
+fn format_context_tokens(tokens: u64) -> String {
+    if tokens < 1_000 {
+        tokens.to_string()
+    } else {
+        format!("{:.1}K", u64_to_f64(tokens) / 1_000.0)
+    }
+}
+
+fn format_context_capacity(tokens: u64) -> String {
+    if tokens >= 1_000 && tokens.is_multiple_of(1_000) {
+        format!("{}K", tokens / 1_000)
+    } else {
+        format_context_tokens(tokens)
     }
 }
 
@@ -2023,5 +2010,187 @@ mod tests {
             .join("\n");
         assert!(!models_plain.contains("TPS"));
         assert!(!models_plain.contains('█'));
+    }
+
+    fn tab_plain(view: &StatsView, tab_idx: usize) -> String {
+        view.tabs[tab_idx]
+            .lines
+            .iter()
+            .map(|line| strip_ansi(line))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn sample_session_context(used: u64, window: u64) -> SessionContextSnapshot {
+        SessionContextSnapshot {
+            model: "test-model".to_owned(),
+            provider: Some("test-provider".to_owned()),
+            context_window: Some(window),
+            latest_context_tokens: used,
+            auto_compact_threshold_pct: Some(80),
+            system_tokens: 4_000,
+            tool_schema_tokens: 6_000,
+            user_tokens: 10_000,
+            assistant_tokens: 15_000,
+            tool_output_tokens: 12_000,
+            reasoning_tokens: 3_000,
+            user_turns: 4,
+            assistant_messages: 5,
+            tool_count: 10,
+            tool_result_count: 7,
+            ..SessionContextSnapshot::default()
+        }
+    }
+
+    #[test]
+    fn overview_swaps_fourth_kpi_to_output_tps_when_unpriced() {
+        let mut report = sample_report();
+        report.usage.cost_micros = None;
+        let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+        let overview = tab_plain(&view, 0);
+        assert!(overview.contains("Output TPS"));
+        assert!(overview.contains("45.2 tok/s"));
+        assert!(!overview.contains("Est. Cost"));
+    }
+
+    #[test]
+    fn overview_keeps_populated_heatmap_when_timeframe_is_empty() {
+        let report = StatsReport {
+            heatmap: vec![
+                DailyActivity {
+                    date: "2026-06-09".to_owned(),
+                    value: 0,
+                    level: 0,
+                },
+                DailyActivity {
+                    date: "2026-06-10".to_owned(),
+                    value: 25_000,
+                    level: 4,
+                },
+            ],
+            ..StatsReport::default()
+        };
+        let view = build_stats_view(StatsRange::Day, &report, None, &RenderContext::default());
+        let overview = tab_plain(&view, 0);
+        assert!(overview.contains("No usage events recorded"));
+        assert!(overview.contains("Activity (last 24 weeks)"));
+        assert!(overview.contains("1 active days"));
+    }
+
+    #[test]
+    fn build_stats_view_handles_empty_report_and_missing_context() {
+        let view = build_stats_view(
+            StatsRange::Week,
+            &StatsReport::default(),
+            None,
+            &RenderContext::default(),
+        );
+        assert_eq!(view.active_filter.as_deref(), Some("7d"));
+        assert!(tab_plain(&view, 0).contains("No usage events recorded"));
+        assert!(tab_plain(&view, 1).contains("No model usage recorded"));
+        assert!(tab_plain(&view, 2).contains("No tool calls recorded"));
+        assert!(tab_plain(&view, 3).contains("No active session context snapshot"));
+    }
+
+    #[test]
+    fn context_meter_status_transitions_across_thresholds() {
+        let cases = [
+            ("59_pct", 59_000, "[Healthy]"),
+            ("60_pct", 60_000, "[Caution]"),
+            ("80_pct", 80_000, "[Caution]"),
+            ("81_pct", 81_000, "[Near limit]"),
+        ];
+        for (name, used, expected_badge) in cases {
+            let view = build_stats_view(
+                StatsRange::All,
+                &StatsReport::default(),
+                Some(&sample_session_context(used, 100_000)),
+                &RenderContext::default(),
+            );
+            let context = tab_plain(&view, 3);
+            assert!(
+                context.contains(expected_badge),
+                "case `{name}` expected `{expected_badge}` in:\n{context}"
+            );
+        }
+    }
+
+    #[test]
+    fn context_window_unknown_stays_healthy_without_false_near_limit_warning() {
+        let mut ctx = sample_session_context(42_000, 200_000);
+        ctx.context_window = None;
+        ctx.provider = None;
+
+        let view = build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&ctx),
+            &RenderContext::default(),
+        );
+        let context = tab_plain(&view, 3);
+        assert!(context.contains("[Healthy]"));
+        assert!(context.contains("42.0K used (window unknown)"));
+        assert!(context.contains("Window size unknown"));
+        assert!(!context.contains("Free space"));
+        assert!(context.contains("Context usage is healthy"));
+    }
+
+    #[test]
+    fn meter_threshold_pins_pointer_and_flips_label_at_right_edge() {
+        let ctx = DrawCtx {
+            theme: RenderTheme::default(),
+            glyphs: &UNICODE_GLYPHS,
+            breakpoint: Breakpoint::Wide,
+        };
+        let cases = [
+            ("10_pct_wide", 10.0, 102, true),
+            ("40_pct_wide", 40.0, 102, true),
+            ("80_pct_wide", 80.0, 102, true),
+            ("90_pct_wide", 90.0, 102, false),
+            ("95_pct_wide", 95.0, 102, false),
+            ("100_pct_wide", 100.0, 102, false),
+            ("80_pct_narrow", 80.0, 30, false),
+            ("50_pct_tiny", 50.0, 10, false),
+        ];
+
+        for (name, pct, width, expect_right_label) in cases {
+            let line = render_meter_threshold(pct, width, ctx);
+            let plain = strip_ansi(&render_ansi_line(&line));
+            assert!(
+                plain.width() <= width,
+                "case `{name}` overflowed width {width}: `{plain}`"
+            );
+            let expected_col = rounded_share_cells(pct / 100.0, width - 1);
+            let pointer_byte = plain
+                .find('▾')
+                .unwrap_or_else(|| panic!("case `{name}` missing pointer in `{plain}`"));
+            let actual_col = plain[..pointer_byte].width();
+            assert_eq!(actual_col, expected_col, "case `{name}` pointer column");
+            if expect_right_label {
+                assert!(
+                    plain.contains(&format!("▾ auto-compact {pct:.0}%")),
+                    "case `{name}` expected right label in `{plain}`"
+                );
+            } else if width >= 20 {
+                assert!(
+                    plain.contains(&format!("auto-compact {pct:.0}% ▾")),
+                    "case `{name}` expected flipped left label in `{plain}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn build_stats_view_handles_tiny_width_without_panicking() {
+        let report = sample_report();
+        let snapshot = sample_session_context(42_000, 200_000);
+        let tiny = RenderContext {
+            width: 1,
+            height: 1,
+            glyphs: RenderGlyphs::default(),
+            theme: RenderTheme::default(),
+        };
+        let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &tiny);
+        assert_eq!(view.tabs.len(), 4);
     }
 }

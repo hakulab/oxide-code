@@ -84,6 +84,7 @@ impl Color {
     pub fn parse(raw: &str) -> Option<Self> {
         if let Some(hex) = raw.strip_prefix('#')
             && hex.len() == 6
+            && hex.is_ascii()
         {
             let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
             let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
@@ -647,6 +648,7 @@ mod tests {
         assert!(ctx.theme.ok.modifiers.contains(Modifiers::BOLD));
         assert_eq!(ctx.theme.error.fg, Some(Color::Rgb(255, 0, 0)));
         assert_eq!(ctx.theme.title, RenderTheme::default().title);
+        assert_eq!(Color::parse("#a\u{00e9}a\u{00e9}"), None);
     }
 
     #[test]
