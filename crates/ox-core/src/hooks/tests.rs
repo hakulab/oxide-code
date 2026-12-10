@@ -1,4 +1,3 @@
-use std::path::Path;
 use std::sync::Arc;
 
 use indoc::indoc;
@@ -11,7 +10,8 @@ use super::{
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
 use crate::test_support::{
-    ScriptedPlugin, ScriptedReply, assert_process_exits, test_manifest, wait_for_pid_file,
+    ScriptedPlugin, ScriptedReply, assert_process_exits, fixture_script, test_manifest,
+    wait_for_pid_file,
 };
 
 struct MatchCase {
@@ -369,7 +369,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
 async fn runner_hook_timeout_kills_grandchild() {
     let dir = tempdir().expect("create tempdir");
     let pid_file = dir.path().join("hook-grandchild.pid");
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/spawn_grandchild.sh");
+    let script = fixture_script("spawn_grandchild.sh");
     let hook = HookConfig {
         event: HookEvent::Stop,
         matcher: None,

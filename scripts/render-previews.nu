@@ -1,7 +1,9 @@
 #!/usr/bin/env nu
 
+# ==================================================================================================
 # Regenerate deterministic Maple Mono NF lossless WebP previews, animated hero demo, and SHA-256
 # manifests for `ox-tui`.
+# ==================================================================================================
 
 const SCRIPT_DIR = path self "."
 

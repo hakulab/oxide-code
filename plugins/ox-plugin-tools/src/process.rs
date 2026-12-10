@@ -101,11 +101,11 @@ mod tests {
     use std::process::Stdio;
     use std::time::Instant;
 
+    use ox_core::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
     use tempfile::tempdir;
     use tokio::process::Command;
 
     use super::{ProcessGroupChild, TERM_GRACE_PERIOD};
-    use crate::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 
     #[tokio::test]
     async fn terminate_after_wait_is_fast_noop() {
@@ -136,8 +136,9 @@ mod tests {
         let trapped_pid_file = dir.path().join("trapped.pid");
 
         let mut cmd = Command::new("sh");
-        cmd.arg(fixture_script("spawn_trapped_grandchild.sh"))
+        cmd.arg(fixture_script("spawn_grandchild.sh"))
             .arg(&normal_pid_file)
+            .arg("--trapped")
             .arg(&trapped_pid_file)
             .stdin(Stdio::null())
             .stdout(Stdio::null())

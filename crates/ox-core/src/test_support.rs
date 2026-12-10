@@ -555,6 +555,13 @@ impl ScriptedPlugin {
     }
 }
 
+/// Returns the path to a shared test fixture script under `crates/ox-core/tests/fixtures/`.
+pub fn fixture_script(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
 /// Polls `path` until it contains a newline-terminated non-zero Unix PID, failing after 5 seconds.
 pub async fn wait_for_pid_file(path: &Path) -> Pid {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
