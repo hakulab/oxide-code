@@ -13,7 +13,7 @@ sequenceDiagram
   Plugin-->>Host: PluginManifest (tools, commands, hooks, ...)
   Host->>Plugin: tool/call, command/invoke, compaction/compact, ...
   opt Re-entrant callbacks while request is in flight
-    Plugin->>Host: host/log, host/ask_permission, host/invoke_tool, host/complete
+    Plugin->>Host: host/log, host/ask_permission, host/invoke_tool, host/complete, host/emit_hint
     Host-->>Plugin: JSON-RPC result or error
   end
   opt Caller cancels in-flight request

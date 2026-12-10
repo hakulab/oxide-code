@@ -48,6 +48,7 @@ Sets the ordered vertical slots via `slots` (`string[]`), choosing from `"header
 
 ```toml
 [tui.layout]
+# Default slot order
 slots = ["transcript", "input", "statusline"]
 ```
 

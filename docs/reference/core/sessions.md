@@ -31,7 +31,7 @@ erDiagram
     TEXT session_id FK "Owning session"
     INTEGER seq UK "Zero-based per-session seq"
     TEXT role "user or assistant"
-    TEXT content "JSON Vec<ContentBlock>"
+    TEXT content "JSON ContentBlock array"
     INTEGER created_at "Unix epoch ms"
   }
 

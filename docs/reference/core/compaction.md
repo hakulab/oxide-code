@@ -7,9 +7,10 @@ Conversation compaction shrinks older turns into a structured `<compaction-summa
 
 ```mermaid
 flowchart LR
-  trigger["Auto threshold or /compact"] --> cut["Find safe user-turn cut point"]
-  cut --> prep["Rebuild active skills + run PreCompact hooks"]
-  prep --> plugin["Dispatch compaction/compact to plugin"]
+  trigger["Auto threshold or /compact"] --> hooks["Run PreCompact hooks"]
+  hooks --> cut["Find safe user-turn cut point"]
+  cut --> skills["Rebuild active skills"]
+  skills --> plugin["Dispatch compaction/compact to plugin"]
   plugin --> persist["Persist compactions epoch + refresh system prompt"]
 ```
 
