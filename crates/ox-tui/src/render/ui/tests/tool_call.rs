@@ -7,7 +7,7 @@ use ratatui::buffer::Buffer;
 use super::{ctrl, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string};
 use crate::app::App;
 use crate::style::config::{
-    Density, MessageStyle, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
+    Density, MessagePrefix, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
 };
 use crate::test_support::row_text;
 
@@ -289,12 +289,15 @@ fn render_tool_display_ascii_mode_emits_pure_ascii() {
 fn render_expanded_tool_call_rail_aligns_with_status_icon_across_styles_and_densities() {
     for preset_name in ["default", "nerd", "ascii"] {
         for density in [Density::Normal, Density::Compact] {
-            for message_style in [MessageStyle::AccentBar, MessageStyle::Prompt] {
+            for (style_name, user_prefix) in [
+                ("rail", MessagePrefix::rail("▎ ")),
+                ("prompt", MessagePrefix::simple("❯ ")),
+            ] {
                 let preset = load_builtin_tui_preset(preset_name).expect("preset exists");
                 let mut config =
                     resolve_tui_config(None, Some(&preset), &TuiConfigPatch::default());
                 config.chrome.density = density;
-                config.chrome.message_style = message_style;
+                config.chrome.prefixes.user = user_prefix;
                 let icon = config.glyphs.tool_ok.clone();
                 let rail = if config.glyphs.is_ascii() { "|" } else { "│" };
                 let expected_col =
@@ -323,13 +326,12 @@ fn render_expanded_tool_call_rail_aligns_with_status_icon_across_styles_and_dens
                     .map(|y| row_text(&buf, y))
                     .collect();
 
-                let header_row = rows.iter().find(|row| row.contains("read")).unwrap_or_else(
-                    || {
-                        panic!(
-                            "missing tool header for {preset_name}/{density:?}/{message_style:?}"
-                        )
-                    },
-                );
+                let header_row =
+                    rows.iter()
+                        .find(|row| row.contains("read"))
+                        .unwrap_or_else(|| {
+                            panic!("missing tool header for {preset_name}/{density:?}/{style_name}")
+                        });
                 let icon_byte = header_row
                     .find(&icon)
                     .unwrap_or_else(|| panic!("missing status icon {icon:?} in {header_row:?}"));
@@ -350,7 +352,7 @@ fn render_expanded_tool_call_rail_aligns_with_status_icon_across_styles_and_dens
                     let rail_col = unicode_width::UnicodeWidthStr::width(&body_row[..rail_byte]);
                     assert_eq!(
                         rail_col, icon_col,
-                        "preset={preset_name} density={density:?} style={message_style:?}: header={header_row:?} body={body_row:?}"
+                        "preset={preset_name} density={density:?} style={style_name}: header={header_row:?} body={body_row:?}"
                     );
                 }
             }

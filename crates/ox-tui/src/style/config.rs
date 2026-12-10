@@ -7,10 +7,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
+use crate::style::patch::serialize_prefix_entries;
 pub use crate::style::patch::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiChromePatch,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromePatch,
     TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
-    TuiPastePatch, TuiTriggerPatch,
+    TuiPastePatch, TuiPrefixesPatch, TuiTriggerPatch,
 };
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd"];
@@ -136,16 +137,61 @@ impl Default for TuiInputConfig {
     }
 }
 
+/// Resolved per-role message prefixes for the TUI transcript (`[chrome.prefixes]`).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiPrefixesConfig {
+    /// Prefix for user prompts.
+    pub user: MessagePrefix,
+    /// Prefix for model reasoning blocks.
+    pub thinking: MessagePrefix,
+    /// Prefix for assistant responses.
+    pub assistant: MessagePrefix,
+    /// Prefix for system notices and harness errors.
+    pub system: MessagePrefix,
+}
+
+impl Default for TuiPrefixesConfig {
+    fn default() -> Self {
+        DEFAULT_TUI_CONFIG.chrome.prefixes.clone()
+    }
+}
+
+impl TuiPrefixesConfig {
+    /// Returns `true` when every configured message prefix uses only 7-bit ASCII characters.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        self.user.is_ascii()
+            && self.thinking.is_ascii()
+            && self.assistant.is_ascii()
+            && self.system.is_ascii()
+    }
+}
+
+impl Serialize for TuiPrefixesConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_prefix_entries(
+            [
+                ("user", Some(&self.user)),
+                ("thinking", Some(&self.thinking)),
+                ("assistant", Some(&self.assistant)),
+                ("system", Some(&self.system)),
+            ],
+            serializer,
+        )
+    }
+}
+
 /// Resolved visual chrome settings for the TUI transcript.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiChromeConfig {
-    /// Visual presentation for conversation messages.
-    pub message_style: MessageStyle,
     /// Vertical spacing density between transcript entries.
     pub density: Density,
     /// Whether to show the live activity indicator row above the input box while busy.
     pub activity_indicator: bool,
+    /// Per-role message prefixes (`[chrome.prefixes]`).
+    pub prefixes: TuiPrefixesConfig,
 }
 
 impl Default for TuiChromeConfig {
@@ -158,8 +204,6 @@ impl Default for TuiChromeConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsConfig {
-    /// Left accent bar prefix for user and thinking messages.
-    pub accent_bar: String,
     /// Fold marker for collapsed thinking blocks and tool calls.
     pub tool_collapsed: String,
     /// Fold marker for expanded tool calls.
@@ -193,8 +237,7 @@ impl TuiGlyphsConfig {
     /// Returns `true` when every configured glyph uses only 7-bit ASCII characters.
     #[must_use]
     pub fn is_ascii(&self) -> bool {
-        self.accent_bar.is_ascii()
-            && self.tool_collapsed.is_ascii()
+        self.tool_collapsed.is_ascii()
             && self.tool_expanded.is_ascii()
             && self.tool_ok.is_ascii()
             && self.tool_error.is_ascii()
@@ -221,8 +264,7 @@ impl TuiGlyphsConfig {
             }
         }
 
-        has_pua(&self.accent_bar)
-            || has_pua(&self.tool_collapsed)
+        has_pua(&self.tool_collapsed)
             || has_pua(&self.tool_expanded)
             || has_pua(&self.tool_ok)
             || has_pua(&self.tool_error)
@@ -323,11 +365,7 @@ impl TuiConfig {
         }
 
         if let Some(chrome) = &patch.chrome {
-            apply_fields!(
-                self.chrome,
-                chrome,
-                copy: [message_style, density, activity_indicator]
-            );
+            apply_chrome_patch(&mut self.chrome, chrome);
         }
 
         if let Some(glyphs) = &patch.glyphs {
@@ -335,7 +373,6 @@ impl TuiConfig {
                 self.glyphs,
                 glyphs,
                 clone: [
-                    accent_bar,
                     tool_collapsed,
                     tool_expanded,
                     tool_ok,
@@ -383,6 +420,17 @@ fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
             target.triggers,
             triggers,
             copy: [command, shell, file, skill, shell_inject_default]
+        );
+    }
+}
+
+fn apply_chrome_patch(target: &mut TuiChromeConfig, patch: &TuiChromePatch) {
+    apply_fields!(target, patch, copy: [density, activity_indicator]);
+    if let Some(prefixes) = &patch.prefixes {
+        apply_fields!(
+            target.prefixes,
+            prefixes,
+            clone: [user, thinking, assistant, system]
         );
     }
 }

@@ -27,12 +27,16 @@ skill = "$"
 shell_inject_default = true
 
 [chrome]
-message_style = "prompt"
 density = "normal"
 activity_indicator = true
 
+[chrome.prefixes]
+user = "❯ "
+thinking = { first = "▎ ", continuation = "▎ " }
+assistant = ""
+system = "· "
+
 [glyphs]
-accent_bar = "▎ "
 tool_collapsed = "▸"
 tool_expanded = "▾"
 tool_ok = "✓"

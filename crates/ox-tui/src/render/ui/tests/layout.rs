@@ -18,7 +18,7 @@ use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
-    GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiConfig, load_builtin_tui_preset,
+    GlyphFrames, InputBorderStyle, LayoutSlot, TuiConfig, load_builtin_tui_preset,
 };
 
 fn preset_config(name: &str) -> TuiConfig {
@@ -142,7 +142,7 @@ fn render_input_border_styles_and_cursor_positioning() {
 #[test]
 fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints() {
     let mut cfg = TuiConfig::default();
-    cfg.chrome.message_style = MessageStyle::Prompt;
+    cfg.chrome.prefixes.user = ">> ".into();
     cfg.input.prompt = ">> ".into();
     cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 

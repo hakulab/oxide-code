@@ -89,43 +89,44 @@ Each slot table accepts any subset of these fields:
 
 Slots are grouped into 7 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[tool.*]`, `[markdown.*]`, `[code.*]`, `[overlay.*]`, and the optional `[statusline.*]` table.
 
-| Slot                      | Usage                                                           |
-| ------------------------- | --------------------------------------------------------------- |
-| `chrome.border`           | Unfocused input, divider, and pane borders                      |
-| `chrome.border_focused`   | Active input or overlay borders                                 |
-| `chrome.muted`            | Placeholders and secondary metadata                             |
-| `chrome.status_bar`       | Status bar foreground and background                            |
-| `message.user_prefix`     | Prefix label for user prompts                                   |
-| `message.user_body`       | Body text for user prompts                                      |
-| `message.thinking_prefix` | Prefix label for model reasoning                                |
-| `message.thinking_body`   | Body text for model reasoning                                   |
-| `message.assistant_body`  | Body text for assistant responses                               |
-| `message.system`          | System notices and harness errors                               |
-| `tool.running`            | Running tool status label                                       |
-| `tool.ok`                 | Successful tool status label                                    |
-| `tool.error`              | Failed tool status label                                        |
-| `tool.body`               | Indented tool arguments and output                              |
-| `markdown.heading`        | Markdown heading lines                                          |
-| `markdown.bullet`         | Markdown list bullet markers                                    |
-| `markdown.inline_code`    | Markdown inline code spans                                      |
-| `markdown.link`           | Markdown links, bare URLs, and issue references                 |
-| `markdown.code_block`     | Markdown fenced code block body                                 |
-| `markdown.code_fence`     | Markdown fenced code block borders and language                 |
-| `markdown.blockquote`     | Markdown blockquote prefix and text                             |
-| `markdown.rule`           | Markdown thematic break horizontal rule                         |
-| `markdown.table_border`   | Markdown table box-drawing borders                              |
-| `markdown.table_header`   | Markdown table header cells                                     |
-| `code.keyword`            | Syntax-highlighted keywords in code blocks                      |
-| `code.string`             | Syntax-highlighted strings in code blocks                       |
-| `code.comment`            | Syntax-highlighted comments in code blocks                      |
-| `code.number`             | Syntax-highlighted numbers in code blocks                       |
-| `code.type`               | Syntax-highlighted types in code blocks                         |
-| `overlay.title`           | Overlay title and prompt text                                   |
-| `overlay.selected`        | Highlighted overlay list or confirmation item                   |
-| `overlay.item`            | Unselected overlay list or confirmation item                    |
-| `statusline.model`        | Optional override for the statusline `model` segment            |
-| `statusline.expanded`     | Optional override for the statusline `expanded` segment         |
-| `statusline.command`      | Optional override for statusline `{ command = [...] }` segments |
+| Slot                       | Usage                                                           |
+| -------------------------- | --------------------------------------------------------------- |
+| `chrome.border`            | Unfocused input, divider, and pane borders                      |
+| `chrome.border_focused`    | Active input or overlay borders                                 |
+| `chrome.muted`             | Placeholders and secondary metadata                             |
+| `chrome.status_bar`        | Status bar foreground and background                            |
+| `message.user_prefix`      | Prefix label for user prompts                                   |
+| `message.user_body`        | Body text for user prompts                                      |
+| `message.thinking_prefix`  | Prefix label for model reasoning                                |
+| `message.thinking_body`    | Body text for model reasoning                                   |
+| `message.assistant_prefix` | Prefix label for assistant responses                            |
+| `message.assistant_body`   | Body text for assistant responses                               |
+| `message.system`           | System notices and harness errors                               |
+| `tool.running`             | Running tool status label                                       |
+| `tool.ok`                  | Successful tool status label                                    |
+| `tool.error`               | Failed tool status label                                        |
+| `tool.body`                | Indented tool arguments and output                              |
+| `markdown.heading`         | Markdown heading lines                                          |
+| `markdown.bullet`          | Markdown list bullet markers                                    |
+| `markdown.inline_code`     | Markdown inline code spans                                      |
+| `markdown.link`            | Markdown links, bare URLs, and issue references                 |
+| `markdown.code_block`      | Markdown fenced code block body                                 |
+| `markdown.code_fence`      | Markdown fenced code block borders and language                 |
+| `markdown.blockquote`      | Markdown blockquote prefix and text                             |
+| `markdown.rule`            | Markdown thematic break horizontal rule                         |
+| `markdown.table_border`    | Markdown table box-drawing borders                              |
+| `markdown.table_header`    | Markdown table header cells                                     |
+| `code.keyword`             | Syntax-highlighted keywords in code blocks                      |
+| `code.string`              | Syntax-highlighted strings in code blocks                       |
+| `code.comment`             | Syntax-highlighted comments in code blocks                      |
+| `code.number`              | Syntax-highlighted numbers in code blocks                       |
+| `code.type`                | Syntax-highlighted types in code blocks                         |
+| `overlay.title`            | Overlay title and prompt text                                   |
+| `overlay.selected`         | Highlighted overlay list or confirmation item                   |
+| `overlay.item`             | Unselected overlay list or confirmation item                    |
+| `statusline.model`         | Optional override for the statusline `model` segment            |
+| `statusline.expanded`      | Optional override for the statusline `expanded` segment         |
+| `statusline.command`       | Optional override for statusline `{ command = [...] }` segments |
 
 See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
 

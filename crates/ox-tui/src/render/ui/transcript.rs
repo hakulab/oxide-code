@@ -4,16 +4,15 @@ use std::ops::Range;
 
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthStr as _;
 
 use crate::app::{App, RewindState, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, render_markdown_incremental_with_options};
 use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
-use crate::style::config::{Density, MessageStyle, TuiConfig};
+use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
 
 #[derive(Clone, Copy)]
@@ -23,13 +22,6 @@ struct TranscriptCtx<'a> {
     running_glyph: &'a str,
     inner_width: u16,
     ascii: bool,
-}
-
-#[derive(Clone, Copy)]
-struct LineWrapStyle {
-    prefix: Style,
-    body: Style,
-    width: u16,
 }
 
 struct RawEntrySpan {
@@ -405,23 +397,14 @@ fn render_user_entry(
     } else {
         (theme.message.user_prefix, theme.message.user_body)
     };
-    let wrap_style = LineWrapStyle {
-        prefix: prefix_style,
-        body: body_style,
-        width: ctx.inner_width,
-    };
-    match ctx.config.chrome.message_style {
-        MessageStyle::AccentBar => {
-            let gutter = ctx.config.glyphs.accent_bar.as_str();
-            push_wrapped_lines(out, gutter, Some(gutter), text, wrap_style);
-        }
-
-        MessageStyle::Prompt => {
-            let input_prompt = ctx.config.input.prompt.as_str();
-            let continuation = " ".repeat(input_prompt.width());
-            push_wrapped_lines(out, input_prompt, Some(&continuation), text, wrap_style);
-        }
-    }
+    push_prefixed_text(
+        out,
+        text,
+        &ctx.config.chrome.prefixes.user,
+        prefix_style,
+        body_style,
+        ctx.inner_width,
+    );
 }
 
 fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {
@@ -438,16 +421,14 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
     let rendered = collapsed.as_deref().unwrap_or(trimmed);
 
     let theme = ctx.render.theme;
-    let wrap_style = LineWrapStyle {
-        prefix: theme
-            .message
-            .thinking_prefix
-            .remove_modifier(Modifier::ITALIC),
-        body: theme.message.thinking_body,
-        width: ctx.inner_width,
-    };
-    let gutter = ctx.config.glyphs.accent_bar.as_str();
-    push_wrapped_lines(out, gutter, Some(gutter), rendered, wrap_style);
+    push_prefixed_text(
+        out,
+        rendered,
+        &ctx.config.chrome.prefixes.thinking,
+        theme.message.thinking_prefix,
+        theme.message.thinking_body,
+        ctx.inner_width,
+    );
 }
 
 fn collapsed_thinking_preview(trimmed: &str, collapsed_marker: &str) -> Option<String> {
@@ -480,14 +461,23 @@ fn render_assistant_entry(
     cache: &mut MarkdownCache,
     ctx: TranscriptCtx<'_>,
 ) {
-    out.extend(render_markdown_incremental_with_options(
+    let prefix = &ctx.config.chrome.prefixes.assistant;
+    let content_width = prefix.content_width(ctx.inner_width);
+    let md_lines = render_markdown_incremental_with_options(
         cache,
         text,
         None,
         ctx.render.theme,
-        Some(ctx.inner_width),
+        Some(content_width),
         ctx.ascii,
-    ));
+    );
+    push_prefixed_wrapped_lines(
+        out,
+        md_lines,
+        prefix,
+        ctx.render.theme.message.assistant_prefix,
+        ctx.inner_width,
+    );
 }
 
 fn render_tool_call_entry(
@@ -509,14 +499,15 @@ fn render_tool_call_entry(
 }
 
 fn render_system_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: TranscriptCtx<'_>) {
-    let prefix = if ctx.ascii { "* " } else { "· " };
     let style = ctx.render.theme.message.system;
-    let wrap_style = LineWrapStyle {
-        prefix: style,
-        body: style,
-        width: ctx.inner_width,
-    };
-    push_wrapped_lines(out, prefix, None, text, wrap_style);
+    push_prefixed_text(
+        out,
+        text,
+        &ctx.config.chrome.prefixes.system,
+        style,
+        style,
+        ctx.inner_width,
+    );
 }
 
 fn render_markdown_entry(
@@ -585,34 +576,59 @@ fn render_shell_entry(
     }
 }
 
-fn push_wrapped_lines(
+fn push_prefixed_text(
     out: &mut Vec<Line<'static>>,
-    first_prefix: &str,
-    continuation_prefix: Option<&str>,
     text: &str,
-    style: LineWrapStyle,
+    prefix: &MessagePrefix,
+    prefix_style: Style,
+    body_style: Style,
+    width: u16,
 ) {
-    let width = usize::from(style.width);
-    let cont_indent = continuation_prefix
-        .map(|p| vec![Span::styled(p, style.prefix)])
-        .unwrap_or_default();
+    push_prefixed_wrapped_lines(
+        out,
+        text.split('\n')
+            .map(|raw_line| Line::from(Span::styled(raw_line, body_style))),
+        prefix,
+        prefix_style,
+        width,
+    );
+}
+
+fn push_prefixed_wrapped_lines<'a>(
+    out: &mut Vec<Line<'static>>,
+    lines: impl IntoIterator<Item = Line<'a>>,
+    prefix: &MessagePrefix,
+    prefix_style: Style,
+    width: u16,
+) {
+    let first = prefix.first();
+    let continuation = prefix.continuation();
+    let first_indent = if first.is_empty() {
+        Vec::new()
+    } else {
+        vec![Span::styled(first, prefix_style)]
+    };
+    let cont_indent = if continuation.is_empty() {
+        Vec::new()
+    } else {
+        vec![Span::styled(continuation.as_ref(), prefix_style)]
+    };
+
+    let width = usize::from(width);
     let first_options = WrapOptions::new(width)
-        .initial_indent(vec![Span::styled(first_prefix, style.prefix)])
+        .initial_indent(first_indent)
         .subsequent_indent(cont_indent.clone());
     let rest_options = WrapOptions::new(width)
         .initial_indent(cont_indent.clone())
         .subsequent_indent(cont_indent);
 
-    for (idx, raw_line) in text.split('\n').enumerate() {
+    for (idx, line) in lines.into_iter().enumerate() {
         let options = if idx == 0 {
             &first_options
         } else {
             &rest_options
         };
-        out.extend(wrap_line(
-            &Line::from(Span::styled(raw_line, style.body)),
-            options,
-        ));
+        out.extend(wrap_line(&line, options));
     }
 }
 

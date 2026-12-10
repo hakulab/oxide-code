@@ -3,7 +3,7 @@ use ratatui::style::{Color, Modifier, Style};
 
 use super::{MarkdownThemePatch, StatusLineThemePatch, StyleSpec, Theme, ThemePatch, parse_color};
 use crate::style::config::{
-    Density, InputBorderStyle, LayoutSlot, MessageStyle, TuiConfigPatch, resolve_tui_config,
+    Density, InputBorderStyle, LayoutSlot, MessagePrefix, TuiConfigPatch, resolve_tui_config,
 };
 
 #[test]
@@ -16,6 +16,24 @@ fn default_theme_sets_distinct_semantic_styles() {
     assert_eq!(
         theme.message.user_body.fg,
         Some(Color::Rgb(0xcd, 0xd6, 0xf4))
+    );
+    assert!(
+        !theme
+            .message
+            .thinking_prefix
+            .add_modifier
+            .contains(Modifier::ITALIC)
+    );
+    assert_eq!(
+        theme.message.assistant_prefix.fg,
+        Some(Color::Rgb(0xa6, 0xe3, 0xa1))
+    );
+    assert!(
+        theme
+            .message
+            .assistant_prefix
+            .add_modifier
+            .contains(Modifier::BOLD)
     );
     assert_eq!(theme.tool.error.fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
     assert_eq!(
@@ -313,9 +331,11 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
         prompt = "» "
 
         [tui.chrome]
-        message_style = "accent_bar"
         density = "normal"
         activity_indicator = true
+
+        [tui.chrome.prefixes]
+        user = { first = "▎ ", continuation = "▎ " }
     "#};
     let user_toml = indoc! {r#"
         [input]
@@ -344,7 +364,7 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
     );
     assert_eq!(resolved.input.border, InputBorderStyle::None);
     assert_eq!(resolved.input.prompt, "» ");
-    assert_eq!(resolved.chrome.message_style, MessageStyle::AccentBar);
+    assert_eq!(resolved.chrome.prefixes.user, MessagePrefix::rail("▎ "));
     assert_eq!(resolved.chrome.density, Density::Compact);
     assert!(!resolved.chrome.activity_indicator);
 }
@@ -427,6 +447,9 @@ fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
     for name in Theme::builtin_names() {
         let theme = Theme::by_name(name).expect("built-in palette should load");
         let tokens = [
+            ("message.user_prefix", theme.message.user_prefix),
+            ("message.thinking_prefix", theme.message.thinking_prefix),
+            ("message.assistant_prefix", theme.message.assistant_prefix),
             ("markdown.link", theme.markdown.link),
             ("markdown.table_border", theme.markdown.table_border),
             ("markdown.table_header", theme.markdown.table_header),
@@ -444,6 +467,14 @@ fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
                 "palette `{name}` should define style for `{token}`"
             );
         }
+        assert!(
+            !theme
+                .message
+                .thinking_prefix
+                .add_modifier
+                .contains(Modifier::ITALIC),
+            "palette `{name}` message.thinking_prefix should not force italic"
+        );
     }
 }
 
