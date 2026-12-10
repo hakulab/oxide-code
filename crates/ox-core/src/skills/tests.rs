@@ -584,6 +584,7 @@ async fn load_skill_tool_returns_body_and_handles_errors() {
             title: None,
             content: "Run cargo test.".into(),
             truncated: false,
+            omitted_lines: None,
         }]
     );
 

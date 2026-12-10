@@ -27,7 +27,7 @@ content:
 display:
   summary: src/sample.rs
   preview: lines 2-3 of 4
-  block[0]: code (lang=rs, start_line=2)
+  block[0]: code (lang=rs, start_line=2, omitted_lines=1)
         let prefix = "hello";
         format!("{prefix}, {name}!")
 

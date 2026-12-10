@@ -150,15 +150,15 @@ Response:
 
 `display` is optional and carries structured presentation metadata for UI hosts without altering the model-facing `content` string. It accepts `summary` (single-line header target), `preview` (single-line status or result count), and `blocks` (an array of tagged `DisplayBlock` objects discriminated by `"type"`):
 
-| `type`     | Fields                                                                    |
-| ---------- | ------------------------------------------------------------------------- |
-| `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`            |
-| `diff`     | `content`, optional `path`, `lang`, `additions`, `deletions`, `truncated` |
-| `markdown` | `content`, optional `title`, `truncated`                                  |
-| `fields`   | `fields` (`[{ "key": string, "value": string }]`), optional `title`       |
-| `text`     | `content`, optional `title`, `is_error`, `truncated`                      |
+| `type`     | Fields                                                                                     |
+| ---------- | ------------------------------------------------------------------------------------------ |
+| `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`, `omitted_lines`            |
+| `diff`     | `content`, optional `path`, `lang`, `additions`, `deletions`, `truncated`, `omitted_lines` |
+| `markdown` | `content`, optional `title`, `truncated`, `omitted_lines`                                  |
+| `fields`   | `fields` (`[{ "key": string, "value": string }]`), optional `title`                        |
+| `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
 
-The host sanitizes single-line fields (collapsing control characters and whitespace, capping at 120 characters) and clamps every block's `content` to at most `200` lines and `16 KiB` (`16384` UTF-8 bytes), setting `truncated: true` when shortened.
+The host sanitizes single-line fields (collapsing control characters and whitespace, capping at 120 characters) and clamps every block's `content` to at most `200` lines and `16 KiB` (`16384` UTF-8 bytes), setting `truncated: true` when shortened and adding any dropped lines to `omitted_lines`.
 
 ### `command/list`
 

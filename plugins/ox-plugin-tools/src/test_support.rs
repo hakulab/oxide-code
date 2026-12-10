@@ -69,6 +69,7 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             start_line,
             content,
             truncated,
+            omitted_lines,
         } => {
             let mut meta = Vec::new();
             if let Some(lang) = lang {
@@ -80,9 +81,7 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             if let Some(start_line) = start_line {
                 meta.push(format!("start_line={start_line}"));
             }
-            if *truncated {
-                meta.push("truncated=true".into());
-            }
+            push_truncation_meta(&mut meta, *truncated, *omitted_lines);
             write_block_header(out, idx, "code", &meta);
             write_indented_lines(out, "    ", content);
         }
@@ -94,6 +93,7 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             deletions,
             content,
             truncated,
+            omitted_lines,
         } => {
             let mut meta = Vec::new();
             if let Some(path) = path {
@@ -112,9 +112,7 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
                     meta.push(format!("-{del}"));
                 }
             }
-            if *truncated {
-                meta.push("truncated=true".into());
-            }
+            push_truncation_meta(&mut meta, *truncated, *omitted_lines);
             write_block_header(out, idx, "diff", &meta);
             write_indented_lines(out, "    ", content);
         }
@@ -123,14 +121,13 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             title,
             content,
             truncated,
+            omitted_lines,
         } => {
             let mut meta = Vec::new();
             if let Some(title) = title {
                 meta.push(format!("title={title}"));
             }
-            if *truncated {
-                meta.push("truncated=true".into());
-            }
+            push_truncation_meta(&mut meta, *truncated, *omitted_lines);
             write_block_header(out, idx, "markdown", &meta);
             write_indented_lines(out, "    ", content);
         }
@@ -151,6 +148,7 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             content,
             is_error,
             truncated,
+            omitted_lines,
         } => {
             let mut meta = Vec::new();
             if let Some(title) = title {
@@ -159,12 +157,19 @@ fn write_display_block(out: &mut String, idx: usize, block: &DisplayBlock) {
             if *is_error {
                 meta.push("is_error=true".into());
             }
-            if *truncated {
-                meta.push("truncated=true".into());
-            }
+            push_truncation_meta(&mut meta, *truncated, *omitted_lines);
             write_block_header(out, idx, "text", &meta);
             write_indented_lines(out, "    ", content);
         }
+    }
+}
+
+fn push_truncation_meta(meta: &mut Vec<String>, truncated: bool, omitted_lines: Option<usize>) {
+    if truncated {
+        meta.push("truncated=true".into());
+    }
+    if let Some(omitted) = omitted_lines {
+        meta.push(format!("omitted_lines={omitted}"));
     }
 }
 

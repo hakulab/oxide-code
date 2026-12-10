@@ -329,6 +329,7 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
             content: "hello".into(),
             is_error: false,
             truncated: false,
+            omitted_lines: None,
         });
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c1".into(),

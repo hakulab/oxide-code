@@ -13,9 +13,10 @@ use serde_json::{Value, json};
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 use crate::hooks::glob_matches;
 use crate::message::ToolSpec;
+use crate::tools::display::truncate_display_text_counted;
 use crate::tools::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, Tool, ToolContext, ToolDisplay, ToolError,
-    ToolOutput, truncate_display_text,
+    ToolOutput,
 };
 use crate::xdg;
 
@@ -345,8 +346,8 @@ impl Tool for LoadSkillTool {
             Ok(body) => {
                 let line_count = body.lines().count();
                 let line_word = if line_count == 1 { "line" } else { "lines" };
-                let (snippet, truncated) =
-                    truncate_display_text(&body, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+                let (snippet, truncated, omitted_lines) =
+                    truncate_display_text_counted(&body, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
                 let mut display = ToolDisplay::default()
                     .with_summary(name)
                     .with_preview(format!("{line_count} {line_word}"));
@@ -355,6 +356,7 @@ impl Tool for LoadSkillTool {
                         title: None,
                         content: snippet,
                         truncated,
+                        omitted_lines,
                     });
                 }
                 Ok(ToolOutput::ok(body).with_display(display))

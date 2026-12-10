@@ -47,6 +47,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                 start_line: Some(9),
                 content: "// compute\nfn add(a: i32) -> i32 { a + 1 }".into(),
                 truncated: true,
+                omitted_lines: None,
             },
         )),
     });
@@ -71,6 +72,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                 deletions: Some(1),
                 content: ALL_BLOCKS_DIFF.into(),
                 truncated: false,
+                omitted_lines: None,
             },
         )),
     });
@@ -94,6 +96,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                     title: Some("notes".into()),
                     content: "- Checked `ox-tui` rendering\n- **All good**".into(),
                     truncated: false,
+                    omitted_lines: None,
                 })
                 .with_block(DisplayBlock::Fields {
                     title: Some("summary".into()),
@@ -113,6 +116,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                     content: "warning: unused cache".into(),
                     is_error: true,
                     truncated: true,
+                    omitted_lines: None,
                 }),
         ),
     });
@@ -206,6 +210,7 @@ fn render_tool_display_narrow_and_tiny_widths() {
                     }
                     .into(),
                     truncated: true,
+                    omitted_lines: None,
                 }),
         ),
     });
@@ -251,11 +256,13 @@ fn render_tool_display_ascii_mode_emits_pure_ascii() {
                     start_line: Some(1),
                     content: "let x = 1;".into(),
                     truncated: true,
+                    omitted_lines: None,
                 })
                 .with_block(DisplayBlock::Markdown {
                     title: Some("notes".into()),
                     content: "- item one\n---".into(),
                     truncated: false,
+                    omitted_lines: None,
                 }),
         ),
     });
@@ -385,6 +392,7 @@ fn render_tool_display_applies_semantic_cell_colors() {
                     }
                     .into(),
                     truncated: false,
+                    omitted_lines: None,
                 })
                 .with_block(DisplayBlock::Code {
                     lang: Some("rs".into()),
@@ -392,12 +400,14 @@ fn render_tool_display_applies_semantic_cell_colors() {
                     start_line: Some(1),
                     content: "fn main() { let s = \"hi\"; }".into(),
                     truncated: false,
+                    omitted_lines: None,
                 })
                 .with_block(DisplayBlock::Text {
                     title: Some("stderr_note".into()),
                     content: "fatal_detail".into(),
                     is_error: true,
                     truncated: false,
+                    omitted_lines: None,
                 }),
         ),
     });

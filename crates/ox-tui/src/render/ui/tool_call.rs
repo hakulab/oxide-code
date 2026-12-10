@@ -314,6 +314,7 @@ fn render_display_blocks(
                 start_line,
                 content,
                 truncated,
+                omitted_lines: _,
             } => render_code_block(
                 out,
                 lang.as_deref(),
@@ -343,6 +344,7 @@ fn render_display_blocks(
                 title,
                 content,
                 truncated,
+                omitted_lines: _,
             } => render_markdown_block(out, title.as_deref(), content, *truncated, gutter_ctx),
             DisplayBlock::Fields { title, fields } => {
                 render_fields_block(out, title.as_deref(), fields, gutter_ctx);
@@ -352,6 +354,7 @@ fn render_display_blocks(
                 content,
                 is_error,
                 truncated,
+                omitted_lines: _,
             } => render_text_block(
                 out,
                 title.as_deref(),
@@ -398,6 +401,7 @@ fn is_block_empty(block: &DisplayBlock) -> bool {
             title,
             content,
             truncated,
+            ..
         } => !has_non_empty(title.as_deref()) && content.trim().is_empty() && !truncated,
         DisplayBlock::Text {
             title,

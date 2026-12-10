@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
+use crate::fs::resolve_non_empty_path;
 use crate::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE,
     ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path,
@@ -61,9 +62,7 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     let args: ReadArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
-    if args.path.trim().is_empty() {
-        return Err(ToolError::InvalidArgs("path must not be empty".into()));
-    }
+    let resolved = resolve_non_empty_path(ctx, &args.path)?;
     if args.offset == Some(0) {
         return Err(ToolError::InvalidArgs(
             "offset must be a 1-indexed line number (>= 1)".into(),
@@ -73,7 +72,6 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
         return Err(ToolError::InvalidArgs("limit must be >= 1".into()));
     }
 
-    let resolved = ctx.resolve_path(&args.path);
     let mut file = tokio::fs::File::open(&resolved).await?;
     let prefix = sniff_binary_prefix(&mut file, &args.path).await?;
 
@@ -95,6 +93,7 @@ struct ReadSlice {
     total_lines: usize,
     stopped_early: bool,
     display_content: String,
+    display_lines: usize,
     display_truncated: bool,
 }
 
@@ -181,6 +180,10 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
         collected += 1;
     }
 
+    if !stopped_early {
+        total_lines = line_idx;
+    }
+
     if stopped_early {
         let start_line = start_idx + 1;
         let end_line = start_idx + collected;
@@ -202,6 +205,7 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
         total_lines,
         stopped_early,
         display_content,
+        display_lines,
         display_truncated,
     })
 }
@@ -225,12 +229,16 @@ fn build_read_display(path: &str, start_idx: usize, read: &ReadSlice) -> ToolDis
         .with_summary(path.to_owned())
         .with_preview(preview);
     if read.collected > 0 {
+        let omitted = read
+            .total_lines
+            .saturating_sub(start_idx + read.display_lines);
         display = display.with_block(DisplayBlock::Code {
             lang: lang_from_path(path),
             title: None,
             start_line: Some(start_line),
             content: read.display_content.clone(),
             truncated: read.display_truncated,
+            omitted_lines: (omitted > 0).then_some(omitted),
         });
     }
     display
@@ -383,6 +391,7 @@ mod tests {
                 start_line: Some(2),
                 content: "beta\ngamma".into(),
                 truncated: false,
+                omitted_lines: Some(1),
             }]
         );
 
@@ -447,6 +456,19 @@ mod tests {
             .await
             .expect("read big");
         assert!(big_out.content.contains("Use offset="));
+        let big_display = big_out.display.expect("big display");
+        match &big_display.blocks[0] {
+            DisplayBlock::Code {
+                content,
+                truncated,
+                omitted_lines,
+                ..
+            } => {
+                assert!(*truncated);
+                assert_eq!(*omitted_lines, Some(1000 - content.lines().count()));
+            }
+            other => panic!("expected Code block, got {other:?}"),
+        }
 
         let long_out = execute(&ctx, json!({ "path": "long.txt" }))
             .await
@@ -457,6 +479,15 @@ mod tests {
                 .content
                 .ends_with("\n[Showing lines 1-1 of 2. Use offset=2 to continue.]")
         );
+        let long_display = long_out.display.expect("long display");
+        assert!(matches!(
+            long_display.blocks.as_slice(),
+            [DisplayBlock::Code {
+                truncated: true,
+                omitted_lines: Some(1),
+                ..
+            }]
+        ));
 
         let cases = [
             ("blank path", json!({ "path": "   " })),
