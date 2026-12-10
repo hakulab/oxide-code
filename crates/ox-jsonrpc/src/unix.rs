@@ -142,9 +142,21 @@ mod tests {
     use std::os::unix::fs::symlink;
     use std::sync::{Arc, Barrier};
 
+    use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
+    use crate::INVALID_REQUEST;
+
+    #[test]
+    fn reject_socket_shutdown_returns_invalid_request_error() {
+        let resp = reject_socket_shutdown(json!(7));
+        assert_eq!(resp.id, json!(7));
+        assert_eq!(resp.result, None);
+        let err = resp.error.expect("error payload");
+        assert_eq!(err.code, INVALID_REQUEST);
+        assert_eq!(err.message, SHUTDOWN_OVER_SOCKET_MESSAGE);
+    }
 
     #[test]
     fn lock_path_for_appends_lock_suffix_without_replacing_extension() {

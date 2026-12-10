@@ -968,7 +968,7 @@ mod tests {
                 "epoch out of bounds",
                 "session-show",
                 Some(3),
-                "invalid epoch 3",
+                "invalid epoch 3 for session session-show (available: 1..=2)",
             ),
             ("epoch zero", "session-show", Some(0), "invalid epoch 0"),
             (

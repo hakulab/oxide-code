@@ -148,6 +148,15 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn resolve_socket_path_requires_value() {
+        assert!(resolve_socket_path(None).is_err());
+        assert_eq!(
+            resolve_socket_path(Some(PathBuf::from("/tmp/mcp.sock"))).expect("path"),
+            PathBuf::from("/tmp/mcp.sock")
+        );
+    }
+
     #[tokio::test]
     async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
         let dir = tempfile::tempdir().expect("tempdir");
