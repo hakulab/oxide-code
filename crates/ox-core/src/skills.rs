@@ -198,13 +198,6 @@ impl SkillRegistry {
         registry
     }
 
-    /// Discovers skills from [`Self::default_roots`] followed by `extra_roots`.
-    pub fn discover_with_defaults(cwd: &Path, extra_roots: &[PathBuf]) -> Self {
-        let mut roots = Self::default_roots(cwd);
-        roots.extend(extra_roots.iter().cloned());
-        Self::discover(&roots)
-    }
-
     /// Registers `skill` if its name is not already present, returning `true` when inserted.
     pub fn register(&mut self, skill: Skill) -> bool {
         if self.skills.contains_key(&skill.name) {

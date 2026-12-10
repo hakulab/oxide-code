@@ -13,21 +13,12 @@ use tokio::sync::{Mutex, oneshot};
 use super::McpBridge;
 use crate::config::McpConfig;
 
-/// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio until `shutdown` or EOF.
-pub async fn serve<R, W>(reader: R, writer: W, config: McpConfig) -> std::io::Result<()>
-where
-    R: AsyncRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    serve_with_socket(reader, writer, config, None).await
-}
-
 /// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio and an optional Unix domain socket.
 ///
 /// The socket file permissions are restricted to `0o600` after binding. Callers should place
 /// `listen_path` inside a private directory with `0o700` permissions so other local users cannot
 /// connect between `bind` and `chmod`.
-pub async fn serve_with_socket<R, W>(
+pub async fn serve<R, W>(
     reader: R,
     writer: W,
     config: McpConfig,
@@ -37,10 +28,25 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    serve_with_socket_ready(reader, writer, config, listen_path, None).await
+    serve_inner(reader, writer, config, listen_path, None).await
 }
 
-pub(super) async fn serve_with_socket_ready<R, W>(
+#[cfg(test)]
+pub(super) async fn serve_with_ready<R, W>(
+    reader: R,
+    writer: W,
+    config: McpConfig,
+    listen_path: Option<PathBuf>,
+    ready: Option<oneshot::Sender<()>>,
+) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    serve_inner(reader, writer, config, listen_path, ready).await
+}
+
+async fn serve_inner<R, W>(
     reader: R,
     writer: W,
     config: McpConfig,

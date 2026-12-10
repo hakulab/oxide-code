@@ -6,7 +6,7 @@ use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, Mo
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
-use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
+use ox_core::agent::{AgentEvent, AgentStopReason, RunOptions, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::test_support::{AgentTestBuilder, text_turn_with_usage};
@@ -55,7 +55,12 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
             &mut app,
             &mut events,
             |messages, steering, cancel| {
-                agent.run_with_steering_and_cancel(messages, steering, cancel)
+                agent.run(
+                    messages,
+                    RunOptions::default()
+                        .with_steering(steering)
+                        .with_cancel(cancel),
+                )
             },
             |_, _| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),

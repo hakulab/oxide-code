@@ -34,7 +34,7 @@ Use `SystemPromptBuilder::apply_override(name, SectionOverride)` to modify a reg
 
 ## Declarative Directory Overrides
 
-Use `SystemPromptBuilder::apply_overrides_from_dir(dir)` to load `<section-name>.md` files from a directory:
+Use `SystemPromptBuilder::apply_overrides_from_dir(dir, vars)` to load `<section-name>.md` files from a directory:
 
 ```text
 .ox/prompts/

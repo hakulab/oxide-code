@@ -70,17 +70,14 @@ An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC
 
 `is_user_turn(&Message)` returns `true` only when `role == Role::User` and `content` contains at least one non-`ContentBlock::ToolResult` block. Tool-result feedback messages are therefore excluded when indexing user turns.
 
-- `SessionStore::rewind_to_message(session_id, message_id)` runs in a single `TransactionBehavior::Immediate` transaction: it bumps `sessions.updated_at`, verifies the session (`SessionError::NotFound`) and target message (`SessionError::MessageNotFound`), deletes all rows with `seq > target_seq`, and returns the deleted row count.
-- `SessionStore::rewind_to_user_turn(session_id, user_turn_index)` runs in a single `TransactionBehavior::Immediate` transaction: it bumps `sessions.updated_at`, verifies the session, resolves the zero-based human user turn (`SessionError::InvalidRewindTarget` when out of bounds), deletes all rows with `seq > target_seq`, and returns the deleted row count.
-- `Agent::rewind_to_user_message(user_turn_index)` rewinds the attached `SessionStore` before truncating `Agent::history`, providing strong exception safety so a storage error leaves in-memory history unchanged. When no `SessionStore` is attached, it truncates `Agent::history` directly.
+- `SessionStore::rewind(session_id, target)` runs in a single `TransactionBehavior::Immediate` transaction: it bumps `sessions.updated_at`, verifies the session (`SessionError::NotFound`), resolves `RewindTarget` (`Message(id)` with `SessionError::MessageNotFound`, or `AfterUserTurn(idx)` / `BeforeUserTurn(idx)` with `SessionError::InvalidRewindTarget`), deletes subsequent rows (and the target row for `BeforeUserTurn`), prunes superseded compactions, and returns the deleted row count.
+- `Agent::rewind(target)` rewinds the attached `SessionStore` before reloading `Agent::history`, providing strong exception safety so a storage error leaves in-memory history unchanged. When no `SessionStore` is attached, it truncates `Agent::history` directly for user-turn targets.
 
 ## Forking Sessions
 
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed blobs.
 
-- `SessionStore::fork_session(source_id, up_to_seq)` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, and copies all messages with `seq <= up_to_seq` (or all messages when `up_to_seq` is `None`).
-- `SessionStore::fork_session_at_seq(session_id, up_to_seq)` forks through `up_to_seq` and returns the newly created `SessionRecord`.
-- `SessionStore::fork_session_at_user_turn(source_id, user_turn_index)` resolves the zero-based human user turn index using `is_user_turn` and forks through that turn's sequence number.
+- `SessionStore::fork_session(source_id, at)` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, copies messages through `ForkPoint` (`Head`, `Seq(up_to_seq)`, or `UserTurn(user_turn_index)` resolved via `is_user_turn`), and returns the newly created `SessionRecord`.
 - `Agent::fork_session(user_turn_index)` forks the attached session and switches the active session identifier to the new fork, returning `Ok(None)` when no `SessionStore` is attached.
 - From the CLI, pass `--fork` (optionally with `--session <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place.
 

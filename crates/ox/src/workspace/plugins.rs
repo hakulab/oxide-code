@@ -329,7 +329,7 @@ pub(crate) async fn spawn_plugins(
             plugin_name: plugin_cfg.name.clone(),
             inner: Arc::clone(&callback),
         });
-        match PluginClient::spawn_with_state_db(plugin_cfg, scoped, state_db_path).await {
+        match PluginClient::spawn(plugin_cfg, scoped, state_db_path).await {
             Ok(client) => clients.push(Arc::new(client)),
 
             Err(err) => {

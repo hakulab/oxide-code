@@ -17,12 +17,14 @@ use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
 use ox_core::agent::{
-    Agent, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver, SteeringSender,
+    Agent, AgentEvent, AgentEventStream, CancellationToken, RunOptions, SteeringReceiver,
+    SteeringSender,
 };
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
+use ox_core::session::RewindTarget;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -133,13 +135,18 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
                 agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked")
-                    .run_with_steering_and_cancel(messages, steering, cancel)
+                    .run(
+                        messages,
+                        RunOptions::default()
+                            .with_steering(steering)
+                            .with_cancel(cancel),
+                    )
             },
             on_rewind: |turn_index, messages: &[Message]| {
                 let mut agent = agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked");
-                let result = agent.rewind_before_user_message(turn_index);
+                let result = agent.rewind(RewindTarget::BeforeUserTurn(turn_index));
                 agent.set_history(messages.to_vec());
                 result.map(|_| ()).map_err(|err| err.to_string())
             },

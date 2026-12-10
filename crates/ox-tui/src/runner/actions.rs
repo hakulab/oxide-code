@@ -12,6 +12,7 @@ use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
 use ox_core::process::{ProcessGroupChild, ProcessOutput};
+use ox_core::session::ForkPoint;
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
@@ -214,7 +215,8 @@ where
                 .lock()
                 .map_err(|_| "session store lock poisoned".to_owned())?;
             guard
-                .fork_session(source_id, None)
+                .fork_session(source_id, ForkPoint::Head)
+                .map(|record| record.id)
                 .map_err(|err| err.to_string())
         });
     match forked {

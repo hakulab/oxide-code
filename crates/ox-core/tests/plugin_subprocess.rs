@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError};
+use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError, ToolCallOptions};
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
@@ -25,7 +25,7 @@ async fn spawn_tool_call_and_shutdown() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-echo plugin");
     assert_eq!(client.manifest().name, "sh-echo");
@@ -33,7 +33,7 @@ async fn spawn_tool_call_and_shutdown() {
     assert_eq!(client.manifest().tools[0].name, "env_echo");
 
     let output = client
-        .call_tool("env_echo", json!({}))
+        .call_tool("env_echo", json!({}), ToolCallOptions::default())
         .await
         .expect("call env_echo tool");
     assert_eq!(output.content, "env=forwarded-42");
@@ -54,11 +54,11 @@ async fn spawn_crash_and_timeout_cleanup() {
         config: Value::Null,
     };
 
-    let crash_client = PluginClient::spawn(&crash_config, Arc::new(NoopHostCallback))
+    let crash_client = PluginClient::spawn(&crash_config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-crash plugin");
     let crash_err = crash_client
-        .call_tool("boom", json!({}))
+        .call_tool("boom", json!({}), ToolCallOptions::default())
         .await
         .expect_err("expected Closed error after child exit");
     assert!(
@@ -76,11 +76,11 @@ async fn spawn_crash_and_timeout_cleanup() {
         config: Value::Null,
     };
 
-    let hang_client = PluginClient::spawn(&hang_config, Arc::new(NoopHostCallback))
+    let hang_client = PluginClient::spawn(&hang_config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-hang plugin");
     let timeout_err = hang_client
-        .call_tool("hang", json!({}))
+        .call_tool("hang", json!({}), ToolCallOptions::default())
         .await
         .expect_err("expected Timeout error on hung child");
     assert!(
@@ -110,18 +110,18 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-cancel plugin");
 
     let err = client
-        .call_tool("hang", json!({}))
+        .call_tool("hang", json!({}), ToolCallOptions::default())
         .await
         .expect_err("expected Timeout error");
     assert!(matches!(err, PluginError::Timeout(300)));
 
     let pong = client
-        .call_tool("ping", json!({}))
+        .call_tool("ping", json!({}), ToolCallOptions::default())
         .await
         .expect("transport should remain usable after timeout");
     assert_eq!(pong.content, "pong-after-timeout");
@@ -154,7 +154,7 @@ async fn dropping_plugin_client_kills_grandchildren() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-drop-gc plugin");
     let grandchild = read_pid_file(&pid_file).await;

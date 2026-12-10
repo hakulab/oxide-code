@@ -67,6 +67,32 @@ impl HostCallback for NoopHostCallback {
     }
 }
 
+/// Optional per-call context for [`PluginClient::call_tool`].
+#[derive(Debug, Default, Clone, Copy)]
+pub struct ToolCallOptions<'a> {
+    /// Optional active working directory forwarded to the plugin.
+    pub cwd: Option<&'a Path>,
+    /// Optional cancellation token that sends `$/cancelRequest` if triggered before the plugin
+    /// responds.
+    pub cancel: Option<&'a CancellationToken>,
+}
+
+impl<'a> ToolCallOptions<'a> {
+    /// Sets the working directory forwarded in `tool/call`.
+    #[must_use]
+    pub const fn with_cwd(mut self, cwd: &'a Path) -> Self {
+        self.cwd = Some(cwd);
+        self
+    }
+
+    /// Sets the cancellation token for the in-flight `tool/call` request.
+    #[must_use]
+    pub const fn with_cancel(mut self, cancel: &'a CancellationToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
 struct PluginInitOptions<'a> {
     plugin_config: Value,
     state_db_path: Option<&'a Path>,
@@ -92,16 +118,10 @@ impl fmt::Debug for PluginClient {
 
 impl PluginClient {
     /// Spawns a plugin subprocess and completes the `initialize` handshake.
+    ///
+    /// When `state_db_path` is provided, injects `OX_STATE_DB` unless already configured in
+    /// `config.env`, and forwards `state_db_path` in `initialize`.
     pub async fn spawn(
-        config: &PluginConfig,
-        callback: Arc<dyn HostCallback>,
-    ) -> Result<Self, PluginError> {
-        Self::spawn_with_state_db(config, callback, None).await
-    }
-
-    /// Spawns a plugin subprocess with an optional state database path, injecting `OX_STATE_DB`
-    /// unless already configured in `config.env`, and forwarding `state_db_path` in `initialize`.
-    pub async fn spawn_with_state_db(
         config: &PluginConfig,
         callback: Arc<dyn HostCallback>,
         state_db_path: Option<&Path>,
@@ -186,34 +206,26 @@ impl PluginClient {
         &self.manifest
     }
 
-    /// Invokes a plugin tool via `tool/call`.
-    pub async fn call_tool(&self, name: &str, arguments: Value) -> Result<ToolOutput, PluginError> {
-        self.call_tool_with_cancel(name, arguments, None, None)
-            .await
-    }
-
-    /// Invokes a plugin tool via `tool/call`, optionally forwarding the active working directory
-    /// `cwd` and cancelling the in-flight request with `$/cancelRequest` if `cancel` is triggered
-    /// before the plugin responds.
-    pub async fn call_tool_with_cancel(
+    /// Invokes a plugin tool via `tool/call` with optional working directory and cancellation
+    /// controls.
+    pub async fn call_tool(
         &self,
         name: &str,
         arguments: Value,
-        cwd: Option<&Path>,
-        cancel: Option<&CancellationToken>,
+        options: ToolCallOptions<'_>,
     ) -> Result<ToolOutput, PluginError> {
         let mut params = json!({
             "name": name,
             "arguments": arguments,
         });
-        if let Some(cwd) = cwd
+        if let Some(cwd) = options.cwd
             && let Some(obj) = params.as_object_mut()
         {
             obj.insert("cwd".into(), json!(cwd.to_string_lossy()));
         }
 
         let result = self
-            .request_with_cancel("tool/call", params, cancel)
+            .request_with_cancel("tool/call", params, options.cancel)
             .await?;
         let parsed: ToolCallResult = serde_json::from_value(result)?;
         Ok(ToolOutput {
@@ -381,11 +393,12 @@ impl Tool for PluginTool {
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
         match self
             .client
-            .call_tool_with_cancel(
+            .call_tool(
                 &self.spec.name,
                 args,
-                Some(ctx.cwd.as_path()),
-                Some(&ctx.cancel),
+                ToolCallOptions::default()
+                    .with_cwd(ctx.cwd.as_path())
+                    .with_cancel(&ctx.cancel),
             )
             .await
         {

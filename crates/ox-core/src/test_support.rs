@@ -603,7 +603,13 @@ mod tests {
             .system("stay concise")
             .build();
 
-        let events: Vec<AgentEvent> = agent.run(vec![Message::user("hi")]).collect().await;
+        let events: Vec<AgentEvent> = agent
+            .run(
+                vec![Message::user("hi")],
+                crate::agent::RunOptions::default(),
+            )
+            .collect()
+            .await;
         assert!(matches!(&events[0], AgentEvent::TextDelta(t) if t == "hello"));
         assert!(matches!(
             &events[1],

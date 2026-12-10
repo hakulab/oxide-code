@@ -346,7 +346,7 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
 }
 
 #[test]
-fn discover_with_defaults_includes_project_and_extra_roots() {
+fn discover_combines_default_and_extra_roots() {
     let temp = TempDir::new().expect("tempdir");
     let cwd = temp.path().join("repo");
     let extra = temp.path().join("extra");
@@ -376,7 +376,9 @@ fn discover_with_defaults_includes_project_and_extra_roots() {
         "},
     );
 
-    let registry = SkillRegistry::discover_with_defaults(&cwd, &[extra]);
+    let mut roots = SkillRegistry::default_roots(&cwd);
+    roots.push(extra);
+    let registry = SkillRegistry::discover(&roots);
     assert!(registry.get("alpha").is_some());
     assert!(registry.get("beta").is_some());
 }

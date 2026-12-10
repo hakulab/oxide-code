@@ -149,6 +149,31 @@ pub enum AgentEvent {
     Error(String),
 }
 
+/// Optional mid-stream controls for an [`Agent::run`] execution.
+#[derive(Debug, Default)]
+pub struct RunOptions {
+    /// Optional mid-stream steering receiver for queued or interrupting user input.
+    pub steering: Option<SteeringReceiver>,
+    /// Optional external cancellation token to abort the run.
+    pub cancel: Option<CancellationToken>,
+}
+
+impl RunOptions {
+    /// Attaches a mid-stream [`SteeringReceiver`] to this run.
+    #[must_use]
+    pub fn with_steering(mut self, steering: SteeringReceiver) -> Self {
+        self.steering = Some(steering);
+        self
+    }
+
+    /// Attaches an external [`CancellationToken`] to this run.
+    #[must_use]
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+}
+
 /// Boxed stream of [`AgentEvent`] items produced by [`Agent::run`].
 pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 
@@ -307,48 +332,13 @@ impl Agent {
         self.history = history;
     }
 
-    /// Starts the multi-turn agent loop with `messages` and returns a stream of [`AgentEvent`]s.
-    pub fn run(&self, messages: Vec<Message>) -> AgentEventStream {
-        self.run_internal(messages, None, None)
-    }
-
-    /// Starts the multi-turn agent loop with `messages` and a mid-stream [`SteeringReceiver`],
-    /// returning a stream of [`AgentEvent`]s.
-    pub fn run_with_steering(
-        &self,
-        messages: Vec<Message>,
-        steering: SteeringReceiver,
-    ) -> AgentEventStream {
-        self.run_internal(messages, Some(steering), None)
-    }
-
-    /// Starts the multi-turn agent loop with `messages` and an external [`CancellationToken`],
-    /// returning a stream of [`AgentEvent`]s.
-    pub fn run_with_cancel(
-        &self,
-        messages: Vec<Message>,
-        cancel: CancellationToken,
-    ) -> AgentEventStream {
-        self.run_internal(messages, None, Some(cancel))
-    }
-
-    /// Starts the multi-turn agent loop with `messages`, a mid-stream [`SteeringReceiver`], and an
-    /// external [`CancellationToken`], returning a stream of [`AgentEvent`]s.
-    pub fn run_with_steering_and_cancel(
-        &self,
-        messages: Vec<Message>,
-        steering: SteeringReceiver,
-        cancel: CancellationToken,
-    ) -> AgentEventStream {
-        self.run_internal(messages, Some(steering), Some(cancel))
-    }
-
-    fn run_internal(
-        &self,
-        messages: Vec<Message>,
-        mut steering: Option<SteeringReceiver>,
-        external_cancel: Option<CancellationToken>,
-    ) -> AgentEventStream {
+    /// Starts the multi-turn agent loop with `messages` and `options`, returning a stream of
+    /// [`AgentEvent`]s.
+    pub fn run(&self, messages: Vec<Message>, options: RunOptions) -> AgentEventStream {
+        let RunOptions {
+            mut steering,
+            cancel: external_cancel,
+        } = options;
         if let (Some(receiver), Some(parent)) = (steering.as_mut(), external_cancel.as_ref()) {
             receiver.attach_parent_cancel(parent.clone());
         }

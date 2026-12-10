@@ -124,7 +124,7 @@ fn add_section_and_extend_sections_compose_with_dir_overrides() {
         ]
     );
 
-    let applied = builder.apply_overrides_from_dir(dir.path()).unwrap();
+    let applied = builder.apply_overrides_from_dir(dir.path(), &[]).unwrap();
     assert_eq!(applied, 1);
 
     let expected = indoc! {"
@@ -153,7 +153,7 @@ fn apply_overrides_from_dir_loads_markdown_files_and_skips_unknowns() {
         .with_section("tools", "Default tools.")
         .with_section("instructions", "Default instructions.");
 
-    let applied = builder.apply_overrides_from_dir(dir.path()).unwrap();
+    let applied = builder.apply_overrides_from_dir(dir.path(), &[]).unwrap();
     assert_eq!(applied, 2);
 
     let expected = indoc! {"
@@ -181,10 +181,7 @@ fn apply_overrides_from_dir_with_vars_renders_default_and_extra_vars() {
 
     let mut builder = SystemPromptBuilder::new().with_section("instructions", "Base rules.");
     let applied = builder
-        .apply_overrides_from_dir_with_vars(
-            dir.path(),
-            &[("cwd", "/work/app"), ("model", "ox-model")],
-        )
+        .apply_overrides_from_dir(dir.path(), &[("cwd", "/work/app"), ("model", "ox-model")])
         .unwrap();
 
     assert_eq!(applied, 1);
@@ -221,17 +218,19 @@ fn apply_overrides_from_dir_handles_missing_dir_and_read_errors() {
     let missing = dir.path().join("does-not-exist");
 
     let mut builder = SystemPromptBuilder::new().with_section("identity", "Default.");
-    assert_eq!(builder.apply_overrides_from_dir(&missing).unwrap(), 0);
+    assert_eq!(builder.apply_overrides_from_dir(&missing, &[]).unwrap(), 0);
 
     let file_path = dir.path().join("not-a-dir");
     fs::write(&file_path, "x").unwrap();
-    let err = builder.apply_overrides_from_dir(&file_path).unwrap_err();
+    let err = builder
+        .apply_overrides_from_dir(&file_path, &[])
+        .unwrap_err();
     assert!(matches!(err, PromptError::ReadDir { .. }));
 
     let bad_dir = TempDir::new().unwrap();
     fs::write(bad_dir.path().join("identity.md"), [0xff, 0xfe]).unwrap();
     let err = builder
-        .apply_overrides_from_dir(bad_dir.path())
+        .apply_overrides_from_dir(bad_dir.path(), &[])
         .unwrap_err();
     assert!(matches!(err, PromptError::ReadFile { .. }));
 }

@@ -309,7 +309,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError};
+    use ox_core::plugin::{NoopHostCallback, PluginClient, PluginError, ToolCallOptions};
     use ox_jsonrpc::{
         CANCEL_REQUEST_METHOD, INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR,
         REQUEST_CANCELLED, Request, Response, read_line, write_message,
@@ -396,11 +396,10 @@ mod tests {
         fs::write(dir_b.path().join("other.txt"), "from b\n").expect("write other");
 
         let pre_edit = client
-            .call_tool_with_cancel(
+            .call_tool(
                 "edit",
                 json!({ "path": "note.txt", "edits": [{ "old_text": "world", "new_text": "rust" }] }),
-                Some(dir_a.path()),
-                None,
+                ToolCallOptions::default().with_cwd(dir_a.path()),
             )
             .await
             .expect("edit call");
@@ -408,11 +407,10 @@ mod tests {
         assert!(pre_edit.content.contains("must be read"));
 
         let read_a = client
-            .call_tool_with_cancel(
+            .call_tool(
                 "read",
                 json!({ "path": "note.txt" }),
-                Some(dir_a.path()),
-                None,
+                ToolCallOptions::default().with_cwd(dir_a.path()),
             )
             .await
             .expect("read dir_a");
@@ -420,11 +418,10 @@ mod tests {
         assert_eq!(read_a.content, "1\thello world");
 
         let edit_a = client
-            .call_tool_with_cancel(
+            .call_tool(
                 "edit",
                 json!({ "path": "note.txt", "edits": [{ "old_text": "world", "new_text": "rust" }] }),
-                Some(dir_a.path()),
-                None,
+                ToolCallOptions::default().with_cwd(dir_a.path()),
             )
             .await
             .expect("edit dir_a");
@@ -435,11 +432,10 @@ mod tests {
         );
 
         let read_b = client
-            .call_tool_with_cancel(
+            .call_tool(
                 "read",
                 json!({ "path": "other.txt" }),
-                Some(dir_b.path()),
-                None,
+                ToolCallOptions::default().with_cwd(dir_b.path()),
             )
             .await
             .expect("read dir_b");
@@ -447,7 +443,7 @@ mod tests {
         assert_eq!(read_b.content, "1\tfrom b");
 
         let err = client
-            .call_tool("nonexistent", json!({}))
+            .call_tool("nonexistent", json!({}), ToolCallOptions::default())
             .await
             .expect_err("unknown tool");
         assert!(matches!(
@@ -480,11 +476,12 @@ mod tests {
         let bash_cancel = cancel.clone();
         let bash_task = tokio::spawn(async move {
             bash_client
-                .call_tool_with_cancel(
+                .call_tool(
                     "bash",
                     json!({ "command": script }),
-                    Some(&bash_cwd),
-                    Some(&bash_cancel),
+                    ToolCallOptions::default()
+                        .with_cwd(&bash_cwd)
+                        .with_cancel(&bash_cancel),
                 )
                 .await
         });
@@ -493,11 +490,10 @@ mod tests {
 
         let fast_read = tokio::time::timeout(
             Duration::from_secs(2),
-            client.call_tool_with_cancel(
+            client.call_tool(
                 "read",
                 json!({ "path": "fast.txt" }),
-                Some(dir.path()),
-                None,
+                ToolCallOptions::default().with_cwd(dir.path()),
             ),
         )
         .await
@@ -518,11 +514,10 @@ mod tests {
         .await;
 
         let follow_up = client
-            .call_tool_with_cancel(
+            .call_tool(
                 "bash",
                 json!({ "command": "printf 'still-alive'" }),
-                Some(dir.path()),
-                None,
+                ToolCallOptions::default().with_cwd(dir.path()),
             )
             .await
             .expect("follow-up bash");
@@ -637,7 +632,11 @@ mod tests {
         let bash_cwd = dir.path().to_path_buf();
         let bash_task = tokio::spawn(async move {
             bash_client
-                .call_tool_with_cancel("bash", json!({ "command": script }), Some(&bash_cwd), None)
+                .call_tool(
+                    "bash",
+                    json!({ "command": script }),
+                    ToolCallOptions::default().with_cwd(&bash_cwd),
+                )
                 .await
         });
 

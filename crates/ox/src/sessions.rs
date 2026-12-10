@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::session::{SessionStore, generate_session_id};
+use ox_core::session::{ForkPoint, SessionStore, generate_session_id};
 
 use crate::SessionShowArgs;
 
@@ -164,8 +164,9 @@ fn fork_session(
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
     let new_id = store
-        .fork_session(source_id, None)
-        .with_context(|| format!("failed to fork session {source_id}"))?;
+        .fork_session(source_id, ForkPoint::Head)
+        .with_context(|| format!("failed to fork session {source_id}"))?
+        .id;
     let prior_messages = load_hydrated_active_messages(store, &new_id)?;
     writeln!(stderr, "[session] forked {source_id} -> {new_id}")?;
     Ok(ActiveSession {

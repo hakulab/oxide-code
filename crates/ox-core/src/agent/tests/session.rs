@@ -3,14 +3,14 @@ use std::sync::{Arc, Mutex};
 use futures_util::StreamExt as _;
 use tempfile::tempdir;
 
-use super::super::{Agent, AgentEvent};
+use super::super::{Agent, AgentEvent, RunOptions};
 use super::empty_agent;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::Wire;
 use crate::config::{AttachmentsConfig, ProviderWire};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
-use crate::session::{SessionError, SessionStore};
+use crate::session::{RewindTarget, SessionError, SessionStore};
 use crate::test_support::{AgentTestBuilder, ScriptedWire, SessionSeed, text_turn};
 
 #[test]
@@ -60,7 +60,7 @@ fn agent_rewind_to_user_message_preserves_history_on_storage_error() {
         .with_history(history.clone());
 
     let err = agent
-        .rewind_to_user_message(5)
+        .rewind(RewindTarget::AfterUserTurn(5))
         .expect_err("out of bounds rewind");
     assert!(matches!(
         err,
@@ -72,7 +72,9 @@ fn agent_rewind_to_user_message_preserves_history_on_storage_error() {
     ));
     assert_eq!(agent.history(), history.as_slice());
 
-    let deleted = agent.rewind_to_user_message(0).expect("rewind to turn 0");
+    let deleted = agent
+        .rewind(RewindTarget::AfterUserTurn(0))
+        .expect("rewind to turn 0");
     assert_eq!(deleted, 3);
     assert_eq!(agent.history(), &[Message::user("turn 0")]);
     assert_eq!(
@@ -96,10 +98,23 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
         Message::user("turn 0"),
         Message::assistant("reply 0"),
         Message::user("turn 1"),
+        Message::assistant("reply 1"),
     ]);
 
+    let msg_err = agent
+        .rewind(RewindTarget::Message(1))
+        .expect_err("detached rewind by message id must fail");
+    assert!(matches!(
+        msg_err,
+        SessionError::MessageNotFound {
+            session_id,
+            message_id: 1,
+        } if session_id.is_empty()
+    ));
+    assert_eq!(agent.history().len(), 4);
+
     let oob_err = agent
-        .rewind_to_user_message(2)
+        .rewind(RewindTarget::AfterUserTurn(2))
         .expect_err("out of bounds in-memory rewind");
     assert!(matches!(
         oob_err,
@@ -109,11 +124,70 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
             available_turns: 2,
         } if session_id.is_empty()
     ));
-    assert_eq!(agent.history().len(), 3);
+    assert_eq!(agent.history().len(), 4);
 
-    let removed = agent.rewind_to_user_message(0).expect("rewind in memory");
-    assert_eq!(removed, 2);
+    let removed_before = agent
+        .rewind(RewindTarget::BeforeUserTurn(1))
+        .expect("rewind before turn 1 in memory");
+    assert_eq!(removed_before, 2);
+    assert_eq!(
+        agent.history(),
+        &[Message::user("turn 0"), Message::assistant("reply 0")]
+    );
+
+    let removed = agent
+        .rewind(RewindTarget::AfterUserTurn(0))
+        .expect("rewind after turn 0 in memory");
+    assert_eq!(removed, 1);
     assert_eq!(agent.history(), &[Message::user("turn 0")]);
+
+    let cleared = agent
+        .rewind(RewindTarget::BeforeUserTurn(0))
+        .expect("rewind before turn 0 in memory");
+    assert_eq!(cleared, 1);
+    assert_eq!(agent.history(), []);
+}
+
+#[test]
+fn agent_rewind_by_message_id_syncs_attached_session_store() {
+    let dir = tempdir().expect("create tempdir");
+    let history = vec![
+        Message::user("turn 0"),
+        Message::assistant("reply 0"),
+        Message::user("turn 1"),
+    ];
+    let store = SessionSeed::new("session-msg")
+        .title("By Message")
+        .messages(history.clone())
+        .into_shared_store();
+    let stored = store
+        .lock()
+        .expect("lock store")
+        .load_messages("session-msg")
+        .expect("load messages");
+    let target_id = stored[1].id;
+
+    let mut agent = empty_agent(dir.path())
+        .with_session(Arc::clone(&store), "session-msg")
+        .with_history(history);
+
+    let deleted = agent
+        .rewind(RewindTarget::Message(target_id))
+        .expect("rewind to reply 0 by message id");
+    assert_eq!(deleted, 1);
+    assert_eq!(
+        agent.history(),
+        &[Message::user("turn 0"), Message::assistant("reply 0")]
+    );
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .load_messages("session-msg")
+            .expect("load remaining messages")
+            .len(),
+        2
+    );
 }
 
 #[test]
@@ -133,7 +207,7 @@ fn agent_rewind_to_user_message_preserves_history_when_sqlite_fails() {
         .with_history(history.clone());
 
     let sqlite_err = agent
-        .rewind_to_user_message(0)
+        .rewind(RewindTarget::AfterUserTurn(0))
         .expect_err("missing session in store");
     assert!(matches!(
         sqlite_err,
@@ -161,7 +235,7 @@ fn agent_rewind_before_user_message_syncs_session_and_clears_on_zero() {
         .with_session(Arc::clone(&store), "session-1");
 
     let deleted = agent
-        .rewind_before_user_message(1)
+        .rewind(RewindTarget::BeforeUserTurn(1))
         .expect("rewind before turn 1");
     assert_eq!(deleted, 2);
     assert_eq!(
@@ -179,7 +253,7 @@ fn agent_rewind_before_user_message_syncs_session_and_clears_on_zero() {
     );
 
     let cleared = agent
-        .rewind_before_user_message(0)
+        .rewind(RewindTarget::BeforeUserTurn(0))
         .expect("rewind before turn 0");
     assert_eq!(cleared, 2);
     assert_eq!(agent.history(), []);
@@ -376,7 +450,9 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
     assert_eq!(agent.history()[0].content[1], attachment);
     run_follow_up_turn(&agent, "after fork").await;
 
-    let deleted = agent.rewind_to_user_message(0).expect("rewind to turn 0");
+    let deleted = agent
+        .rewind(RewindTarget::AfterUserTurn(0))
+        .expect("rewind to turn 0");
     assert_eq!(deleted, 2);
     assert_eq!(agent.history()[0].content[1], attachment);
     run_follow_up_turn(&agent, "after rewind").await;
@@ -391,6 +467,6 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
 async fn run_follow_up_turn(agent: &Agent, prompt: &str) {
     let mut next_turn = agent.history().to_vec();
     next_turn.push(Message::user(prompt));
-    let events: Vec<_> = agent.run(next_turn).collect().await;
+    let events: Vec<_> = agent.run(next_turn, RunOptions::default()).collect().await;
     assert!(matches!(events.last(), Some(AgentEvent::Done { .. })));
 }

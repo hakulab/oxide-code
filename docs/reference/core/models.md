@@ -3,7 +3,7 @@ title: Model Catalog and Profiles
 description: Built-in and custom TOML model catalogs, capabilities, and provider profiles.
 ---
 
-`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load`, `ModelCatalog::load_from`, `ModelCatalog::from_toml`, and `ModelCatalog::load_file`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-core/catalog/models.toml).
+`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load_from`, and `ModelCatalog::from_toml`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-core/catalog/models.toml).
 
 ## Catalog Schema
 
@@ -35,7 +35,7 @@ input_modalities = ["text", "image"]
 
 ## Local Catalog Overrides
 
-`ModelCatalog::load` merges up to three layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
+`ModelCatalog::load_from` merges up to three layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
 
 | Layer    | Path                          | Description                                                       |
 | -------- | ----------------------------- | ----------------------------------------------------------------- |
@@ -43,7 +43,7 @@ input_modalities = ["text", "image"]
 | User     | `~/.config/ox/models.toml`    | User overrides under `$XDG_CONFIG_HOME`                           |
 | Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
 
-Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust](trust.md)). You can also load a standalone TOML file with `ModelCatalog::load_file` and call `ModelCatalog::merge` on `ModelCatalog::builtin()`.
+Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust](trust.md)). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
 
 ## Reasoning Effort Clamping
 
