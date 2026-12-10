@@ -45,6 +45,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | Document                                                   | Topic                                                            |
 | ---------------------------------------------------------- | ---------------------------------------------------------------- |
 | [Plugin Protocol](reference/extensions/plugin-protocol.md) | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks          |
+| [Plugin UI](reference/extensions/plugin-ui.md)             | Shared render context, ANSI statusline and views, and tool cards |
 | [Hooks](reference/extensions/hooks.md)                     | Out-of-process command hooks, lifecycle events, and error policy |
 | [Skills](reference/extensions/skills.md)                   | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
 | [Subagents](reference/extensions/subagents.md)             | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |

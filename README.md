@@ -44,7 +44,7 @@ A minimal, extensible Rust coding agent harness (`ox`) built for experienced eng
 - **Composable, declarative TUI**
 
   - Mix TOML color palettes ([Themes](docs/reference/tui/themes.md)) with composable glyph and layout presets ([TUI](docs/reference/tui/tui.md)).
-  - Out-of-process statusline (`ox-plugin-statusline`) running as a shared Unix-socket daemon across concurrent TUI sessions with configurable layout styles and custom command segments (see [Statusline](docs/reference/tui/statusline.md)).
+  - Configurable out-of-process statusline (`ox-plugin-statusline`) with layout styles and custom command segments, alongside fullscreen plugin views such as `/stats` (see [Statusline](docs/reference/tui/statusline.md)).
 
 - **Native ACP and headless modes**
 

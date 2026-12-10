@@ -5,11 +5,12 @@ description: Guide to writing out-of-process oxide-code plugins over stdio JSON-
 
 `oxide-code` (`ox`) keeps its Rust core (`ox-core`) minimal and exposes every major agent surface to out-of-process plugins. Plugins communicate with the host over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), so you can write them in Rust, Python, TypeScript, Go, or any language that reads stdin and writes stdout.
 
-See [Plugin Protocol](../reference/extensions/plugin-protocol.md) for the full wire specification and JSON schemas.
+See [Plugin Protocol](../reference/extensions/plugin-protocol.md) for the full wire specification and JSON schemas, and [Plugin UI](../reference/extensions/plugin-ui.md) for ANSI statusline rendering, fullscreen views, and `ToolDisplay` blocks.
 
 ## Why Build on `ox`
 
 - **Zero language lock-in**: Each plugin is a standalone executable spawned by the host over stdio NDJSON, with no Rust crate dependency on `ox-core` internals.
+- **Language-agnostic ANSI UI**: Any language that can emit ANSI SGR lines over JSON-RPC can build custom statuslines and fullscreen interactive views using the host-supplied `context.render` viewport dimensions, glyph settings, and pre-rendered `ansi` palette.
 - **One protocol for every surface**: A single plugin process can provide tools, slash commands, lifecycle hooks, system prompt sections, attachment converters, compaction, and contextual hints.
 - **Declarative configuration**: Users configure plugins under `[[plugins]]` in `config.toml`, passing custom `env` variables and an arbitrary `config` object that `ox` forwards in `initialize`.
 - **Safe defaults and graceful lifecycle**: The host pipes plugin stderr and forwards lines to diagnostic logs, enforces per-request timeouts (`timeout_ms`), sends `shutdown`, and terminates the child process on exit.
@@ -39,7 +40,8 @@ Declare tools with JSON Schema `input_schema` entries in `PluginManifest.tools`.
 
 Declare slash commands in `PluginManifest.commands` (with optional `default_keybinding`) or serve them dynamically via [`command/list`](../reference/extensions/plugin-protocol.md#commandlist).
 
-- Use [`command/invoke`](../reference/extensions/plugin-protocol.md#commandinvoke) to receive the raw argument string alongside runtime `context` and return `{ content, description, mode }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
+- Use [`command/invoke`](../reference/extensions/plugin-protocol.md#commandinvoke) to receive the raw argument string alongside runtime `context` (including `context.render` in interactive TUI hosts) and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
+- Return an optional `view` payload containing ANSI SGR lines (either multi-tab `tabs` or the single-tab `{ title?, lines }` shorthand) to open the host's fullscreen interactive shell with tab navigation, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI](../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell).
 - Plugins can override the built-in `/stats` command by advertising a command named `stats`. The host injects `OX_STATE_DB` into the plugin environment and passes `state_db_path` in `initialize` and `command/invoke`, allowing a custom `/stats` plugin to query `$XDG_STATE_HOME/ox/state.db` directly.
 
 ### Custom Compaction
@@ -81,10 +83,16 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 ## Official Plugins
 
-The workspace ships official plugins under `plugins/` covering both the `ox-core` plugin protocol and `ox-tui` rendering. See [Official Plugins](../reference/plugins/index.md) for the catalog, installation, configuration, and usage.
+The workspace ships official plugins under `plugins/` covering both the `ox-core` plugin protocol and `ox-tui` ANSI rendering:
+
+- [`plugins/ox-plugin-stats/`](https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-stats): Implements `/stats` with a standalone ANSI SGR renderer consuming `context.render` to produce a 4-tab fullscreen view (`Overview`, `Models`, `Tools`, `Context`) and timeframe filters.
+- [`plugins/ox-plugin-statusline/`](https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-statusline): Renders multi-style ANSI SGR statuslines over a shared Unix-socket daemon or stdio.
+
+See [Official Plugins](../reference/plugins/index.md) for the full catalog, installation, configuration, and usage.
 
 ## Next Steps
 
 - [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
+- [Plugin UI](../reference/extensions/plugin-ui.md): Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
 - [Official Plugins](../reference/plugins/index.md): Shipped plugins under `plugins/` as reference implementations.
 - [Configuration](../reference/core/configuration.md): Layering `[[plugins]]` and distributing plugins via `package_roots`.

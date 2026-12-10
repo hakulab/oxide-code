@@ -36,6 +36,7 @@ Regenerate deterministic lossless `.webp` previews and the animated hero demo fo
    - **Alignment and geometry**: borders, gutters, columns, and background fills line up cleanly across rows and edges.
    - **Spacing and rhythm**: adjacent blocks, labels, and chrome breathe cleanly without crowding or uneven gaps.
    - **Contrast, glyphs, and bounds**: text, badges, and Nerd Font glyphs are legible, properly proportioned, and free of clipping or overlap.
+   - **Typography and numeric alignment**: wrapped notices, labels, and tables avoid a trailing orphan word on the last line, use consistent numeric units, and align value / percentage columns cleanly.
 
 4. **Iterate until clean**. Adjust `ox-tui` rendering, `ox-tui-svg` geometry, or the preview scene, then repeat steps 2 and 3.
 
