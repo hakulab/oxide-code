@@ -2,7 +2,9 @@
 
 `ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) by querying the host SQLite state database in read-only mode, returning a 4-tab interactive `PluginView` (`Overview`, `Models`, `Tools`, `Context`) alongside a Markdown fallback, and advertising a static `stats_command` contextual TUI hint.
 
-![/stats usage summary table rendered in the TUI](../../docs/assets/plugins/stats-command.webp)
+![/stats Overview tab rendered in the TUI](../../docs/assets/plugins/stats-command.webp)
+
+![/stats Context tab rendered in the TUI](../../docs/assets/plugins/stats-context.webp)
 
 ## Building
 

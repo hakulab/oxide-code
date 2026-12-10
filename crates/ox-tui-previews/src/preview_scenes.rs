@@ -9,6 +9,10 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
+use ox_core::plugin::{
+    BarItem, ColumnAlign, HeatmapDay, KpiItem, MeterSegment, MeterStatus, MeterTone, NoticeTone,
+    PluginView, TableColumn, ViewBlock, ViewFilter, ViewTab,
+};
 use ox_core::session::{SessionStore, SessionSummary};
 use ox_core::state::now_millis;
 use ox_core::tools::{DisplayBlock, ToolDisplay};
@@ -77,6 +81,10 @@ pub fn render_static_previews() -> StaticPreviews {
         (
             "plugins/stats-command.svg",
             build_stats_command_svg(&mut statusline),
+        ),
+        (
+            "plugins/stats-context.svg",
+            build_stats_context_svg(&mut statusline),
         ),
         (
             "plugins/statusline-styles.svg",
@@ -505,25 +513,380 @@ fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
 
 fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
-    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
-        input_tokens: CONTEXT_TOKENS_26_PCT,
-        output_tokens: 0,
-        reasoning_tokens: 0,
-        cache_read_tokens: 0,
-        cache_write_tokens: 0,
-    }));
-    app.push_markdown_message(indoc! {"
-        ## Usage Summary (All Time)
+    app.open_plugin_view("stats".to_owned(), "stats".to_owned(), preview_stats_view());
 
-        | Model | Turns | Input | Output | Cache Read | Cache Write | Est. Cost |
-        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-        | `claude-sonnet-5-5` | 18 | 284500 | 14280 | 192400 | 31600 | $1.1842 |
-        | `gpt-6.2-sol` | 9 | 112400 | 6840 | 64800 | 0 | $0.4215 |
-        | `gemini-4-neon` | 5 | 48200 | 2960 | 18500 | 0 | $0.0938 |
-        | **Total** | **32** | **445100** | **24080** | **275700** | **31600** | **$1.6995** |
-    "});
+    render_app_svg(&mut app, statusline, 25, "ox - /stats", mocha_canvas())
+}
 
-    render_app_svg(&mut app, statusline, 16, "ox - /stats", mocha_canvas())
+fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
+    let mut app = base_app(mocha_theme(), false);
+    app.open_plugin_view("stats".to_owned(), "stats".to_owned(), preview_stats_view());
+    _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
+
+    render_app_svg(
+        &mut app,
+        statusline,
+        28,
+        "ox - /stats (context)",
+        mocha_canvas(),
+    )
+}
+
+fn preview_stats_view() -> PluginView {
+    PluginView {
+        title: "Stats".to_owned(),
+        filters: vec![
+            ViewFilter {
+                id: "7d".to_owned(),
+                label: "7d".to_owned(),
+                args: "7d".to_owned(),
+            },
+            ViewFilter {
+                id: "30d".to_owned(),
+                label: "30d".to_owned(),
+                args: "30d".to_owned(),
+            },
+            ViewFilter {
+                id: "all".to_owned(),
+                label: "All".to_owned(),
+                args: "all".to_owned(),
+            },
+        ],
+        active_filter: Some("30d".to_owned()),
+        tabs: vec![
+            preview_stats_overview_tab(),
+            ViewTab {
+                id: "models".to_owned(),
+                label: "Models".to_owned(),
+                scope_label: Some("Last 30 days".to_owned()),
+                filterable: true,
+                blocks: Vec::new(),
+            },
+            ViewTab {
+                id: "tools".to_owned(),
+                label: "Tools".to_owned(),
+                scope_label: Some("Last 30 days".to_owned()),
+                filterable: true,
+                blocks: Vec::new(),
+            },
+            preview_stats_context_tab(),
+        ],
+    }
+}
+
+fn preview_stats_overview_tab() -> ViewTab {
+    let heatmap_days = preview_stats_heatmap_days();
+    let active_days = heatmap_days.iter().filter(|day| day.value > 0).count();
+
+    ViewTab {
+        id: "overview".to_owned(),
+        label: "Overview".to_owned(),
+        scope_label: Some("Last 30 days".to_owned()),
+        filterable: true,
+        blocks: vec![
+            ViewBlock::KpiStrip {
+                items: vec![
+                    KpiItem {
+                        label: "Sessions".to_owned(),
+                        value: "42".to_owned(),
+                        detail: Some("318 turns".to_owned()),
+                    },
+                    KpiItem {
+                        label: "Total Tokens".to_owned(),
+                        value: "4.82M".to_owned(),
+                        detail: Some("3.94M in · 214.6K out".to_owned()),
+                    },
+                    KpiItem {
+                        label: "Cache Hit Rate".to_owned(),
+                        value: "74.2%".to_owned(),
+                        detail: Some("2.92M read".to_owned()),
+                    },
+                    KpiItem {
+                        label: "Output TPS".to_owned(),
+                        value: "86.4 tok/s".to_owned(),
+                        detail: Some("avg 3.2s · TTFT 420ms".to_owned()),
+                    },
+                ],
+            },
+            ViewBlock::Heatmap {
+                title: "Activity (last 24 weeks)".to_owned(),
+                subtitle: Some(format!("{active_days} active days")),
+                days: heatmap_days,
+                metric_label: "tokens".to_owned(),
+            },
+            ViewBlock::Table {
+                title: Some("Highlights".to_owned()),
+                columns: vec![
+                    TableColumn {
+                        header: "Metric".to_owned(),
+                        align: ColumnAlign::Left,
+                        priority: 0,
+                    },
+                    TableColumn {
+                        header: "Value".to_owned(),
+                        align: ColumnAlign::Right,
+                        priority: 0,
+                    },
+                ],
+                rows: vec![
+                    vec!["Current streak".to_owned(), "12 days".to_owned()],
+                    vec!["Longest streak".to_owned(), "19 days".to_owned()],
+                    vec![
+                        "Peak day".to_owned(),
+                        "2026-11-18 (412.5K tokens)".to_owned(),
+                    ],
+                    vec![
+                        "Favorite model".to_owned(),
+                        "claude-opus-5-5 (58.4%)".to_owned(),
+                    ],
+                    vec![
+                        "Avg turn latency".to_owned(),
+                        "3.2s (TTFT 420ms)".to_owned(),
+                    ],
+                ],
+                footer: None,
+            },
+            preview_stats_top_models(),
+        ],
+    }
+}
+
+fn preview_stats_top_models() -> ViewBlock {
+    ViewBlock::BarList {
+        title: "Top Models".to_owned(),
+        items: vec![
+            BarItem {
+                label: "claude-opus-5-5".to_owned(),
+                value_label: "2.81M".to_owned(),
+                share: 0.584,
+                detail: Some("58.4% · 174 turns".to_owned()),
+            },
+            BarItem {
+                label: "claude-sonnet-5-5".to_owned(),
+                value_label: "1.34M".to_owned(),
+                share: 0.278,
+                detail: Some("27.8% · 96 turns".to_owned()),
+            },
+            BarItem {
+                label: "gpt-6.2-sol".to_owned(),
+                value_label: "486.2K".to_owned(),
+                share: 0.101,
+                detail: Some("10.1% · 34 turns".to_owned()),
+            },
+            BarItem {
+                label: "gemini-4-neon".to_owned(),
+                value_label: "178.4K".to_owned(),
+                share: 0.037,
+                detail: Some("3.7% · 14 turns".to_owned()),
+            },
+        ],
+    }
+}
+
+fn preview_stats_context_tab() -> ViewTab {
+    ViewTab {
+        id: "context".to_owned(),
+        label: "Context".to_owned(),
+        scope_label: Some("Current session".to_owned()),
+        filterable: false,
+        blocks: vec![
+            preview_stats_context_meter(),
+            preview_stats_context_table(),
+            ViewBlock::Notice {
+                tone: NoticeTone::Tip,
+                text: "Context usage is healthy. Use /compact [focus] anytime to trim older history or /clear to start fresh.".to_owned(),
+            },
+        ],
+    }
+}
+
+fn preview_stats_context_meter() -> ViewBlock {
+    ViewBlock::Meter {
+        title: "Context Window".to_owned(),
+        subtitle: Some("claude-opus-5-5 (anthropic) · 36.2% of 1.00M".to_owned()),
+        total: 1_000_000,
+        used: 362_000,
+        unit: "tokens".to_owned(),
+        threshold_pct: Some(80.0),
+        status: MeterStatus::Healthy,
+        segments: vec![
+            MeterSegment {
+                label: "System prompt".to_owned(),
+                value: 18_400,
+                detail: None,
+                tone: MeterTone::Primary,
+            },
+            MeterSegment {
+                label: "Tool definitions".to_owned(),
+                value: 24_600,
+                detail: Some("14 tools (3 deferred loaded)".to_owned()),
+                tone: MeterTone::Accent,
+            },
+            MeterSegment {
+                label: "Conversation messages".to_owned(),
+                value: 148_200,
+                detail: Some("12 user · 18 assistant".to_owned()),
+                tone: MeterTone::Success,
+            },
+            MeterSegment {
+                label: "Tool outputs".to_owned(),
+                value: 134_800,
+                detail: Some("29 results · largest: read (31.4K)".to_owned()),
+                tone: MeterTone::Warning,
+            },
+            MeterSegment {
+                label: "Reasoning / thinking".to_owned(),
+                value: 36_000,
+                detail: None,
+                tone: MeterTone::Error,
+            },
+            MeterSegment {
+                label: "Free space".to_owned(),
+                value: 638_000,
+                detail: None,
+                tone: MeterTone::Muted,
+            },
+        ],
+    }
+}
+
+fn preview_stats_context_table() -> ViewBlock {
+    ViewBlock::Table {
+        title: Some("Context Breakdown".to_owned()),
+        columns: vec![
+            TableColumn {
+                header: "Category".to_owned(),
+                align: ColumnAlign::Left,
+                priority: 0,
+            },
+            TableColumn {
+                header: "Tokens".to_owned(),
+                align: ColumnAlign::Right,
+                priority: 0,
+            },
+            TableColumn {
+                header: "Share".to_owned(),
+                align: ColumnAlign::Right,
+                priority: 1,
+            },
+            TableColumn {
+                header: "Details".to_owned(),
+                align: ColumnAlign::Left,
+                priority: 2,
+            },
+        ],
+        rows: vec![
+            vec![
+                "System prompt".to_owned(),
+                "18.4K".to_owned(),
+                "1.8%".to_owned(),
+                "Active system prompt".to_owned(),
+            ],
+            vec![
+                "Tool definitions".to_owned(),
+                "24.6K".to_owned(),
+                "2.5%".to_owned(),
+                "14 tools (3 deferred loaded)".to_owned(),
+            ],
+            vec![
+                "Conversation messages".to_owned(),
+                "148.2K".to_owned(),
+                "14.8%".to_owned(),
+                "12 user · 18 assistant".to_owned(),
+            ],
+            vec![
+                "Tool outputs".to_owned(),
+                "134.8K".to_owned(),
+                "13.5%".to_owned(),
+                "29 results · largest: read (31.4K)".to_owned(),
+            ],
+            vec![
+                "Reasoning / thinking".to_owned(),
+                "36.0K".to_owned(),
+                "3.6%".to_owned(),
+                "Reasoning blocks".to_owned(),
+            ],
+            vec![
+                "Free space".to_owned(),
+                "638.0K".to_owned(),
+                "63.8%".to_owned(),
+                "Remaining context window".to_owned(),
+            ],
+        ],
+        footer: Some(vec![
+            "Total Used".to_owned(),
+            "362.0K".to_owned(),
+            "36.2%".to_owned(),
+            "of 1.00M window".to_owned(),
+        ]),
+    }
+}
+
+/// Generates 24 complete Mon-Sun weeks (2026-06-22 through 2026-12-06) with realistic weekday-heavy
+/// coding intensity and a 12-day active streak at the end.
+fn preview_stats_heatmap_days() -> Vec<HeatmapDay> {
+    const MONTH_DAYS: [(u32, u32); 7] = [
+        (6, 30),
+        (7, 31),
+        (8, 31),
+        (9, 30),
+        (10, 31),
+        (11, 30),
+        (12, 31),
+    ];
+
+    let mut days = Vec::with_capacity(168);
+    let mut month_idx = 0usize;
+    let mut dom = 22u32;
+
+    for offset in 0..168usize {
+        let (month, max_dom) = MONTH_DAYS[month_idx];
+        let dow = offset % 7;
+        let week = offset / 7;
+        let is_weekend = dow >= 5;
+        let is_recent_streak = offset >= 156;
+        let level = if is_recent_streak {
+            match (offset * 5 + dow) % 4 {
+                0 => 2,
+                1 => 3,
+                2 => 4,
+                _ => 1,
+            }
+        } else if is_weekend {
+            match (week * 3 + dow) % 7 {
+                0 | 1 => 2,
+                2 | 3 => 1,
+                _ => 0,
+            }
+        } else {
+            match (week * 5 + dow * 3 + (week / 4)) % 11 {
+                0 | 1 => 0,
+                2 | 3 => 1,
+                4..=6 => 2,
+                7..=9 => 3,
+                _ => 4,
+            }
+        };
+        let value = match level {
+            0 => 0,
+            1 => 42_000,
+            2 => 118_000,
+            3 => 246_000,
+            _ => 384_000,
+        };
+        days.push(HeatmapDay {
+            date: format!("2026-{month:02}-{dom:02}"),
+            value,
+            level,
+        });
+
+        dom += 1;
+        if dom > max_dom {
+            dom = 1;
+            month_idx += 1;
+        }
+    }
+    days
 }
 
 fn build_statusline_styles_svg(statusline: &mut StatuslineHelper) -> String {
