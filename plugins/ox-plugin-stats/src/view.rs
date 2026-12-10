@@ -785,7 +785,7 @@ struct ContextMetrics {
     used: u64,
     total: u64,
     free: u64,
-    fill_pct: f64,
+    fill_pct: Option<f64>,
     status: MeterStatus,
     conversation_tokens: u64,
     tool_defs_detail: String,
@@ -798,17 +798,14 @@ impl ContextMetrics {
         let used = ctx.latest_context_tokens;
         let total = ctx.context_window.unwrap_or(used);
         let free = total.saturating_sub(used);
-        let fill_pct = if total > 0 {
-            (u64_to_f64(used) / u64_to_f64(total)) * 100.0
-        } else {
-            0.0
-        };
-        let status = if fill_pct > 80.0 {
-            MeterStatus::NearLimit
-        } else if fill_pct >= 60.0 {
-            MeterStatus::Caution
-        } else {
-            MeterStatus::Healthy
+        let fill_pct = ctx
+            .context_window
+            .filter(|&w| w > 0)
+            .map(|w| (u64_to_f64(used) / u64_to_f64(w)) * 100.0);
+        let status = match fill_pct {
+            Some(pct) if pct > 80.0 => MeterStatus::NearLimit,
+            Some(pct) if pct >= 60.0 => MeterStatus::Caution,
+            _ => MeterStatus::Healthy,
         };
         let conversation_tokens = ctx
             .user_tokens
@@ -901,18 +898,19 @@ fn build_context_meter(ctx: &SessionContextSnapshot, m: &ContextMetrics) -> View
         });
     }
 
-    let subtitle = match &ctx.provider {
-        Some(provider) => format!(
-            "{} ({provider}) · {} of {}",
-            ctx.model,
-            format_pct(m.fill_pct),
+    let model_label = match &ctx.provider {
+        Some(provider) => format!("{} ({provider})", ctx.model),
+        None => ctx.model.clone(),
+    };
+    let subtitle = match m.fill_pct {
+        Some(pct) => format!(
+            "{model_label} · {} of {}",
+            format_pct(pct),
             format_tokens(m.total)
         ),
         None => format!(
-            "{} · {} of {}",
-            ctx.model,
-            format_pct(m.fill_pct),
-            format_tokens(m.total)
+            "{model_label} · {} used (window unknown)",
+            format_tokens(m.used)
         ),
     };
 
@@ -1007,7 +1005,7 @@ fn build_context_table(ctx: &SessionContextSnapshot, m: &ContextMetrics) -> View
         footer: Some(vec![
             "Total Used".to_owned(),
             format_tokens(m.used),
-            format_pct(m.fill_pct),
+            m.fill_pct.map_or_else(|| "--".to_owned(), format_pct),
             ctx.context_window.map_or_else(
                 || "Window size unknown".to_owned(),
                 |w| format!("of {} window", format_tokens(w)),
@@ -1305,5 +1303,45 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn context_window_unknown_stays_healthy_without_false_near_limit_warning() {
+        let mut ctx = sample_session_context(42_000, 200_000);
+        ctx.context_window = None;
+        ctx.provider = None;
+
+        let view = build_stats_view(StatsRange::Month, &StatsReport::default(), Some(&ctx));
+        let parsed: CorePluginView =
+            serde_json::from_value(serde_json::to_value(&view).expect("serialize"))
+                .expect("deserialize");
+
+        let CoreViewBlock::Meter {
+            status,
+            subtitle,
+            segments,
+            ..
+        } = &parsed.tabs[3].blocks[0]
+        else {
+            panic!("context tab first block should be a Meter");
+        };
+        assert_eq!(*status, CoreMeterStatus::Healthy);
+        assert_eq!(
+            subtitle.as_deref(),
+            Some("test-model · 42.0K used (window unknown)")
+        );
+        assert_eq!(segments.len(), 5);
+
+        let CoreViewBlock::Table { footer, .. } = &parsed.tabs[3].blocks[1] else {
+            panic!("context tab second block should be a Table");
+        };
+        let footer = footer.as_ref().expect("context table should have footer");
+        assert_eq!(footer[2], "--");
+        assert_eq!(footer[3], "Window size unknown");
+
+        let CoreViewBlock::Notice { tone, .. } = &parsed.tabs[3].blocks[2] else {
+            panic!("context tab third block should be a Notice");
+        };
+        assert_eq!(*tone, CoreNoticeTone::Tip);
     }
 }

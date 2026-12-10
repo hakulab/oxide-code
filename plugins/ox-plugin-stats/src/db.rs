@@ -346,6 +346,7 @@ fn query_usage_summary(
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             {reasoning_sum} AS reasoning_tokens,
             SUM(cost_micros) AS cost_micros,
+            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
             AVG(duration_ms) AS avg_duration_ms,
             {ttft_avg} AS avg_ttft_ms
@@ -363,9 +364,10 @@ fn query_usage_summary(
         let cache_write_tokens = non_neg_u64(row.get(6)?);
         let reasoning_tokens = non_neg_u64(row.get(7)?);
         let cost_micros: Option<i64> = row.get(8)?;
-        let total_duration_ms = non_neg_u64(row.get(9)?);
-        let avg_duration_ms: Option<f64> = row.get(10)?;
-        let avg_ttft_ms: Option<f64> = row.get(11)?;
+        let timed_output_tokens = non_neg_u64(row.get(9)?);
+        let total_duration_ms = non_neg_u64(row.get(10)?);
+        let avg_duration_ms: Option<f64> = row.get(11)?;
+        let avg_ttft_ms: Option<f64> = row.get(12)?;
 
         Ok(UsageSummary {
             sessions,
@@ -379,7 +381,7 @@ fn query_usage_summary(
             cost_micros,
             avg_duration_ms,
             avg_ttft_ms,
-            output_tps: compute_output_tps(output_tokens, total_duration_ms),
+            output_tps: compute_output_tps(timed_output_tokens, total_duration_ms),
             cache_hit_pct: compute_cache_hit_pct(
                 input_tokens,
                 cache_read_tokens,
@@ -420,6 +422,7 @@ fn query_model_summaries(
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             {reasoning_sum} AS reasoning_tokens,
             SUM(cost_micros) AS cost_micros,
+            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
             AVG(duration_ms) AS avg_duration_ms
         FROM usage_events
@@ -446,8 +449,9 @@ fn query_model_summaries(
         let cache_write_tokens = non_neg_u64(row.get(6)?);
         let reasoning_tokens = non_neg_u64(row.get(7)?);
         let cost_micros: Option<i64> = row.get(8)?;
-        let model_duration_ms = non_neg_u64(row.get(9)?);
-        let avg_duration_ms: Option<f64> = row.get(10)?;
+        let timed_output_tokens = non_neg_u64(row.get(9)?);
+        let model_duration_ms = non_neg_u64(row.get(10)?);
+        let avg_duration_ms: Option<f64> = row.get(11)?;
 
         let model_tokens = input_tokens
             .saturating_add(output_tokens)
@@ -477,7 +481,7 @@ fn query_model_summaries(
                 cache_write_tokens,
             ),
             avg_duration_ms,
-            output_tps: compute_output_tps(output_tokens, model_duration_ms),
+            output_tps: compute_output_tps(timed_output_tokens, model_duration_ms),
             cost_micros,
         })
     })?;
@@ -687,10 +691,10 @@ fn quantize_intensity(value: u64, sorted_non_zero: &[u64]) -> u8 {
     }
 
     if sorted_non_zero.len() >= 4 {
-        let len = sorted_non_zero.len();
-        let p25 = sorted_non_zero[len / 4];
-        let p50 = sorted_non_zero[len / 2];
-        let p75 = sorted_non_zero[(len * 3) / 4];
+        let last = sorted_non_zero.len() - 1;
+        let p25 = sorted_non_zero[last / 4];
+        let p50 = sorted_non_zero[last / 2];
+        let p75 = sorted_non_zero[(last * 3) / 4];
         if value <= p25 {
             1
         } else if value <= p50 {
@@ -860,10 +864,9 @@ mod tests {
     fn quantize_intensity_handles_sparse_and_quartile_distributions() {
         assert_eq!(quantize_intensity(0, &[10, 20, 30, 40]), 0);
         assert_eq!(quantize_intensity(10, &[10, 20, 30, 40]), 1);
-        assert_eq!(quantize_intensity(20, &[10, 20, 30, 40]), 1);
-        assert_eq!(quantize_intensity(30, &[10, 20, 30, 40]), 2);
-        assert_eq!(quantize_intensity(40, &[10, 20, 30, 40]), 3);
-        assert_eq!(quantize_intensity(50, &[10, 20, 30, 40]), 4);
+        assert_eq!(quantize_intensity(20, &[10, 20, 30, 40]), 2);
+        assert_eq!(quantize_intensity(30, &[10, 20, 30, 40]), 3);
+        assert_eq!(quantize_intensity(40, &[10, 20, 30, 40]), 4);
 
         assert_eq!(quantize_intensity(25, &[25, 100]), 1);
         assert_eq!(quantize_intensity(100, &[25, 100]), 4);
@@ -1028,5 +1031,56 @@ mod tests {
         assert_eq!(report.usage.cost_micros, None);
         assert_eq!(report.tools, Vec::new());
         assert_eq!(report.heatmap.len(), HEATMAP_DAYS);
+    }
+
+    #[test]
+    fn query_stats_report_excludes_rows_without_duration_from_output_tps() {
+        let dir = TempDir::new().expect("tempdir should be created");
+        let db_path = dir.path().join("mixed-timing.db");
+        let store = StateStore::open(&db_path).expect("state store should open");
+        let now_ms = 1_750_000_000_000;
+
+        store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - 2_000,
+                session_id: Some("s1".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens: 100,
+                output_tokens: 200,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: None,
+                duration_ms: Some(2_000),
+                ttft_ms: None,
+                is_error: false,
+            })
+            .expect("timed usage event should record");
+
+        store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - 1_000,
+                session_id: Some("s1".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens: 100,
+                output_tokens: 10_000,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: None,
+                duration_ms: None,
+                ttft_ms: None,
+                is_error: false,
+            })
+            .expect("usage event without duration should record");
+
+        let report = query_stats_report(&db_path, StatsRange::All, now_ms)
+            .expect("mixed-timing report should succeed");
+
+        assert_eq!(report.usage.output_tokens, 10_200);
+        assert!((report.usage.output_tps.expect("overall tps") - 100.0).abs() < 1e-6);
+        assert!((report.usage.by_model[0].output_tps.expect("model tps") - 100.0).abs() < 1e-6);
     }
 }

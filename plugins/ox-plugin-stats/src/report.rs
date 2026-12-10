@@ -75,7 +75,7 @@ pub(crate) fn format_tokens(tokens: u64) -> String {
 
 pub(crate) fn format_duration_ms(ms: f64) -> String {
     if ms >= 60_000.0 {
-        let total_secs = ms / 1_000.0;
+        let total_secs = (ms / 1_000.0).round();
         let mins = (total_secs / 60.0).floor();
         let secs = total_secs - mins * 60.0;
         format!("{mins:.0}m {secs:.0}s")
@@ -122,6 +122,7 @@ mod tests {
         assert_eq!(format_tokens(1_250_000), "1.25M");
         assert_eq!(format_duration_ms(420.0), "420ms");
         assert_eq!(format_duration_ms(1_450.0), "1.45s");
+        assert_eq!(format_duration_ms(119_600.0), "2m 0s");
         assert_eq!(format_duration_ms(125_000.0), "2m 5s");
         assert_eq!(format_bytes(512.0), "512 B");
         assert_eq!(format_bytes(1_536.0), "1.5 KB");
