@@ -321,7 +321,7 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
 fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
     let mut app = test_app();
 
-    // 1. ToolCallStart records summary; ToolResult attaches non-empty display while keeping start summary.
+    // 1. ToolCallStart records summary. ToolResult attaches non-empty display while keeping it.
     let display = ToolDisplay::default()
         .with_preview("42 lines")
         .with_block(DisplayBlock::Text {

@@ -261,7 +261,7 @@ where
 ///
 /// This function is cancel-safe when the caller preserves `buf` across cancellations (for example
 /// inside `tokio::select!`). Partial bytes already consumed from `reader` remain in `buf` and are
-/// completed on the next call; `buf` is only drained once a full line (or EOF) has been read.
+/// completed on the next call, and `buf` is only drained once a full line (or EOF) has been read.
 pub async fn read_line_into<R>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<String>>
 where
     R: AsyncBufRead + Unpin,

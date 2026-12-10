@@ -821,7 +821,7 @@ async fn timeout_sends_cancel_and_keeps_transport_usable() {
             assert_eq!(cancel["params"]["id"], slow_id);
             assert!(cancel.get("id").is_none());
 
-            // Send a late cancellation error response; host should ignore it.
+            // Send a late cancellation error response, which the host should ignore.
             peer.respond_err(&slow_id, &RpcError::request_cancelled("timed out"))
                 .await;
 
