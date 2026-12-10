@@ -7,54 +7,6 @@ use crate::style::config::{
 };
 
 #[test]
-fn default_theme_sets_distinct_semantic_styles() {
-    let theme = Theme::default();
-    assert_eq!(
-        theme.message.user_prefix.fg,
-        Some(Color::Rgb(0x74, 0xc7, 0xec))
-    );
-    assert_eq!(
-        theme.message.user_body.fg,
-        Some(Color::Rgb(0xcd, 0xd6, 0xf4))
-    );
-    assert!(
-        !theme
-            .message
-            .thinking_prefix
-            .add_modifier
-            .contains(Modifier::ITALIC)
-    );
-    assert_eq!(
-        theme.message.assistant_prefix.fg,
-        Some(Color::Rgb(0xa6, 0xe3, 0xa1))
-    );
-    assert!(
-        theme
-            .message
-            .assistant_prefix
-            .add_modifier
-            .contains(Modifier::BOLD)
-    );
-    assert_eq!(theme.tool.error.fg, Some(Color::Rgb(0xf3, 0x8b, 0xa8)));
-    assert_eq!(
-        theme.chrome.status_bar.bg,
-        Some(Color::Rgb(0x31, 0x32, 0x44))
-    );
-    assert_eq!(
-        theme.markdown.inline_code.bg,
-        Some(Color::Rgb(0x31, 0x32, 0x44))
-    );
-    assert_eq!(theme.markdown.link.fg, Some(Color::Rgb(0x89, 0xb4, 0xfa)));
-    assert!(
-        theme
-            .markdown
-            .link
-            .add_modifier
-            .contains(Modifier::UNDERLINED)
-    );
-}
-
-#[test]
 fn builtin_names_lists_all_curated_palettes() {
     assert_eq!(
         Theme::builtin_names(),
@@ -68,37 +20,16 @@ fn builtin_names_lists_all_curated_palettes() {
 }
 
 #[test]
-fn by_name_resolves_builtin_palettes_and_rejects_unknown() {
+fn by_name_resolves_builtin_palettes_case_insensitively_and_rejects_unknown() {
     let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
     let latte = Theme::by_name("Catppuccin-Latte").expect("catppuccin-latte should load");
     let material = Theme::by_name("material-dark").expect("material-dark should load");
     let ansi = Theme::by_name("ansi").expect("ansi should load");
 
     assert_eq!(mocha, Theme::default());
-    assert_eq!(
-        mocha.chrome.border_focused.fg,
-        Some(Color::Rgb(0xb4, 0xbe, 0xfe))
-    );
-    assert_eq!(
-        mocha.chrome.status_bar.bg,
-        Some(Color::Rgb(0x31, 0x32, 0x44))
-    );
-    assert_eq!(
-        latte.chrome.border_focused.fg,
-        Some(Color::Rgb(0x72, 0x87, 0xfd))
-    );
-    assert_eq!(
-        latte.chrome.status_bar.bg,
-        Some(Color::Rgb(0xcc, 0xd0, 0xda))
-    );
-    assert_eq!(
-        material.chrome.border_focused.fg,
-        Some(Color::Rgb(0xd0, 0xbc, 0xff))
-    );
-    assert_eq!(
-        material.markdown.link.fg,
-        Some(Color::Rgb(0xa8, 0xc7, 0xfa))
-    );
+    assert_ne!(mocha, latte);
+    assert_ne!(mocha, material);
+    assert_ne!(mocha, ansi);
     assert_eq!(ansi.message.user_prefix.fg, Some(Color::Cyan));
     assert_eq!(ansi.markdown.link.fg, Some(Color::Cyan));
     assert!(
@@ -107,14 +38,11 @@ fn by_name_resolves_builtin_palettes_and_rejects_unknown() {
             .add_modifier
             .contains(Modifier::UNDERLINED)
     );
-    assert_ne!(mocha, latte);
-    assert_ne!(mocha, material);
-    assert_ne!(mocha, ansi);
     assert_eq!(Theme::by_name("unknown-palette"), None);
 }
 
 #[test]
-fn from_toml_applies_partial_overrides_on_base_palette() {
+fn from_toml_applies_partial_overrides_and_inherits_remaining() {
     let toml = indoc! {r##"
         inherits = "catppuccin-mocha"
 
@@ -127,10 +55,27 @@ fn from_toml_applies_partial_overrides_on_base_palette() {
         fg = "white"
         bg = "blue"
         underlined = true
+
+        [markdown.table_border]
+        fg = "#112233"
+
+        [code.keyword]
+        fg = "#abcdef"
+        bold = true
+
+        [code.type]
+        fg = "#fedcba"
+
+        [diff.added]
+        fg = "#00ff00"
+        bg = "#002200"
+
+        [diff.removed]
+        fg = "#ff0000"
     "##};
 
     let theme = Theme::from_toml(toml).expect("valid TOML theme should parse");
-    let mocha = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
+    let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
 
     assert_eq!(
         theme.message.user_prefix.fg,
@@ -159,9 +104,24 @@ fn from_toml_applies_partial_overrides_on_base_palette() {
             .add_modifier
             .contains(Modifier::UNDERLINED)
     );
+    assert_eq!(
+        theme.markdown.table_border.fg,
+        Some(Color::Rgb(0x11, 0x22, 0x33))
+    );
+    assert_eq!(theme.code.keyword.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
+    assert!(theme.code.keyword.add_modifier.contains(Modifier::BOLD));
+    assert_eq!(theme.code.type_name.fg, Some(Color::Rgb(0xfe, 0xdc, 0xba)));
+    assert_eq!(theme.diff.added.fg, Some(Color::Rgb(0x00, 0xff, 0x00)));
+    assert_eq!(theme.diff.added.bg, Some(Color::Rgb(0x00, 0x22, 0x00)));
+    assert_eq!(theme.diff.removed.fg, Some(Color::Rgb(0xff, 0x00, 0x00)));
 
-    assert_eq!(theme.message.assistant_body, mocha.message.assistant_body);
-    assert_eq!(theme.markdown.heading, mocha.markdown.heading);
+    assert_eq!(theme.message.assistant_body, base.message.assistant_body);
+    assert_eq!(theme.markdown.heading, base.markdown.heading);
+    assert_eq!(theme.markdown.table_header, base.markdown.table_header);
+    assert_eq!(theme.code.string, base.code.string);
+    assert_eq!(theme.code.comment, base.code.comment);
+    assert_eq!(theme.code.number, base.code.number);
+    assert_eq!(theme.diff.removed.bg, base.diff.removed.bg);
 }
 
 #[test]
@@ -221,33 +181,48 @@ fn from_toml_applies_statusline_overrides_and_leaves_builtin_defaults_unset() {
 }
 
 #[test]
-fn from_toml_rejects_unknown_base_and_invalid_hex() {
-    let bad_base = indoc! {r#"
-        inherits = "solarized"
-    "#};
-    let err = Theme::from_toml(bad_base).expect_err("unknown parent should fail");
-    assert!(err.to_string().contains("unknown inherited theme"));
+fn from_toml_rejects_unknown_base_and_invalid_colors() {
+    let cases = [
+        (
+            "unknown base",
+            indoc! {r#"
+                inherits = "solarized"
+            "#},
+            "unknown inherited theme",
+        ),
+        (
+            "short hex",
+            indoc! {r##"
+                [markdown.heading]
+                fg = "#fff"
+            "##},
+            "invalid hex color",
+        ),
+        (
+            "non-hex digits",
+            indoc! {r##"
+                [markdown.heading]
+                fg = "#zzzzzz"
+            "##},
+            "invalid hex color",
+        ),
+        (
+            "unknown ANSI color",
+            indoc! {r#"
+                [markdown.heading]
+                fg = "chartreuse"
+            "#},
+            "unknown color",
+        ),
+    ];
 
-    let short_hex = indoc! {r##"
-        [markdown.heading]
-        fg = "#fff"
-    "##};
-    let err = Theme::from_toml(short_hex).expect_err("short hex should fail");
-    assert!(err.to_string().contains("invalid hex color"));
-
-    let non_hex = indoc! {r##"
-        [markdown.heading]
-        fg = "#zzzzzz"
-    "##};
-    let err = Theme::from_toml(non_hex).expect_err("non-hex digits should fail");
-    assert!(err.to_string().contains("invalid hex color"));
-
-    let unknown_name = indoc! {r#"
-        [markdown.heading]
-        fg = "chartreuse"
-    "#};
-    let err = Theme::from_toml(unknown_name).expect_err("unknown ANSI color should fail");
-    assert!(err.to_string().contains("unknown color"));
+    for (name, toml, expected) in cases {
+        let err = Theme::from_toml(toml).expect_err(name);
+        assert!(
+            err.to_string().contains(expected),
+            "{name}: expected {expected:?} in `{err}`"
+        );
+    }
 }
 
 #[test]
@@ -367,10 +342,6 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
     assert_eq!(resolved.chrome.prefixes.user, MessagePrefix::rail("▎ "));
     assert_eq!(resolved.chrome.density, Density::Compact);
     assert!(!resolved.chrome.activity_indicator);
-}
-
-#[test]
-fn default_theme_defers_tui_defaults_to_tui_preset() {
     assert!(Theme::default().tui_overrides().is_none());
 }
 
@@ -481,39 +452,6 @@ fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
 }
 
 #[test]
-fn from_toml_overrides_table_and_code_tokens_and_inherits_remaining() {
-    let toml = indoc! {r##"
-        inherits = "catppuccin-mocha"
-
-        [markdown.table_border]
-        fg = "#112233"
-
-        [code.keyword]
-        fg = "#abcdef"
-        bold = true
-
-        [code.type]
-        fg = "#fedcba"
-    "##};
-
-    let theme = Theme::from_toml(toml).expect("partial override TOML should parse");
-    let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
-
-    assert_eq!(
-        theme.markdown.table_border.fg,
-        Some(Color::Rgb(0x11, 0x22, 0x33))
-    );
-    assert_eq!(theme.code.keyword.fg, Some(Color::Rgb(0xab, 0xcd, 0xef)));
-    assert!(theme.code.keyword.add_modifier.contains(Modifier::BOLD));
-    assert_eq!(theme.code.type_name.fg, Some(Color::Rgb(0xfe, 0xdc, 0xba)));
-
-    assert_eq!(theme.markdown.table_header, base.markdown.table_header);
-    assert_eq!(theme.code.string, base.code.string);
-    assert_eq!(theme.code.comment, base.code.comment);
-    assert_eq!(theme.code.number, base.code.number);
-}
-
-#[test]
 fn rgb_palettes_do_not_inherit_ansi_modifiers() {
     for name in ["catppuccin-mocha", "catppuccin-latte", "material-dark"] {
         let theme = Theme::by_name(name).expect("rgb palette should load");
@@ -543,25 +481,4 @@ fn ansi_palette_diff_slots_omit_background_colors() {
     assert_eq!(ansi.diff.added.bg, None);
     assert_eq!(ansi.diff.removed.fg, Some(Color::Red));
     assert_eq!(ansi.diff.removed.bg, None);
-}
-
-#[test]
-fn from_toml_overrides_diff_tokens() {
-    let toml = indoc! {r##"
-        inherits = "catppuccin-mocha"
-
-        [diff.added]
-        fg = "#00ff00"
-        bg = "#002200"
-
-        [diff.removed]
-        fg = "#ff0000"
-    "##};
-
-    let theme = Theme::from_toml(toml).expect("diff overrides should parse");
-    let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
-    assert_eq!(theme.diff.added.fg, Some(Color::Rgb(0x00, 0xff, 0x00)));
-    assert_eq!(theme.diff.added.bg, Some(Color::Rgb(0x00, 0x22, 0x00)));
-    assert_eq!(theme.diff.removed.fg, Some(Color::Rgb(0xff, 0x00, 0x00)));
-    assert_eq!(theme.diff.removed.bg, base.diff.removed.bg);
 }

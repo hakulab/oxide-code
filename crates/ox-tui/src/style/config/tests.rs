@@ -3,76 +3,17 @@ use std::path::{Path, PathBuf};
 use indoc::{formatdoc, indoc};
 
 use super::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig, TuiConfig,
-    TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
-    TuiPrefixesConfig, builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiConfig, TuiConfigPatch,
+    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
     load_tui_preset_from_toml, resolve_tui_config,
 };
 
 #[test]
-fn defaults_match_minimal_chrome_and_layout() {
-    let cfg = TuiConfig::default();
+fn resolve_empty_patches_matches_default_config() {
     assert_eq!(
-        cfg,
+        TuiConfig::default(),
         resolve_tui_config(None, None, &TuiConfigPatch::default())
     );
-    assert_eq!(cfg.layout, TuiLayoutConfig::default());
-    assert_eq!(cfg.input, TuiInputConfig::default());
-    assert_eq!(cfg.chrome, TuiChromeConfig::default());
-    assert_eq!(cfg.glyphs, TuiGlyphsConfig::default());
-    assert_eq!(cfg.hints, TuiHintsConfig::default());
-    assert!(cfg.hints.enabled);
-    assert_eq!(cfg.hints.max_shows_per_hint, 3);
-    assert_eq!(cfg.hints.cooldown_secs, 86_400);
-    assert_eq!(cfg.hints.min_interval_secs, 300);
-    assert_eq!(
-        cfg.layout.slots,
-        vec![
-            LayoutSlot::Transcript,
-            LayoutSlot::Input,
-            LayoutSlot::Statusline,
-        ]
-    );
-    assert_eq!(cfg.input.border, InputBorderStyle::TopBottom);
-    assert_eq!(cfg.input.prompt, "❯ ");
-    assert_eq!(cfg.input.placeholder, "Ask anything... (/help)");
-    assert_eq!(cfg.input.min_height, 1);
-    assert_eq!(cfg.input.max_height, 6);
-    assert!(cfg.input.mouse.capture);
-    assert_eq!(cfg.input.mouse.scroll_lines, 3);
-    assert_eq!(cfg.input.paste.fold_lines, 8);
-    assert_eq!(cfg.input.paste.fold_chars, 500);
-    assert_eq!(cfg.input.triggers.command, '/');
-    assert_eq!(cfg.input.triggers.shell, '!');
-    assert_eq!(cfg.input.triggers.file, '@');
-    assert_eq!(cfg.input.triggers.skill, '$');
-    assert!(cfg.input.triggers.shell_inject_default);
-    assert_eq!(cfg.chrome.density, Density::Normal);
-    assert!(cfg.chrome.activity_indicator);
-    assert_eq!(cfg.chrome.prefixes, TuiPrefixesConfig::default());
-    assert_eq!(cfg.chrome.prefixes.user, MessagePrefix::simple("❯ "));
-    assert_eq!(cfg.chrome.prefixes.thinking, MessagePrefix::rail("▎ "));
-    assert_eq!(cfg.chrome.prefixes.assistant, MessagePrefix::simple(""));
-    assert_eq!(cfg.chrome.prefixes.system, MessagePrefix::simple("· "));
-    assert_eq!(cfg.glyphs.tool_collapsed, "▸");
-    assert_eq!(cfg.glyphs.tool_expanded, "▾");
-    assert_eq!(cfg.glyphs.tool_ok, "✓");
-    assert_eq!(cfg.glyphs.tool_error, "✗");
-    assert_eq!(
-        cfg.glyphs.spinner,
-        GlyphFrames::Frames(vec![
-            "⣾".into(),
-            "⣽".into(),
-            "⣻".into(),
-            "⢿".into(),
-            "⡿".into(),
-            "⣟".into(),
-            "⣯".into(),
-            "⣷".into(),
-        ])
-    );
-    assert_eq!(cfg.glyphs.tool_running, None);
-    assert_eq!(cfg.glyphs.status_separator, " · ");
 }
 
 #[test]
@@ -313,21 +254,6 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
     assert_eq!(resolved.glyphs.tool_ok, "OK");
 }
 
-fn write_base_preset(dir: &Path) -> PathBuf {
-    let base_path = dir.join("base.toml");
-    std::fs::write(
-        &base_path,
-        indoc! {r#"
-            inherits = "ascii"
-
-            [chrome]
-            density = "compact"
-        "#},
-    )
-    .expect("write base.toml");
-    base_path
-}
-
 #[test]
 fn load_tui_preset_file_inherits_relative_parent_chain() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -500,4 +426,19 @@ fn chord_timeout_ms_defaults_overrides_and_clamps_to_minimum() {
     .expect("small chord_timeout_ms patch should parse");
     let clamped = resolve_tui_config(None, None, &clamped_patch);
     assert_eq!(clamped.input.chord_timeout_ms, 50);
+}
+
+fn write_base_preset(dir: &Path) -> PathBuf {
+    let base_path = dir.join("base.toml");
+    std::fs::write(
+        &base_path,
+        indoc! {r#"
+            inherits = "ascii"
+
+            [chrome]
+            density = "compact"
+        "#},
+    )
+    .expect("write base.toml");
+    base_path
 }

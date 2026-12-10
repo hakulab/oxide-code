@@ -702,81 +702,102 @@ fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
 }
 
 #[test]
-fn quit_confirm_hint_replaces_default_items_in_hints_slot_without_duplication() {
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-        LayoutSlot::Statusline,
-        LayoutSlot::Hints,
+fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
+    struct QuitHintCase {
+        name: &'static str,
+        include_hints_slot: bool,
+        hints_enabled: bool,
+        contextual_tip: Option<&'static str>,
+        key_char: char,
+        expected_hint: &'static str,
+    }
+
+    let cases = [
+        QuitHintCase {
+            name: "replaces_default_items_in_hints_slot",
+            include_hints_slot: true,
+            hints_enabled: true,
+            contextual_tip: None,
+            key_char: 'c',
+            expected_hint: "Press Ctrl+C again to exit",
+        },
+        QuitHintCase {
+            name: "overrides_contextual_hint",
+            include_hints_slot: false,
+            hints_enabled: true,
+            contextual_tip: Some("Use /help for commands"),
+            key_char: 'c',
+            expected_hint: "Press Ctrl+C again to exit",
+        },
+        QuitHintCase {
+            name: "transient_without_hints_slot",
+            include_hints_slot: false,
+            hints_enabled: true,
+            contextual_tip: None,
+            key_char: 'd',
+            expected_hint: "Press Ctrl+D again to exit",
+        },
+        QuitHintCase {
+            name: "renders_when_hints_disabled",
+            include_hints_slot: false,
+            hints_enabled: false,
+            contextual_tip: None,
+            key_char: 'c',
+            expected_hint: "Press Ctrl+C again to exit",
+        },
     ];
-    let mut app = test_app().with_tui_config(cfg);
-    let before = render_to_string(&app, 80, 12);
-    assert!(before.contains("Enter send"));
-    let before_input_y = find_row(&before, "Ask anything...");
-    let before_hints_y = find_row(&before, "Enter send");
 
-    assert_eq!(app.handle_key(ctrl('c')), None);
+    for case in cases {
+        let mut cfg = TuiConfig::default();
+        cfg.hints.enabled = case.hints_enabled;
+        if case.include_hints_slot {
+            cfg.layout.slots = vec![
+                LayoutSlot::Transcript,
+                LayoutSlot::Input,
+                LayoutSlot::Statusline,
+                LayoutSlot::Hints,
+            ];
+        } else {
+            cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
+        }
 
-    let after = render_to_string(&app, 80, 12);
-    assert_eq!(
-        after.matches("Press Ctrl+C again to exit").count(),
-        1,
-        "expected single Ctrl+C quit hint in:\n{after}"
-    );
-    assert!(
-        !after.contains("Enter send"),
-        "quit confirmation hint should replace default hint items in:\n{after}"
-    );
-    assert_eq!(find_row(&after, "Ask anything..."), before_input_y);
-    assert_eq!(
-        find_row(&after, "Press Ctrl+C again to exit"),
-        before_hints_y
-    );
-}
+        let mut app = test_app().with_tui_config(cfg);
+        if let Some(tip) = case.contextual_tip {
+            activate_dynamic_hint(&mut app, "custom", tip);
+        }
 
-#[test]
-fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() {
-    let mut app = test_app();
-    activate_dynamic_hint(&mut app, "custom", "Use /help for commands");
-    let before = render_to_string(&app, 80, 12);
-    assert!(before.contains("Tip: Use /help for commands"));
+        let before = render_to_string(&app, 80, 12);
+        let before_input_y = find_row(&before, "Ask anything...");
+        let before_hints_y = case
+            .include_hints_slot
+            .then(|| find_row(&before, "Enter send"));
 
-    assert_eq!(app.handle_key(ctrl('c')), None);
-    let armed_c = render_to_string(&app, 80, 12);
-    assert!(
-        armed_c.contains("Press Ctrl+C again to exit"),
-        "expected Ctrl+C quit hint in:\n{armed_c}"
-    );
-    assert!(
-        !armed_c.contains("Tip: Use /help for commands"),
-        "quit confirmation hint should take priority over contextual hint in:\n{armed_c}"
-    );
+        assert_eq!(app.handle_key(ctrl(case.key_char)), None, "{}", case.name);
 
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
-    let mut no_hints_app = test_app().with_tui_config(cfg);
-    assert_eq!(no_hints_app.handle_key(ctrl('d')), None);
-    let armed_d = render_to_string(&no_hints_app, 80, 12);
-    assert!(
-        armed_d.contains("Press Ctrl+D again to exit"),
-        "expected transient Ctrl+D quit hint in:\n{armed_d}"
-    );
-}
-
-#[test]
-fn quit_confirm_hint_renders_when_hints_disabled() {
-    let mut cfg = TuiConfig::default();
-    cfg.hints.enabled = false;
-    let mut app = test_app().with_tui_config(cfg);
-
-    assert_eq!(app.handle_key(ctrl('c')), None);
-
-    let screen = render_to_string(&app, 80, 12);
-    assert!(
-        screen.contains("Press Ctrl+C again to exit"),
-        "expected Ctrl+C quit hint when hints are disabled in:\n{screen}"
-    );
+        let after = render_to_string(&app, 80, 12);
+        assert_eq!(
+            after.matches(case.expected_hint).count(),
+            1,
+            "{}: expected single quit hint in:\n{after}",
+            case.name
+        );
+        if let Some(hints_y) = before_hints_y {
+            assert!(
+                !after.contains("Enter send"),
+                "{}: quit hint should replace default hint items in:\n{after}",
+                case.name
+            );
+            assert_eq!(find_row(&after, "Ask anything..."), before_input_y);
+            assert_eq!(find_row(&after, case.expected_hint), hints_y);
+        }
+        if let Some(tip) = case.contextual_tip {
+            assert!(
+                !after.contains(tip),
+                "{}: quit hint should take priority over contextual hint in:\n{after}",
+                case.name
+            );
+        }
+    }
 }
 
 #[test]

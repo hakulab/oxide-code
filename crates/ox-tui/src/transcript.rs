@@ -404,4 +404,24 @@ mod tests {
 
         assert_eq!(rendered, expected);
     }
+
+    #[test]
+    fn safe_fence_exceeds_longest_backtick_run_and_ignores_tildes() {
+        let cases = [
+            ("empty", "", "```"),
+            ("plain text", "let x = 1;", "```"),
+            ("single and double backticks", "a `b` and ``c``", "```"),
+            ("triple backticks", "```rust\nfn main() {}\n```", "````"),
+            (
+                "multiple runs picks longest",
+                "`` and ```` and ```",
+                "`````",
+            ),
+            ("tildes ignored", "~~~\ntilde fence\n~~~", "```"),
+        ];
+
+        for (name, content, expected) in cases {
+            assert_eq!(safe_fence(content), expected, "{name}");
+        }
+    }
 }

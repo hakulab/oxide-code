@@ -1,6 +1,6 @@
 ---
 source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
-expression: render_snapshot_matrix(sections)
+expression: "render_snapshot_matrix([(\"wide\", wide),\n(\"empty_preview_wide\", empty_preview_wide),\n(\"empty_preview_narrow\", empty_preview_narrow),\n(\"empty_filtered\", empty_filtered),])"
 ---
 === wide ===
 ? Search sessions by title, id, model, or path...  [Current Folder] (3/3)
@@ -56,62 +56,8 @@ No messages in this session yet.
 --------------------------------------------------------------------------------
 ↑/↓ select | Tab scope | Enter resume | Ctrl+E preview | Ctrl+F fork | Esc close
 
-=== rename_footer ===
-? s-empty  [Current Folder] (1/3)
----------------------------------------------+------------------------------------------------------
-> Empty Session                              | Empty Session  (s-empty)
-  just now | test-model | 0 msgs | .../c/ox  |
-                                             | No messages in this session yet.
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
----------------------------------------------+------------------------------------------------------
-Rename: Empty Session_  (Enter save | Esc cancel)
-
-=== delete_footer ===
-? s-empty  [Current Folder] (1/3)
----------------------------------------------+------------------------------------------------------
-> Empty Session                              | Empty Session  (s-empty)
-  just now | test-model | 0 msgs | .../c/ox  |
-                                             | No messages in this session yet.
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
----------------------------------------------+------------------------------------------------------
-Delete session s-empty? [y/N]
-
-=== active_delete_notice ===
-? s-active  [Current Folder] (1/3)
----------------------------------------------+------------------------------------------------------
-> (untitled) [current]                       | (untitled)  (s-active)
-  just now | test-model | 1 msg | .../c/ox   |
-                                             | > only one
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
-                                             |
----------------------------------------------+------------------------------------------------------
-Cannot delete the active session.
-
 === empty_filtered ===
-? s-activezzz-no-match  [Current Folder] (0/3)
+? s-emptyzzz-no-match  [Current Folder] (0/3)
 --------------------------------------------------+-----------------------------------------------------------
 No matching sessions.                             | No session selected.
 Press Tab to search all projects.                 |

@@ -293,14 +293,6 @@ fn plugin_hint_guardrails_validate_namespace_and_clamp_priority() {
     assert_eq!(plugin.text, "Run /diff soon");
 }
 
-fn make_plugin_hint(id: &str, text: &str, priority: i32) -> PluginHint {
-    PluginHint {
-        id: id.to_owned(),
-        text: text.to_owned(),
-        priority,
-    }
-}
-
 #[test]
 fn plugin_hint_respects_enabled_max_shows_cooldown_and_single_slot() {
     let mut disabled = test_config();
@@ -348,4 +340,12 @@ fn plugin_hint_respects_enabled_max_shows_cooldown_and_single_slot() {
         .push_plugin_hint("git", &make_plugin_hint("second", "Second tip again", 20))
         .expect("re-push second");
     assert!(engine.evaluate(&ctx_at(100_000), None).is_none());
+}
+
+fn make_plugin_hint(id: &str, text: &str, priority: i32) -> PluginHint {
+    PluginHint {
+        id: id.to_owned(),
+        text: text.to_owned(),
+        priority,
+    }
 }

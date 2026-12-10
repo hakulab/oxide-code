@@ -134,7 +134,7 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
         let (r1, mut w1) = stream1.into_split();
         let mut r1 = BufReader::new(r1);
         let req1 = read_line(&mut r1).await.expect("read req 1").expect("eof");
-        assert!(req1.contains("\"render\""));
+        assert!(req1.contains(r#""render""#));
         write_message(
             &mut w1,
             &Response::ok(

@@ -62,25 +62,39 @@ fn detect_multiplexer_handles_plain_tmux_and_screen() {
 }
 
 #[test]
-fn format_osc52_plain() {
-    let seq = format_osc52_for("hello", TerminalMultiplexer::None);
-    assert_eq!(seq, "\x1b]52;c;aGVsbG8=\x07");
-}
+fn format_osc52_for_handles_plain_tmux_and_screen_passthrough() {
+    let cases = [
+        (
+            "plain",
+            "hello",
+            TerminalMultiplexer::None,
+            "\x1b]52;c;aGVsbG8=\x07",
+        ),
+        (
+            "tmux",
+            "hello",
+            TerminalMultiplexer::Tmux,
+            concat!("\x1bP", "tmux;\x1b\x1b]52;c;aGVsbG8=\x07\x1b\\"),
+        ),
+        (
+            "screen",
+            "hello",
+            TerminalMultiplexer::Screen,
+            "\x1bP\x1b]52;c;aGVsbG8=\x07\x1b\\",
+        ),
+        ("empty", "", TerminalMultiplexer::None, "\x1b]52;c;\x07"),
+    ];
 
-#[test]
-fn format_osc52_tmux_passthrough_uses_bel_inner_terminator() {
-    let seq = format_osc52_for("hello", TerminalMultiplexer::Tmux);
-    assert_eq!(
-        seq,
-        concat!("\x1bP", "tmux;\x1b\x1b]52;c;aGVsbG8=\x07\x1b\\")
-    );
-    assert!(!seq.contains("\x1b\x1b\\"));
-}
-
-#[test]
-fn format_osc52_screen_passthrough() {
-    let seq = format_osc52_for("hello", TerminalMultiplexer::Screen);
-    assert_eq!(seq, "\x1bP\x1b]52;c;aGVsbG8=\x07\x1b\\");
+    for (name, input, mux, expected) in cases {
+        let seq = format_osc52_for(input, mux);
+        assert_eq!(seq, expected, "{name}");
+        if mux == TerminalMultiplexer::Tmux {
+            assert!(
+                !seq.contains("\x1b\x1b\\"),
+                "{name}: must use BEL terminator"
+            );
+        }
+    }
 }
 
 #[test]

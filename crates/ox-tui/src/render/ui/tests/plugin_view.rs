@@ -1,66 +1,16 @@
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ox_core::test_support::TEST_MODEL;
-use ratatui::Terminal;
-use ratatui::backend::TestBackend;
-use ratatui::buffer::Buffer;
 use ratatui::style::Color;
 use serde_json::json;
 
+use super::{key, render_buffer};
 use crate::app::{App, AppAction, FullscreenMode};
 use crate::render::hit_map::{HitTarget, PluginViewFooterAction};
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::render::ui::render;
 use crate::style::config::{
     TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
 };
-use crate::test_support::{buffer_snapshot, key};
-
-fn render_buffer(app: &App, width: u16, height: u16) -> Buffer {
-    let backend = TestBackend::new(width, height);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    terminal
-        .draw(|frame| render(app, frame))
-        .expect("draw frame");
-    terminal.backend().buffer().clone()
-}
-
-fn config_for_preset(preset: &str) -> TuiConfig {
-    let patch = load_builtin_tui_preset(preset).expect("load builtin preset");
-    resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default())
-}
-
-fn sample_multi_tab_view() -> CachedPluginView {
-    CachedPluginView::from_value(json!({
-        "title": "Stats",
-        "filters": [
-            { "id": "24h", "label": "24h", "args": "24h" },
-            { "id": "7d", "label": "7d", "args": "7d" },
-            { "id": "30d", "label": "30d", "args": "30d" },
-            { "id": "all", "label": "All", "args": "all" },
-        ],
-        "active_filter": "30d",
-        "tabs": [
-            {
-                "id": "overview",
-                "label": "Overview",
-                "scope_label": "Last 30 days",
-                "filterable": true,
-                "lines": [
-                    concat!("\x1b[1;38;2;137;180;250m", "Overview Header", "\x1b[0m"),
-                    "Body line 2",
-                ],
-            },
-            {
-                "id": "context",
-                "label": "Context",
-                "scope_label": "Current session",
-                "filterable": false,
-                "lines": ["Context body"],
-            },
-        ],
-    }))
-    .expect("valid sample multi-tab view")
-}
+use crate::test_support::buffer_snapshot;
 
 #[test]
 fn render_plugin_view_draws_chrome_ansi_lines_and_registers_hits() {
@@ -173,4 +123,42 @@ fn render_plugin_view_single_tab_shorthand_hides_tab_bar_and_shows_scroll_indica
     let scrolled = buffer_snapshot(&render_buffer(&app, 80, 12));
     assert!(scrolled.contains("Row 03"));
     assert!(scrolled.contains("3-10 / 30"));
+}
+
+fn config_for_preset(preset: &str) -> TuiConfig {
+    let patch = load_builtin_tui_preset(preset).expect("load builtin preset");
+    resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default())
+}
+
+fn sample_multi_tab_view() -> CachedPluginView {
+    CachedPluginView::from_value(json!({
+        "title": "Stats",
+        "filters": [
+            { "id": "24h", "label": "24h", "args": "24h" },
+            { "id": "7d", "label": "7d", "args": "7d" },
+            { "id": "30d", "label": "30d", "args": "30d" },
+            { "id": "all", "label": "All", "args": "all" },
+        ],
+        "active_filter": "30d",
+        "tabs": [
+            {
+                "id": "overview",
+                "label": "Overview",
+                "scope_label": "Last 30 days",
+                "filterable": true,
+                "lines": [
+                    "\x1b[1;38;2;137;180;250mOverview Header\x1b[0m",
+                    "Body line 2",
+                ],
+            },
+            {
+                "id": "context",
+                "label": "Context",
+                "scope_label": "Current session",
+                "filterable": false,
+                "lines": ["Context body"],
+            },
+        ],
+    }))
+    .expect("valid sample multi-tab view")
 }

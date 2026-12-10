@@ -6,5 +6,6 @@ mod commands;
 mod events;
 mod input;
 mod overlays;
+mod plugin_view;
 mod resume;
 mod rewind;

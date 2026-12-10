@@ -84,13 +84,42 @@ mod tests {
 
         let table: toml::Table = toml::from_str(indoc! {r#"
             quit = "Ctrl+Q"
+            open-palette = ["Ctrl+Shift+P", "Cmd+Shift+P"]
             toggle-expand = []
         "#})
         .unwrap();
         let from_table = parse_keybindings_table(table).unwrap();
         assert_eq!(from_table["quit"], KeyBindingValue::Single("Ctrl+Q".into()));
+        assert_eq!(
+            from_table["open-palette"],
+            KeyBindingValue::Multiple(vec!["Ctrl+Shift+P".into(), "Cmd+Shift+P".into()])
+        );
+        assert_eq!(
+            from_table["toggle-expand"],
+            KeyBindingValue::Multiple(Vec::new())
+        );
 
-        let invalid: toml::Table = toml::from_str("quit = 123").unwrap();
-        assert!(parse_keybindings_table(invalid).is_err());
+        let empty = parse_keybindings_table(toml::Table::new()).unwrap();
+        assert!(empty.is_empty());
+
+        let invalid_cases = [
+            ("integer value", "quit = 123"),
+            ("boolean value", "quit = true"),
+            ("mixed array", r#"quit = ["Ctrl+Q", 42]"#),
+            (
+                "nested table",
+                indoc! {r#"
+                    [quit]
+                    key = "Ctrl+Q"
+                "#},
+            ),
+        ];
+        for (name, src) in invalid_cases {
+            let invalid: toml::Table = toml::from_str(src).unwrap();
+            assert!(
+                parse_keybindings_table(invalid).is_err(),
+                "{name}: expected parse error"
+            );
+        }
     }
 }

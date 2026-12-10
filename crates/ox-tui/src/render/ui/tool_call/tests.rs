@@ -171,7 +171,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
 
     // Metadata-only display on Ok falls back to raw output.
     let display = ToolDisplay::default().with_summary("Cargo.toml");
-    let status = ToolCallStatus::Ok("package = \"ox\"".into());
+    let status = ToolCallStatus::Ok(r#"package = "ox""#.into());
     let mut out = Vec::new();
     render_tool_call(
         &mut out,
@@ -190,7 +190,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         out.len() > 1,
         "expanded metadata-only display should not be blank"
     );
-    assert!(line_text(&out[1]).contains("out: package = \"ox\""));
+    assert!(line_text(&out[1]).contains(r#"out: package = "ox""#));
 
     // Display with only an empty block on Error falls back to raw error.
     let empty_block_display = ToolDisplay::default().with_block(DisplayBlock::Text {

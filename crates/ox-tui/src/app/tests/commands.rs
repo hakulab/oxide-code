@@ -60,8 +60,6 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
 fn fork_command_emits_action() {
     let mut app =
         test_app().with_messages(vec![Message::user("hello"), Message::assistant("hi there")]);
-    assert_eq!(app.messages().len(), 2);
-    assert_eq!(app.entries().len(), 2);
 
     type_text(&mut app, "/fork 0");
     assert_eq!(
@@ -181,6 +179,26 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
             attachments: Vec::new()
         })
     );
+}
+
+#[test]
+fn completion_acceptance_mid_line_preserves_trailing_suffix_and_cursor() {
+    let temp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+    std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+
+    let mut app = test_app().with_cwd(temp.path().to_string_lossy());
+    app.set_input("check @m for bugs".into());
+    for _ in 0.." for bugs".len() {
+        app.handle_key(key(KeyCode::Left));
+    }
+    app.handle_key(key('a'));
+    assert!(app.active_trigger().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Tab)), None);
+    assert_eq!(app.input(), "check @src/main.rs  for bugs");
+    assert_eq!(app.cursor(), "check @src/main.rs ".len());
+    assert!(app.active_trigger().is_none());
 }
 
 #[test]

@@ -1,0 +1,57 @@
+---
+source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
+expression: "render_snapshot_matrix([(\"rename_footer\", rename_footer),\n(\"delete_footer\", delete_footer),\n(\"active_delete_notice\", active_delete_notice),])"
+---
+=== rename_footer ===
+? s-empty  [Current Folder] (1/3)
+---------------------------------------------+------------------------------------------------------
+> Empty Session                              | Empty Session  (s-empty)
+  just now | test-model | 0 msgs | .../c/ox  |
+                                             | No messages in this session yet.
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+---------------------------------------------+------------------------------------------------------
+Rename: Empty Session_  (Enter save | Esc cancel)
+
+=== delete_footer ===
+? s-empty  [Current Folder] (1/3)
+---------------------------------------------+------------------------------------------------------
+> Empty Session                              | Empty Session  (s-empty)
+  just now | test-model | 0 msgs | .../c/ox  |
+                                             | No messages in this session yet.
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+---------------------------------------------+------------------------------------------------------
+Delete session s-empty? [y/N]
+
+=== active_delete_notice ===
+? s-active  [Current Folder] (1/3)
+---------------------------------------------+------------------------------------------------------
+> (untitled) [current]                       | (untitled)  (s-active)
+  just now | test-model | 1 msg | .../c/ox   |
+                                             | > only one
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+                                             |
+---------------------------------------------+------------------------------------------------------
+Cannot delete the active session.

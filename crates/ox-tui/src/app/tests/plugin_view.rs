@@ -1,0 +1,445 @@
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ox_core::test_support::TEST_MODEL;
+use ratatui::layout::Rect;
+use ratatui::text::Line;
+
+use crate::app::{App, AppAction, FullscreenMode, PluginViewState};
+use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
+use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab, ViewFilter};
+use crate::test_support::{ctrl, key};
+
+#[test]
+fn open_plugin_view_updates_in_place_preserving_clamped_tab_and_resetting_scroll() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (104, 25),
+    );
+    assert_eq!(plugin_state(&app).active_tab, 0);
+    assert_eq!(plugin_state(&app).scroll_offset, 0);
+    assert_eq!(plugin_state(&app).generation, 1);
+
+    app.handle_key(key('3'));
+    app.handle_key(key('j'));
+    app.handle_key(key('j'));
+    assert_eq!(plugin_state(&app).active_tab, 2);
+    assert_eq!(plugin_state(&app).scroll_offset, 2);
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("all"), 2),
+        "all".into(),
+        (104, 25),
+    );
+    let state = plugin_state(&app);
+    assert_eq!(state.active_tab, 1);
+    assert_eq!(state.scroll_offset, 0);
+    assert_eq!(state.generation, 2);
+    assert_eq!(state.view.active_filter.as_deref(), Some("all"));
+
+    app.open_plugin_view(
+        "ox-other".into(),
+        "other".into(),
+        sample_view(None, 3),
+        String::new(),
+        (104, 25),
+    );
+    assert_eq!(plugin_state(&app).active_tab, 0);
+    assert_eq!(plugin_state(&app).plugin_name, "ox-other");
+}
+
+#[test]
+fn open_plugin_view_ignores_empty_tabs() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        CachedPluginView::default(),
+        String::new(),
+        (104, 25),
+    );
+    assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn resize_refresh_preserves_tab_and_clamped_scroll_and_drops_stale_generations() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (104, 25),
+    );
+    plugin_state(&app).viewport_height.set(10);
+    plugin_state(&app).max_scroll.set(10);
+    app.handle_key(key('2'));
+    app.handle_key(key('j'));
+    app.handle_key(key('j'));
+    app.handle_key(key('j'));
+    assert_eq!(plugin_state(&app).active_tab, 1);
+    assert_eq!(plugin_state(&app).scroll_offset, 3);
+
+    let (_, _, _, gen_a) = app
+        .begin_plugin_view_resize((90, 22))
+        .expect("first resize should reserve a generation");
+    let (_, _, _, gen_b) = app
+        .begin_plugin_view_resize((80, 20))
+        .expect("overlapping resize should reserve a newer generation");
+    assert!(gen_b > gen_a);
+
+    assert!(!app.apply_plugin_view_resize(
+        "ox-stats",
+        "stats",
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (90, 22),
+        gen_a,
+    ));
+    assert_eq!(plugin_state(&app).rendered_viewport, (104, 25));
+
+    assert!(app.apply_plugin_view_resize(
+        "ox-stats",
+        "stats",
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (80, 20),
+        gen_b,
+    ));
+    let state = plugin_state(&app);
+    assert_eq!(state.active_tab, 1);
+    assert_eq!(state.scroll_offset, 3);
+    assert_eq!(state.rendered_viewport, (80, 20));
+    assert_eq!(state.generation, gen_b);
+
+    let (_, _, _, gen_before_close) = app
+        .begin_plugin_view_resize((70, 18))
+        .expect("resize before close should reserve a generation");
+    app.handle_key(key('q'));
+    assert!(app.fullscreen().is_none());
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("all"), 3),
+        "all".into(),
+        (104, 25),
+    );
+    assert!(plugin_state(&app).generation > gen_before_close);
+    assert!(!app.apply_plugin_view_resize(
+        "ox-stats",
+        "stats",
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (70, 18),
+        gen_before_close,
+    ));
+    assert_eq!(
+        plugin_state(&app).view.active_filter.as_deref(),
+        Some("all")
+    );
+}
+
+#[test]
+fn tab_navigation_keys_cycle_wrap_jump_and_reset_scroll() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (104, 25),
+    );
+
+    app.handle_key(key('j'));
+    assert_eq!(plugin_state(&app).scroll_offset, 1);
+
+    app.handle_key(key(KeyCode::Tab));
+    assert_eq!(plugin_state(&app).active_tab, 1);
+    assert_eq!(plugin_state(&app).scroll_offset, 0);
+
+    app.handle_key(key('l'));
+    assert_eq!(plugin_state(&app).active_tab, 2);
+
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(plugin_state(&app).active_tab, 0);
+
+    app.handle_key(key(KeyCode::BackTab));
+    assert_eq!(plugin_state(&app).active_tab, 2);
+
+    app.handle_key(key('h'));
+    assert_eq!(plugin_state(&app).active_tab, 1);
+
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(plugin_state(&app).active_tab, 0);
+
+    app.handle_key(key('3'));
+    assert_eq!(plugin_state(&app).active_tab, 2);
+    app.handle_key(key('9'));
+    assert_eq!(plugin_state(&app).active_tab, 2);
+    app.handle_key(key('1'));
+    assert_eq!(plugin_state(&app).active_tab, 0);
+}
+
+#[test]
+fn filter_cycling_and_refresh_emit_invoke_plugin_command_only_when_allowed() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (104, 25),
+    );
+
+    assert_eq!(
+        app.handle_key(key('t')),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "all".into(),
+        })
+    );
+    assert_eq!(
+        app.handle_key(key(']')),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "all".into(),
+        })
+    );
+    assert_eq!(
+        app.handle_key(key('[')),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "day".into(),
+        })
+    );
+    assert_eq!(
+        app.handle_key(key('r')),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "week".into(),
+        })
+    );
+
+    app.handle_key(key('3'));
+    assert_eq!(app.handle_key(key('t')), None);
+    assert_eq!(app.handle_key(key(']')), None);
+    assert_eq!(app.handle_key(key('[')), None);
+    assert_eq!(
+        app.handle_key(key('r')),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "week".into(),
+        })
+    );
+}
+
+#[test]
+fn scrolling_and_close_keys_update_state_cleanly() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+
+    plugin_state(&app).viewport_height.set(12);
+    plugin_state(&app).max_scroll.set(20);
+
+    app.handle_key(key('j'));
+    assert_eq!(plugin_state(&app).scroll_offset, 1);
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(plugin_state(&app).scroll_offset, 2);
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(plugin_state(&app).scroll_offset, 12);
+    app.handle_key(key(KeyCode::End));
+    assert_eq!(plugin_state(&app).scroll_offset, 20);
+    app.handle_key(key('k'));
+    assert_eq!(plugin_state(&app).scroll_offset, 19);
+    app.handle_key(key(KeyCode::Up));
+    assert_eq!(plugin_state(&app).scroll_offset, 18);
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!(plugin_state(&app).scroll_offset, 8);
+    app.handle_key(key(KeyCode::Home));
+    assert_eq!(plugin_state(&app).scroll_offset, 0);
+
+    assert_eq!(app.handle_key(key('q')), None);
+    assert!(app.fullscreen().is_none());
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.fullscreen().is_none());
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 3),
+        "week".into(),
+        (104, 25),
+    );
+    plugin_state(&app).viewport_height.set(10);
+    plugin_state(&app).max_scroll.set(15);
+
+    let mut hits = HitMap::default();
+    hits.push(Rect::new(0, 0, 10, 1), HitTarget::PluginViewTab(0));
+    hits.push(Rect::new(11, 0, 10, 1), HitTarget::PluginViewTab(1));
+    hits.push(Rect::new(50, 0, 4, 1), HitTarget::PluginViewFilter(0));
+    hits.push(
+        Rect::new(0, 20, 8, 1),
+        HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter),
+    );
+    hits.push(
+        Rect::new(10, 20, 9, 1),
+        HitTarget::PluginViewAction(PluginViewFooterAction::Refresh),
+    );
+    hits.push(
+        Rect::new(21, 20, 9, 1),
+        HitTarget::PluginViewAction(PluginViewFooterAction::Close),
+    );
+    app.set_hit_map(hits);
+
+    assert_eq!(app.handle_mouse(mouse_scroll(false)), None);
+    assert_eq!(plugin_state(&app).scroll_offset, 3);
+    assert_eq!(app.handle_mouse(mouse_scroll(true)), None);
+    assert_eq!(plugin_state(&app).scroll_offset, 0);
+
+    assert_eq!(app.handle_mouse(mouse_click(12, 0)), None);
+    assert_eq!(plugin_state(&app).active_tab, 1);
+
+    assert_eq!(
+        app.handle_mouse(mouse_click(51, 0)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "day".into(),
+        })
+    );
+
+    assert_eq!(
+        app.handle_mouse(mouse_click(2, 20)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "all".into(),
+        })
+    );
+    assert_eq!(
+        app.handle_mouse(mouse_click(12, 20)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "stats".into(),
+            args: "week".into(),
+        })
+    );
+    assert_eq!(app.handle_mouse(mouse_click(22, 20)), None);
+    assert!(app.fullscreen().is_none());
+}
+
+fn sample_view(active_filter: Option<&str>, tab_count: usize) -> CachedPluginView {
+    let tabs = (0..tab_count)
+        .map(|idx| CachedViewTab {
+            id: format!("tab-{idx}"),
+            label: match idx {
+                0 => "Overview".into(),
+                1 => "Models".into(),
+                2 => "Context".into(),
+                _ => format!("Tab {idx}"),
+            },
+            scope_label: if idx == 2 {
+                Some("Current session".into())
+            } else {
+                Some("Last 7 days".into())
+            },
+            filterable: idx < 2,
+            lines: (0..20)
+                .map(|line_idx| Line::raw(format!("Tab {idx} line {line_idx}")))
+                .collect(),
+        })
+        .collect();
+
+    CachedPluginView {
+        title: "Usage & Context".into(),
+        subtitle: None,
+        filters: vec![
+            ViewFilter {
+                id: "day".into(),
+                label: "24h".into(),
+                args: "day".into(),
+            },
+            ViewFilter {
+                id: "week".into(),
+                label: "7d".into(),
+                args: "week".into(),
+            },
+            ViewFilter {
+                id: "all".into(),
+                label: "All".into(),
+                args: "all".into(),
+            },
+        ],
+        active_filter: active_filter.map(str::to_owned),
+        footer: None,
+        tabs,
+        single_tab_shorthand: false,
+    }
+}
+
+fn plugin_state(app: &App) -> &PluginViewState {
+    match app.fullscreen() {
+        Some(FullscreenMode::PluginView(state)) => state,
+        other => panic!("expected FullscreenMode::PluginView, got {other:?}"),
+    }
+}
+
+fn mouse_click(col: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: col,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+fn mouse_scroll(up: bool) -> MouseEvent {
+    MouseEvent {
+        kind: if up {
+            MouseEventKind::ScrollUp
+        } else {
+            MouseEventKind::ScrollDown
+        },
+        column: 10,
+        row: 5,
+        modifiers: KeyModifiers::NONE,
+    }
+}

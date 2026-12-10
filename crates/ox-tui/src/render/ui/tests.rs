@@ -17,6 +17,7 @@ mod layout;
 mod mouse;
 mod narrow;
 mod overlays;
+mod plugin_view;
 mod tool_call;
 mod transcript;
 
