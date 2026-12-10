@@ -8,27 +8,34 @@ description: >-
 
 # TUI Previews
 
-Generate deterministic Maple Mono NF lossless `.webp` snapshots of `ox-tui` through the unified `Buffer` -> `ox-tui-svg` -> `resvg --zoom 2` -> `cwebp -lossless` / `img2webp -lossless` pipeline, verify intermediate-SVG SHA-256 parity, and visually inspect the rendered `.webp` files before finishing a change.
+Regenerate deterministic lossless `.webp` previews and the animated hero demo for `ox-tui` via `scripts/render-previews.nu`, verify SVG SHA-256 parity, and visually inspect the rendered assets before finishing a change.
+
+## Outputs
+
+- `docs/assets/plugins/*.webp`: plugin feature previews
+- `docs/assets/themes/*.webp`: static theme previews
+- `docs/assets/tui/*.webp`: TUI interaction previews
+- `docs/assets/demo/ox-demo.webp`: animated hero demo
+- `crates/ox-tui-previews/tests/previews.sha256`: static preview SVG checksums
+- `crates/ox-tui-previews/tests/ox-demo.sha256`: animated demo frame SVG checksums
 
 ## Workflow
 
-1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews) or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while exercising headings, lists, inline code, links, fenced code blocks, tables, tool calls, input, and the statusline, and keep feature previews focused on a single interaction surface.
+1. **Design the scene** in `crates/ox-tui-previews/src/preview_scenes.rs` (static theme and feature previews) or `crates/ox-tui-previews/src/demo_frames.rs` (animated `ox-demo.webp`). Keep every scene at the uniform `104`-column viewport width (`1728px` wide at 2x Retina zoom) using the built-in `nerd` glyph preset. Keep theme previews compact inside `104x28` while covering Markdown blocks, tool calls, the composer, and the statusline, and keep feature previews focused on a single interaction surface.
 
-2. **Regenerate all WebP previews and SHA-256 checksums** (`docs/assets/plugins/*.webp`, `docs/assets/themes/*.webp`, `docs/assets/tui/*.webp`, `docs/assets/demo/ox-demo.webp`, `crates/ox-tui-previews/tests/previews.sha256`, and `crates/ox-tui-previews/tests/ox-demo.sha256`):
+2. **Regenerate all WebP previews and SHA-256 checksums**:
 
    ```bash
    ./scripts/render-previews.nu
    ```
 
-   This exports intermediate SVGs with `cargo run -p ox-tui-previews`, rasterizes them at 2x zoom with `resvg` using `nixpkgs#maple-mono.NF` (`--skip-system-fonts --monospace-family "Maple Mono NF"`), encodes lossless `.webp` assets via `cwebp -lossless` / `img2webp -lossless`, and writes the matching SHA-256 manifests only after every `.webp` succeeds. Always regenerate the `.webp` previews, `ox-demo.webp`, and both `.sha256` files together via this script, and never update `.sha256` manifests alone.
+   Always regenerate the `.webp` assets and both `.sha256` manifests together through this script (it writes the checksums only after every render succeeds), and never edit `.sha256` manifests alone.
 
-3. **Visually inspect the rendered `.webp` images** directly with `read_file` (for example `docs/assets/themes/catppuccin-mocha.webp`, `docs/assets/themes/catppuccin-latte.webp`, `docs/assets/tui/resume-picker.webp`, `docs/assets/tui/rewind-picker.webp`, `docs/assets/tui/permission-confirm.webp`, `docs/assets/plugins/statusline-styles.webp`) and check:
+3. **Visually inspect every changed `.webp` under `docs/assets/`** directly with `read_file` and check:
 
-   - Table borders and vertical gutters are straight, continuous, and pixel-aligned.
-   - Code block gutters align cleanly with the language label and highlighted code lines.
-   - Blank lines separate adjacent Markdown blocks so nothing crowds the line above it.
-   - The prompt (`❯`) aligns with the left edge of the transcript.
-   - Inline code pills, links, overlays, Nerd Font icons, context progress slice, and statusline pill / powerline caps have readable contrast, exact background alignment, and no clipping.
+   - **Alignment and geometry**: borders, gutters, columns, and background fills line up cleanly across rows and edges.
+   - **Spacing and rhythm**: adjacent blocks, labels, and chrome breathe cleanly without crowding or uneven gaps.
+   - **Contrast, glyphs, and bounds**: text, badges, and Nerd Font glyphs are legible, properly proportioned, and free of clipping or overlap.
 
 4. **Iterate until clean**. Adjust `ox-tui` rendering, `ox-tui-svg` geometry, or the preview scene, then repeat steps 2 and 3.
 
