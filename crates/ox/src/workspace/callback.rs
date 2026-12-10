@@ -258,6 +258,7 @@ mod tests {
     use std::time::Duration;
 
     use async_trait::async_trait;
+    use indoc::indoc;
     use ox_core::client::{ClientError, ResponseEvent, StopReason, Wire};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
     use ox_core::message::{Message, ToolSpec};
@@ -602,9 +603,12 @@ mod tests {
     async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
-        let wire = Arc::new(ScriptedWire::from_turns([text_turn(
-            "<compaction-summary>\n## Goal\nShip fixes.\n</compaction-summary>",
-        )]));
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn(indoc! {"
+            <compaction-summary>
+            ## Goal
+            Ship fixes.
+            </compaction-summary>"
+        })]));
         callback.set_completion(Arc::clone(&wire) as Arc<dyn Wire>, TEST_MODEL.to_owned());
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);

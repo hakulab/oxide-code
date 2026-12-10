@@ -351,7 +351,10 @@ mod tests {
             .await
             .expect("read full");
         assert!(!full.is_error);
-        assert_eq!(full.content, "1\talpha\n2\tbeta\n3\tgamma\n4\tdelta");
+        assert_eq!(
+            full.content,
+            concat!("1\talpha\n", "2\tbeta\n", "3\tgamma\n", "4\tdelta")
+        );
         ctx.file_tracker.check_unchanged(&file).expect("tracked");
 
         let sliced = execute(
@@ -362,7 +365,11 @@ mod tests {
         .expect("read slice");
         assert_eq!(
             sliced.content,
-            "2\tbeta\n3\tgamma\n[Showing lines 2-3 of 4. Use offset=4 to continue.]"
+            concat!(
+                "2\tbeta\n",
+                "3\tgamma\n",
+                "[Showing lines 2-3 of 4. Use offset=4 to continue.]",
+            )
         );
         let sliced_display = sliced.display.expect("sliced read should set display");
         assert_eq!(sliced_display.summary.as_deref(), Some("notes.txt"));

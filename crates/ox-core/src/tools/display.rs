@@ -383,6 +383,7 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
 
     use super::*;
@@ -408,7 +409,13 @@ mod tests {
                 lang: Some("rs".into()),
                 additions: Some(2),
                 deletions: Some(1),
-                content: "@@ -1,1 +1,2 @@\n-a\n+b\n+c".into(),
+                content: indoc! {"
+                    @@ -1,1 +1,2 @@
+                    -a
+                    +b
+                    +c"
+                }
+                .into(),
                 truncated: true,
             })
             .with_block(DisplayBlock::Markdown {

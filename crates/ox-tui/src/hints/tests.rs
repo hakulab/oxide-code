@@ -187,7 +187,10 @@ fn zero_max_shows_clock_skew_and_disable_config_edge_cases() {
 
 #[test]
 fn sanitize_plugin_hint_text_strips_ansi_control_whitespace_and_truncates() {
-    let raw = "\x1b[31mRun\x1b[0m \x1b]0;window title\x07/diff\t\n\x1b]8;;https://example.com\x1b\\now\x00\x08  \x1b please";
+    let raw = concat!(
+        "\x1b[31mRun\x1b[0m \x1b]0;window title\x07/diff\t\n",
+        "\x1b]8;;https://example.com\x1b\\now\x00\x08  \x1b please",
+    );
     assert_eq!(
         sanitize_plugin_hint_text(raw).as_deref(),
         Some("Run /diff now please")
