@@ -64,7 +64,7 @@ OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignor
 
 Test support is organized into three layers:
 
-1. **Workspace test support (`ox_core::test_support`)**: gated behind the `test-support` Cargo feature on `ox-core` for dev-dependencies across crates. It provides synthetic identifiers (`TEST_MODEL`, `TEST_MODEL_ALT`, and `TEST_PROVIDER`), `ScriptedWire` with turn builders (`text_turn`, `text_turn_with_usage`, `tool_call_turn`, `events_turn`, `stream_events_turn`, and `error_turn`), `AgentTestBuilder`, `SessionSeed`, and `ScriptedPlugin`.
+1. **Workspace test support (`ox_core::test_support`)**: gated behind the `test-support` Cargo feature on `ox-core` for dev-dependencies across crates. It provides synthetic model / provider identifiers, `ScriptedWire` with turn builders, `AgentTestBuilder`, `SessionSeed`, and `ScriptedPlugin`.
 2. **Crate-local test helpers**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` (such as `crates/ox-tui/src/test_support.rs` and `plugins/ox-plugin-tools/src/test_support.rs`), and helpers shared across `tests/*.rs` under `tests/common/mod.rs` (such as `crates/ox/tests/common/mod.rs`).
 3. **Internal cross-target crates**: when a generator binary and integration tests share implementation code, extract an internal workspace crate (`publish = false`) such as `crates/ox-tui-previews`.
 
@@ -79,11 +79,11 @@ let agent = AgentTestBuilder::new(dir.path())
     .build();
 ```
 
-Use builders (`AgentTestBuilder`, `SessionSeed`, and `ScriptedPlugin`) to eliminate repetitive boilerplate while keeping every input relevant to the assertion visible at the call site.
+Use these builders to eliminate repetitive boilerplate while keeping every input relevant to the assertion visible at the call site.
 
 ### Model-Name Governance
 
-Model-agnostic tests and snapshots use synthetic identifiers from `ox_core::test_support` (`TEST_MODEL`, `TEST_MODEL_ALT`, and `TEST_PROVIDER`, or `"test-model"` in standalone plugins without an `ox-core` dependency) so catalog updates never cause unrelated test churn.
+Model-agnostic tests and snapshots use synthetic identifiers from `ox_core::test_support` (`TEST_MODEL`, `TEST_MODEL_ALT`, `TEST_PROVIDER`), or `"test-model"` in standalone plugins without an `ox-core` dependency, so catalog updates never cause unrelated test churn.
 
 - `crates/ox-core/tests/model_name_guard.rs` enforces this rule across `.rs` and `.snap` files under `crates/` and `plugins/`. Only explicitly allowlisted model-aware files (provider wire-protocol tests, render benchmarks, the guard itself, and `crates/ox-tui-previews/src/lib.rs`) may reference real provider model prefixes (`claude-`, `gpt-`, and `gemini-`).
 - `crates/ox-tui-previews` resolves every showcase model constant through `ModelCatalog::builtin()` via `showcase_model`, and `crates/ox-core/src/catalog.rs` checks structural invariants including unique model IDs in `crates/ox-core/catalog/models.toml`.

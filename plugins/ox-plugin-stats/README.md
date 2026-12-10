@@ -21,7 +21,7 @@ When `/stats` runs, `ox-plugin-stats`:
 
 - Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty report when the database file does not exist.
 - Aggregates `usage_events` and `tool_events` into overall KPIs (sessions, turns, tokens, cache hit rate, latency, output throughput, and estimated cost), a 24-week daily activity heatmap with streaks and peak day, per-model breakdowns, and per-tool breakdowns.
-- Builds a 4-tab `PluginView` (`Overview`, `Models`, `Tools`, and `Context` from `context.session_context`) together with a Markdown fallback table for non-interactive hosts.
+- Builds a 4-tab `PluginView` (populating `Context` from `context.session_context`) together with a Markdown fallback table for non-interactive hosts.
 
 ## State Database Resolution
 

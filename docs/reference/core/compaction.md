@@ -5,11 +5,25 @@ description: Automatic and manual conversation compaction into structured summar
 
 Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping critical state deterministic.
 
+```mermaid
+flowchart LR
+  trigger["Auto threshold or /compact"] --> hooks["Run PreCompact hooks"]
+  hooks --> cut["Find safe user-turn cut point"]
+  cut --> skills["Rebuild active skills"]
+  skills --> plugin["Dispatch compaction/compact to plugin"]
+  plugin --> persist["Persist compactions epoch + refresh system prompt"]
+```
+
 ## Triggers
 
 Compaction runs either automatically or on demand:
 
-- **Automatic**: Controlled by `[compaction]` in `config.toml` (`enabled = true` by default). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold `min(window * auto_compact_pct / 100, window - reserve_tokens)` (defaults: `auto_compact_pct = 85`, `reserve_tokens = 16384`).
+- **Automatic**: Controlled by `[compaction]` in `config.toml` (`enabled = true` by default). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold (defaults: `auto_compact_pct = 85`, `reserve_tokens = 16384`):
+
+  ```text
+  min(window * auto_compact_pct / 100, window - reserve_tokens)
+  ```
+
 - **Manual**: Run `/compact [focus]` in the TUI at any time. Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
 
 See [Configuration](configuration.md#compaction) for the full `[compaction]` schema and [Commands](../tui/commands.md) for slash command usage.

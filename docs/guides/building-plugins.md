@@ -39,7 +39,7 @@ Declare tools with JSON Schema `input_schema` entries in `PluginManifest.tools`.
 
 Declare slash commands in `PluginManifest.commands` (with optional `default_keybinding`) or serve them dynamically via [`command/list`](../reference/extensions/plugin-protocol.md#commandlist).
 
-- Use [`command/invoke`](../reference/extensions/plugin-protocol.md#commandinvoke) to receive the raw argument string alongside runtime `context` (`state_db_path`, `session_id`, `cwd`, `model`, and `provider`) and return `{ content, description, mode }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
+- Use [`command/invoke`](../reference/extensions/plugin-protocol.md#commandinvoke) to receive the raw argument string alongside runtime `context` and return `{ content, description, mode }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
 - Plugins can override the built-in `/stats` command by advertising a command named `stats`. The host injects `OX_STATE_DB` into the plugin environment and passes `state_db_path` in `initialize` and `command/invoke`, allowing a custom `/stats` plugin to query `$XDG_STATE_HOME/ox/state.db` directly.
 
 ### Custom Compaction

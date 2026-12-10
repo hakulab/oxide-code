@@ -69,16 +69,16 @@ border = "rounded"
 
 ### Style Fields
 
-Each slot table accepts any subset of these fields:
+Each slot table accepts any subset of these optional fields (omitted fields inherit from the parent theme):
 
-| Field        | Type      | Default | Description                                         |
-| ------------ | --------- | ------- | --------------------------------------------------- |
-| `fg`         | `string`  | None    | Foreground color (`#RRGGBB` hex or ANSI color name) |
-| `bg`         | `string`  | None    | Background color (`#RRGGBB` hex or ANSI color name) |
-| `bold`       | `boolean` | None    | Add (`true`) or remove (`false`) bold modifier      |
-| `italic`     | `boolean` | None    | Add (`true`) or remove (`false`) italic modifier    |
-| `dim`        | `boolean` | None    | Add (`true`) or remove (`false`) dim modifier       |
-| `underlined` | `boolean` | None    | Add (`true`) or remove (`false`) underline modifier |
+| Field        | Type      | Description                                         |
+| ------------ | --------- | --------------------------------------------------- |
+| `fg`         | `string`  | Foreground color (`#RRGGBB` hex or ANSI color name) |
+| `bg`         | `string`  | Background color (`#RRGGBB` hex or ANSI color name) |
+| `bold`       | `boolean` | Add (`true`) or remove (`false`) bold modifier      |
+| `italic`     | `boolean` | Add (`true`) or remove (`false`) italic modifier    |
+| `dim`        | `boolean` | Add (`true`) or remove (`false`) dim modifier       |
+| `underlined` | `boolean` | Add (`true`) or remove (`false`) underline modifier |
 
 ### Color Values
 
@@ -130,7 +130,7 @@ Slots are grouped into 8 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `statusline.expanded`      | Optional override for the statusline `expanded` segment         |
 | `statusline.command`       | Optional override for statusline `{ command = [...] }` segments |
 
-See [`crates/ox-tui/themes/catppuccin-mocha.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
+See [`catppuccin-mocha.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
 
 ## Bundled `[tui]` Defaults
 

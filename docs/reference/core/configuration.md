@@ -33,8 +33,8 @@ Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deter
 1. Declared `package_roots` (in list order, deduplicated by canonical path)
 2. `config.toml`
 3. `config.d/*.toml` (lexicographical filename order)
-4. Per-kind directories (`providers/`, `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`)
-5. CLI flags (`--model`, `--profile`, `--base-url`, `--api-key`, `--reasoning-effort`)
+4. Per-kind directories listed above
+5. CLI flags (see [Provider Flags](cli.md#provider-flags))
 
 Merge behavior depends on value kind:
 
@@ -67,7 +67,7 @@ Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
-- **Disallowed keys**: Setting user-scoped or chaining keys (`default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, `package_roots`) inside a package root is rejected with a configuration error.
+- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example
 
