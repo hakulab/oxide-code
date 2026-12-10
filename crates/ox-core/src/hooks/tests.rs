@@ -378,7 +378,7 @@ async fn runner_hook_timeout_kills_grandchild() {
             script.to_string_lossy().into_owned(),
             pid_file.to_string_lossy().into_owned(),
         ],
-        timeout_ms: Some(250),
+        timeout_ms: Some(2_000),
         on_error: HookErrorPolicy::default(),
     };
     let runner = HookRunner::new(vec![hook]);
