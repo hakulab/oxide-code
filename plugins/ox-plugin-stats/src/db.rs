@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
@@ -335,8 +335,8 @@ fn query_usage_summary(
         "0"
     };
 
-    let overall_sql = format!(
-        "SELECT
+    let overall_sql = formatdoc! {"
+        SELECT
             COUNT(DISTINCT session_id) AS sessions,
             COUNT(*) AS turns,
             {error_sum} AS error_turns,
@@ -351,8 +351,8 @@ fn query_usage_summary(
             AVG(duration_ms) AS avg_duration_ms,
             {ttft_avg} AS avg_ttft_ms
         FROM usage_events
-        WHERE (?1 IS NULL OR ts_ms >= ?1)"
-    );
+        WHERE (?1 IS NULL OR ts_ms >= ?1)
+    "};
 
     let mut summary = conn.query_row(&overall_sql, params![since_ms], |row| {
         let sessions = non_neg_u64(row.get(0)?);
@@ -411,8 +411,8 @@ fn query_model_summaries(
     total_tokens: u64,
     total_turns: u64,
 ) -> Result<Vec<ModelUsageSummary>, rusqlite::Error> {
-    let model_sql = format!(
-        "SELECT
+    let model_sql = formatdoc! {"
+        SELECT
             model,
             provider,
             COUNT(*) AS turns,
@@ -435,8 +435,8 @@ fn query_model_summaries(
              + COALESCE(SUM(cache_write_tokens), 0)) DESC,
             turns DESC,
             model ASC,
-            provider ASC"
-    );
+            provider ASC
+    "};
 
     let mut stmt = conn.prepare(&model_sql)?;
     let rows = stmt.query_map(params![since_ms], |row| {
@@ -1013,8 +1013,10 @@ mod tests {
             .expect("v1 schema should initialize");
 
         conn.execute(
-            "INSERT INTO usage_events (ts_ms, session_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros, duration_ms)
-             VALUES (?1, 's1', 'test-provider', 'test-model', 400, 200, 100, 0, NULL, 1000)",
+            indoc! {"
+                INSERT INTO usage_events (ts_ms, session_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros, duration_ms)
+                VALUES (?1, 's1', 'test-provider', 'test-model', 400, 200, 100, 0, NULL, 1000)
+            "},
             [now_ms - 5_000],
         )
         .expect("v1 row should insert");

@@ -321,7 +321,7 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
 fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
     let mut app = test_app();
 
-    // 1. ToolCallStart records summary. ToolResult attaches non-empty display while keeping it.
+    // ToolCallStart records summary. ToolResult attaches non-empty display while keeping it.
     let display = ToolDisplay::default()
         .with_preview("42 lines")
         .with_block(DisplayBlock::Text {
@@ -345,7 +345,7 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         display: Some(display.clone()),
     });
 
-    // 2. Empty ToolDisplay is normalized to None, preserving start summary.
+    // Empty ToolDisplay is normalized to None, preserving start summary.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c2".into(),
         name: "check".into(),
@@ -360,7 +360,7 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         display: Some(ToolDisplay::default()),
     });
 
-    // 3. Orphan ToolResult carries non-empty display and None start summary.
+    // Orphan ToolResult carries non-empty display and None start summary.
     let orphan_display = ToolDisplay::default().with_summary("orphan.rs");
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "orphan".into(),

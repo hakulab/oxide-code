@@ -312,11 +312,11 @@ mod tests {
         let normal_pid_file = dir.path().join("normal.pid");
         let trapped_pid_file = dir.path().join("trapped.pid");
 
-        let script = formatdoc! {"
+        let script = formatdoc! {r#"
             sleep 30 &
             echo $! > '{}'
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
+            sh -c "trap '' TERM; echo \$\$ > '{}'; sleep 30" &
+            wait"#,
             normal_pid_file.display(),
             trapped_pid_file.display(),
         };
@@ -378,9 +378,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("mid_grace.pid");
 
-        let script = formatdoc! {"
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
+        let script = formatdoc! {r#"
+            sh -c "trap '' TERM; echo \$\$ > '{}'; sleep 30" &
+            wait"#,
             pid_file.display(),
         };
 
@@ -483,7 +483,7 @@ mod tests {
     async fn wait_with_output_timeout_and_cancel_kill_grandchildren() {
         let dir = tempdir().expect("tempdir");
 
-        // 1. Timeout path.
+        // Timeout path
         let timeout_pid_file = dir.path().join("timeout.pid");
         let timeout_script = formatdoc! {"
             sleep 30 &
@@ -508,7 +508,7 @@ mod tests {
         assert!(matches!(outcome, ProcessOutput::TimedOut));
         assert_process_exits(timeout_grandchild, "timeout should kill grandchild").await;
 
-        // 2. Cancellation path.
+        // Cancellation path
         let cancel_pid_file = dir.path().join("cancel.pid");
         let cancel_script = formatdoc! {"
             sleep 30 &

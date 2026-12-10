@@ -171,7 +171,7 @@ fn handle_switch_session_updates_state_and_reports_errors() {
 
 #[test]
 fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success() {
-    // 1. No session store configured.
+    // No session store configured
     let mut no_store_app = test_app();
     super::super::handle_fork_session(&mut no_store_app, "s-src", &mut |_| {
         unreachable!("switch_session should not be called without a store")
@@ -182,13 +182,13 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
             if msg.contains("failed to fork session s-src: no session store configured")
     ));
 
-    // 2. With an in-memory session store.
+    // With an in-memory session store
     let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-src")
         .title("Source")
         .message(Message::user("hello"))]);
     app = app.with_session_id("s-src");
 
-    // 2a. Missing source session fails during fork_session.
+    // Missing source session fails during fork_session.
     super::super::handle_fork_session(&mut app, "s-missing", &mut |_| {
         unreachable!("switch_session should not be called when fork fails")
     });
@@ -197,7 +197,7 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
         Some(TranscriptEntry::System(msg)) if msg.contains("failed to fork session s-missing:")
     ));
 
-    // 2b. Fork succeeds, but switch_session fails.
+    // Fork succeeds, but switch_session fails.
     super::super::handle_fork_session(&mut app, "s-src", &mut |_| anyhow::bail!("switch error"));
     assert_eq!(app.session_id(), Some("s-src"));
     assert!(matches!(
@@ -206,7 +206,7 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
             if msg.contains("but failed to switch: switch error")
     ));
 
-    // 2c. Fork and switch both succeed.
+    // Fork and switch both succeed.
     let mut switched_to = None;
     super::super::handle_fork_session(&mut app, "s-src", &mut |new_id| {
         switched_to = Some(new_id.to_owned());

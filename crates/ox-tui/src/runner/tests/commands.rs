@@ -102,7 +102,7 @@ async fn run_local_shell_command_merges_stderr_and_preserves_exit_code() {
 async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop() {
     let dir = tempfile::TempDir::new().expect("tempdir");
 
-    // 1. Cancellation kills grandchild.
+    // Cancellation kills grandchild.
     let cancel_pid_file = dir.path().join("shell-cancel.pid");
     let cancel_cmd = formatdoc! {"
         sleep 30 &
@@ -153,7 +153,7 @@ async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop
         "cancelling local shell command should kill grandchild {cancel_raw}"
     );
 
-    // 2. Dropping the future mid-flight kills grandchild.
+    // Dropping the future mid-flight kills grandchild.
     let drop_pid_file = dir.path().join("shell-drop.pid");
     let drop_cmd = formatdoc! {"
         sleep 30 &

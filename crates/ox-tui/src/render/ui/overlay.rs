@@ -617,7 +617,7 @@ mod tests {
         assert_eq!(render(9), ">  /clear");
         // Truncates name when name alone overflows inner_width - prefix_w.
         assert_eq!(render(7), ">  /cl…");
-        // Prefix-only guard and zero width.
+        // Prefix-only guard and zero width
         assert_eq!(render(3), ">  ");
         assert_eq!(render(2), ">…");
         assert_eq!(render(0), "");

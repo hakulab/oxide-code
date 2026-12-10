@@ -992,7 +992,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
         .with_cwd("/work")
         .with_messages(vec![Message::user("turn 1"), Message::assistant("reply 1")]);
 
-    // 1a. Fullscreen Rewind: Ctrl+C cancels rewind and restores saved expanded state.
+    // Fullscreen Rewind: Ctrl+C cancels rewind and restores saved expanded state.
     app.set_expanded(false);
     type_text(&mut app, "/rewind");
     app.handle_key_at(key(KeyCode::Enter), t0);
@@ -1005,7 +1005,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // 1b. Fullscreen Resume: Ctrl+C closes the session picker.
+    // Fullscreen Resume: Ctrl+C closes the session picker.
     type_text(&mut app, "/resume");
     app.handle_key_at(key(KeyCode::Enter), t0);
     assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
@@ -1013,14 +1013,14 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert!(app.fullscreen().is_none());
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // 2. Inline overlay: Ctrl+C dismisses overlay cleanly.
+    // Inline overlay: Ctrl+C dismisses overlay cleanly.
     app.open_overlay(Overlay::confirm("Confirm?", "Proceed?"));
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // 3. Active trigger popup: Ctrl+C dismisses trigger without clearing input.
+    // Active trigger popup: Ctrl+C dismisses trigger without clearing input.
     app.handle_key_at(key('/'), t0);
     assert!(app.active_trigger().is_some());
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
@@ -1028,7 +1028,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert_eq!(app.input(), "/");
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // 4. Busy turn with running tool: Ctrl+C interrupts turn and cancels running tools.
+    // Busy turn with running tool: Ctrl+C interrupts turn and cancels running tools.
     app.set_input(String::new());
     app.submit_user_message("run tool".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -1061,7 +1061,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
         Some(&TranscriptEntry::System("Interrupted.".into()))
     );
 
-    // 5. Non-empty composer (text + attachment): Ctrl+C clears both without arming quit.
+    // Non-empty composer (text + attachment): Ctrl+C clears both without arming quit.
     type_text(&mut app, "draft prompt");
     app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
     assert_ne!(app.pending_attachments(), []);
@@ -1071,7 +1071,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // 6. Ctrl+C while already idle and empty arms exit confirmation, and a second Ctrl+C exits.
+    // Ctrl+C while already idle and empty arms exit confirmation, and a second Ctrl+C exits.
     assert_eq!(
         app.handle_key_at(ctrl('c'), t0 + Duration::from_millis(100)),
         None

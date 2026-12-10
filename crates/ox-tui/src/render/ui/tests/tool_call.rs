@@ -28,7 +28,7 @@ const ALL_BLOCKS_DIFF: &str = indoc! {"
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
     let mut app = test_app();
 
-    // 1. Code block with lang, title, start_line, and truncation.
+    // Code block with lang, title, start_line, and truncation
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_code".into(),
         name: "inspect".into(),
@@ -52,7 +52,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         )),
     });
 
-    // 2. Diff block with path, +add / -del, hunks, header, +/-/context lines.
+    // Diff block with path, +add / -del, hunks, header, +/-/context lines
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_diff".into(),
         name: "patch".into(),
@@ -77,7 +77,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         )),
     });
 
-    // 3. Markdown + Fields + Text (normal + error) in a single multi-block tool result.
+    // Markdown + Fields + Text (normal + error) in a single multi-block tool result
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_multi".into(),
         name: "analyze".into(),
@@ -420,10 +420,10 @@ fn render_tool_display_applies_semantic_cell_colors() {
     assert_eq!(find_cell_fg(&buf, "▾"), theme.chrome.muted.fg);
     assert_eq!(find_cell_fg(&buf, "patch"), theme.tool.ok.fg);
 
-    // Gutter rail muted.
+    // Gutter rail muted
     assert_eq!(find_cell_fg(&buf, "│"), theme.chrome.muted.fg);
 
-    // Diff semantic colors.
+    // Diff semantic colors
     assert_eq!(find_cell_fg(&buf, "+3"), theme.code.string.fg);
     assert_eq!(find_cell_fg(&buf, "-1"), theme.tool.error.fg);
     assert_eq!(
@@ -442,11 +442,11 @@ fn render_tool_display_applies_semantic_cell_colors() {
     assert_eq!(find_cell_fg(&buf, "-removed_line"), theme.tool.error.fg);
     assert_eq!(find_cell_fg(&buf, "+added_line"), theme.code.string.fg);
 
-    // Code block syntax highlighting + lang tag.
+    // Code block syntax highlighting + lang tag
     assert_eq!(find_cell_fg(&buf, "fn "), theme.code.keyword.fg);
     assert_eq!(find_cell_fg(&buf, "\"hi\""), theme.code.string.fg);
 
-    // Error text block title + body.
+    // Error text block title + body
     assert_eq!(find_cell_fg(&buf, "stderr_note"), theme.tool.error.fg);
     assert_eq!(find_cell_fg(&buf, "fatal_detail"), theme.tool.error.fg);
 }

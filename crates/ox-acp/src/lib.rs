@@ -363,7 +363,7 @@ mod tests {
 
         harness.send_prompt(2, &session_id, json!("hang")).await?;
 
-        // Invalid jsonrpc version while a prompt is in flight.
+        // Invalid jsonrpc version while a prompt is in flight
         harness
             .send(&json!({
                 "jsonrpc": "1.0",
@@ -376,7 +376,7 @@ mod tests {
         assert_eq!(version_err["id"], 3);
         assert_eq!(version_err["error"]["code"], INVALID_REQUEST);
 
-        // Unsupported concurrent request while a prompt is in flight.
+        // Unsupported concurrent request while a prompt is in flight
         harness.send_rpc(4, "session/new", Some(json!({}))).await?;
         let concurrent_err = harness.read().await?;
         assert_eq!(concurrent_err["id"], 4);

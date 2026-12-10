@@ -97,7 +97,7 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
 
     let mut sections = Vec::new();
 
-    // Wide layout with ASCII border, untitled session, fork badge, and shortened path.
+    // Wide layout with ASCII border, untitled session, fork badge, and shortened path
     sections.push((
         "wide",
         render_snapshot(&app, 110, 16).replace(&fork_id, "<fork-id>"),
@@ -107,17 +107,17 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     type_text(&mut app, "s-empty");
     sections.push(("empty_preview_wide", render_snapshot(&app, 110, 16)));
 
-    // Narrow preview-only mode on the empty session.
+    // Narrow preview-only mode on the empty session
     app.handle_key(ctrl('e'));
     sections.push(("empty_preview_narrow", render_snapshot(&app, 80, 16)));
     app.handle_key(ctrl('e'));
 
-    // Rename footer (ASCII preset uses `|` separator).
+    // Rename footer (ASCII preset uses `|` separator)
     app.handle_key(ctrl('r'));
     sections.push(("rename_footer", render_snapshot(&app, 100, 16)));
     app.handle_key(key(KeyCode::Esc));
 
-    // Delete-confirm footer (on non-active session).
+    // Delete-confirm footer (on non-active session)
     app.handle_key(ctrl('d'));
     sections.push(("delete_footer", render_snapshot(&app, 100, 16)));
     app.handle_key(key(KeyCode::Esc));
@@ -128,7 +128,7 @@ fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
     app.handle_key(ctrl('d'));
     sections.push(("active_delete_notice", render_snapshot(&app, 100, 16)));
 
-    // Empty filtered list in wide layout.
+    // Empty filtered list in wide layout
     type_text(&mut app, "zzz-no-match");
     sections.push(("empty_filtered", render_snapshot(&app, 110, 16)));
 
@@ -221,7 +221,7 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    // Heights 1..=4 leave content_area.height < 4, so horizontal dividers are omitted without panicking.
+    // Heights 1..=4 leave content_area.height < 4, omitting horizontal dividers without panicking.
     for height in 1..=4 {
         let rendered = render_to_string(&app, 110, height);
         assert!(

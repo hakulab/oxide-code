@@ -127,8 +127,8 @@ impl MessagePrefix {
         self.first().width().max(self.continuation().width())
     }
 
-    /// Returns the available content width in terminal columns after subtracting [`Self::max_width`],
-    /// clamped to at least `1` when `inner_width > 0`.
+    /// Returns the available content width in terminal columns after subtracting
+    /// [`Self::max_width`], clamped to at least `1` when `inner_width > 0`.
     #[must_use]
     pub fn content_width(&self, inner_width: u16) -> u16 {
         if inner_width == 0 {

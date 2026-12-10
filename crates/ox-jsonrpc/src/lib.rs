@@ -553,7 +553,7 @@ mod tests {
         let mut server_reader = BufReader::new(server_rx);
 
         let server = tokio::spawn(async move {
-            // 1. Matching id
+            // Matching id
             let req1 = read_line(&mut server_reader)
                 .await
                 .expect("req1")
@@ -563,20 +563,20 @@ mod tests {
                 .await
                 .expect("write resp1");
 
-            // 2. Mismatched id
+            // Mismatched id
             _ = read_line(&mut server_reader).await.expect("req2");
             write_message(&mut server_tx, &Response::ok(99, json!({})))
                 .await
                 .expect("write resp2");
 
-            // 3. Invalid JSON
+            // Invalid JSON
             _ = read_line(&mut server_reader).await.expect("req3");
             server_tx
                 .write_all(b"not-json\n")
                 .await
                 .expect("write bad json");
 
-            // 4. EOF before response
+            // EOF before response
             _ = read_line(&mut server_reader).await.expect("req4");
             drop(server_tx);
         });

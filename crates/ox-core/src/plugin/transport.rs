@@ -328,7 +328,7 @@ async fn run_reader<R>(
             }
         };
 
-        // Plugin-initiated request or notification.
+        // Plugin-initiated request or notification
         if let Some(Value::String(req_method)) =
             msg.as_object_mut().and_then(|obj| match obj.get("method") {
                 Some(Value::String(_)) => obj.remove("method"),
