@@ -13,7 +13,7 @@ use crate::xdg;
 
 pub use crate::sqlite::now_millis;
 
-const CURRENT_SCHEMA_VERSION: u32 = 2;
+const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 /// Errors produced while opening or querying a [`StateStore`].
 #[derive(Debug, Error)]
@@ -402,7 +402,7 @@ impl StateStore {
                 }
             })?;
 
-        if version == 0 {
+        if version < 1 {
             tx.execute_batch(indoc! {"
                 CREATE TABLE IF NOT EXISTS usage_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -414,27 +414,16 @@ impl StateStore {
                     output_tokens INTEGER NOT NULL DEFAULT 0,
                     cache_read_tokens INTEGER NOT NULL DEFAULT 0,
                     cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
                     cost_micros INTEGER,
-                    duration_ms INTEGER
+                    duration_ms INTEGER,
+                    ttft_ms INTEGER,
+                    is_error INTEGER NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_usage_events_ts_ms
                     ON usage_events (ts_ms);
                 CREATE INDEX IF NOT EXISTS idx_usage_events_model_ts_ms
                     ON usage_events (model, ts_ms);
-                CREATE TABLE IF NOT EXISTS state_kv (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                PRAGMA user_version = 1;
-            "})?;
-        }
-
-        if version < 2 {
-            tx.execute_batch(indoc! {"
-                ALTER TABLE usage_events ADD COLUMN reasoning_tokens INTEGER NOT NULL DEFAULT 0;
-                ALTER TABLE usage_events ADD COLUMN ttft_ms INTEGER;
-                ALTER TABLE usage_events ADD COLUMN is_error INTEGER NOT NULL DEFAULT 0;
                 CREATE TABLE IF NOT EXISTS tool_events (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     ts_ms INTEGER NOT NULL,
@@ -448,7 +437,12 @@ impl StateStore {
                     ON tool_events (ts_ms);
                 CREATE INDEX IF NOT EXISTS idx_tool_events_name_ts_ms
                     ON tool_events (tool_name, ts_ms);
-                PRAGMA user_version = 2;
+                CREATE TABLE IF NOT EXISTS state_kv (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at INTEGER NOT NULL
+                );
+                PRAGMA user_version = 1;
             "})?;
         }
 
@@ -489,8 +483,7 @@ fn set_kv_with<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use indoc::{formatdoc, indoc};
-    use rusqlite::Connection;
+    use indoc::indoc;
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
 
@@ -559,7 +552,7 @@ mod tests {
     }
 
     #[test]
-    fn record_usage_persists_v2_fields_and_record_tool_event_inserts_rows() {
+    fn record_usage_and_tool_events_persist_all_fields() {
         let store = StateStore::open_in_memory().expect("open in-memory state store");
 
         let usage_id = store
@@ -578,7 +571,7 @@ mod tests {
                 ttft_ms: Some(210),
                 is_error: true,
             })
-            .expect("record v2 usage");
+            .expect("record usage");
         assert!(usage_id > 0);
 
         let (reasoning, ttft, is_error): (i64, Option<i64>, i64) = store
@@ -588,7 +581,7 @@ mod tests {
                 [usage_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .expect("query v2 usage row");
+            .expect("query usage row");
         assert_eq!((reasoning, ttft, is_error), (90, Some(210), 1));
 
         let tool_id = store
@@ -635,76 +628,6 @@ mod tests {
                 Some(2_048),
             )
         );
-    }
-
-    #[test]
-    fn migrates_v1_database_to_v2_preserving_existing_usage() {
-        let dir = TempDir::new().expect("create temp dir");
-        let db_path = dir.path().join("v1-state.db");
-
-        {
-            let conn = Connection::open(&db_path).expect("create v1 db");
-            conn.execute_batch(&formatdoc! {"
-                CREATE TABLE usage_events (
-                    id INTEGER PRIMARY KEY AUTOINCREMENT,
-                    ts_ms INTEGER NOT NULL,
-                    session_id TEXT,
-                    provider TEXT NOT NULL,
-                    model TEXT NOT NULL,
-                    input_tokens INTEGER NOT NULL DEFAULT 0,
-                    output_tokens INTEGER NOT NULL DEFAULT 0,
-                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                    cost_micros INTEGER,
-                    duration_ms INTEGER
-                );
-                CREATE TABLE state_kv (
-                    key TEXT PRIMARY KEY,
-                    value_json TEXT NOT NULL,
-                    updated_at INTEGER NOT NULL
-                );
-                INSERT INTO usage_events (
-                    ts_ms, session_id, provider, model, input_tokens, output_tokens
-                ) VALUES (1000, 's1', '{TEST_PROVIDER}', '{TEST_MODEL}', 120, 45);
-                PRAGMA user_version = 1;
-            "})
-                .expect("seed v1 schema");
-        }
-
-        let store = StateStore::open(&db_path).expect("migrate v1 to v2");
-        let version: u32 = store
-            .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))
-            .expect("read user_version");
-        assert_eq!(version, 2);
-
-        let migrated: (i64, Option<i64>, i64) = store
-            .conn
-            .query_row(
-                "SELECT reasoning_tokens, ttft_ms, is_error FROM usage_events WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .expect("query migrated row");
-        assert_eq!(migrated, (0, None, 0));
-
-        let summary = store.query_usage_since(None).expect("query migrated usage");
-        assert_eq!(summary.turns, 1);
-        assert_eq!(summary.input_tokens, 120);
-        assert_eq!(summary.output_tokens, 45);
-        assert_eq!(summary.reasoning_tokens, 0);
-
-        let tool_id = store
-            .record_tool_event(&ToolEvent {
-                ts_ms: 2_000,
-                session_id: Some("s1".into()),
-                tool_name: "read".into(),
-                is_error: false,
-                duration_ms: Some(15),
-                output_bytes: Some(512),
-            })
-            .expect("record tool event after migration");
-        assert_eq!(tool_id, 1);
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -755,6 +678,11 @@ mod tests {
 
         {
             let store = StateStore::open(&db_path).expect("open disk store");
+            let version: u32 = store
+                .conn
+                .pragma_query_value(None, "user_version", |row| row.get(0))
+                .expect("read user_version");
+            assert_eq!(version, 1);
             let mode: String = store
                 .conn
                 .pragma_query_value(None, "journal_mode", |row| row.get(0))
@@ -783,7 +711,7 @@ mod tests {
             err,
             StateError::UnsupportedSchemaVersion {
                 version: 99,
-                max_supported: 2
+                max_supported: 1
             }
         ));
     }
