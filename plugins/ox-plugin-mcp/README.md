@@ -1,6 +1,6 @@
 # ox-plugin-mcp
 
-`ox-plugin-mcp` is the official Model Context Protocol (MCP) bridge plugin for `oxide-code`. It bridges local stdio and remote Streamable HTTP MCP servers into the `ox` tool and command registries over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md).
+`ox-plugin-mcp` is the official Model Context Protocol (MCP) bridge plugin for `oxide-code`. It bridges local stdio and remote Streamable HTTP MCP servers into the `ox` tool and command registries over the [Plugin Protocol][plugin-protocol].
 
 ## Building
 
@@ -121,12 +121,12 @@ headers = { Authorization = "Bearer token" }
 
 ## CLI Flags
 
-| Flag             | Value          | Description                                                                                                                 |
-| ---------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                                                |
-| `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                                               |
-| `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`](../../docs/reference/core/cli.md#ox-mcp) |
-| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                                                         |
+| Flag             | Value          | Description                                                                                    |
+| ---------------- | -------------- | ---------------------------------------------------------------------------------------------- |
+| `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                   |
+| `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                  |
+| `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`][cli-ox-mcp] |
+| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                            |
 
 ## Protocol Behavior
 
@@ -159,3 +159,6 @@ headers = { Authorization = "Bearer token" }
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
 
 [^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.
+
+[cli-ox-mcp]: ../../docs/reference/core/cli.md#ox-mcp
+[plugin-protocol]: ../../docs/reference/extensions/plugin-protocol.md
