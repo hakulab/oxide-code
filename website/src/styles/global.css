@@ -1,17 +1,9 @@
-/* Place catppuccin after utilities so @catppuccin/starlight tokens override @astrojs/starlight-tailwind defaults. */
-@layer base, starlight, theme, components, utilities, catppuccin;
-@import '@astrojs/starlight-tailwind';
-@import 'tailwindcss/theme.css' layer(theme);
-@import 'tailwindcss/utilities.css' layer(utilities);
+.sl-markdown-content table {
+  display: block;
+  overflow-x: auto;
+}
 
-@layer components {
-  .sl-markdown-content table {
-    display: block;
-    overflow-x: auto;
-  }
-
-  .sl-markdown-content th,
-  .sl-markdown-content td code {
-    white-space: nowrap;
-  }
+.sl-markdown-content th,
+.sl-markdown-content td code {
+  white-space: nowrap;
 }

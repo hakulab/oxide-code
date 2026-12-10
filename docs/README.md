@@ -53,14 +53,14 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ### Official Plugins
 
-| Document                                                            | Topic                                                                  |
-| ------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| [Official Plugins](reference/plugins/index.md)                      | Shipped official plugins, installation, and auto-enable rules          |
-| [`ox-plugin-compaction`](../plugins/ox-plugin-compaction/README.md) | `ox-plugin-compaction` summarization, file tracking, and prompt config |
-| [`ox-plugin-mcp`](../plugins/ox-plugin-mcp/README.md)               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
-| [`ox-plugin-stats`](../plugins/ox-plugin-stats/README.md)           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |
-| [`ox-plugin-statusline`](../plugins/ox-plugin-statusline/README.md) | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC  |
-| [`ox-plugin-tools`](../plugins/ox-plugin-tools/README.md)           | `ox-plugin-tools` core `read`, `write`, `edit`, and `bash` tools       |
+| Document                                                                                                         | Topic                                                                  |
+| ---------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| [Official Plugins](reference/plugins/index.md)                                                                   | Shipped official plugins, installation, and auto-enable rules          |
+| [`ox-plugin-compaction`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-compaction/README.md) | `ox-plugin-compaction` summarization, file tracking, and prompt config |
+| [`ox-plugin-mcp`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-mcp/README.md)               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
+| [`ox-plugin-stats`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-stats/README.md)           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |
+| [`ox-plugin-statusline`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-statusline/README.md) | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC  |
+| [`ox-plugin-tools`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-tools/README.md)           | `ox-plugin-tools` core `read`, `write`, `edit`, and `bash` tools       |
 
 ## Architecture
 

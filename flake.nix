@@ -84,7 +84,10 @@
 
             # Config
             markdownlint-cli2.settings.configPath = ".markdownlint-cli2.jsonc";
-            prettier.enable = true;
+            prettier = {
+              enable = true;
+              excludes = [ "^website/" ];
+            };
             taplo.enable = true;
 
             # Shell
@@ -134,19 +137,7 @@
           website = pkgs.mkShell {
             name = "oxide-code-website";
 
-            packages =
-              builtins.attrValues dk.nodeToolchain
-              ++ (with pkgs; [
-                lychee
-                playwright-driver.browsers
-              ]);
-
-            env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
-          };
-
-          website-deploy = pkgs.mkShell {
-            name = "oxide-code-website-deploy";
-            packages = builtins.attrValues dk.nodeToolchain;
+            packages = builtins.attrValues dk.nodeToolchain ++ [ pkgs.lychee ];
           };
         };
 

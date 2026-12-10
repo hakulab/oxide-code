@@ -5,7 +5,7 @@
     {
       "description": "Group Astro and Starlight ecosystem updates together with automerge.",
       "matchManagers": ["npm"],
-      "matchPackageNames": ["astro", "astro-*", "@astrojs/*", "starlight-*", "@*/starlight*"],
+      "matchPackageNames": ["astro", "astro-*", "@astrojs/*", "@*/starlight*"],
       "groupName": "Astro and Starlight",
       "automerge": true
     }

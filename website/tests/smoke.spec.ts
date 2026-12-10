@@ -66,6 +66,17 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/guides/getting-started/');
     await expect(page.locator('h1')).toContainText('Getting Started');
 
+    for (const href of [
+      '/guides/getting-started/',
+      '/reference/core/cli/',
+      '/reference/tui/tui/',
+      '/reference/extensions/plugin-protocol/',
+      '/reference/plugins/',
+      '/architecture/overview/',
+    ]) {
+      await expect(page.locator(`nav[aria-label="Main"] a[href="${href}"]`)).toBeVisible();
+    }
+
     await page.goto('/reference/tui/themes/');
     await expect(page.locator('h1')).toContainText('Themes');
 
@@ -144,7 +155,7 @@ test.describe('oxide-code docs smoke tests', () => {
     expect(errors).toEqual([]);
   });
 
-  test('official plugin README pages render natively with single h1, WebP previews, and editUrl', async ({
+  test('official plugins page links directly to all five plugin GitHub READMEs', async ({
     page,
   }) => {
     const errors: string[] = [];
@@ -159,32 +170,19 @@ test.describe('oxide-code docs smoke tests', () => {
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.locator('h1')).toHaveText('Official Plugins');
 
-    const plugins = [
-      { short: 'compaction' },
-      { short: 'mcp' },
-      { short: 'stats', preview: '/assets/plugins/stats-command.webp' },
-      { short: 'statusline', preview: '/assets/plugins/statusline-styles.webp' },
-    ] as const;
-
-    for (const plugin of plugins) {
-      await page.goto(`/reference/plugins/${plugin.short}/`);
-      await expect(page.locator('h1')).toHaveCount(1);
-      await expect(page.locator('h1')).toHaveText(`ox-plugin-${plugin.short}`);
-
-      if ('preview' in plugin) {
-        const img = page.locator(`img[src="${plugin.preview}"]`);
-        await expect(img).toBeVisible();
-        await expect
-          .poll(() => img.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth > 0))
-          .toBe(true);
-      }
-
+    for (const plugin of ['compaction', 'mcp', 'stats', 'statusline', 'tools'] as const) {
       await expect(
         page.locator(
-          `a[href="https://github.com/hakulab/oxide-code/edit/main/plugins/ox-plugin-${plugin.short}/README.md"]`,
+          `a[href="https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-${plugin}/README.md"]`,
         ),
       ).toBeVisible();
     }
+
+    await expect(
+      page.locator(
+        'a[href="https://github.com/hakulab/oxide-code/edit/main/docs/reference/plugins/index.md"]',
+      ),
+    ).toBeVisible();
 
     expect(errors).toEqual([]);
   });

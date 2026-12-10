@@ -1,6 +1,8 @@
 ---
 title: Getting Started
 description: Build ox, create a minimal configuration file, and run your first prompts.
+sidebar:
+  order: 1
 ---
 
 This guide walks through building `ox`, creating a minimal configuration file, and running your first prompts.

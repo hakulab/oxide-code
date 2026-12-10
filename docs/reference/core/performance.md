@@ -7,7 +7,7 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 ## Methodology and Test Environment
 
-All numbers on this page were collected with [`scripts/bench-footprint.nu`](../../../scripts/bench-footprint.nu) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
+All numbers on this page were collected with [`scripts/bench-footprint.nu`](https://github.com/hakulab/oxide-code/blob/main/scripts/bench-footprint.nu) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
 - **Date**: 2026-12-09
 - **Commit**: `32105532`
@@ -48,7 +48,7 @@ The table below compares `ox` against other coding agent CLIs installed on the s
 
 ### `ox-core` Hot Paths
 
-Benchmarks in [`crates/ox-core/benches/hot_paths.rs`](../../../crates/ox-core/benches/hot_paths.rs) cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
+Benchmarks in [`crates/ox-core/benches/hot_paths.rs`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-core/benches/hot_paths.rs) cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
 
 | Group                 | Benchmark                       | Workload                                                      |   Median |
 | --------------------- | ------------------------------- | ------------------------------------------------------------- | -------: |
@@ -64,7 +64,7 @@ Benchmarks in [`crates/ox-core/benches/hot_paths.rs`](../../../crates/ox-core/be
 
 ### `ox-tui` Rendering Hot Paths
 
-Benchmarks in [`crates/ox-tui/benches/render.rs`](../../../crates/ox-tui/benches/render.rs) cover incremental Markdown rendering, full terminal frame drawing at 120x40, and SVG snapshot generation.
+Benchmarks in [`crates/ox-tui/benches/render.rs`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/benches/render.rs) cover incremental Markdown rendering, full terminal frame drawing at 120x40, and SVG snapshot generation.
 
 | Group             | Benchmark                            | Workload                                                                |    Median |
 | ----------------- | ------------------------------------ | ----------------------------------------------------------------------- | --------: |
