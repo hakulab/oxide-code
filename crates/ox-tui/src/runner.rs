@@ -4,6 +4,7 @@ mod actions;
 mod statusline;
 mod terminal;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
@@ -20,9 +21,9 @@ use ox_core::agent::{
 };
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
-use ox_core::message::Message;
+use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
-use ox_core::state::{UsageEvent, now_millis};
+use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -114,6 +115,7 @@ pub async fn run_tui_with_app(agent: Agent, mut app: App) -> Result<()> {
     {
         app.set_session_store(Arc::clone(store));
     }
+    sync_agent_context_metadata(&agent, &mut app);
     let mouse_capture = app.mouse_capture();
     let mut guard = TerminalGuard::enter(mouse_capture)?;
     let keyboard_enhancement = guard.keyboard_enhancement();
@@ -233,6 +235,9 @@ struct ActiveTurn {
     stream: Option<AgentEventStream>,
     steering: Option<SteeringSender>,
     cancel: Option<CancellationToken>,
+    tool_starts: HashMap<String, Instant>,
+    model_turn_started_at: Option<Instant>,
+    ttft_ms: Option<i64>,
 }
 
 impl ActiveTurn {
@@ -242,6 +247,18 @@ impl ActiveTurn {
         }
         self.stream = None;
         self.steering = None;
+        self.clear_telemetry();
+    }
+
+    fn clear_telemetry(&mut self) {
+        self.tool_starts.clear();
+        self.model_turn_started_at = None;
+        self.ttft_ms = None;
+    }
+
+    fn reset_model_turn(&mut self) {
+        self.model_turn_started_at = Some(Instant::now());
+        self.ttft_ms = None;
     }
 }
 
@@ -712,6 +729,7 @@ fn handle_agent_event(
         active_turn.stream = None;
         active_turn.steering = None;
         active_turn.cancel = None;
+        active_turn.clear_telemetry();
         app.set_active_steering(None);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
@@ -722,14 +740,110 @@ fn handle_agent_event(
         event,
         AgentEvent::Done { .. } | AgentEvent::Error(_) | AgentEvent::SteeringInjected { .. }
     );
-    if let AgentEvent::TurnUsage(usage) = &event {
-        record_turn_usage(app, *usage);
+    match &event {
+        AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) => {
+            if !text.is_empty() && active_turn.ttft_ms.is_none() {
+                active_turn.ttft_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
+            }
+        }
+
+        AgentEvent::ToolCallStart { id, .. } => {
+            active_turn.tool_starts.insert(id.clone(), Instant::now());
+        }
+
+        AgentEvent::ToolResult {
+            call_id,
+            name,
+            content,
+            is_error,
+            ..
+        } => {
+            let duration_ms = active_turn
+                .tool_starts
+                .remove(call_id)
+                .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+            let output_bytes = Some(i64::try_from(content.len()).unwrap_or(i64::MAX));
+            record_tool_event(app, name, *is_error, duration_ms, output_bytes);
+            if active_turn.tool_starts.is_empty() {
+                active_turn.reset_model_turn();
+            }
+        }
+
+        AgentEvent::TurnUsage(usage) => {
+            let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
+            record_turn_usage(app, *usage, duration_ms, active_turn.ttft_ms.take(), false);
+        }
+
+        AgentEvent::SteeringInjected { .. } => {
+            active_turn.reset_model_turn();
+        }
+
+        AgentEvent::Error(_) => {
+            let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
+            record_turn_usage(
+                app,
+                Usage::default(),
+                duration_ms,
+                active_turn.ttft_ms.take(),
+                true,
+            );
+            active_turn.clear_telemetry();
+        }
+
+        AgentEvent::Done { .. } => {
+            active_turn.clear_telemetry();
+        }
+
+        AgentEvent::Compacted { .. } => {}
     }
     app.apply_agent_event(event);
     immediate
 }
 
-fn record_turn_usage(app: &App, usage: Usage) {
+fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> Option<i64> {
+    if let Some(started) = model_turn_started_at {
+        return Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+    }
+    app.turn_started_at()
+        .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
+}
+
+fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
+    let config = agent.config();
+    let system_tokens = config
+        .system
+        .as_deref()
+        .map_or(0, |text| (text.chars().count() as u64) / 4);
+    let specs = agent.tools().specs();
+    let tool_count = specs.len() as u64;
+    let tool_schema_tokens: u64 = specs
+        .iter()
+        .filter(|spec| !spec.deferred)
+        .map(estimate_tool_spec_tokens)
+        .sum();
+    app.set_context_metadata(system_tokens, tool_schema_tokens, tool_count);
+    app.set_auto_compact_threshold_pct(
+        config
+            .compaction
+            .enabled
+            .then_some(config.compaction.auto_compact_pct),
+    );
+}
+
+fn estimate_tool_spec_tokens(spec: &ToolSpec) -> u64 {
+    let chars = (spec.name.chars().count() as u64)
+        .saturating_add(spec.description.chars().count() as u64)
+        .saturating_add(spec.input_schema.to_string().chars().count() as u64);
+    chars / 4
+}
+
+fn record_turn_usage(
+    app: &App,
+    usage: Usage,
+    duration_ms: Option<i64>,
+    ttft_ms: Option<i64>,
+    is_error: bool,
+) {
     let Some(store) = app.state_store() else {
         return;
     };
@@ -742,11 +856,37 @@ fn record_turn_usage(app: &App, usage: Usage) {
         output_tokens: usage.output_tokens,
         cache_read_tokens: usage.cache_read_tokens,
         cache_write_tokens: usage.cache_write_tokens,
+        reasoning_tokens: usage.reasoning_tokens,
         cost_micros: None,
-        duration_ms: None,
+        duration_ms,
+        ttft_ms,
+        is_error,
     };
     if let Ok(guard) = store.lock() {
         _ = guard.record_usage(&event);
+    }
+}
+
+fn record_tool_event(
+    app: &App,
+    tool_name: &str,
+    is_error: bool,
+    duration_ms: Option<i64>,
+    output_bytes: Option<i64>,
+) {
+    let Some(store) = app.state_store() else {
+        return;
+    };
+    let event = ToolEvent {
+        ts_ms: now_millis(),
+        session_id: app.session_id().map(str::to_owned),
+        tool_name: tool_name.to_owned(),
+        is_error,
+        duration_ms,
+        output_bytes,
+    };
+    if let Ok(guard) = store.lock() {
+        _ = guard.record_tool_event(&event);
     }
 }
 

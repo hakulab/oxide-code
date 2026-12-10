@@ -330,3 +330,94 @@ fn busy_guards_reject_mutating_slash_commands() {
         );
     }
 }
+
+#[test]
+fn session_context_snapshot_breaks_down_messages_and_metadata() {
+    use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+    use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
+
+    let mut app = App::new("claude-sonnet")
+        .with_provider("anthropic")
+        .with_session_id("session-9")
+        .with_context_window(200_000)
+        .with_auto_compact_threshold_pct(85)
+        .with_messages(vec![
+            Message::user("<compaction-summary>Prior summary text here.</compaction-summary>"),
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: "0123456789ab".into(),
+                    },
+                    ContentBlock::Attachment {
+                        media_type: "image/png".into(),
+                        filename: Some("shot.png".into()),
+                        source: AttachmentSource::Base64 {
+                            data: "AAAA".into(),
+                        },
+                    },
+                ],
+            },
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::Reasoning {
+                        text: "01234567".into(),
+                        signature: None,
+                    },
+                    ContentBlock::Text {
+                        text: "0123456789abcdef".into(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "c1".into(),
+                        name: LOAD_TOOL_SCHEMAS_NAME.into(),
+                        arguments: serde_json::json!({ "names": ["mcp__a", "mcp__b"] }),
+                        thought_signature: None,
+                    },
+                    ContentBlock::ToolCall {
+                        id: "c2".into(),
+                        name: "bash".into(),
+                        arguments: serde_json::json!({ "command": "ls" }),
+                        thought_signature: None,
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::ToolResult {
+                        call_id: "c1".into(),
+                        content: "loaded".into(),
+                        is_error: false,
+                    },
+                    ContentBlock::ToolResult {
+                        call_id: "c2".into(),
+                        content: "x".repeat(400),
+                        is_error: false,
+                    },
+                ],
+            },
+        ]);
+    app.set_context_metadata(500, 1_500, 12);
+
+    let snap = app.session_context_snapshot();
+    assert_eq!(snap.model, "claude-sonnet");
+    assert_eq!(snap.provider.as_deref(), Some("anthropic"));
+    assert_eq!(snap.session_id.as_deref(), Some("session-9"));
+    assert_eq!(snap.context_window, Some(200_000));
+    assert_eq!(snap.auto_compact_threshold_pct, Some(85));
+    assert_eq!(snap.system_tokens, 500);
+    assert_eq!(snap.tool_schema_tokens, 1_500);
+    assert!(snap.compaction_summary_tokens > 0);
+    assert_eq!(snap.user_tokens, 3);
+    assert_eq!(snap.attachment_tokens, 256);
+    assert_eq!(snap.reasoning_tokens, 2);
+    assert!(snap.assistant_tokens >= 4);
+    assert_eq!(snap.tool_output_tokens, 101);
+    assert_eq!(snap.user_turns, 1);
+    assert_eq!(snap.assistant_messages, 1);
+    assert_eq!(snap.tool_count, 12);
+    assert_eq!(snap.deferred_tools_loaded, 2);
+    assert_eq!(snap.tool_result_count, 2);
+    assert_eq!(snap.largest_tool_output, Some(("bash".into(), 100)));
+}

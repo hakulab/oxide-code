@@ -9,6 +9,7 @@ mod state;
 mod types;
 
 use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -16,11 +17,13 @@ use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::client::Usage;
-use ox_core::message::Message;
-use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint};
-use ox_core::session::SessionStore;
+use ox_core::compaction::{estimate_message_tokens, extract_prior_summary};
+use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
+use ox_core::session::{SessionStore, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
+use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ratatui::text::Line;
 use tokio::sync::mpsc;
 
@@ -224,6 +227,30 @@ impl App {
         self
     }
 
+    /// Sets the auto-compaction threshold percentage (`0..=100`) reported in context snapshots.
+    #[must_use]
+    pub const fn with_auto_compact_threshold_pct(mut self, pct: u8) -> Self {
+        self.usage.auto_compact_threshold_pct = Some(pct);
+        self
+    }
+
+    /// Updates the auto-compaction threshold percentage (`None` when auto-compaction is disabled).
+    pub const fn set_auto_compact_threshold_pct(&mut self, pct: Option<u8>) {
+        self.usage.auto_compact_threshold_pct = pct;
+    }
+
+    /// Updates estimated prompt and tool schema metadata reported in [`SessionContextSnapshot`].
+    pub const fn set_context_metadata(
+        &mut self,
+        system_tokens: u64,
+        tool_schema_tokens: u64,
+        tool_count: u64,
+    ) {
+        self.usage.system_tokens = system_tokens;
+        self.usage.tool_schema_tokens = tool_schema_tokens;
+        self.usage.tool_count = tool_count;
+    }
+
     /// Sets the [`StatusLineConfig`] controlling segment layout or external command replacement.
     #[must_use]
     pub fn with_statusline(mut self, statusline: StatusLineConfig) -> Self {
@@ -327,6 +354,26 @@ impl App {
             .cloned()
     }
 
+    /// Builds a [`SessionContextSnapshot`] from the current session metadata and conversation
+    /// history.
+    #[must_use]
+    pub fn session_context_snapshot(&self) -> SessionContextSnapshot {
+        let mut snapshot = SessionContextSnapshot {
+            model: self.session.model.clone(),
+            provider: self.session.provider.clone(),
+            session_id: self.session.session_id.clone(),
+            context_window: self.usage.context_window,
+            latest_context_tokens: self.usage.latest_context_tokens,
+            auto_compact_threshold_pct: self.usage.auto_compact_threshold_pct,
+            system_tokens: self.usage.system_tokens,
+            tool_schema_tokens: self.usage.tool_schema_tokens,
+            tool_count: self.usage.tool_count,
+            ..SessionContextSnapshot::default()
+        };
+        accumulate_messages_into_snapshot(&self.transcript.messages, &mut snapshot);
+        snapshot
+    }
+
     /// Builds a [`PluginCommandContext`] from the current application state.
     #[must_use]
     pub fn plugin_command_context(&self) -> PluginCommandContext {
@@ -336,6 +383,7 @@ impl App {
             cwd: self.session.cwd.as_deref().map(PathBuf::from),
             model: Some(self.session.model.clone()),
             provider: self.session.provider.clone(),
+            session_context: Some(self.session_context_snapshot()),
         }
     }
 }
@@ -742,6 +790,101 @@ impl App {
     pub fn clear_subagents(&mut self) {
         self.subagents.clear();
     }
+}
+
+fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut SessionContextSnapshot) {
+    const ATTACHMENT_TOKENS: u64 = 256;
+
+    let has_compaction_summary = extract_prior_summary(messages).is_some();
+    let mut call_names: HashMap<&str, &str> = HashMap::new();
+    let mut loaded_deferred: BTreeSet<&str> = BTreeSet::new();
+
+    for (idx, message) in messages.iter().enumerate() {
+        if idx == 0 && has_compaction_summary {
+            snapshot.compaction_summary_tokens = estimate_message_tokens(message);
+            continue;
+        }
+        if is_user_turn(message) {
+            snapshot.user_turns = snapshot.user_turns.saturating_add(1);
+        } else if message.role == Role::Assistant {
+            snapshot.assistant_messages = snapshot.assistant_messages.saturating_add(1);
+        }
+
+        for block in &message.content {
+            match block {
+                ContentBlock::Text { text } => {
+                    let tokens = (text.chars().count() as u64) / 4;
+                    match message.role {
+                        Role::User => {
+                            snapshot.user_tokens = snapshot.user_tokens.saturating_add(tokens);
+                        }
+                        Role::Assistant => {
+                            snapshot.assistant_tokens =
+                                snapshot.assistant_tokens.saturating_add(tokens);
+                        }
+                    }
+                }
+
+                ContentBlock::Reasoning { text, .. } => {
+                    snapshot.reasoning_tokens = snapshot
+                        .reasoning_tokens
+                        .saturating_add((text.chars().count() as u64) / 4);
+                }
+
+                ContentBlock::RedactedReasoning { data } => {
+                    snapshot.reasoning_tokens = snapshot
+                        .reasoning_tokens
+                        .saturating_add((data.chars().count() as u64) / 4);
+                }
+
+                ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    ..
+                } => {
+                    call_names.insert(id.as_str(), name.as_str());
+                    if name == LOAD_TOOL_SCHEMAS_NAME
+                        && let Some(names) = arguments.get("names").and_then(|v| v.as_array())
+                    {
+                        for item in names.iter().filter_map(|v| v.as_str()) {
+                            loaded_deferred.insert(item);
+                        }
+                    }
+                    let chars = (name.chars().count() as u64)
+                        .saturating_add(arguments.to_string().chars().count() as u64);
+                    snapshot.assistant_tokens = snapshot.assistant_tokens.saturating_add(chars / 4);
+                }
+
+                ContentBlock::ToolResult {
+                    call_id, content, ..
+                } => {
+                    let tokens = (content.chars().count() as u64) / 4;
+                    snapshot.tool_output_tokens =
+                        snapshot.tool_output_tokens.saturating_add(tokens);
+                    snapshot.tool_result_count = snapshot.tool_result_count.saturating_add(1);
+                    let tool_name = call_names
+                        .get(call_id.as_str())
+                        .copied()
+                        .unwrap_or("unknown");
+                    if snapshot
+                        .largest_tool_output
+                        .as_ref()
+                        .is_none_or(|(_, max_tokens)| tokens > *max_tokens)
+                    {
+                        snapshot.largest_tool_output = Some((tool_name.to_owned(), tokens));
+                    }
+                }
+
+                ContentBlock::Attachment { .. } => {
+                    snapshot.attachment_tokens =
+                        snapshot.attachment_tokens.saturating_add(ATTACHMENT_TOKENS);
+                }
+            }
+        }
+    }
+
+    snapshot.deferred_tools_loaded = loaded_deferred.len() as u64;
 }
 
 #[cfg(test)]

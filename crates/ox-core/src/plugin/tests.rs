@@ -375,6 +375,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         cwd: None,
         model: Some("claude-sonnet".into()),
         provider: Some("anthropic".into()),
+        session_context: None,
     };
     let output = client
         .invoke_command("srv:review", "42", &ctx)
@@ -386,8 +387,69 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
             content: "Review PR #42".into(),
             description: Some("Review PR".into()),
             mode: PluginCommandOutputMode::Prompt,
+            view: None,
         }
     );
+}
+
+#[tokio::test]
+async fn invoke_command_forwards_session_context_and_clamps_view() {
+    let client = ScriptedPlugin::new(test_manifest("stats"))
+        .on_request("command/invoke", |params| {
+            assert_eq!(
+                params["context"]["session_context"]["model"],
+                json!("claude-sonnet")
+            );
+            assert_eq!(
+                params["context"]["session_context"]["latest_context_tokens"],
+                json!(12_000)
+            );
+            ScriptedReply::Result(json!({
+                "content": "fallback markdown",
+                "mode": "markdown",
+                "view": {
+                    "title": "  Usage\nStats  ",
+                    "tabs": [
+                        {
+                            "id": "overview",
+                            "label": "Overview",
+                            "blocks": [
+                                {
+                                    "kind": "bar_list",
+                                    "title": "Models",
+                                    "items": [
+                                        {
+                                            "label": "claude-sonnet",
+                                            "value_label": "12k",
+                                            "share": 2.5
+                                        }
+                                    ]
+                                }
+                            ]
+                        }
+                    ]
+                }
+            }))
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let ctx = PluginCommandContext {
+        session_context: Some(SessionContextSnapshot {
+            model: "claude-sonnet".into(),
+            latest_context_tokens: 12_000,
+            ..SessionContextSnapshot::default()
+        }),
+        ..PluginCommandContext::default()
+    };
+    let output = client.invoke_command("stats", "", &ctx).await.unwrap();
+    let view = output.view.expect("view should be present");
+    assert_eq!(view.title, "Usage Stats");
+    match &view.tabs[0].blocks[0] {
+        ViewBlock::BarList { items, .. } => assert_eq!(items[0].share, 1.0),
+        other => panic!("expected BarList, got {other:?}"),
+    }
 }
 
 #[tokio::test]

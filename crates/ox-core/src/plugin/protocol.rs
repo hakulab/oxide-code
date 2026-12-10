@@ -10,6 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
+pub use super::view::{
+    BarItem, ColumnAlign, HeatmapDay, KpiItem, MAX_HEATMAP_LEVEL, MAX_VIEW_BAR_ITEMS,
+    MAX_VIEW_BLOCKS, MAX_VIEW_FILTERS, MAX_VIEW_HEATMAP_DAYS, MAX_VIEW_KPI_ITEMS,
+    MAX_VIEW_LABEL_CHARS, MAX_VIEW_METER_SEGMENTS, MAX_VIEW_NOTICE_CHARS, MAX_VIEW_TABLE_COLUMNS,
+    MAX_VIEW_TABLE_ROWS, MAX_VIEW_TABS, MeterSegment, MeterStatus, MeterTone, NoticeTone,
+    PluginView, TableColumn, ViewBlock, ViewFilter, ViewTab,
+};
 use crate::catalog::InputModality;
 use crate::hooks::{
     HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision, matches_tool_matcher,
@@ -128,6 +135,71 @@ pub enum PluginCommandOutputMode {
     Prompt,
 }
 
+/// Snapshot of the active session's context window utilization and message breakdown.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextSnapshot {
+    /// Active wire model identifier.
+    pub model: String,
+    /// Active provider name, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Active session identifier, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Configured model context window size in tokens, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Latest provider-reported context fill in tokens.
+    #[serde(default)]
+    pub latest_context_tokens: u64,
+    /// Configured auto-compaction threshold percentage (`0..=100`), when auto-compaction is
+    /// enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_pct: Option<u8>,
+    /// Estimated tokens occupied by the active system prompt.
+    #[serde(default)]
+    pub system_tokens: u64,
+    /// Estimated tokens occupied by active tool JSON schemas.
+    #[serde(default)]
+    pub tool_schema_tokens: u64,
+    /// Estimated tokens occupied by a leading compaction summary message.
+    #[serde(default)]
+    pub compaction_summary_tokens: u64,
+    /// Estimated tokens occupied by user text turns.
+    #[serde(default)]
+    pub user_tokens: u64,
+    /// Estimated tokens occupied by assistant text and tool call arguments.
+    #[serde(default)]
+    pub assistant_tokens: u64,
+    /// Estimated tokens occupied by tool result outputs.
+    #[serde(default)]
+    pub tool_output_tokens: u64,
+    /// Estimated tokens occupied by reasoning and redacted reasoning blocks.
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    /// Estimated tokens occupied by multimodal attachments.
+    #[serde(default)]
+    pub attachment_tokens: u64,
+    /// Number of human user turns in the active conversation history.
+    #[serde(default)]
+    pub user_turns: u64,
+    /// Number of assistant messages in the active conversation history.
+    #[serde(default)]
+    pub assistant_messages: u64,
+    /// Number of registered tools exposed to the model.
+    #[serde(default)]
+    pub tool_count: u64,
+    /// Number of deferred tool schemas currently loaded in the session.
+    #[serde(default)]
+    pub deferred_tools_loaded: u64,
+    /// Number of tool result blocks in the active conversation history.
+    #[serde(default)]
+    pub tool_result_count: u64,
+    /// Tool name and estimated token size of the largest tool result in the session, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub largest_tool_output: Option<(String, u64)>,
+}
+
 /// Runtime context passed to a plugin when invoking a slash command via `command/invoke`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommandContext {
@@ -146,10 +218,13 @@ pub struct PluginCommandContext {
     /// Active provider name, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Optional snapshot of the active session's context window breakdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_context: Option<SessionContextSnapshot>,
 }
 
 /// Rendered output returned by a plugin in response to `command/invoke`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginCommandOutput {
     /// Rendered prompt or text returned by the command.
     pub content: String,
@@ -159,6 +234,9 @@ pub struct PluginCommandOutput {
     /// Presentation or dispatch mode for [`Self::content`] (defaults to `markdown`).
     #[serde(default)]
     pub mode: PluginCommandOutputMode,
+    /// Optional declarative read-only view rendered by UI hosts when supported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<PluginView>,
 }
 
 /// Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].
@@ -700,5 +778,78 @@ mod tests {
                 priority: 42,
             }))
         );
+    }
+
+    #[test]
+    fn command_context_and_output_round_trip_with_session_context_and_view() {
+        let minimal_ctx: PluginCommandContext = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(minimal_ctx.session_context, None);
+
+        let ctx = PluginCommandContext {
+            state_db_path: None,
+            session_id: Some("session-1".into()),
+            cwd: None,
+            model: Some("claude-sonnet".into()),
+            provider: Some("anthropic".into()),
+            session_context: Some(SessionContextSnapshot {
+                model: "claude-sonnet".into(),
+                provider: Some("anthropic".into()),
+                session_id: Some("session-1".into()),
+                context_window: Some(200_000),
+                latest_context_tokens: 42_000,
+                auto_compact_threshold_pct: Some(85),
+                system_tokens: 1_200,
+                tool_schema_tokens: 2_400,
+                compaction_summary_tokens: 0,
+                user_tokens: 800,
+                assistant_tokens: 1_500,
+                tool_output_tokens: 3_000,
+                reasoning_tokens: 500,
+                attachment_tokens: 256,
+                user_turns: 3,
+                assistant_messages: 4,
+                tool_count: 10,
+                deferred_tools_loaded: 2,
+                tool_result_count: 5,
+                largest_tool_output: Some(("bash".into(), 1_400)),
+            }),
+        };
+        let encoded_ctx = serde_json::to_value(&ctx).unwrap();
+        let decoded_ctx: PluginCommandContext = serde_json::from_value(encoded_ctx).unwrap();
+        assert_eq!(decoded_ctx, ctx);
+
+        let minimal_out: PluginCommandOutput =
+            serde_json::from_value(json!({ "content": "plain" })).unwrap();
+        assert_eq!(minimal_out.view, None);
+        assert!(
+            serde_json::to_value(&minimal_out)
+                .unwrap()
+                .get("view")
+                .is_none()
+        );
+
+        let with_view = PluginCommandOutput {
+            content: "fallback".into(),
+            description: Some("stats".into()),
+            mode: PluginCommandOutputMode::Markdown,
+            view: Some(PluginView {
+                title: "Stats".into(),
+                filters: Vec::new(),
+                active_filter: None,
+                tabs: vec![ViewTab {
+                    id: "overview".into(),
+                    label: "Overview".into(),
+                    scope_label: None,
+                    filterable: false,
+                    blocks: vec![ViewBlock::Notice {
+                        tone: NoticeTone::Info,
+                        text: "No data yet.".into(),
+                    }],
+                }],
+            }),
+        };
+        let encoded_out = serde_json::to_value(&with_view).unwrap();
+        let decoded_out: PluginCommandOutput = serde_json::from_value(encoded_out).unwrap();
+        assert_eq!(decoded_out, with_view);
     }
 }

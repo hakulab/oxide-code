@@ -192,7 +192,7 @@ Response:
 
 ### `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (including `state_db_path`, `session_id`, `cwd`, `model`, and `provider`). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
+Invokes a plugin slash command with a raw argument string and runtime `context` (including `state_db_path`, `session_id`, `cwd`, `model`, `provider`, and an optional `session_context` snapshot). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
 
 Request:
 
@@ -209,7 +209,29 @@ Request:
       "session_id": "session-1",
       "cwd": "/workspace",
       "model": "claude-sonnet-5-5",
-      "provider": "anthropic"
+      "provider": "anthropic",
+      "session_context": {
+        "model": "claude-sonnet-5-5",
+        "provider": "anthropic",
+        "session_id": "session-1",
+        "context_window": 200000,
+        "latest_context_tokens": 42000,
+        "auto_compact_threshold_pct": 85,
+        "system_tokens": 1200,
+        "tool_schema_tokens": 2400,
+        "compaction_summary_tokens": 0,
+        "user_tokens": 800,
+        "assistant_tokens": 1500,
+        "tool_output_tokens": 3000,
+        "reasoning_tokens": 500,
+        "attachment_tokens": 256,
+        "user_turns": 3,
+        "assistant_messages": 4,
+        "tool_count": 10,
+        "deferred_tools_loaded": 2,
+        "tool_result_count": 5,
+        "largest_tool_output": ["bash", 1400]
+      }
     }
   }
 }
@@ -224,7 +246,31 @@ Response:
   "result": {
     "content": "## Weekly Usage\n...",
     "description": "Weekly usage summary",
-    "mode": "markdown"
+    "mode": "markdown",
+    "view": {
+      "title": "Usage & Context",
+      "filters": [
+        { "id": "day", "label": "Today", "args": "day" },
+        { "id": "week", "label": "7d", "args": "week" }
+      ],
+      "active_filter": "week",
+      "tabs": [
+        {
+          "id": "overview",
+          "label": "Overview",
+          "scope_label": "Last 7 days",
+          "filterable": true,
+          "blocks": [
+            {
+              "kind": "kpi_strip",
+              "items": [
+                { "label": "Turns", "value": "42", "detail": "Last 7d" }
+              ]
+            }
+          ]
+        }
+      ]
+    }
   }
 }
 ```
@@ -234,6 +280,19 @@ Response:
 - `"markdown"` (default): Renders a Markdown transcript entry.
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
+
+`view` is optional and carries a strictly read-only declarative `PluginView` for interactive UI hosts (non-UI hosts and hosts that ignore `view` fall back to `content` and `mode`). A `PluginView` contains `title`, optional `filters` (presets that re-invoke the command with `args`), optional `active_filter`, and ordered `tabs`. Each tab contains `id`, `label`, optional `scope_label`, optional `filterable` (default `false`), and an array of tagged `ViewBlock` objects discriminated by `"kind"`:
+
+| `kind`      | Fields                                                                                                          |
+| ----------- | --------------------------------------------------------------------------------------------------------------- |
+| `kpi_strip` | `items` (`[{ "label", "value", "detail"? }]`)                                                                   |
+| `heatmap`   | `title`, optional `subtitle`, `days` (`[{ "date", "value", "level" }]`), `metric_label`                         |
+| `bar_list`  | `title`, `items` (`[{ "label", "value_label", "share", "detail"? }]`)                                           |
+| `table`     | optional `title`, `columns` (`[{ "header", "align"?, "priority"? }]`), `rows` (`string[][]`), optional `footer` |
+| `meter`     | `title`, optional `subtitle`, `total`, `used`, `unit`, optional `threshold_pct`, optional `status`, `segments`  |
+| `notice`    | optional `tone` (`"info"`, `"tip"`, or `"warning"`), `text`                                                     |
+
+The host sanitizes single-line strings and clamps every returned `PluginView` (`PluginView::clamp()`): up to `8` tabs, `8` filters, `32` blocks per tab, `8` KPI items, `366` heatmap days (`level` in `0..=4`), `32` bar items (`share` in `0.0..=1.0`), `16` table columns, `200` table rows, `16` meter segments (`threshold_pct` in `0.0..=100.0`), `120` characters for labels and cells, and `1024` characters for notice text.
 
 ### `hook/invoke`
 

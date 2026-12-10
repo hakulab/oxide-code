@@ -164,7 +164,16 @@ pub enum DisplayBlock {
 /// shortened. Returns `None` if no non-whitespace characters remain.
 #[must_use]
 pub fn sanitize_single_line(input: &str) -> Option<String> {
-    let mut normalized = String::with_capacity(input.len().min(MAX_SUMMARY_CHARS + 3));
+    sanitize_single_line_with_limit(input, MAX_SUMMARY_CHARS)
+}
+
+/// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values.
+///
+/// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
+/// shortened. Returns `None` if no non-whitespace characters remain.
+#[must_use]
+pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> Option<String> {
+    let mut normalized = String::with_capacity(input.len().min(max_chars + 3));
     let mut char_count = 0usize;
     let mut pending_space = false;
     let mut truncated = false;
@@ -178,7 +187,7 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
         }
 
         if pending_space {
-            if char_count >= MAX_SUMMARY_CHARS {
+            if char_count >= max_chars {
                 truncated = true;
                 break;
             }
@@ -187,7 +196,7 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
             pending_space = false;
         }
 
-        if char_count >= MAX_SUMMARY_CHARS {
+        if char_count >= max_chars {
             truncated = true;
             break;
         }
@@ -200,7 +209,7 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
     }
 
     if truncated {
-        let keep = MAX_SUMMARY_CHARS.saturating_sub(3);
+        let keep = max_chars.saturating_sub(3);
         if let Some((prefix_end, _)) = normalized.char_indices().nth(keep) {
             normalized.truncate(prefix_end);
         }

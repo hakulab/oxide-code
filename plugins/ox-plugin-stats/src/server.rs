@@ -219,8 +219,11 @@ mod tests {
                 output_tokens: 500,
                 cache_read_tokens: 200,
                 cache_write_tokens: 100,
+                reasoning_tokens: 0,
                 cost_micros: Some(12_500),
                 duration_ms: Some(900),
+                ttft_ms: None,
+                is_error: false,
             })
             .expect("recent usage event should record");
 
@@ -234,8 +237,11 @@ mod tests {
                 output_tokens: 1_000,
                 cache_read_tokens: 0,
                 cache_write_tokens: 0,
+                reasoning_tokens: 0,
                 cost_micros: Some(50_000),
                 duration_ms: Some(1_200),
+                ttft_ms: None,
+                is_error: false,
             })
             .expect("older usage event should record");
 

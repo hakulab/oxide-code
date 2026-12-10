@@ -280,6 +280,18 @@ impl Agent {
         self
     }
 
+    /// Returns the active [`AgentConfig`] for this agent.
+    #[must_use]
+    pub const fn config(&self) -> &AgentConfig {
+        &self.config
+    }
+
+    /// Returns the [`ToolRegistry`] attached to this agent.
+    #[must_use]
+    pub const fn tools(&self) -> &Arc<ToolRegistry> {
+        &self.runtime.tools
+    }
+
     /// Returns the in-memory conversation history owned by this [`Agent`].
     pub fn history(&self) -> &[Message] {
         &self.history

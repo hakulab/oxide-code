@@ -2,6 +2,7 @@
 
 mod protocol;
 mod transport;
+mod view;
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
@@ -22,15 +23,20 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 pub use self::protocol::{
-    AttachmentConvertParams, CANCEL_REQUEST_METHOD, CancelRequestParams, CompactionRpcParams,
-    CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS, DisplayBlock, DisplayField,
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult,
-    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, ToolDefinition, ToolDisplay,
+    AttachmentConvertParams, BarItem, CANCEL_REQUEST_METHOD, CancelRequestParams, ColumnAlign,
+    CompactionRpcParams, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS, DisplayBlock,
+    DisplayField, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HeatmapDay, HostAskPermissionParams,
+    HostAskPermissionResult, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
+    HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest, KpiItem, MAX_HEATMAP_LEVEL,
+    MAX_VIEW_BAR_ITEMS, MAX_VIEW_BLOCKS, MAX_VIEW_FILTERS, MAX_VIEW_HEATMAP_DAYS,
+    MAX_VIEW_KPI_ITEMS, MAX_VIEW_LABEL_CHARS, MAX_VIEW_METER_SEGMENTS, MAX_VIEW_NOTICE_CHARS,
+    MAX_VIEW_TABLE_COLUMNS, MAX_VIEW_TABLE_ROWS, MAX_VIEW_TABS, MeterSegment, MeterStatus,
+    MeterTone, NoticeTone, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginError,
+    PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest, PluginView,
+    PromptSectionsParams, REQUEST_CANCELLED, SessionContextSnapshot, TableColumn, ToolDefinition,
+    ToolDisplay, ViewBlock, ViewFilter, ViewTab,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -254,7 +260,9 @@ impl PluginClient {
                 }),
             )
             .await?;
-        Ok(serde_json::from_value(result)?)
+        let mut output: PluginCommandOutput = serde_json::from_value(result)?;
+        output.view = output.view.map(PluginView::clamp);
+        Ok(output)
     }
 
     /// Invokes a subscribed lifecycle hook via `hook/invoke`.
