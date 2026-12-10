@@ -138,7 +138,7 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
         cache_read_tokens: 0,
         cache_write_tokens: 0,
     }));
-    recorder.capture(app, 1100);
+    recorder.capture(app, 1400);
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
@@ -160,7 +160,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1100);
+    recorder.capture(app, 1200);
 
     // Move selection to `crates/ox-core/src/plugin.rs`.
     app.set_active_trigger(Some(ActiveTrigger {
@@ -171,15 +171,15 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         candidates: file_trigger_candidates(),
         selected: 1,
     }));
-    recorder.capture(app, 650);
+    recorder.capture(app, 900);
 
     // Accept the file path, finish typing the prompt, and hold before submit.
     let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
-    recorder.capture(app, 240);
+    recorder.capture(app, 650);
 
-    type_input(app, recorder, completed, " and add a test", Some(650));
+    type_input(app, recorder, completed, " and add a test", Some(900));
 }
 
 fn record_scene_3_skill_and_tools(
@@ -198,17 +198,17 @@ fn record_scene_3_skill_and_tools(
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "Touching a Rust source file, ".to_owned(),
     ));
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "loading the `rust` skill first, ".to_owned(),
     ));
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "then inspecting plugin.rs.".to_owned(),
     ));
-    recorder.capture_animated(app, 720, elapsed_ms);
+    recorder.capture_animated(app, 960, elapsed_ms);
 
     for call in scene_3_tool_calls() {
         record_demo_tool_call(app, recorder, elapsed_ms, call);
@@ -232,8 +232,8 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 960,
-            result_ms: 360,
+            running_ms: 720,
+            result_ms: 720,
         },
         DemoToolCall {
             id: "call_2",
@@ -252,8 +252,8 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 960,
-            result_ms: 480,
+            running_ms: 720,
+            result_ms: 720,
         },
         DemoToolCall {
             id: "call_3",
@@ -280,8 +280,8 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 1080,
-            result_ms: 480,
+            running_ms: 840,
+            result_ms: 840,
         },
         DemoToolCall {
             id: "call_4",
@@ -300,7 +300,7 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                     truncated: false,
                     omitted_lines: None,
                 }),
-            running_ms: 1440,
+            running_ms: 1080,
             result_ms: 1200,
         },
     ]
@@ -350,13 +350,13 @@ fn record_scene_4_summary_and_command(
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- Wrapped plugin RPC requests in `tokio::time::timeout` and mapped `Elapsed` to `PluginError::Timeout`.\n\n"
             .to_owned(),
     ));
-    recorder.capture_animated(app, 240, elapsed_ms);
+    recorder.capture_animated(app, 360, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         indoc! {"
@@ -369,13 +369,13 @@ fn record_scene_4_summary_and_command(
         "}
         .to_owned(),
     ));
-    recorder.capture_animated(app, 360, elapsed_ms);
+    recorder.capture_animated(app, 480, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TextDelta(
         "- Added `plugin::tests::timeout_returns_error`, and `cargo test -p ox-core` passes.\n"
             .to_owned(),
     ));
-    recorder.capture_animated(app, 120, elapsed_ms);
+    recorder.capture_animated(app, 240, elapsed_ms);
 
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 64_000,
@@ -390,11 +390,11 @@ fn record_scene_4_summary_and_command(
         turns: 1,
         messages,
     });
-    recorder.capture(app, 2600);
+    recorder.capture(app, 3200);
 
     // Type `/s` and open slash-command completion.
     app.set_input("/".to_owned());
-    recorder.capture(app, 80);
+    recorder.capture(app, 140);
 
     app.set_input("/s".to_owned());
     app.set_active_trigger(Some(ActiveTrigger {
@@ -405,20 +405,20 @@ fn record_scene_4_summary_and_command(
         candidates: command_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1100);
+    recorder.capture(app, 1400);
 
     // Accept `/stats` from the completion popup.
     app.set_active_trigger(None);
     app.set_input("/stats".to_owned());
-    recorder.capture(app, 450);
+    recorder.capture(app, 750);
 
     // Execute `/stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
-    recorder.capture(app, 2200);
+    recorder.capture(app, 4200);
 
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
-    recorder.capture(app, 1800);
+    recorder.capture(app, 3800);
 }
 
 fn type_input(
@@ -444,10 +444,10 @@ fn type_input(
 
 fn keystroke_delay_ms(ch: char) -> u32 {
     match ch {
-        ' ' => 75,
-        '/' | '@' => 80,
-        '.' | '-' | '_' => 60,
-        _ => 50,
+        ' ' => 95,
+        '/' | '@' => 110,
+        '.' | '-' | '_' => 80,
+        _ => 65,
     }
 }
 
