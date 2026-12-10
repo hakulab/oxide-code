@@ -546,31 +546,129 @@ mod tests {
         assert_eq!(parsed.body, "Body\n");
     }
 
+    const MALFORMED_CASES: &[(&str, &str)] = &[
+        (
+            "unclosed block",
+            indoc! {"
+                ---
+                name: demo
+            "},
+        ),
+        (
+            "empty key",
+            indoc! {"
+                ---
+                : value
+                ---
+            "},
+        ),
+        (
+            "missing colon",
+            indoc! {"
+                ---
+                not-a-pair
+                ---
+            "},
+        ),
+        (
+            "unclosed double quote",
+            indoc! {r#"
+                ---
+                name: "unclosed
+                ---
+            "#},
+        ),
+        (
+            "unclosed single quote",
+            indoc! {"
+                ---
+                name: 'unclosed
+                ---
+            "},
+        ),
+        (
+            "trailing escape",
+            indoc! {r#"
+                ---
+                name: "trailing\
+                ---
+            "#},
+        ),
+        (
+            "top-level indent",
+            indoc! {"
+                ---
+                  indented: bad
+                ---
+            "},
+        ),
+        (
+            "bad block header",
+            indoc! {"
+                ---
+                description: >--
+                  text
+                ---
+            "},
+        ),
+        (
+            "nested mapping",
+            indoc! {"
+                ---
+                nested:
+                  child: bad
+                ---
+            "},
+        ),
+        (
+            "over-indented sequence",
+            indoc! {"
+                ---
+                items:
+                  - ok
+                    - deep
+                ---
+            "},
+        ),
+        (
+            "unclosed flow sequence",
+            indoc! {"
+                ---
+                items: [a, b
+                ---
+            "},
+        ),
+        (
+            "empty flow item",
+            indoc! {"
+                ---
+                items: [a, , b]
+                ---
+            "},
+        ),
+        (
+            "unclosed flow double quote",
+            indoc! {r#"
+                ---
+                items: ["open]
+                ---
+            "#},
+        ),
+        (
+            "unclosed flow single quote",
+            indoc! {"
+                ---
+                items: ['open]
+                ---
+            "},
+        ),
+    ];
+
     #[test]
     fn parse_rejects_missing_and_malformed_frontmatter() {
         assert_eq!(parse("no frontmatter"), Err(FrontmatterError::Missing));
 
-        let scalar_cases = [
-            ("unclosed block", "---\nname: demo\n"),
-            ("empty key", "---\n: value\n---\n"),
-            ("missing colon", "---\nnot-a-pair\n---\n"),
-            ("unclosed double quote", "---\nname: \"unclosed\n---\n"),
-            ("unclosed single quote", "---\nname: 'unclosed\n---\n"),
-            ("trailing escape", "---\nname: \"trailing\\\n---\n"),
-            ("top-level indent", "---\n  indented: bad\n---\n"),
-            ("bad block header", "---\ndescription: >--\n  text\n---\n"),
-            ("nested mapping", "---\nnested:\n  child: bad\n---\n"),
-            (
-                "over-indented sequence",
-                "---\nitems:\n  - ok\n    - deep\n---\n",
-            ),
-            ("unclosed flow sequence", "---\nitems: [a, b\n---\n"),
-            ("empty flow item", "---\nitems: [a, , b]\n---\n"),
-            ("unclosed flow double quote", "---\nitems: [\"open]\n---\n"),
-            ("unclosed flow single quote", "---\nitems: ['open]\n---\n"),
-        ];
-
-        for (label, doc) in scalar_cases {
+        for (label, doc) in MALFORMED_CASES {
             assert!(
                 matches!(parse(doc), Err(FrontmatterError::Malformed(_))),
                 "case `{label}`"
