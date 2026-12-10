@@ -305,7 +305,8 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
     assert!(tool_events[0].duration_ms.is_some());
     assert_eq!(tool_events[0].output_bytes, Some(14));
 
-    let ctx = app.plugin_command_context();
+    let ctx = app.plugin_command_context(Some((104, 25)));
+    assert!(ctx.render.is_some());
     let snapshot = ctx
         .session_context
         .expect("session_context should be populated");
@@ -604,6 +605,7 @@ fn spawn_plugin_command_reports_missing_plugin() {
         "ox-missing".into(),
         "ping".into(),
         String::new(),
+        (104, 25),
     );
     assert_eq!(
         app.entries().last(),
@@ -632,6 +634,7 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
         "ox-demo".into(),
         "ping".into(),
         "arg1".into(),
+        (104, 25),
     );
     let outcome = rx.recv().await.expect("plugin command outcome");
     assert_eq!(outcome.plugin, "ox-demo");
@@ -649,6 +652,11 @@ fn apply_plugin_command_outcome_appends_markdown_entry() {
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
+            args: String::new(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: None,
             result: Ok(PluginCommandOutput {
                 content: "## Custom Stats".into(),
                 description: None,
@@ -676,6 +684,11 @@ fn apply_plugin_command_outcome_appends_system_entry() {
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
+            args: String::new(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: None,
             result: Ok(PluginCommandOutput {
                 content: "done".into(),
                 description: None,
@@ -703,6 +716,11 @@ fn apply_plugin_command_outcome_reports_plugin_error() {
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
+            args: String::new(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: None,
             result: Err(PluginError::Closed),
         },
         &mut app,
@@ -734,6 +752,11 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
         PluginCommandOutcome {
             plugin: "ox-prompts".into(),
             command: "review".into(),
+            args: String::new(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: None,
             result: Ok(PluginCommandOutput {
                 content: "Review this PR".into(),
                 description: None,
@@ -756,37 +779,32 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
     let mut active_turn = idle_active_turn();
     let mut handlers = noop_loop_handlers::<TestBackend>();
 
-    let make_view = |filter: &str| ox_core::plugin::PluginView {
-        title: "Stats".into(),
-        filters: Vec::new(),
-        active_filter: Some(filter.into()),
-        tabs: vec![
-            ox_core::plugin::ViewTab {
-                id: "overview".into(),
-                label: "Overview".into(),
-                scope_label: None,
-                filterable: true,
-                blocks: Vec::new(),
-            },
-            ox_core::plugin::ViewTab {
-                id: "models".into(),
-                label: "Models".into(),
-                scope_label: None,
-                filterable: true,
-                blocks: Vec::new(),
-            },
-        ],
+    let make_view = |filter: &str| {
+        crate::render::plugin_view_types::CachedPluginView::from_value(serde_json::json!({
+            "title": "Stats",
+            "active_filter": filter,
+            "tabs": [
+                { "id": "overview", "label": "Overview", "filterable": true, "lines": ["row 1"] },
+                { "id": "models", "label": "Models", "filterable": true, "lines": ["row 2"] },
+            ],
+        }))
+        .expect("valid view")
     };
 
     apply_plugin_command_outcome(
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
+            args: "week".into(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: Some(make_view("week")),
             result: Ok(PluginCommandOutput {
                 content: "## Fallback Markdown".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
-                view: Some(make_view("week")),
+                view: None,
             }),
         },
         &mut app,
@@ -809,11 +827,16 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
+            args: "all".into(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: Some(make_view("all")),
             result: Ok(PluginCommandOutput {
                 content: "## Fallback Markdown".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
-                view: Some(make_view("all")),
+                view: None,
             }),
         },
         &mut app,
@@ -841,11 +864,16 @@ fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
         PluginCommandOutcome {
             plugin: "ox-stats".into(),
             command: "stats".into(),
+            args: String::new(),
+            viewport: (104, 25),
+            is_resize_refresh: false,
+            expected_generation: None,
+            parsed_view: Some(crate::render::plugin_view_types::CachedPluginView::default()),
             result: Ok(PluginCommandOutput {
                 content: "## Fallback Markdown".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
-                view: Some(ox_core::plugin::PluginView::default()),
+                view: None,
             }),
         },
         &mut app,

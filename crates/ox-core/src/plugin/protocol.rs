@@ -10,13 +10,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-pub use super::view::{
-    BarItem, ColumnAlign, HeatmapDay, KpiItem, MAX_HEATMAP_LEVEL, MAX_VIEW_BAR_ITEMS,
-    MAX_VIEW_BLOCKS, MAX_VIEW_FILTERS, MAX_VIEW_HEATMAP_DAYS, MAX_VIEW_KPI_ITEMS,
-    MAX_VIEW_LABEL_CHARS, MAX_VIEW_METER_SEGMENTS, MAX_VIEW_NOTICE_CHARS, MAX_VIEW_TABLE_COLUMNS,
-    MAX_VIEW_TABLE_ROWS, MAX_VIEW_TABS, MeterSegment, MeterStatus, MeterTone, NoticeTone,
-    PluginView, TableColumn, ViewBlock, ViewFilter, ViewTab,
-};
 use crate::catalog::InputModality;
 use crate::hooks::{
     HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision, matches_tool_matcher,
@@ -221,10 +214,13 @@ pub struct PluginCommandContext {
     /// Optional snapshot of the active session's context window breakdown.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_context: Option<SessionContextSnapshot>,
+    /// Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<Value>,
 }
 
 /// Rendered output returned by a plugin in response to `command/invoke`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginCommandOutput {
     /// Rendered prompt or text returned by the command.
     pub content: String,
@@ -234,9 +230,9 @@ pub struct PluginCommandOutput {
     /// Presentation or dispatch mode for [`Self::content`] (defaults to `markdown`).
     #[serde(default)]
     pub mode: PluginCommandOutputMode,
-    /// Optional declarative read-only view rendered by UI hosts when supported.
+    /// Optional opaque frontend view payload rendered by UI hosts when supported.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub view: Option<PluginView>,
+    pub view: Option<Value>,
 }
 
 /// Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].
@@ -814,6 +810,7 @@ mod tests {
                 tool_result_count: 5,
                 largest_tool_output: Some(("bash".into(), 1_400)),
             }),
+            render: Some(json!({ "width": 100, "height": 24 })),
         };
         let encoded_ctx = serde_json::to_value(&ctx).unwrap();
         let decoded_ctx: PluginCommandContext = serde_json::from_value(encoded_ctx).unwrap();
@@ -833,21 +830,14 @@ mod tests {
             content: "fallback".into(),
             description: Some("stats".into()),
             mode: PluginCommandOutputMode::Markdown,
-            view: Some(PluginView {
-                title: "Stats".into(),
-                filters: Vec::new(),
-                active_filter: None,
-                tabs: vec![ViewTab {
-                    id: "overview".into(),
-                    label: "Overview".into(),
-                    scope_label: None,
-                    filterable: false,
-                    blocks: vec![ViewBlock::Notice {
-                        tone: NoticeTone::Info,
-                        text: "No data yet.".into(),
-                    }],
+            view: Some(json!({
+                "title": "Stats",
+                "tabs": [{
+                    "id": "overview",
+                    "label": "Overview",
+                    "lines": ["No data yet."],
                 }],
-            }),
+            })),
         };
         let encoded_out = serde_json::to_value(&with_view).unwrap();
         let decoded_out: PluginCommandOutput = serde_json::from_value(encoded_out).unwrap();

@@ -40,10 +40,17 @@ pub use render::markdown::{
     CodeBlockSnippet, Hyperlink, MarkdownCache, MarkdownOptions, extract_code_blocks,
     extract_links, format_osc8, render_markdown, render_markdown_incremental,
 };
+pub use render::plugin_render::{
+    AnsiPalette, GlyphsInput, PluginThemeInput, RenderContextInput, ThemeStyle,
+    parse_single_ansi_line, plugin_view_body_size,
+};
+pub use render::plugin_view_types::{
+    CachedPluginView, CachedViewTab, MAX_VIEW_FILTERS, MAX_VIEW_LABEL_CHARS, MAX_VIEW_LINE_BYTES,
+    MAX_VIEW_LINES_PER_TAB, MAX_VIEW_TABS, MAX_VIEW_TOTAL_BYTES, ViewFilter,
+};
 pub use render::statusline::{
-    ContextInput, GlyphsInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig,
-    StatusLineInput, StatusLineOutput, ThemeInput, ThemeStyle, parse_ansi_lines, render_statusline,
-    run_statusline_command,
+    ContextInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig, StatusLineInput,
+    StatusLineOutput, ThemeInput, parse_ansi_lines, render_statusline, run_statusline_command,
 };
 pub use render::ui::render;
 pub use runner::run_tui;

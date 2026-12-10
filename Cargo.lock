@@ -1904,6 +1904,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]
@@ -1975,6 +1976,7 @@ dependencies = [
  "indoc",
  "ox-core",
  "ox-jsonrpc",
+ "ox-plugin-stats",
  "ox-tui",
  "ox-tui-svg",
  "ratatui",

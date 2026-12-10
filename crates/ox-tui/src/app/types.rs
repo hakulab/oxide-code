@@ -6,7 +6,6 @@ use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::message::ContentBlock;
-use ox_core::plugin::PluginView;
 use ox_core::session::SessionSummary;
 use ox_core::tools::ToolDisplay;
 
@@ -14,6 +13,7 @@ use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
+use crate::render::plugin_view_types::CachedPluginView;
 
 /// Default number of recent turns kept visible when clearing the screen.
 pub const DEFAULT_CLEAR_KEEP_TURNS: usize = 2;
@@ -282,14 +282,20 @@ pub struct ResumeState {
 }
 
 /// State for the fullscreen interactive plugin view mode.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginViewState {
     /// Name of the plugin that produced the view.
     pub plugin_name: String,
     /// Slash command name without the leading `/` used to refresh or re-filter.
     pub command_name: String,
-    /// Declarative multi-tab view payload.
-    pub view: PluginView,
+    /// Sanitized and pre-parsed multi-tab view payload.
+    pub view: CachedPluginView,
+    /// Raw command arguments used to produce this view (replayed on refresh and resize).
+    pub last_args: String,
+    /// Terminal `(width, height)` for which the cached lines were rendered.
+    pub rendered_viewport: (u16, u16),
+    /// Monotonic generation counter incremented on each view update for stale-resize filtering.
+    pub generation: u64,
     /// Zero-based index of the active tab within `view.tabs`.
     pub active_tab: usize,
     /// Vertical scroll offset in lines from the top of the body viewport (`0` = top).

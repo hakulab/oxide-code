@@ -3,6 +3,8 @@
 pub(crate) mod highlight;
 pub(crate) mod hit_map;
 pub(crate) mod markdown;
+pub(crate) mod plugin_render;
+pub(crate) mod plugin_view_types;
 pub(crate) mod statusline;
 pub(crate) mod ui;
 pub(crate) mod wrapping;

@@ -9,17 +9,17 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
-use ox_core::plugin::{
-    BarItem, ColumnAlign, HeatmapDay, KpiItem, MeterSegment, MeterStatus, MeterTone, NoticeTone,
-    PluginView, TableColumn, ViewBlock, ViewFilter, ViewTab,
-};
 use ox_core::session::{SessionStore, SessionSummary};
 use ox_core::state::now_millis;
 use ox_core::tools::{DisplayBlock, ToolDisplay};
+use ox_plugin_stats::{
+    DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
+    StatsReport, UsageSummary, build_stats_view,
+};
 use ox_tui::{
-    ActiveTrigger, App, HintContext, Overlay, PendingAttachment, StatusLineConfig, Theme,
-    TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render, render_statusline,
-    resolve_tui_config,
+    ActiveTrigger, App, CachedPluginView, HintContext, Overlay, PendingAttachment,
+    StatusLineConfig, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
+    render_statusline, resolve_tui_config,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
@@ -521,319 +521,170 @@ fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
 
 fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
-    app.open_plugin_view("stats".to_owned(), "stats".to_owned(), preview_stats_view());
+    let view = preview_stats_view(&app, (PREVIEW_COLS, 25));
+    app.open_plugin_view(
+        "stats".to_owned(),
+        "stats".to_owned(),
+        view,
+        "30d".to_owned(),
+        (PREVIEW_COLS, 25),
+    );
 
     render_app_svg(&mut app, statusline, 25, "ox - /stats", mocha_canvas())
 }
 
 fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
-    app.open_plugin_view("stats".to_owned(), "stats".to_owned(), preview_stats_view());
+    let view = preview_stats_view(&app, (PREVIEW_COLS, 22));
+    app.open_plugin_view(
+        "stats".to_owned(),
+        "stats".to_owned(),
+        view,
+        "30d".to_owned(),
+        (PREVIEW_COLS, 22),
+    );
     _ = app.handle_key(KeyEvent::new(KeyCode::Char('4'), KeyModifiers::NONE));
 
     render_app_svg(
         &mut app,
         statusline,
-        28,
+        22,
         "ox - /stats (context)",
         mocha_canvas(),
     )
 }
 
-fn preview_stats_view() -> PluginView {
-    PluginView {
-        title: "Stats".to_owned(),
-        filters: vec![
-            ViewFilter {
-                id: "7d".to_owned(),
-                label: "7d".to_owned(),
-                args: "7d".to_owned(),
-            },
-            ViewFilter {
-                id: "30d".to_owned(),
-                label: "30d".to_owned(),
-                args: "30d".to_owned(),
-            },
-            ViewFilter {
-                id: "all".to_owned(),
-                label: "All".to_owned(),
-                args: "all".to_owned(),
-            },
-        ],
-        active_filter: Some("30d".to_owned()),
-        tabs: vec![
-            preview_stats_overview_tab(),
-            ViewTab {
-                id: "models".to_owned(),
-                label: "Models".to_owned(),
-                scope_label: Some("Last 30 days".to_owned()),
-                filterable: true,
-                blocks: Vec::new(),
-            },
-            ViewTab {
-                id: "tools".to_owned(),
-                label: "Tools".to_owned(),
-                scope_label: Some("Last 30 days".to_owned()),
-                filterable: true,
-                blocks: Vec::new(),
-            },
-            preview_stats_context_tab(),
-        ],
+fn preview_stats_view(app: &App, viewport: (u16, u16)) -> CachedPluginView {
+    let report = preview_stats_report();
+    let snapshot = preview_stats_context_snapshot();
+    let cmd_ctx = app.plugin_command_context(Some(viewport));
+    let render_ctx = RenderContext::from_value(cmd_ctx.render.as_ref());
+    let stats_view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &render_ctx);
+    let raw = serde_json::to_value(stats_view).expect("serialize preview stats view");
+    CachedPluginView::from_value(raw).expect("parse preview stats view")
+}
+
+fn preview_stats_report() -> StatsReport {
+    let primary = showcase_model(SHOWCASE_MODEL_PRIMARY).id.clone();
+    let secondary = showcase_model(SHOWCASE_MODEL_SECONDARY).id.clone();
+    let openai = showcase_model(SHOWCASE_MODEL_OPENAI).id.clone();
+    let google = showcase_model(SHOWCASE_MODEL_GOOGLE).id.clone();
+
+    StatsReport {
+        usage: UsageSummary {
+            sessions: 42,
+            turns: 318,
+            error_turns: 0,
+            input_tokens: 3_940_000,
+            output_tokens: 214_600,
+            cache_read_tokens: 665_400,
+            cache_write_tokens: 0,
+            reasoning_tokens: 0,
+            cache_hit_pct: Some(74.2),
+            avg_duration_ms: Some(3_200.0),
+            avg_ttft_ms: Some(420.0),
+            output_tps: Some(86.4),
+            cost_micros: None,
+            by_model: vec![
+                ModelUsageSummary {
+                    model: primary.clone(),
+                    provider: "anthropic".to_owned(),
+                    turns: 174,
+                    share_pct: 58.4,
+                    input_tokens: 2_310_000,
+                    output_tokens: 128_000,
+                    cache_read_tokens: 372_000,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_hit_pct: Some(78.1),
+                    avg_duration_ms: Some(3_400.0),
+                    output_tps: Some(88.2),
+                    cost_micros: None,
+                },
+                ModelUsageSummary {
+                    model: secondary,
+                    provider: "anthropic".to_owned(),
+                    turns: 96,
+                    share_pct: 27.8,
+                    input_tokens: 1_090_000,
+                    output_tokens: 58_000,
+                    cache_read_tokens: 192_000,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_hit_pct: Some(71.4),
+                    avg_duration_ms: Some(2_900.0),
+                    output_tps: Some(84.6),
+                    cost_micros: None,
+                },
+                ModelUsageSummary {
+                    model: openai,
+                    provider: "openai".to_owned(),
+                    turns: 34,
+                    share_pct: 10.1,
+                    input_tokens: 398_000,
+                    output_tokens: 20_200,
+                    cache_read_tokens: 68_000,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_hit_pct: Some(64.0),
+                    avg_duration_ms: Some(3_100.0),
+                    output_tps: Some(82.0),
+                    cost_micros: None,
+                },
+                ModelUsageSummary {
+                    model: google,
+                    provider: "google".to_owned(),
+                    turns: 14,
+                    share_pct: 3.7,
+                    input_tokens: 142_000,
+                    output_tokens: 8_400,
+                    cache_read_tokens: 28_000,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_hit_pct: Some(58.5),
+                    avg_duration_ms: Some(2_600.0),
+                    output_tps: Some(91.5),
+                    cost_micros: None,
+                },
+            ],
+        },
+        tools: Vec::new(),
+        heatmap: preview_stats_heatmap_days(),
+        current_streak_days: 12,
+        longest_streak_days: 19,
+        peak_day: Some(("2026-11-18".to_owned(), 412_500)),
+        favorite_model: Some((primary, 58.4)),
     }
 }
 
-fn preview_stats_overview_tab() -> ViewTab {
-    let heatmap_days = preview_stats_heatmap_days();
-    let active_days = heatmap_days.iter().filter(|day| day.value > 0).count();
-
-    ViewTab {
-        id: "overview".to_owned(),
-        label: "Overview".to_owned(),
-        scope_label: Some("Last 30 days".to_owned()),
-        filterable: true,
-        blocks: vec![
-            ViewBlock::KpiStrip {
-                items: vec![
-                    KpiItem {
-                        label: "Sessions".to_owned(),
-                        value: "42".to_owned(),
-                        detail: Some("318 turns".to_owned()),
-                    },
-                    KpiItem {
-                        label: "Total Tokens".to_owned(),
-                        value: "4.82M".to_owned(),
-                        detail: Some("3.94M in · 214.6K out".to_owned()),
-                    },
-                    KpiItem {
-                        label: "Cache Hit Rate".to_owned(),
-                        value: "74.2%".to_owned(),
-                        detail: Some("2.92M read".to_owned()),
-                    },
-                    KpiItem {
-                        label: "Output TPS".to_owned(),
-                        value: "86.4 tok/s".to_owned(),
-                        detail: Some("avg 3.2s · TTFT 420ms".to_owned()),
-                    },
-                ],
-            },
-            ViewBlock::Heatmap {
-                title: "Activity (last 24 weeks)".to_owned(),
-                subtitle: Some(format!("{active_days} active days")),
-                days: heatmap_days,
-                metric_label: "tokens".to_owned(),
-            },
-            ViewBlock::Table {
-                title: Some("Highlights".to_owned()),
-                columns: vec![
-                    TableColumn {
-                        header: "Metric".to_owned(),
-                        align: ColumnAlign::Left,
-                        priority: 0,
-                    },
-                    TableColumn {
-                        header: "Value".to_owned(),
-                        align: ColumnAlign::Right,
-                        priority: 0,
-                    },
-                ],
-                rows: vec![
-                    vec!["Current streak".to_owned(), "12 days".to_owned()],
-                    vec!["Longest streak".to_owned(), "19 days".to_owned()],
-                    vec![
-                        "Peak day".to_owned(),
-                        "2026-11-18 (412.5K tokens)".to_owned(),
-                    ],
-                    vec![
-                        "Favorite model".to_owned(),
-                        format!("{} (58.4%)", showcase_model(SHOWCASE_MODEL_PRIMARY).id),
-                    ],
-                    vec![
-                        "Avg turn latency".to_owned(),
-                        "3.2s (TTFT 420ms)".to_owned(),
-                    ],
-                ],
-                footer: None,
-            },
-            preview_stats_top_models(),
-        ],
-    }
-}
-
-fn preview_stats_top_models() -> ViewBlock {
-    ViewBlock::BarList {
-        title: "Top Models".to_owned(),
-        items: vec![
-            BarItem {
-                label: showcase_model(SHOWCASE_MODEL_PRIMARY).id.clone(),
-                value_label: "2.81M".to_owned(),
-                share: 0.584,
-                detail: Some("58.4% · 174 turns".to_owned()),
-            },
-            BarItem {
-                label: showcase_model(SHOWCASE_MODEL_SECONDARY).id.clone(),
-                value_label: "1.34M".to_owned(),
-                share: 0.278,
-                detail: Some("27.8% · 96 turns".to_owned()),
-            },
-            BarItem {
-                label: showcase_model(SHOWCASE_MODEL_OPENAI).id.clone(),
-                value_label: "486.2K".to_owned(),
-                share: 0.101,
-                detail: Some("10.1% · 34 turns".to_owned()),
-            },
-            BarItem {
-                label: showcase_model(SHOWCASE_MODEL_GOOGLE).id.clone(),
-                value_label: "178.4K".to_owned(),
-                share: 0.037,
-                detail: Some("3.7% · 14 turns".to_owned()),
-            },
-        ],
-    }
-}
-
-fn preview_stats_context_tab() -> ViewTab {
-    ViewTab {
-        id: "context".to_owned(),
-        label: "Context".to_owned(),
-        scope_label: Some("Current session".to_owned()),
-        filterable: false,
-        blocks: vec![
-            preview_stats_context_meter(),
-            preview_stats_context_table(),
-            ViewBlock::Notice {
-                tone: NoticeTone::Tip,
-                text: "Context usage is healthy. Use /compact [focus] anytime to trim older history or /clear to start fresh.".to_owned(),
-            },
-        ],
-    }
-}
-
-fn preview_stats_context_meter() -> ViewBlock {
-    let primary_id = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
-    ViewBlock::Meter {
-        title: "Context Window".to_owned(),
-        subtitle: Some(format!("{primary_id} (anthropic) · 36.2% of 1.00M")),
-        total: 1_000_000,
-        used: 362_000,
-        unit: "tokens".to_owned(),
-        threshold_pct: Some(80.0),
-        status: MeterStatus::Healthy,
-        segments: vec![
-            MeterSegment {
-                label: "System prompt".to_owned(),
-                value: 18_400,
-                detail: None,
-                tone: MeterTone::Primary,
-            },
-            MeterSegment {
-                label: "Tool definitions".to_owned(),
-                value: 24_600,
-                detail: Some("14 tools (3 deferred loaded)".to_owned()),
-                tone: MeterTone::Accent,
-            },
-            MeterSegment {
-                label: "Conversation messages".to_owned(),
-                value: 148_200,
-                detail: Some("12 user · 18 assistant".to_owned()),
-                tone: MeterTone::Success,
-            },
-            MeterSegment {
-                label: "Tool outputs".to_owned(),
-                value: 134_800,
-                detail: Some("29 results · largest: read (31.4K)".to_owned()),
-                tone: MeterTone::Warning,
-            },
-            MeterSegment {
-                label: "Reasoning / thinking".to_owned(),
-                value: 36_000,
-                detail: None,
-                tone: MeterTone::Error,
-            },
-            MeterSegment {
-                label: "Free space".to_owned(),
-                value: 638_000,
-                detail: None,
-                tone: MeterTone::Muted,
-            },
-        ],
-    }
-}
-
-fn preview_stats_context_table() -> ViewBlock {
-    ViewBlock::Table {
-        title: Some("Context Breakdown".to_owned()),
-        columns: vec![
-            TableColumn {
-                header: "Category".to_owned(),
-                align: ColumnAlign::Left,
-                priority: 0,
-            },
-            TableColumn {
-                header: "Tokens".to_owned(),
-                align: ColumnAlign::Right,
-                priority: 0,
-            },
-            TableColumn {
-                header: "Share".to_owned(),
-                align: ColumnAlign::Right,
-                priority: 1,
-            },
-            TableColumn {
-                header: "Details".to_owned(),
-                align: ColumnAlign::Left,
-                priority: 2,
-            },
-        ],
-        rows: vec![
-            vec![
-                "System prompt".to_owned(),
-                "18.4K".to_owned(),
-                "1.8%".to_owned(),
-                "Active system prompt".to_owned(),
-            ],
-            vec![
-                "Tool definitions".to_owned(),
-                "24.6K".to_owned(),
-                "2.5%".to_owned(),
-                "14 tools (3 deferred loaded)".to_owned(),
-            ],
-            vec![
-                "Conversation messages".to_owned(),
-                "148.2K".to_owned(),
-                "14.8%".to_owned(),
-                "12 user · 18 assistant".to_owned(),
-            ],
-            vec![
-                "Tool outputs".to_owned(),
-                "134.8K".to_owned(),
-                "13.5%".to_owned(),
-                "29 results · largest: read (31.4K)".to_owned(),
-            ],
-            vec![
-                "Reasoning / thinking".to_owned(),
-                "36.0K".to_owned(),
-                "3.6%".to_owned(),
-                "Reasoning blocks".to_owned(),
-            ],
-            vec![
-                "Free space".to_owned(),
-                "638.0K".to_owned(),
-                "63.8%".to_owned(),
-                "Remaining context window".to_owned(),
-            ],
-        ],
-        footer: Some(vec![
-            "Total Used".to_owned(),
-            "362.0K".to_owned(),
-            "36.2%".to_owned(),
-            "of 1.00M window".to_owned(),
-        ]),
+fn preview_stats_context_snapshot() -> SessionContextSnapshot {
+    SessionContextSnapshot {
+        model: showcase_model(SHOWCASE_MODEL_PRIMARY).id.clone(),
+        provider: Some("anthropic".to_owned()),
+        session_id: Some("session-preview".to_owned()),
+        context_window: Some(1_000_000),
+        latest_context_tokens: 362_000,
+        auto_compact_threshold_pct: Some(80),
+        system_tokens: 18_400,
+        tool_schema_tokens: 24_600,
+        compaction_summary_tokens: 0,
+        user_tokens: 58_200,
+        assistant_tokens: 90_000,
+        tool_output_tokens: 134_800,
+        reasoning_tokens: 36_000,
+        attachment_tokens: 0,
+        user_turns: 12,
+        assistant_messages: 18,
+        tool_count: 14,
+        deferred_tools_loaded: 3,
+        tool_result_count: 29,
+        largest_tool_output: Some(("read".to_owned(), 31_400)),
     }
 }
 
 /// Generates 24 complete Mon-Sun weeks (2026-06-22 through 2026-12-06) with realistic weekday-heavy
 /// coding intensity and a 12-day active streak at the end.
-fn preview_stats_heatmap_days() -> Vec<HeatmapDay> {
+fn preview_stats_heatmap_days() -> Vec<DailyActivity> {
     const MONTH_DAYS: [(u32, u32); 7] = [
         (6, 30),
         (7, 31),
@@ -883,7 +734,7 @@ fn preview_stats_heatmap_days() -> Vec<HeatmapDay> {
             3 => 246_000,
             _ => 384_000,
         };
-        days.push(HeatmapDay {
+        days.push(DailyActivity {
             date: format!("2026-{month:02}-{dom:02}"),
             value,
             level,

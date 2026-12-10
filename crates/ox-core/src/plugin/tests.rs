@@ -361,6 +361,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         model: Some(TEST_MODEL.into()),
         provider: Some(TEST_PROVIDER.into()),
         session_context: None,
+        render: None,
     };
     let output = client
         .invoke_command("srv:review", "42", &ctx)
@@ -378,9 +379,18 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
 }
 
 #[tokio::test]
-async fn invoke_command_forwards_session_context_and_clamps_view() {
+async fn invoke_command_forwards_session_context_render_and_opaque_view() {
+    let expected_view = json!({
+        "title": "Usage Stats",
+        "tabs": [{
+            "id": "overview",
+            "label": "Overview",
+            "lines": [concat!("hello \x1b[1m", "world", "\x1b[0m")],
+        }],
+    });
+    let reply_view = expected_view.clone();
     let client = ScriptedPlugin::new(test_manifest("stats"))
-        .on_request("command/invoke", |params| {
+        .on_request("command/invoke", move |params| {
             assert_eq!(
                 params["context"]["session_context"]["model"],
                 json!(TEST_MODEL)
@@ -389,31 +399,11 @@ async fn invoke_command_forwards_session_context_and_clamps_view() {
                 params["context"]["session_context"]["latest_context_tokens"],
                 json!(12_000)
             );
+            assert_eq!(params["context"]["render"]["width"], json!(100));
             ScriptedReply::Result(json!({
                 "content": "fallback markdown",
                 "mode": "markdown",
-                "view": {
-                    "title": "  Usage\nStats  ",
-                    "tabs": [
-                        {
-                            "id": "overview",
-                            "label": "Overview",
-                            "blocks": [
-                                {
-                                    "kind": "bar_list",
-                                    "title": "Models",
-                                    "items": [
-                                        {
-                                            "label": TEST_MODEL,
-                                            "value_label": "12k",
-                                            "share": 2.5
-                                        }
-                                    ]
-                                }
-                            ]
-                        }
-                    ]
-                }
+                "view": reply_view,
             }))
         })
         .connect()
@@ -426,15 +416,11 @@ async fn invoke_command_forwards_session_context_and_clamps_view() {
             latest_context_tokens: 12_000,
             ..SessionContextSnapshot::default()
         }),
+        render: Some(json!({ "width": 100, "height": 24 })),
         ..PluginCommandContext::default()
     };
     let output = client.invoke_command("stats", "", &ctx).await.unwrap();
-    let view = output.view.expect("view should be present");
-    assert_eq!(view.title, "Usage Stats");
-    match &view.tabs[0].blocks[0] {
-        ViewBlock::BarList { items, .. } => assert_eq!(items[0].share, 1.0),
-        other => panic!("expected BarList, got {other:?}"),
-    }
+    assert_eq!(output.view, Some(expected_view));
 }
 
 #[tokio::test]

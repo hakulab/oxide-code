@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
+use crate::ansi::RenderContext;
 use crate::db::{StatsRange, now_millis, query_stats_report, resolve_db_path};
 use crate::report::format_usage_markdown;
 use crate::view::{SessionContextSnapshot, build_stats_view};
@@ -23,6 +24,7 @@ struct InitializeParams {
 struct CommandContext {
     state_db_path: Option<PathBuf>,
     session_context: Option<SessionContextSnapshot>,
+    render: Option<Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -168,10 +170,12 @@ fn handle_command_invoke(
             "mode": "markdown"
         }))
     } else {
+        let render_ctx = RenderContext::from_value(invoke.context.render.as_ref());
         let view = build_stats_view(
             parsed.range,
             &report,
             invoke.context.session_context.as_ref(),
+            &render_ctx,
         );
         Ok(json!({
             "content": content,
@@ -189,7 +193,6 @@ mod tests {
     use anyhow::Result;
     use ox_core::plugin::{
         PluginCommandOutput, PluginCommandOutputMode, PluginManifest, SessionContextSnapshot,
-        ViewBlock,
     };
     use ox_core::state::{StateStore, ToolEvent, UsageEvent, now_millis};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
@@ -409,9 +412,9 @@ mod tests {
         assert!(day_out.content.contains("$0.0125"));
 
         let view = day_out.view.expect("non-plain stats should include view");
-        assert_eq!(view.title, "Stats");
-        assert_eq!(view.active_filter, None);
-        assert_eq!(view.tabs.len(), 4);
+        assert_eq!(view["title"], "Stats");
+        assert_eq!(view["active_filter"], "24h");
+        assert_eq!(view["tabs"].as_array().map(Vec::len), Some(4));
 
         client.shutdown(3).await;
     }
@@ -466,10 +469,19 @@ mod tests {
         assert!(all_out.content.contains("$0.0625"));
 
         let view = all_out.view.expect("view should be populated");
-        assert_eq!(view.active_filter.as_deref(), Some("all"));
-        assert_eq!(view.tabs.len(), 4);
-        assert!(matches!(view.tabs[2].blocks[0], ViewBlock::BarList { .. }));
-        assert!(matches!(view.tabs[3].blocks[0], ViewBlock::Meter { .. }));
+        assert_eq!(view["active_filter"], "all");
+        let tabs = view["tabs"].as_array().expect("tabs array");
+        assert_eq!(tabs.len(), 4);
+        assert!(
+            tabs[2]["lines"]
+                .as_array()
+                .is_some_and(|lines| !lines.is_empty())
+        );
+        assert!(
+            tabs[3]["lines"]
+                .as_array()
+                .is_some_and(|lines| !lines.is_empty())
+        );
 
         client.shutdown(3).await;
     }

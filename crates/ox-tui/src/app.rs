@@ -69,6 +69,7 @@ pub struct App {
     commands: CommandRegistry,
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
+    plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
@@ -98,6 +99,7 @@ impl App {
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             fullscreen: None,
+            plugin_view_generation: 0,
             last_overlay_outcome: None,
             subagents: Vec::new(),
             hint_engine,
@@ -376,8 +378,18 @@ impl App {
     }
 
     /// Builds a [`PluginCommandContext`] from the current application state.
+    ///
+    /// When `viewport` is `Some((width, height))`, populates `render` with body dimensions,
+    /// glyphs, theme slots, and pre-rendered ANSI palette.
     #[must_use]
-    pub fn plugin_command_context(&self) -> PluginCommandContext {
+    pub fn plugin_command_context(&self, viewport: Option<(u16, u16)>) -> PluginCommandContext {
+        let render = viewport.and_then(|size| {
+            let (body_w, body_h) = crate::render::plugin_render::plugin_view_body_size(size);
+            serde_json::to_value(crate::render::plugin_render::RenderContextInput::from_app(
+                self, body_w, body_h,
+            ))
+            .ok()
+        });
         PluginCommandContext {
             state_db_path: self.state_db_path(),
             session_id: self.session.session_id.clone(),
@@ -385,6 +397,7 @@ impl App {
             model: Some(self.session.model.clone()),
             provider: self.session.provider.clone(),
             session_context: Some(self.session_context_snapshot()),
+            render,
         }
     }
 }
