@@ -9,56 +9,56 @@ description: SQLite conversation persistence, schema migrations, and rewind prim
 
 `SessionStore::open` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `1`).
 
-```mermaid
-erDiagram
-  sessions ||--o{ messages : "contains (CASCADE)"
-  sessions ||--o{ compactions : "epochs (CASCADE)"
-  sessions |o--o{ sessions : "forks (SET NULL)"
+### `sessions`
 
-  sessions {
-    TEXT id PK "Unique session ID"
-    TEXT title "Human-readable title"
-    TEXT model "Model alias or ID"
-    TEXT working_dir "Opening working directory"
-    TEXT parent_session_id FK "Parent session when forked"
-    INTEGER forked_from_seq "Inclusive parent seq at fork"
-    INTEGER created_at "Unix epoch ms"
-    INTEGER updated_at "Unix epoch ms"
-  }
+| Column              | Type      | Description                                                       |
+| ------------------- | --------- | ----------------------------------------------------------------- |
+| `id`                | `TEXT PK` | Unique session identifier                                         |
+| `title`             | `TEXT`    | Human-readable session title                                      |
+| `model`             | `TEXT`    | Model alias or identifier                                         |
+| `working_dir`       | `TEXT`    | Working directory where the session was opened                    |
+| `parent_session_id` | `TEXT`    | Parent session identifier when forked (`ON DELETE SET NULL`)      |
+| `forked_from_seq`   | `INTEGER` | Inclusive sequence number in the parent session at the fork point |
+| `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                     |
+| `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                       |
 
-  messages {
-    INTEGER id PK "Auto-increment row ID"
-    TEXT session_id FK "Owning session"
-    INTEGER seq UK "Zero-based per-session seq"
-    TEXT role "user or assistant"
-    TEXT content "JSON ContentBlock array"
-    INTEGER created_at "Unix epoch ms"
-  }
+An index `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)` backs `SessionStore::list_sessions`.
 
-  compactions {
-    INTEGER id PK "Auto-increment row ID"
-    TEXT session_id FK "Owning session"
-    INTEGER up_to_seq "Inclusive last compacted seq"
-    TEXT summary "Persisted compaction summary"
-    TEXT trigger "auto or manual"
-    INTEGER created_at "Unix epoch ms"
-  }
+### `messages`
 
-  blobs {
-    TEXT sha256 PK "Lowercase hex SHA-256 digest"
-    TEXT media_type "MIME media type"
-    INTEGER size_bytes "Raw byte length"
-    BLOB data "Raw attachment bytes"
-    INTEGER created_at "Unix epoch ms"
-  }
-```
+| Column       | Type         | Description                                                  |
+| ------------ | ------------ | ------------------------------------------------------------ |
+| `id`         | `INTEGER PK` | Auto-incrementing row identifier                             |
+| `session_id` | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`) |
+| `seq`        | `INTEGER`    | Zero-based sequence number within the session                |
+| `role`       | `TEXT`       | `"user"` or `"assistant"`                                    |
+| `content`    | `TEXT`       | JSON-encoded `Vec<ContentBlock>`                             |
+| `created_at` | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds               |
 
-Key constraints and indexes:
+`UNIQUE (session_id, seq)` enforces a single ordered message per sequence slot within each session.
 
-- `messages` enforces `UNIQUE (session_id, seq)` for one ordered message per sequence slot.
-- `idx_sessions_updated_at` indexes `sessions (updated_at DESC, id ASC)` for `SessionStore::list_sessions`.
-- `idx_compactions_session_seq` indexes `compactions (session_id, up_to_seq DESC, id DESC)` for loading the latest compaction record and listing session epochs.
-- `blobs` stores content-addressed attachment payloads referenced by SHA-256 digest across sessions and forks without duplication.
+### `blobs`
+
+| Column       | Type      | Description                                    |
+| ------------ | --------- | ---------------------------------------------- |
+| `sha256`     | `TEXT PK` | Lowercase hex SHA-256 digest of raw blob bytes |
+| `media_type` | `TEXT`    | MIME media type of the stored attachment       |
+| `size_bytes` | `INTEGER` | Raw byte length of the stored attachment       |
+| `data`       | `BLOB`    | Raw attachment bytes                           |
+| `created_at` | `INTEGER` | Insertion timestamp in Unix epoch milliseconds |
+
+### `compactions`
+
+| Column       | Type         | Description                                                  |
+| ------------ | ------------ | ------------------------------------------------------------ |
+| `id`         | `INTEGER PK` | Auto-incrementing row identifier                             |
+| `session_id` | `TEXT`       | Owning session (`REFERENCES sessions(id) ON DELETE CASCADE`) |
+| `up_to_seq`  | `INTEGER`    | Inclusive sequence number of the last compacted message      |
+| `summary`    | `TEXT`       | Persisted `<compaction-summary>` payload                     |
+| `trigger`    | `TEXT`       | Compaction trigger (`"auto"` or `"manual"`)                  |
+| `created_at` | `INTEGER`    | Insertion timestamp in Unix epoch milliseconds               |
+
+An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC, id DESC)` backs loading the latest compaction record and listing session epochs.
 
 ## Sequence Ordering Invariants
 

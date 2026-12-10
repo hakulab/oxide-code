@@ -5,14 +5,14 @@ description: Automatic and manual conversation compaction into structured summar
 
 Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping critical state deterministic.
 
-```mermaid
-flowchart LR
-  trigger["Auto threshold or /compact"] --> hooks["Run PreCompact hooks"]
-  hooks --> cut["Find safe user-turn cut point"]
-  cut --> skills["Rebuild active skills"]
-  skills --> plugin["Dispatch compaction/compact to plugin"]
-  plugin --> persist["Persist compactions epoch + refresh system prompt"]
-```
+Each compaction pass runs through six steps:
+
+1. Trigger automatically when context usage crosses the threshold, or manually via `/compact`.
+2. Run `PreCompact` hooks to gather optional guidance.
+3. Walk backward to find a safe user-turn cut point.
+4. Rebuild active on-demand skills (`<active-skills>`).
+5. Dispatch `compaction/compact` to the active compaction plugin.
+6. Persist the new `compactions` epoch and refresh the system prompt.
 
 ## Triggers
 
