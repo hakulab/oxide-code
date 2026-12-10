@@ -16,187 +16,6 @@ use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_mock_config};
 
-/// Valid 1x1 transparent PNG image bytes.
-const TINY_PNG: &[u8] = &[
-    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
-    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
-    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
-    0x42, 0x60, 0x82,
-];
-
-fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
-    sse_events(&[
-        (
-            "message_start",
-            json!({
-                "type": "message_start",
-                "message": { "usage": { "input_tokens": 10 } },
-            }),
-        ),
-        (
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": id,
-                    "name": name,
-                    "input": {},
-                },
-            }),
-        ),
-        (
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": input.to_string(),
-                },
-            }),
-        ),
-        (
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 0 }),
-        ),
-        (
-            "message_delta",
-            json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": "tool_use" },
-                "usage": { "output_tokens": 8 },
-            }),
-        ),
-        ("message_stop", json!({ "type": "message_stop" })),
-    ])
-}
-
-struct CliHarness {
-    server: MockServer,
-    tmp: TempDir,
-    config: PathBuf,
-}
-
-impl CliHarness {
-    async fn new() -> Self {
-        Self::with_extra_toml("").await
-    }
-
-    async fn with_extra_toml(extra_toml: &str) -> Self {
-        Self::with_extra_toml_fn(|_| extra_toml.to_owned()).await
-    }
-
-    async fn with_extra_toml_fn(extra_toml: impl FnOnce(&Path) -> String) -> Self {
-        let server = MockServer::start().await;
-        let tmp = TempDir::new().expect("create temp dir");
-        let extra = extra_toml(tmp.path());
-        let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), &extra);
-        Self {
-            server,
-            tmp,
-            config,
-        }
-    }
-
-    fn path(&self) -> &Path {
-        self.tmp.path()
-    }
-
-    fn server(&self) -> &MockServer {
-        &self.server
-    }
-
-    fn run_cmd(&self, prompt: &str) -> Command {
-        let mut cmd = Command::new(ox_bin());
-        cmd.args(["run", "-p", prompt])
-            .arg("--config")
-            .arg(&self.config)
-            .arg("-C")
-            .arg(self.tmp.path());
-        cmd
-    }
-
-    fn run_ok(&self, prompt: &str, extra_args: &[&str]) -> Output {
-        let output = self
-            .run_cmd(prompt)
-            .args(extra_args)
-            .output()
-            .expect("run ox");
-        assert!(
-            output.status.success(),
-            "ox run failed: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
-    }
-
-    fn sessions_ok(db_path: &Path, args: &[&str]) -> Output {
-        let output = Command::new(ox_bin())
-            .arg("sessions")
-            .args(args)
-            .arg("--session-db")
-            .arg(db_path)
-            .output()
-            .expect("run ox sessions");
-        assert!(
-            output.status.success(),
-            "ox sessions {args:?} failed: stderr={}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        output
-    }
-
-    fn list_session_ids(db_path: &Path) -> Vec<String> {
-        let output = Self::sessions_ok(db_path, &["list"]);
-        String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .filter_map(|line| line.split_whitespace().next())
-            .filter(|id| !id.is_empty() && *id != "ID")
-            .map(str::to_owned)
-            .collect()
-    }
-}
-
-/// Ensures `ox-plugin-tools` is built beside `ox` so auto-enablement works even when running
-/// `cargo test -p ox` standalone.
-fn ensure_tools_plugin_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| {
-        let plugin_bin = Path::new(ox_bin()).with_file_name("ox-plugin-tools");
-        if !plugin_bin.exists() {
-            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            let mut cmd = Command::new(cargo);
-            cmd.args(["build", "-p", "ox-plugin-tools", "--bin", "ox-plugin-tools"]);
-            if let Some(profile_dir) = plugin_bin.parent() {
-                if let Some(target_dir) = profile_dir.parent() {
-                    cmd.arg("--target-dir").arg(target_dir);
-                }
-                if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
-                    match profile {
-                        "debug" => {}
-                        "release" => {
-                            cmd.arg("--release");
-                        }
-                        other => {
-                            cmd.args(["--profile", other]);
-                        }
-                    }
-                }
-            }
-            let status = cmd.status().expect("build ox-plugin-tools");
-            assert!(status.success(), "building ox-plugin-tools failed");
-            assert!(
-                plugin_bin.exists(),
-                "expected ox-plugin-tools binary at {}",
-                plugin_bin.display()
-            );
-        }
-    });
-}
-
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
     ensure_tools_plugin_built();
@@ -502,4 +321,185 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
         !req_text.contains("UNTRUSTED_PROMPT_OVERRIDE_MARKER"),
         "untrusted workspace must ignore .ox/prompts: {req_text}"
     );
+}
+
+/// Valid 1x1 transparent PNG image bytes.
+const TINY_PNG: &[u8] = &[
+    0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
+    0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
+    0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE,
+    0x42, 0x60, 0x82,
+];
+
+fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
+    sse_events(&[
+        (
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": { "usage": { "input_tokens": 10 } },
+            }),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": id,
+                    "name": name,
+                    "input": {},
+                },
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": input.to_string(),
+                },
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": { "stop_reason": "tool_use" },
+                "usage": { "output_tokens": 8 },
+            }),
+        ),
+        ("message_stop", json!({ "type": "message_stop" })),
+    ])
+}
+
+struct CliHarness {
+    server: MockServer,
+    tmp: TempDir,
+    config: PathBuf,
+}
+
+impl CliHarness {
+    async fn new() -> Self {
+        Self::with_extra_toml("").await
+    }
+
+    async fn with_extra_toml(extra_toml: &str) -> Self {
+        Self::with_extra_toml_fn(|_| extra_toml.to_owned()).await
+    }
+
+    async fn with_extra_toml_fn(extra_toml: impl FnOnce(&Path) -> String) -> Self {
+        let server = MockServer::start().await;
+        let tmp = TempDir::new().expect("create temp dir");
+        let extra = extra_toml(tmp.path());
+        let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), &extra);
+        Self {
+            server,
+            tmp,
+            config,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        self.tmp.path()
+    }
+
+    fn server(&self) -> &MockServer {
+        &self.server
+    }
+
+    fn run_cmd(&self, prompt: &str) -> Command {
+        let mut cmd = Command::new(ox_bin());
+        cmd.args(["run", "-p", prompt])
+            .arg("--config")
+            .arg(&self.config)
+            .arg("-C")
+            .arg(self.tmp.path());
+        cmd
+    }
+
+    fn run_ok(&self, prompt: &str, extra_args: &[&str]) -> Output {
+        let output = self
+            .run_cmd(prompt)
+            .args(extra_args)
+            .output()
+            .expect("run ox");
+        assert!(
+            output.status.success(),
+            "ox run failed: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn sessions_ok(db_path: &Path, args: &[&str]) -> Output {
+        let output = Command::new(ox_bin())
+            .arg("sessions")
+            .args(args)
+            .arg("--session-db")
+            .arg(db_path)
+            .output()
+            .expect("run ox sessions");
+        assert!(
+            output.status.success(),
+            "ox sessions {args:?} failed: stderr={}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output
+    }
+
+    fn list_session_ids(db_path: &Path) -> Vec<String> {
+        let output = Self::sessions_ok(db_path, &["list"]);
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.split_whitespace().next())
+            .filter(|id| !id.is_empty() && *id != "ID")
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+/// Ensures `ox-plugin-tools` is built beside `ox` so auto-enablement works even when running
+/// `cargo test -p ox` standalone.
+fn ensure_tools_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| {
+        let plugin_bin = Path::new(ox_bin()).with_file_name("ox-plugin-tools");
+        if !plugin_bin.exists() {
+            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+            let mut cmd = Command::new(cargo);
+            cmd.args(["build", "-p", "ox-plugin-tools", "--bin", "ox-plugin-tools"]);
+            if let Some(profile_dir) = plugin_bin.parent() {
+                if let Some(target_dir) = profile_dir.parent() {
+                    cmd.arg("--target-dir").arg(target_dir);
+                }
+                if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
+                    match profile {
+                        "debug" => {}
+                        "release" => {
+                            cmd.arg("--release");
+                        }
+                        other => {
+                            cmd.args(["--profile", other]);
+                        }
+                    }
+                }
+            }
+            let status = cmd.status().expect("build ox-plugin-tools");
+            assert!(status.success(), "building ox-plugin-tools failed");
+            assert!(
+                plugin_bin.exists(),
+                "expected ox-plugin-tools binary at {}",
+                plugin_bin.display()
+            );
+        }
+    });
 }

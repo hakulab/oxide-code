@@ -300,26 +300,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_ignores_log_and_unknown_notifications() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-
-        callback
-            .handle_notification(
-                HOST_METHOD_LOG,
-                json!({
-                    "level": "info",
-                    "message": "notification message",
-                }),
-            )
-            .await;
-        callback
-            .handle_notification(HOST_METHOD_LOG, json!({ "level": "invalid" }))
-            .await;
-        callback.handle_notification("host/other", json!({})).await;
-    }
-
-    #[tokio::test]
     async fn workspace_host_callback_rejects_invalid_log_params() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
@@ -383,66 +363,37 @@ mod tests {
         ]);
         callback.set_hooks(hooks);
 
-        let allow_val = callback
-            .handle_request(
-                HOST_METHOD_ASK_PERMISSION,
-                json!({
-                    "tool_name": "allow_tool",
-                    "arguments": {},
-                }),
-            )
-            .await
-            .expect("allow hook should succeed");
-        let allow_res: HostAskPermissionResult =
-            serde_json::from_value(allow_val).expect("deserialize allow result");
-        assert_eq!(allow_res.decision, PermissionDecision::Allow);
-        assert_eq!(allow_res.reason.as_deref(), Some("approved"));
+        let cases = [
+            (
+                "allow",
+                json!({ "tool_name": "allow_tool", "arguments": {} }),
+                PermissionDecision::Allow,
+                Some("approved"),
+            ),
+            (
+                "deny",
+                json!({ "tool_name": "deny_tool", "arguments": {}, "reason": "needs access" }),
+                PermissionDecision::Deny,
+                Some("blocked by policy"),
+            ),
+            (
+                "unmatched defaults to ask",
+                json!({ "tool_name": "other_tool", "arguments": {} }),
+                PermissionDecision::Ask,
+                None,
+            ),
+        ];
 
-        let deny_val = callback
-            .handle_request(
-                HOST_METHOD_ASK_PERMISSION,
-                json!({
-                    "tool_name": "deny_tool",
-                    "arguments": {},
-                    "reason": "needs access",
-                }),
-            )
-            .await
-            .expect("deny hook should succeed");
-        let deny_res: HostAskPermissionResult =
-            serde_json::from_value(deny_val).expect("deserialize deny result");
-        assert_eq!(deny_res.decision, PermissionDecision::Deny);
-        assert_eq!(deny_res.reason.as_deref(), Some("blocked by policy"));
-
-        let nomatch_val = callback
-            .handle_request(
-                HOST_METHOD_ASK_PERMISSION,
-                json!({
-                    "tool_name": "other_tool",
-                    "arguments": {},
-                }),
-            )
-            .await
-            .expect("unmatched tool should default to ask");
-        let nomatch_res: HostAskPermissionResult =
-            serde_json::from_value(nomatch_val).expect("deserialize ask result");
-        assert_eq!(nomatch_res.decision, PermissionDecision::Ask);
-        assert_eq!(nomatch_res.reason, None);
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_invoke_tool_errors_when_registry_uninitialized() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-
-        let uninit_err = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "ok_tool", "arguments": {} }),
-            )
-            .await
-            .expect_err("uninitialized tool registry should fail");
-        assert_eq!(uninit_err.code, INTERNAL_ERROR);
+        for (label, params, expected_decision, expected_reason) in cases {
+            let val = callback
+                .handle_request(HOST_METHOD_ASK_PERMISSION, params)
+                .await
+                .expect("ask_permission should succeed");
+            let res: HostAskPermissionResult =
+                serde_json::from_value(val).expect("deserialize ask_permission result");
+            assert_eq!(res.decision, expected_decision, "decision for {label}");
+            assert_eq!(res.reason.as_deref(), expected_reason, "reason for {label}");
+        }
     }
 
     #[tokio::test]
@@ -487,6 +438,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_host_callback_set_tools_replaces_earlier_registry() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        let mut first = ToolRegistry::new();
+        first.register(Arc::new(StubTool {
+            name: "first_tool",
+            fail: false,
+        }));
+        callback.set_tools(Arc::new(first));
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "first_tool", "arguments": {} }),
+            )
+            .await
+            .expect("first invoke_tool");
+        assert!(reply.get("is_error").is_none());
+
+        let mut second = ToolRegistry::new();
+        second.register(Arc::new(StubTool {
+            name: "second_tool",
+            fail: false,
+        }));
+        callback.set_tools(Arc::new(second));
+
+        let missing = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "first_tool", "arguments": {} }),
+            )
+            .await
+            .expect_err("replaced tool should no longer be found");
+        assert_eq!(missing.code, RPC_INVALID_PARAMS);
+
+        let reply = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "second_tool", "arguments": {} }),
+            )
+            .await
+            .expect("second invoke_tool");
+        assert!(reply.get("is_error").is_none());
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_errors_when_registry_uninitialized() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+
+        let uninit_err = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": {} }),
+            )
+            .await
+            .expect_err("uninitialized tool registry should fail");
+        assert_eq!(uninit_err.code, INTERNAL_ERROR);
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_invoke_tool_rejects_missing_tool_and_bad_params() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
@@ -506,30 +519,6 @@ mod tests {
             .await
             .expect_err("malformed params should return invalid params");
         assert_eq!(bad_params_err.code, RPC_INVALID_PARAMS);
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_rejects_unknown_methods() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-
-        let unknown_err = callback
-            .handle_request("host/does_not_exist", json!({}))
-            .await
-            .expect_err("unknown method should return method not found");
-        assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_complete_errors_when_wire_uninitialized() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-
-        let err = callback
-            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
-            .await
-            .expect_err("uninitialized completion wire should fail");
-        assert_eq!(err.code, INTERNAL_ERROR);
     }
 
     #[tokio::test]
@@ -569,34 +558,6 @@ mod tests {
         assert_eq!(recorded[0].max_output_tokens, Some(512));
         assert_eq!(recorded[0].messages, vec![Message::user("Summarize this")]);
         assert_eq!(recorded[0].tools, []);
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_complete_propagates_wire_and_stream_errors() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-        let wire = Arc::new(ScriptedWire::from_turns([
-            error_turn(ClientError::StreamParse("connect boom".into())),
-            stream_events_turn([
-                Ok(ResponseEvent::TextDelta("partial".into())),
-                Err(ClientError::StreamParse("mid-stream boom".into())),
-            ]),
-        ]));
-        callback.set_completion(wire, TEST_MODEL.to_owned());
-
-        let wire_err = callback
-            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "one" }))
-            .await
-            .expect_err("wire error should return internal error");
-        assert_eq!(wire_err.code, INTERNAL_ERROR);
-        assert!(wire_err.message.contains("connect boom"));
-
-        let stream_err = callback
-            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "two" }))
-            .await
-            .expect_err("stream error should return internal error");
-        assert_eq!(stream_err.code, INTERNAL_ERROR);
-        assert!(stream_err.message.contains("mid-stream boom"));
     }
 
     #[tokio::test]
@@ -662,50 +623,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_set_tools_replaces_earlier_registry() {
-        let dir = TempDir::new().expect("create temp workspace");
+    async fn workspace_host_callback_complete_errors_when_wire_uninitialized() {
+        let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
-        let mut first = ToolRegistry::new();
-        first.register(Arc::new(StubTool {
-            name: "first_tool",
-            fail: false,
-        }));
-        callback.set_tools(Arc::new(first));
+        let err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
+            .await
+            .expect_err("uninitialized completion wire should fail");
+        assert_eq!(err.code, INTERNAL_ERROR);
+    }
 
-        let reply = callback
+    #[tokio::test]
+    async fn workspace_host_callback_complete_propagates_wire_and_stream_errors() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let wire = Arc::new(ScriptedWire::from_turns([
+            error_turn(ClientError::StreamParse("connect boom".into())),
+            stream_events_turn([
+                Ok(ResponseEvent::TextDelta("partial".into())),
+                Err(ClientError::StreamParse("mid-stream boom".into())),
+            ]),
+        ]));
+        callback.set_completion(wire, TEST_MODEL.to_owned());
+
+        let wire_err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "one" }))
+            .await
+            .expect_err("wire error should return internal error");
+        assert_eq!(wire_err.code, INTERNAL_ERROR);
+        assert!(wire_err.message.contains("connect boom"));
+
+        let stream_err = callback
+            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "two" }))
+            .await
+            .expect_err("stream error should return internal error");
+        assert_eq!(stream_err.code, INTERNAL_ERROR);
+        assert!(stream_err.message.contains("mid-stream boom"));
+    }
+
+    #[tokio::test]
+    async fn scoped_host_callback_emit_hint_forwards_valid_hint_with_plugin_name() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        inner.set_hint_sender(tx);
+        let scoped = ScopedHostCallback {
+            plugin_name: "git-helper".to_owned(),
+            inner,
+        };
+
+        let accepted = scoped
             .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "first_tool", "arguments": {} }),
+                HOST_METHOD_EMIT_HINT,
+                json!({ "id": "diff", "text": "Run /diff", "priority": 15 }),
             )
             .await
-            .expect("first invoke_tool");
-        assert!(reply.get("is_error").is_none());
+            .expect("emit_hint valid");
+        assert_eq!(accepted["accepted"], true);
 
-        let mut second = ToolRegistry::new();
-        second.register(Arc::new(StubTool {
-            name: "second_tool",
-            fail: false,
-        }));
-        callback.set_tools(Arc::new(second));
-
-        let missing = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "first_tool", "arguments": {} }),
-            )
-            .await
-            .expect_err("replaced tool should no longer be found");
-        assert_eq!(missing.code, RPC_INVALID_PARAMS);
-
-        let reply = callback
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "second_tool", "arguments": {} }),
-            )
-            .await
-            .expect("second invoke_tool");
-        assert!(reply.get("is_error").is_none());
+        let (plugin_name, hint) = rx.try_recv().expect("forwarded hint");
+        assert_eq!(plugin_name, "git-helper");
+        assert_eq!(hint.id, "diff");
+        assert_eq!(hint.text, "Run /diff");
+        assert_eq!(hint.priority, 15);
     }
 
     #[tokio::test]
@@ -762,30 +743,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scoped_host_callback_emit_hint_forwards_valid_hint_with_plugin_name() {
-        let dir = TempDir::new().expect("create temp workspace");
-        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
-        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        inner.set_hint_sender(tx);
-        let scoped = ScopedHostCallback {
-            plugin_name: "git-helper".to_owned(),
-            inner,
-        };
+    async fn workspace_host_callback_rejects_unknown_methods() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
 
-        let accepted = scoped
-            .handle_request(
-                HOST_METHOD_EMIT_HINT,
-                json!({ "id": "diff", "text": "Run /diff", "priority": 15 }),
-            )
+        let unknown_err = callback
+            .handle_request("host/does_not_exist", json!({}))
             .await
-            .expect("emit_hint valid");
-        assert_eq!(accepted["accepted"], true);
-
-        let (plugin_name, hint) = rx.try_recv().expect("forwarded hint");
-        assert_eq!(plugin_name, "git-helper");
-        assert_eq!(hint.id, "diff");
-        assert_eq!(hint.text, "Run /diff");
-        assert_eq!(hint.priority, 15);
+            .expect_err("unknown method should return method not found");
+        assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
     }
 
     struct StubTool {

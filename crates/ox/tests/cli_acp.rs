@@ -16,96 +16,6 @@ use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{anthropic_text_sse, ox_bin, sse_response, write_mock_config};
 
-async fn send_json(stdin: &mut tokio::process::ChildStdin, msg: &Value) {
-    let mut line = serde_json::to_string(msg).expect("serialize rpc message");
-    line.push('\n');
-    stdin.write_all(line.as_bytes()).await.expect("write stdin");
-    stdin.flush().await.expect("flush stdin");
-}
-
-async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>) -> Value {
-    let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
-        .await
-        .expect("timed out reading ACP stdout")
-        .expect("read stdout")
-        .expect("unexpected EOF from ACP server");
-    serde_json::from_str(&line).expect("parse ACP JSON line")
-}
-
-fn spawn_acp_child(config: &std::path::Path, cwd: &std::path::Path) -> tokio::process::Child {
-    Command::new(ox_bin())
-        .arg("acp")
-        .arg("--config")
-        .arg(config)
-        .arg("-C")
-        .arg(cwd)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("spawn ox acp")
-}
-
-async fn init_acp_session(
-    stdin: &mut tokio::process::ChildStdin,
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    cwd: &std::path::Path,
-) -> String {
-    send_json(
-        stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": { "protocolVersion": 1 }
-        }),
-    )
-    .await;
-    let init_resp = read_json(lines).await;
-    assert_eq!(init_resp["id"], 1);
-    assert_eq!(init_resp["result"]["protocolVersion"], 1);
-
-    send_json(
-        stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 2,
-            "method": "session/new",
-            "params": { "cwd": cwd }
-        }),
-    )
-    .await;
-    let new_resp = read_json(lines).await;
-    assert_eq!(new_resp["id"], 2);
-    new_resp["result"]["sessionId"]
-        .as_str()
-        .expect("sessionId")
-        .to_owned()
-}
-
-async fn shutdown_acp_session(
-    mut child: tokio::process::Child,
-    stdin: &mut tokio::process::ChildStdin,
-    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-) {
-    send_json(
-        stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 4,
-            "method": "shutdown",
-            "params": {}
-        }),
-    )
-    .await;
-    let shutdown_resp = read_json(lines).await;
-    assert_eq!(shutdown_resp["id"], 4);
-
-    let status = child.wait().await.expect("wait ox acp");
-    assert!(status.success(), "ox acp exited with {status}");
-}
-
 #[tokio::test]
 async fn acp_initialize_new_prompt_shutdown() {
     let server = MockServer::start().await;
@@ -225,4 +135,94 @@ async fn acp_cancel_in_flight_prompt() {
     assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
 
     shutdown_acp_session(child, &mut stdin, &mut lines).await;
+}
+
+async fn send_json(stdin: &mut tokio::process::ChildStdin, msg: &Value) {
+    let mut line = serde_json::to_string(msg).expect("serialize rpc message");
+    line.push('\n');
+    stdin.write_all(line.as_bytes()).await.expect("write stdin");
+    stdin.flush().await.expect("flush stdin");
+}
+
+async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>) -> Value {
+    let line = tokio::time::timeout(Duration::from_secs(10), lines.next_line())
+        .await
+        .expect("timed out reading ACP stdout")
+        .expect("read stdout")
+        .expect("unexpected EOF from ACP server");
+    serde_json::from_str(&line).expect("parse ACP JSON line")
+}
+
+fn spawn_acp_child(config: &std::path::Path, cwd: &std::path::Path) -> tokio::process::Child {
+    Command::new(ox_bin())
+        .arg("acp")
+        .arg("--config")
+        .arg(config)
+        .arg("-C")
+        .arg(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("spawn ox acp")
+}
+
+async fn init_acp_session(
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+    cwd: &std::path::Path,
+) -> String {
+    send_json(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 }
+        }),
+    )
+    .await;
+    let init_resp = read_json(lines).await;
+    assert_eq!(init_resp["id"], 1);
+    assert_eq!(init_resp["result"]["protocolVersion"], 1);
+
+    send_json(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/new",
+            "params": { "cwd": cwd }
+        }),
+    )
+    .await;
+    let new_resp = read_json(lines).await;
+    assert_eq!(new_resp["id"], 2);
+    new_resp["result"]["sessionId"]
+        .as_str()
+        .expect("sessionId")
+        .to_owned()
+}
+
+async fn shutdown_acp_session(
+    mut child: tokio::process::Child,
+    stdin: &mut tokio::process::ChildStdin,
+    lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
+) {
+    send_json(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "shutdown",
+            "params": {}
+        }),
+    )
+    .await;
+    let shutdown_resp = read_json(lines).await;
+    assert_eq!(shutdown_resp["id"], 4);
+
+    let status = child.wait().await.expect("wait ox acp");
+    assert!(status.success(), "ox acp exited with {status}");
 }

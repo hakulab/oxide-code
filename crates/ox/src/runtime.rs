@@ -435,18 +435,21 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, build_wire, resolve_default_config_path_from,
-        resolve_provider, resolve_theme, resolve_tui_preset, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, build_wire,
+        resolve_default_config_path_from, resolve_provider, resolve_reasoning_effort,
+        resolve_theme, resolve_tui_preset, resolve_workdir,
     };
 
     #[test]
-    fn resolve_workdir_validates_directory() {
-        let dir = resolve_workdir(None).expect("default cwd should resolve");
-        assert!(dir.is_dir());
-
-        let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
-            .expect_err("nonexistent directory must fail");
-        assert!(err.to_string().contains("does not exist"));
+    fn build_wire_constructs_all_provider_wires() {
+        for wire in [
+            ProviderWire::Anthropic,
+            ProviderWire::Google,
+            ProviderWire::OpenAi,
+        ] {
+            let cfg = empty_provider_config(wire);
+            build_wire(cfg).expect("wire should construct");
+        }
     }
 
     #[test]
@@ -480,8 +483,8 @@ mod tests {
         assert!(err.to_string().contains("failed to load theme"));
     }
 
-    #[tokio::test]
-    async fn resolve_tui_preset_loads_builtin_discovered_stem_file_and_rejects_invalid() {
+    #[test]
+    fn resolve_tui_preset_loads_builtin_file_and_rejects_invalid() {
         assert_eq!(resolve_tui_preset(None).expect("none preset"), None);
 
         for name in ["default", "ascii", "nerd"] {
@@ -510,58 +513,6 @@ mod tests {
             Some("$ ")
         );
 
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path();
-        std::fs::create_dir_all(root.join("tui")).expect("mkdir tui");
-        std::fs::write(
-            root.join("config.toml"),
-            formatdoc! {r#"
-                default_model = "m"
-
-                [providers.p]
-                wire = "openai"
-                api_key = "k"
-
-                [models.m]
-                provider = "p"
-                model = "{TEST_MODEL}"
-
-                [tui]
-                preset = "custom"
-            "#},
-        )
-        .expect("write config.toml");
-        std::fs::write(
-            root.join("tui/custom.toml"),
-            indoc! {r#"
-                [glyphs]
-                tool_ok = "DONE"
-            "#},
-        )
-        .expect("write tui/custom.toml");
-
-        let config_path = root.join("config.toml");
-        let runtime = resolve_provider(ProviderLookup {
-            config_path: Some(config_path),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("resolve runtime with discovered tui preset");
-        assert_eq!(
-            runtime.tui.preset.as_deref(),
-            Some(root.join("tui/custom.toml").to_string_lossy().as_ref())
-        );
-        let discovered_patch = resolve_tui_preset(runtime.tui.preset.as_deref())
-            .expect("discovered preset")
-            .expect("discovered preset patch");
-        assert_eq!(
-            discovered_patch
-                .glyphs
-                .as_ref()
-                .and_then(|g| g.tool_ok.as_deref()),
-            Some("DONE")
-        );
-
         for invalid in ["nonexistent-preset", "/nonexistent/ox-tui.toml"] {
             let err = resolve_tui_preset(Some(invalid)).expect_err("invalid preset must fail");
             assert!(
@@ -572,54 +523,93 @@ mod tests {
     }
 
     #[test]
-    fn build_wire_constructs_all_provider_wires() {
-        for wire in [
-            ProviderWire::Anthropic,
-            ProviderWire::Google,
-            ProviderWire::OpenAi,
-        ] {
-            let cfg = ProviderConfig {
-                wire,
-                base_url: None,
-                api_key: None,
-                api_key_file: None,
-                auth_command: None,
-                extra_headers: BTreeMap::new(),
-                extra_ca_certs: Vec::new(),
-                no_proxy: false,
-                timeout_ms: None,
-                max_retries: None,
-                retry_base_delay_ms: None,
-            };
-            build_wire(cfg).expect("wire should construct");
-        }
+    fn resolve_workdir_validates_directory() {
+        let dir = resolve_workdir(None).expect("default cwd should resolve");
+        assert!(dir.is_dir());
+
+        let err = resolve_workdir(Some(PathBuf::from("/nonexistent/ox-workdir")))
+            .expect_err("nonexistent directory must fail");
+        assert!(err.to_string().contains("does not exist"));
+    }
+
+    #[test]
+    fn resolve_reasoning_effort_prefers_cli_and_clamps_to_project_catalog() {
+        let project_dir = TempDir::new().expect("project tempdir");
+        let project_ox = project_dir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+        std::fs::write(
+            project_ox.join("models.toml"),
+            indoc! {r#"
+                [[models]]
+                id = "bounded-model"
+                provider_wire = "openai"
+                context_window = 64000
+                max_output_tokens = 4096
+                supports_reasoning = true
+                supported_efforts = ["low", "medium"]
+            "#},
+        )
+        .expect("write project models.toml");
+
+        assert_eq!(
+            resolve_reasoning_effort(Some(project_dir.path()), "bounded-model", None, None)
+                .expect("none effort"),
+            None
+        );
+        assert_eq!(
+            resolve_reasoning_effort(
+                Some(project_dir.path()),
+                "bounded-model",
+                None,
+                Some(ReasoningEffort::Xhigh),
+            )
+            .expect("clamped runtime effort"),
+            Some(ReasoningEffort::Medium)
+        );
+        assert_eq!(
+            resolve_reasoning_effort(
+                Some(project_dir.path()),
+                "bounded-model",
+                Some(ReasoningEffort::Low),
+                Some(ReasoningEffort::Xhigh),
+            )
+            .expect("cli effort overrides runtime"),
+            Some(ReasoningEffort::Low)
+        );
     }
 
     #[test]
     fn resolve_default_config_path_from_follows_xdg_precedence() {
-        assert_eq!(
-            resolve_default_config_path_from(
-                Some(OsStr::new("/xdg/config")),
-                Some(OsStr::new("/home/user")),
+        let cases = [
+            (
+                "xdg set",
+                Some("/xdg/config"),
+                Some("/home/user"),
+                Some("/xdg/config/ox/config.toml"),
             ),
-            Some(PathBuf::from("/xdg/config/ox/config.toml"))
-        );
+            (
+                "empty xdg falls back to home",
+                Some(""),
+                Some("/home/user"),
+                Some("/home/user/.config/ox/config.toml"),
+            ),
+            (
+                "unset xdg falls back to home",
+                None,
+                Some("/home/user"),
+                Some("/home/user/.config/ox/config.toml"),
+            ),
+            ("empty home returns none", None, Some(""), None),
+            ("both unset returns none", None, None, None),
+        ];
 
-        assert_eq!(
-            resolve_default_config_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/user"))),
-            Some(PathBuf::from("/home/user/.config/ox/config.toml"))
-        );
-
-        assert_eq!(
-            resolve_default_config_path_from(None, Some(OsStr::new("/home/user"))),
-            Some(PathBuf::from("/home/user/.config/ox/config.toml"))
-        );
-
-        assert_eq!(
-            resolve_default_config_path_from(None, Some(OsStr::new(""))),
-            None
-        );
-        assert_eq!(resolve_default_config_path_from(None, None), None);
+        for (label, xdg, home, expected) in cases {
+            assert_eq!(
+                resolve_default_config_path_from(xdg.map(OsStr::new), home.map(OsStr::new)),
+                expected.map(PathBuf::from),
+                "case: {label}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -657,7 +647,6 @@ mod tests {
             command = ["sh", "-c", "exit 0"]
         "#};
 
-        // Uses default_model, overrides base_url, and applies fallback api_key when config has none
         let runtime = resolve_provider_from_toml(
             &toml,
             ProviderLookup {
@@ -682,7 +671,6 @@ mod tests {
         assert_eq!(runtime.extensions.hooks.len(), 1);
         assert_eq!(runtime.extensions.plugins.len(), 1);
 
-        // Explicit model with existing config credentials does not get overwritten by cli api_key
         let runtime = resolve_provider_from_toml(
             &toml,
             ProviderLookup {
@@ -769,7 +757,6 @@ mod tests {
             .await
             .expect("write explicit config");
 
-        // Auto-discovers default config when no explicit path is passed
         let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(default_file.path().to_path_buf()),
             ..ProviderLookup::default()
@@ -783,7 +770,6 @@ mod tests {
         );
         assert_eq!(runtime.model.wire_model, TEST_MODEL);
 
-        // Explicit config takes precedence over default config
         let runtime = resolve_provider(ProviderLookup {
             config_path: Some(explicit_file.path().to_path_buf()),
             default_config_path: Some(default_file.path().to_path_buf()),
@@ -798,7 +784,6 @@ mod tests {
         );
         assert_eq!(runtime.model.wire_model, TEST_MODEL_ALT);
 
-        // Missing explicit config returns an error even when default config exists
         let err = resolve_provider(ProviderLookup {
             config_path: Some(PathBuf::from("/nonexistent/explicit-ox.toml")),
             default_config_path: Some(default_file.path().to_path_buf()),
@@ -808,7 +793,6 @@ mod tests {
         .expect_err("missing explicit config must fail");
         assert!(err.to_string().contains("failed to read config"));
 
-        // Missing default config falls back to built-in defaults
         let runtime = resolve_provider(ProviderLookup {
             default_config_path: Some(PathBuf::from("/nonexistent/default-ox.toml")),
             model_arg: Some(TEST_MODEL),
@@ -820,6 +804,60 @@ mod tests {
         assert_eq!(runtime.model.provider.wire, ProviderWire::Google);
         assert_eq!(runtime.model.provider.api_key.as_deref(), Some("cli-key"));
         assert_eq!(runtime.model.wire_model, TEST_MODEL);
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_discovers_tui_preset_stem_from_config_dir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("tui")).expect("mkdir tui");
+        std::fs::write(
+            root.join("config.toml"),
+            formatdoc! {r#"
+                default_model = "m"
+
+                [providers.p]
+                wire = "openai"
+                api_key = "k"
+
+                [models.m]
+                provider = "p"
+                model = "{TEST_MODEL}"
+
+                [tui]
+                preset = "custom"
+            "#},
+        )
+        .expect("write config.toml");
+        std::fs::write(
+            root.join("tui/custom.toml"),
+            indoc! {r#"
+                [glyphs]
+                tool_ok = "DONE"
+            "#},
+        )
+        .expect("write tui/custom.toml");
+
+        let runtime = resolve_provider(ProviderLookup {
+            config_path: Some(root.join("config.toml")),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve runtime with discovered tui preset");
+        assert_eq!(
+            runtime.tui.preset.as_deref(),
+            Some(root.join("tui/custom.toml").to_string_lossy().as_ref())
+        );
+        let discovered_patch = resolve_tui_preset(runtime.tui.preset.as_deref())
+            .expect("discovered preset")
+            .expect("discovered preset patch");
+        assert_eq!(
+            discovered_patch
+                .glyphs
+                .as_ref()
+                .and_then(|g| g.tool_ok.as_deref()),
+            Some("DONE")
+        );
     }
 
     #[tokio::test]
@@ -876,7 +914,6 @@ mod tests {
 
         let default_cfg_path = user_dir.path().join("config.toml");
 
-        // No-config fallback path clamps against both user and project catalogs.
         assert_clamped_efforts(
             &default_cfg_path,
             project_dir.path(),
@@ -890,7 +927,6 @@ mod tests {
         )
         .await;
 
-        // Config-backed path clamps both model_cfg.reasoning_effort and CLI reasoning_effort_arg.
         std::fs::write(
             &default_cfg_path,
             indoc! {r#"
@@ -1069,53 +1105,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_provider_reports_config_and_lookup_errors() {
-        let toml = indoc! {r#"
-            [models.orphan]
-            provider = "missing-provider"
-            model = "x"
-        "#};
-
-        let err = resolve_provider_from_toml(
-            toml,
-            ProviderLookup {
-                model_arg: Some("unknown"),
-                ..ProviderLookup::default()
-            },
-        )
-        .await
-        .expect_err("unknown model must fail");
-        assert!(err.to_string().contains("model `unknown` not found"));
-
-        let err = resolve_provider_from_toml(
-            toml,
-            ProviderLookup {
-                model_arg: Some("orphan"),
-                ..ProviderLookup::default()
-            },
-        )
-        .await
-        .expect_err("unknown provider must fail");
-        assert!(
-            err.to_string()
-                .contains("provider `missing-provider` not found")
-        );
-
-        let err = resolve_provider(ProviderLookup {
-            config_path: Some(PathBuf::from("/nonexistent/ox-config.toml")),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect_err("missing config file must fail");
-        assert!(err.to_string().contains("failed to read config"));
-
-        let err = resolve_provider_from_toml("", ProviderLookup::default())
-            .await
-            .expect_err("missing default_model must fail");
-        assert!(err.to_string().contains("no default_model set"));
-    }
-
-    #[tokio::test]
     async fn resolve_provider_validates_tui_tables_and_ignores_blank_preset() {
         let base = formatdoc! {r#"
             default_model = "fast"
@@ -1172,6 +1161,97 @@ mod tests {
                 err.to_string().contains(expected_msg),
                 "expected `{expected_msg}`, got `{err:#}`"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_reports_config_and_lookup_errors() {
+        let orphan_toml = indoc! {r#"
+            [models.orphan]
+            provider = "missing-provider"
+            model = "x"
+        "#};
+
+        let toml_cases = [
+            (
+                "unknown model",
+                orphan_toml,
+                Some("unknown"),
+                "model `unknown` not found",
+            ),
+            (
+                "unknown provider",
+                orphan_toml,
+                Some("orphan"),
+                "provider `missing-provider` not found",
+            ),
+            ("missing default_model", "", None, "no default_model set"),
+        ];
+
+        for (label, toml, model_arg, expected_err) in toml_cases {
+            let err = resolve_provider_from_toml(
+                toml,
+                ProviderLookup {
+                    model_arg,
+                    ..ProviderLookup::default()
+                },
+            )
+            .await
+            .expect_err("invalid config lookup should fail");
+            assert!(
+                err.to_string().contains(expected_err),
+                "case `{label}`: expected `{expected_err}`, got `{err:#}`"
+            );
+        }
+
+        let err = resolve_provider(ProviderLookup {
+            config_path: Some(PathBuf::from("/nonexistent/ox-config.toml")),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect_err("missing config file must fail");
+        assert!(err.to_string().contains("failed to read config"));
+    }
+
+    #[test]
+    fn apply_provider_overrides_preserves_existing_credential_sources() {
+        let mut with_key_file = empty_provider_config(ProviderWire::OpenAi);
+        with_key_file.api_key_file = Some("/run/secrets/api_key".into());
+        apply_provider_overrides(&mut with_key_file, None, Some("cli-key".into()));
+        assert_eq!(with_key_file.api_key, None);
+        assert_eq!(
+            with_key_file.api_key_file.as_deref(),
+            Some(std::path::Path::new("/run/secrets/api_key"))
+        );
+
+        let mut with_auth_cmd = empty_provider_config(ProviderWire::Anthropic);
+        with_auth_cmd.auth_command = Some(vec!["get-token".into()]);
+        apply_provider_overrides(
+            &mut with_auth_cmd,
+            Some("https://override.invalid".into()),
+            Some("cli-key".into()),
+        );
+        assert_eq!(with_auth_cmd.api_key, None);
+        assert_eq!(
+            with_auth_cmd.base_url.as_deref(),
+            Some("https://override.invalid")
+        );
+        assert_eq!(with_auth_cmd.auth_command, Some(vec!["get-token".into()]));
+    }
+
+    fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
+        ProviderConfig {
+            wire,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
         }
     }
 

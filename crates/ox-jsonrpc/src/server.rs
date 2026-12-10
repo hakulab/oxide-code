@@ -84,9 +84,28 @@ mod tests {
     use super::{DispatchAction, parse_optional_params, serve_ndjson};
     use crate::{INVALID_PARAMS, PARSE_ERROR, Response};
 
-    #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
-    struct SampleParams {
-        limit: Option<u32>,
+    #[tokio::test]
+    async fn serve_ndjson_exits_cleanly_on_eof() {
+        let input = indoc! {r#"
+            {"jsonrpc":"2.0","id":1,"method":"ping"}
+        "#};
+        let mut output = Vec::new();
+
+        serve_ndjson(
+            input.as_bytes(),
+            &mut output,
+            async |_lines, _writer, req| {
+                let id = req.id.expect("request should have id");
+                DispatchAction::Reply(Response::ok(id, json!({ "pong": true })))
+            },
+        )
+        .await
+        .expect("serve_ndjson should exit cleanly on EOF");
+
+        let resp: Response =
+            serde_json::from_slice(&output).expect("output should be a valid response");
+        assert_eq!(resp.id, json!(1));
+        assert_eq!(resp.result, Some(json!({ "pong": true })));
     }
 
     #[tokio::test]
@@ -140,30 +159,6 @@ mod tests {
         assert_eq!(responses[2].result, Some(json!({})));
     }
 
-    #[tokio::test]
-    async fn serve_ndjson_exits_cleanly_on_eof() {
-        let input = indoc! {r#"
-            {"jsonrpc":"2.0","id":1,"method":"ping"}
-        "#};
-        let mut output = Vec::new();
-
-        serve_ndjson(
-            input.as_bytes(),
-            &mut output,
-            async |_lines, _writer, req| {
-                let id = req.id.expect("request should have id");
-                DispatchAction::Reply(Response::ok(id, json!({ "pong": true })))
-            },
-        )
-        .await
-        .expect("serve_ndjson should exit cleanly on EOF");
-
-        let resp: Response =
-            serde_json::from_slice(&output).expect("output should be a valid response");
-        assert_eq!(resp.id, json!(1));
-        assert_eq!(resp.result, Some(json!({ "pong": true })));
-    }
-
     #[test]
     fn parse_optional_params_handles_null_valid_and_malformed() {
         let defaulted: SampleParams =
@@ -178,5 +173,10 @@ mod tests {
             .expect_err("malformed params should fail");
         assert_eq!(err.code, INVALID_PARAMS);
         assert!(err.message.contains("invalid initialize params"));
+    }
+
+    #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+    struct SampleParams {
+        limit: Option<u32>,
     }
 }

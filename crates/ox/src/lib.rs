@@ -341,7 +341,7 @@ fn run_sessions_command(
 mod tests {
     use std::path::PathBuf;
 
-    use clap::Parser as _;
+    use clap::{CommandFactory as _, Parser as _};
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_core::session::SessionStore;
@@ -349,32 +349,179 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, RunArgs, SessionArgs, SessionShowArgs, SessionsCommand, run_sessions_command,
+        Cli, Command, McpCommand, RunArgs, SessionArgs, SessionShowArgs, SessionsCommand,
+        run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
     #[test]
-    fn cli_parses_acp_subcommand() {
-        let cli = Cli::try_parse_from([
+    fn cli_command_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn cli_defaults_to_interactive_chat_without_subcommand() {
+        let cli = Cli::try_parse_from(["ox", "-m", TEST_MODEL]).expect("parse default interactive");
+        assert!(cli.command.is_none());
+        assert_eq!(
+            cli.chat.workspace.provider.model.as_deref(),
+            Some(TEST_MODEL)
+        );
+        assert_eq!(cli.chat.workspace.max_turns, DEFAULT_MAX_TURNS);
+    }
+
+    #[test]
+    fn cli_parses_run_subcommand_defaults_flags_and_attachments() {
+        let default_cli =
+            Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
+        assert!(matches!(
+            default_cli.command,
+            Some(Command::Run(RunArgs {
+                workspace: super::WorkspaceArgs {
+                    max_turns: DEFAULT_MAX_TURNS,
+                    cwd: None,
+                    trust: false,
+                    ..
+                },
+                session: SessionArgs {
+                    session: None,
+                    continue_session: false,
+                    fork: false,
+                    no_session: false,
+                    session_db: None,
+                },
+                ..
+            }))
+        ));
+
+        let full_cli = Cli::try_parse_from([
             "ox",
-            "acp",
+            "run",
+            "-p",
+            "hello",
             "-m",
             TEST_MODEL,
             "-C",
             "/tmp",
             "--max-turns",
-            "8",
+            "5",
+            "--reasoning-effort",
+            "high",
+            "--session",
+            "session-123",
+            "--session-db",
+            "/tmp/test.db",
+            "-a",
+            "diagram.png",
+            "--attach",
+            "notes.pdf",
         ])
-        .expect("parse ox acp");
-        match cli.command {
-            Some(Command::Acp(acp)) => {
-                assert_eq!(acp.provider.model.as_deref(), Some(TEST_MODEL));
-                assert_eq!(acp.cwd, Some(PathBuf::from("/tmp")));
-                assert_eq!(acp.max_turns, 8);
-            }
+        .expect("parse ox run with all flags");
 
-            other => panic!("expected Acp command, got {other:?}"),
-        }
+        let Some(Command::Run(run)) = full_cli.command else {
+            panic!("expected Run command");
+        };
+        assert_eq!(run.prompt, "hello");
+        assert_eq!(
+            run.attach,
+            vec![PathBuf::from("diagram.png"), PathBuf::from("notes.pdf")]
+        );
+        assert_eq!(run.workspace.provider.model.as_deref(), Some(TEST_MODEL));
+        assert_eq!(
+            run.workspace.provider.reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(run.workspace.cwd, Some(PathBuf::from("/tmp")));
+        assert_eq!(run.workspace.max_turns, 5);
+        assert_eq!(run.session.session.as_deref(), Some("session-123"));
+        assert_eq!(run.session.session_db, Some(PathBuf::from("/tmp/test.db")));
+        assert_eq!(
+            run.session.to_mode(),
+            Some(SessionMode::Resume("session-123".into()))
+        );
+    }
+
+    #[test]
+    fn cli_parses_mcp_global_socket_before_and_after_subcommand() {
+        let before = Cli::try_parse_from(["ox", "mcp", "--socket", "/tmp/mcp.sock", "list"])
+            .expect("parse ox mcp --socket before subcommand");
+        assert!(matches!(
+            before.command,
+            Some(Command::Mcp {
+                action: McpCommand::List { json: false },
+                socket: Some(ref path),
+            }) if path == &PathBuf::from("/tmp/mcp.sock")
+        ));
+
+        let after = Cli::try_parse_from([
+            "ox",
+            "mcp",
+            "call",
+            "demo__echo",
+            "{}",
+            "--socket",
+            "/tmp/mcp.sock",
+        ])
+        .expect("parse ox mcp --socket after subcommand");
+        assert!(matches!(
+            after.command,
+            Some(Command::Mcp {
+                action: McpCommand::Call { ref tool, arguments: Some(ref args) },
+                socket: Some(ref path),
+            }) if tool == "demo__echo" && args == "{}" && path == &PathBuf::from("/tmp/mcp.sock")
+        ));
+    }
+
+    #[test]
+    fn cli_parses_sessions_subcommands() {
+        let list = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
+            .expect("parse ox sessions list");
+        assert!(matches!(
+            list.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::List,
+                session_db: Some(ref path),
+            }) if path == &PathBuf::from("/tmp/ox.db")
+        ));
+
+        let show_full = Cli::try_parse_from([
+            "ox",
+            "sessions",
+            "show",
+            "session-42",
+            "--full",
+            "--grep",
+            "needle",
+        ])
+        .expect("parse ox sessions show --full");
+        assert!(matches!(
+            show_full.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Show(SessionShowArgs {
+                    ref id,
+                    full: true,
+                    epoch: None,
+                    grep: Some(ref pattern),
+                }),
+                session_db: None,
+            }) if id == "session-42" && pattern == "needle"
+        ));
+
+        let show_epoch =
+            Cli::try_parse_from(["ox", "sessions", "show", "session-42", "--epoch", "2"])
+                .expect("parse ox sessions show --epoch");
+        assert!(matches!(
+            show_epoch.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Show(SessionShowArgs {
+                    ref id,
+                    full: false,
+                    epoch: Some(2),
+                    grep: None,
+                }),
+                session_db: None,
+            }) if id == "session-42"
+        ));
     }
 
     #[test]
@@ -421,273 +568,55 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_chat_subcommand() {
-        let cli = Cli::try_parse_from([
-            "ox",
-            "chat",
-            "-m",
-            TEST_MODEL,
-            "-C",
-            "/tmp",
-            "--max-turns",
-            "8",
-        ])
-        .expect("parse ox chat");
-        match cli.command {
-            Some(Command::Chat(chat)) => {
-                assert_eq!(chat.workspace.provider.model.as_deref(), Some(TEST_MODEL));
-                assert_eq!(chat.workspace.cwd, Some(PathBuf::from("/tmp")));
-                assert_eq!(chat.workspace.max_turns, 8);
-            }
-
-            other => panic!("expected Chat command, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn cli_defaults_to_interactive_chat_without_subcommand() {
-        let cli = Cli::try_parse_from(["ox", "-m", TEST_MODEL]).expect("parse default interactive");
-        assert!(cli.command.is_none());
-        assert_eq!(
-            cli.chat.workspace.provider.model.as_deref(),
-            Some(TEST_MODEL)
-        );
-        assert_eq!(cli.chat.workspace.max_turns, DEFAULT_MAX_TURNS);
-    }
-
-    #[test]
-    fn cli_parses_run_subcommand_with_all_flags() {
-        let cli = Cli::try_parse_from([
-            "ox",
-            "run",
-            "-p",
-            "hello",
-            "-m",
-            TEST_MODEL,
-            "-C",
-            "/tmp",
-            "--max-turns",
-            "5",
-            "--reasoning-effort",
-            "high",
-            "--session",
-            "session-123",
-            "--session-db",
-            "/tmp/test.db",
-        ])
-        .expect("parse ox run");
-
-        match cli.command {
-            Some(Command::Run(RunArgs {
-                prompt,
-                workspace,
-                attach,
-                session,
-            })) => {
-                assert_eq!(prompt, "hello");
-                assert_eq!(attach, Vec::<PathBuf>::new());
-                assert_eq!(workspace.provider.model.as_deref(), Some(TEST_MODEL));
-                assert_eq!(
-                    workspace.provider.reasoning_effort,
-                    Some(ReasoningEffort::High)
-                );
-                assert_eq!(workspace.cwd, Some(PathBuf::from("/tmp")));
-                assert_eq!(workspace.max_turns, 5);
-                assert_eq!(session.session.as_deref(), Some("session-123"));
-                assert!(!session.continue_session);
-                assert!(!session.fork);
-                assert!(!session.no_session);
-                assert_eq!(session.session_db, Some(PathBuf::from("/tmp/test.db")));
-                assert_eq!(
-                    session.to_mode(),
-                    Some(SessionMode::Resume("session-123".into()))
-                );
-                assert!(!workspace.trust);
-            }
-
-            other => panic!("expected Run command, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn cli_parses_run_subcommand_defaults() {
-        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Run(RunArgs {
-                workspace: super::WorkspaceArgs {
-                    max_turns: DEFAULT_MAX_TURNS,
-                    cwd: None,
-                    ..
-                },
-                session: SessionArgs {
-                    session: None,
-                    continue_session: false,
-                    fork: false,
-                    no_session: false,
-                    session_db: None,
-                },
-                ..
-            }))
-        ));
-    }
-
-    #[test]
-    fn cli_parses_run_continue_and_no_session_flags() {
-        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--continue"])
-            .expect("parse ox run --continue");
-        assert!(matches!(cli.command, Some(Command::Run(r)) if r.session.continue_session));
-
-        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--no-session"])
-            .expect("parse ox run --no-session");
-        assert!(matches!(cli.command, Some(Command::Run(r)) if r.session.no_session));
-    }
-
-    #[test]
-    fn cli_parses_repeatable_run_attach_flags() {
-        let cli = Cli::try_parse_from([
-            "ox",
-            "run",
-            "-p",
-            "describe these",
-            "-a",
-            "diagram.png",
-            "--attach",
-            "notes.pdf",
-        ])
-        .expect("parse ox run with attachments");
-        let Some(Command::Run(run)) = cli.command else {
-            panic!("expected Run command");
-        };
-        assert_eq!(
-            run.attach,
-            vec![PathBuf::from("diagram.png"), PathBuf::from("notes.pdf")]
-        );
-    }
-
-    #[test]
-    fn cli_parses_fork_session_flags() {
-        let cli =
-            Cli::try_parse_from(["ox", "run", "-p", "hi", "--fork"]).expect("parse ox run --fork");
-        let Some(Command::Run(run)) = cli.command else {
-            panic!("expected Run command");
-        };
-        assert_eq!(run.session.to_mode(), Some(SessionMode::ForkLatest));
-
-        let cli = Cli::try_parse_from(["ox", "run", "-p", "hi", "--session", "s1", "--fork"])
-            .expect("parse ox run --session s1 --fork");
-        let Some(Command::Run(run)) = cli.command else {
-            panic!("expected Run command");
-        };
-        assert_eq!(run.session.to_mode(), Some(SessionMode::Fork("s1".into())));
-
-        let cli = Cli::try_parse_from(["ox", "--fork", "--session-db", "/tmp/ox.db"])
-            .expect("parse interactive ox --fork");
-        assert!(cli.command.is_none());
-        assert_eq!(cli.chat.session.to_mode(), Some(SessionMode::ForkLatest));
-    }
-
-    #[test]
     fn resolve_session_mode_selects_expected_variant() {
-        assert_eq!(
-            SessionArgs {
-                no_session: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            None
-        );
-        assert_eq!(
-            SessionArgs {
-                continue_session: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::Continue)
-        );
-        assert_eq!(
-            SessionArgs {
-                session: Some("s1".into()),
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::Resume("s1".into()))
-        );
-        assert_eq!(
-            SessionArgs {
-                fork: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::ForkLatest)
-        );
-        assert_eq!(
-            SessionArgs {
-                session: Some("s1".into()),
-                fork: true,
-                ..Default::default()
-            }
-            .to_mode(),
-            Some(SessionMode::Fork("s1".into()))
-        );
-        assert_eq!(SessionArgs::default().to_mode(), Some(SessionMode::New));
-    }
+        let cases = [
+            ("default", SessionArgs::default(), Some(SessionMode::New)),
+            (
+                "no_session",
+                SessionArgs {
+                    no_session: true,
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "continue",
+                SessionArgs {
+                    continue_session: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::Continue),
+            ),
+            (
+                "resume",
+                SessionArgs {
+                    session: Some("s1".into()),
+                    ..Default::default()
+                },
+                Some(SessionMode::Resume("s1".into())),
+            ),
+            (
+                "fork_latest",
+                SessionArgs {
+                    fork: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::ForkLatest),
+            ),
+            (
+                "fork_by_id",
+                SessionArgs {
+                    session: Some("s1".into()),
+                    fork: true,
+                    ..Default::default()
+                },
+                Some(SessionMode::Fork("s1".into())),
+            ),
+        ];
 
-    #[test]
-    fn cli_parses_sessions_list_subcommand() {
-        let cli = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
-            .expect("parse ox sessions list");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::List,
-                session_db: Some(ref path),
-            }) if path == &PathBuf::from("/tmp/ox.db")
-        ));
-    }
-
-    #[test]
-    fn cli_parses_sessions_show_full_and_grep() {
-        let cli = Cli::try_parse_from([
-            "ox",
-            "sessions",
-            "show",
-            "session-42",
-            "--full",
-            "--grep",
-            "needle",
-        ])
-        .expect("parse ox sessions show --full");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Show(SessionShowArgs {
-                    ref id,
-                    full: true,
-                    epoch: None,
-                    grep: Some(ref pattern),
-                }),
-                session_db: None,
-            }) if id == "session-42" && pattern == "needle"
-        ));
-    }
-
-    #[test]
-    fn cli_parses_sessions_show_epoch() {
-        let cli = Cli::try_parse_from(["ox", "sessions", "show", "session-42", "--epoch", "2"])
-            .expect("parse ox sessions show --epoch");
-        assert!(matches!(
-            cli.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Show(SessionShowArgs {
-                    ref id,
-                    full: false,
-                    epoch: Some(2),
-                    grep: None,
-                }),
-                session_db: None,
-            }) if id == "session-42"
-        ));
+        for (label, args, expected) in cases {
+            assert_eq!(args.to_mode(), expected, "session mode case: {label}");
+        }
     }
 
     #[test]

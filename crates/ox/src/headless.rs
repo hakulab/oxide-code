@@ -310,7 +310,7 @@ mod tests {
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
-    use super::{AgentRunParams, render_agent_stream, run_agent_with_io};
+    use super::{AgentRunParams, persist_run_messages, render_agent_stream, run_agent_with_io};
     use crate::sessions::SessionMode;
     use crate::workspace::AssembleAgentParams;
 
@@ -531,6 +531,58 @@ mod tests {
         );
     }
 
+    #[test]
+    fn persist_run_messages_skips_active_messages_after_compaction() {
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("session-compact", "Compacted run", TEST_MODEL, "/tmp")
+                .expect("create session");
+            for msg in [
+                Message::user("old 1"),
+                Message::assistant("reply 1"),
+                Message::user("old 2"),
+                Message::assistant("reply 2"),
+            ] {
+                guard
+                    .append_message("session-compact", &msg)
+                    .expect("append prior message");
+            }
+            let stored = guard.load_messages("session-compact").expect("load");
+            guard
+                .record_compaction("session-compact", stored[1].seq, "summary", "auto")
+                .expect("record compaction");
+        }
+
+        let final_messages = vec![
+            Message::user("summary"),
+            Message::user("old 2"),
+            Message::assistant("reply 2"),
+            Message::user("new prompt"),
+            Message::assistant("new answer"),
+        ];
+
+        let prior_count = 4;
+        persist_run_messages(
+            &store,
+            "session-compact",
+            &final_messages,
+            prior_count,
+            true,
+        )
+        .expect("persist compacted run messages");
+
+        let active = store
+            .lock()
+            .expect("lock store")
+            .load_active_messages("session-compact")
+            .expect("load active messages");
+        assert_eq!(active, final_messages);
+    }
+
     #[tokio::test]
     async fn render_agent_stream_formats_text_tools_and_max_turns() {
         let events = vec![
@@ -575,16 +627,33 @@ mod tests {
         let (result, stdout, stderr) = render_events(events).await;
         result.expect("render should succeed");
 
-        insta::assert_snapshot!(stdout, @"
+        let combined = format!("=== stdout ===\n{stdout}=== stderr ===\n{stderr}");
+        insta::assert_snapshot!(combined, @"
+        === stdout ===
         Working
         Done
-        ");
-        insta::assert_snapshot!(stderr, @"
+        === stderr ===
         [tool] read
         [tool] edit
         [tool:error] edit: boom
         warning: max turns (2) reached
         ");
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_preserves_existing_trailing_newline() {
+        let (result, stdout, stderr) = render_events(vec![
+            AgentEvent::TextDelta("ok\n".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 1,
+                messages: Vec::new(),
+            },
+        ])
+        .await;
+        result.expect("completed stream should succeed");
+        assert_eq!(stdout, "ok\n");
+        assert_eq!(stderr, "");
     }
 
     #[tokio::test]
@@ -609,11 +678,14 @@ mod tests {
         let (_messages, compacted) = result.expect("render should succeed");
 
         assert!(compacted);
-        insta::assert_snapshot!(stdout, @"
+        let combined = format!("=== stdout ===\n{stdout}=== stderr ===\n{stderr}");
+        insta::assert_snapshot!(combined, @"
+        === stdout ===
         before
         after
+        === stderr ===
+        [compacted] (auto) 8 -> 3 messages (180 chars summary)
         ");
-        insta::assert_snapshot!(stderr, @"[compacted] (auto) 8 -> 3 messages (180 chars summary)");
     }
 
     #[tokio::test]
@@ -632,19 +704,6 @@ mod tests {
         let err = result.expect_err("stream closing without Done must fail");
         assert!(err.to_string().contains("ended unexpectedly"));
         assert_eq!(stdout, "hi\n");
-
-        let (result, stdout, stderr) = render_events(vec![
-            AgentEvent::TextDelta("ok\n".into()),
-            AgentEvent::Done {
-                reason: AgentStopReason::Completed(StopReason::EndTurn),
-                turns: 1,
-                messages: Vec::new(),
-            },
-        ])
-        .await;
-        result.expect("completed stream should succeed");
-        assert_eq!(stdout, "ok\n");
-        assert_eq!(stderr, "");
     }
 
     async fn run_text_turn(

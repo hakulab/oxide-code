@@ -139,23 +139,12 @@ fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Resul
 #[cfg(test)]
 mod tests {
     use std::io::ErrorKind;
+    use std::os::unix::fs::symlink;
     use std::sync::{Arc, Barrier};
 
-    use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
-    use crate::INVALID_REQUEST;
-
-    #[test]
-    fn reject_socket_shutdown_returns_invalid_request_error() {
-        let resp = reject_socket_shutdown(json!(7));
-        assert_eq!(resp.id, json!(7));
-        assert_eq!(resp.result, None);
-        let err = resp.error.expect("error payload");
-        assert_eq!(err.code, INVALID_REQUEST);
-        assert_eq!(err.message, SHUTDOWN_OVER_SOCKET_MESSAGE);
-    }
 
     #[test]
     fn lock_path_for_appends_lock_suffix_without_replacing_extension() {
@@ -179,27 +168,9 @@ mod tests {
         let (listener, guard) =
             bind_private_unix_listener(&sock_path).expect("bind private listener");
         assert_eq!(guard.path(), sock_path.as_path());
-
-        let dir_mode = std::fs::metadata(&sock_dir)
-            .expect("dir metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(dir_mode, 0o700);
-
-        let sock_mode = std::fs::metadata(&sock_path)
-            .expect("socket metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(sock_mode, 0o600);
-
-        let lock_mode = std::fs::metadata(&lock_path)
-            .expect("lock metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(lock_mode, 0o600);
+        assert_mode(&sock_dir, 0o700);
+        assert_mode(&sock_path, 0o600);
+        assert_mode(&lock_path, 0o600);
 
         let live_err =
             bind_private_unix_listener(&sock_path).expect_err("binding over live socket must fail");
@@ -224,12 +195,7 @@ mod tests {
 
         let (listener, guard) =
             bind_private_unix_listener(&stale_no_lock).expect("stale socket should be replaced");
-        let lock_mode = std::fs::metadata(lock_path_for(&stale_no_lock))
-            .expect("lock metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(lock_mode, 0o600);
+        assert_mode(&lock_path_for(&stale_no_lock), 0o600);
         UnixStream::connect(&stale_no_lock)
             .await
             .expect("connect to replaced socket");
@@ -255,23 +221,11 @@ mod tests {
         drop(stale_lock_file);
         assert!(stale_with_lock.exists());
         assert!(lock_path.exists());
-        assert_eq!(
-            std::fs::metadata(&lock_path)
-                .expect("stale lock metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o644
-        );
+        assert_mode(&lock_path, 0o644);
 
         let (listener, guard) = bind_private_unix_listener(&stale_with_lock)
             .expect("stale socket with unlocked .lock should be replaced");
-        let lock_mode = std::fs::metadata(&lock_path)
-            .expect("lock metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(lock_mode, 0o600);
+        assert_mode(&lock_path, 0o600);
         UnixStream::connect(&stale_with_lock)
             .await
             .expect("connect to replaced socket");
@@ -291,6 +245,22 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&regular_file).expect("read regular file"),
             "hello"
+        );
+
+        let target_sock = dir.path().join("target.sock");
+        let target_listener = UnixListener::bind(&target_sock).expect("bind target socket");
+        drop(target_listener);
+        let link_path = dir.path().join("link.sock");
+        symlink(&target_sock, &link_path).expect("create symlink to socket");
+
+        let link_err = bind_private_unix_listener(&link_path)
+            .expect_err("symlink to socket must not be unlinked");
+        assert_eq!(link_err.kind(), ErrorKind::AlreadyExists);
+        assert!(
+            std::fs::symlink_metadata(&link_path)
+                .expect("symlink metadata")
+                .file_type()
+                .is_symlink()
         );
     }
 
@@ -352,5 +322,19 @@ mod tests {
         let err = verify_peer_uid_expected(&server, wrong_uid)
             .expect_err("mismatched uid must be rejected");
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    fn assert_mode(path: &Path, expected: u32) {
+        let actual = std::fs::metadata(path)
+            .expect("path metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(
+            actual,
+            expected,
+            "unexpected permissions on {}",
+            path.display()
+        );
     }
 }

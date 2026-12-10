@@ -424,6 +424,7 @@ pub(crate) async fn collect_plugin_prompt_sections(
 mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -445,204 +446,6 @@ mod tests {
     };
     use crate::workspace::callback::WorkspaceHostCallback;
     use crate::workspace::prompt::{SystemPromptInputs, build_system_prompt, discover_skills};
-
-    struct EmptyWire;
-
-    #[async_trait]
-    impl Wire for EmptyWire {
-        async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
-            Ok(Box::pin(stream::empty()))
-        }
-    }
-
-    #[tokio::test]
-    async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
-        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
-
-        for has_skills in [false, true] {
-            let dir = TempDir::new().expect("create temp dir");
-            let skills = if has_skills {
-                let skill_dir = dir.path().join(".ox").join("skills").join("helper");
-                std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-                std::fs::write(
-                    skill_dir.join("SKILL.md"),
-                    indoc! {"
-                        ---
-                        name: helper
-                        description: Helper skill
-                        ---
-                        Help body.
-                    "},
-                )
-                .expect("write SKILL.md");
-                discover_skills(dir.path(), TrustDecision::Allowed)
-            } else {
-                Arc::new(ox_core::skills::SkillRegistry::default())
-            };
-
-            let (tools, _hooks, plugins) = build_tools_and_plugins(ToolsAndPluginsParams {
-                workdir: dir.path(),
-                plugins: &[],
-                skills: &skills,
-                wire: &wire,
-                wire_model: TEST_MODEL,
-                max_turns: DEFAULT_MAX_TURNS,
-                hooks: Vec::new(),
-                state_db_path: None,
-                hint_tx: None,
-            })
-            .await
-            .expect("build tools");
-
-            assert!(plugins.is_empty(), "has_skills={has_skills}");
-            assert!(
-                tools.get("invoke_subagent").is_some(),
-                "has_skills={has_skills}"
-            );
-            assert_eq!(
-                tools.get("load_skill").is_some(),
-                has_skills,
-                "has_skills={has_skills}"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn collect_plugin_prompt_sections_returns_dynamic_fallback_and_respects_overrides() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback: Arc<dyn HostCallback> =
-            Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
-
-        let dyn_client = Arc::new(
-            ScriptedPlugin::new(PluginManifest {
-                name: "dyn".into(),
-                version: "0.1.0".into(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-            })
-            .with_callback(Arc::clone(&callback))
-            .on_request("prompt/sections", |_| {
-                ScriptedReply::Result(json!({
-                    "sections": [{ "name": "dyn_sec", "content": "Dynamic plugin section" }],
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect dyn plugin"),
-        );
-
-        let static_client = Arc::new(
-            ScriptedPlugin::new(PluginManifest {
-                name: "static".into(),
-                version: "0.1.0".into(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: vec![PromptSection::new(
-                    "static_sec",
-                    "Manifest fallback section",
-                )],
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-            })
-            .with_callback(callback)
-            .connect()
-            .await
-            .expect("connect static plugin"),
-        );
-
-        let clients = vec![dyn_client, static_client];
-        let sections = collect_plugin_prompt_sections(&clients, dir.path()).await;
-        shutdown_plugins(&clients).await;
-
-        assert_eq!(sections.len(), 2);
-        assert_eq!(sections[0].name, "dyn_sec");
-        assert_eq!(sections[0].content, "Dynamic plugin section");
-        assert_eq!(sections[1].name, "static_sec");
-        assert_eq!(sections[1].content, "Manifest fallback section");
-
-        let prompts_dir = dir.path().join(".ox").join("prompts");
-        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
-        std::fs::write(prompts_dir.join("dyn_sec.md"), "Workspace override")
-            .expect("write override");
-
-        let skills = discover_skills(dir.path(), TrustDecision::Untrusted);
-        let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
-            explicit_system: None,
-            workdir: dir.path().to_path_buf(),
-            model: None,
-            memory_cfg: MemoryConfig::default(),
-            skills: Arc::clone(&skills),
-            plugin_sections: sections.clone(),
-            trust: TrustDecision::Untrusted,
-        })
-        .expect("build untrusted prompt")
-        .expect("non-empty prompt");
-        assert!(untrusted_prompt.contains("Dynamic plugin section"));
-        assert!(untrusted_prompt.contains("Manifest fallback section"));
-        assert!(!untrusted_prompt.contains("Workspace override"));
-
-        let trusted_prompt = build_system_prompt(&SystemPromptInputs {
-            explicit_system: None,
-            workdir: dir.path().to_path_buf(),
-            model: None,
-            memory_cfg: MemoryConfig::default(),
-            skills,
-            plugin_sections: sections,
-            trust: TrustDecision::Allowed,
-        })
-        .expect("build trusted prompt")
-        .expect("non-empty prompt");
-        assert!(trusted_prompt.contains("Workspace override"));
-        assert!(!trusted_prompt.contains("Dynamic plugin section"));
-        assert!(trusted_prompt.contains("Manifest fallback section"));
-    }
-
-    #[tokio::test]
-    async fn spawn_plugins_reports_plugin_name_context_on_failure() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
-        let bad = vec![PluginConfig {
-            name: "broken-plugin".into(),
-            command: Vec::new(),
-            enabled: None,
-            timeout_ms: None,
-            env: BTreeMap::new(),
-            config: Value::Null,
-        }];
-        let err = spawn_plugins(&bad, callback, None)
-            .await
-            .expect_err("empty command should fail");
-        assert!(
-            err.to_string()
-                .contains("failed to start plugin `broken-plugin`")
-        );
-    }
-
-    fn write_executable(dir: &std::path::Path, name: &str) -> std::path::PathBuf {
-        let path = dir.join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write plugin stub");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod executable");
-        path
-    }
-
-    fn plugin_entry(name: &str) -> PluginConfig {
-        PluginConfig {
-            name: name.to_owned(),
-            command: Vec::new(),
-            enabled: None,
-            timeout_ms: None,
-            env: BTreeMap::new(),
-            config: Value::Null,
-        }
-    }
 
     #[test]
     fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing() {
@@ -689,12 +492,9 @@ mod tests {
             []
         );
 
-        let relative_path_env = std::env::join_paths([
-            std::path::Path::new(""),
-            std::path::Path::new("."),
-            std::path::Path::new("./bin"),
-        ])
-        .expect("join relative PATH entries");
+        let relative_path_env =
+            std::env::join_paths([Path::new(""), Path::new("."), Path::new("./bin")])
+                .expect("join relative PATH entries");
         let relative_ctx = super::PluginDiscoveryContext {
             workdir: workdir.path(),
             trust: TrustDecision::Untrusted,
@@ -707,12 +507,8 @@ mod tests {
             []
         );
 
-        let mixed_path_env = std::env::join_paths([
-            std::path::Path::new(""),
-            std::path::Path::new("."),
-            path_dir.path(),
-        ])
-        .expect("join mixed PATH entries");
+        let mixed_path_env = std::env::join_paths([Path::new(""), Path::new("."), path_dir.path()])
+            .expect("join mixed PATH entries");
         assert_eq!(
             ox_core::plugin::resolve_plugin_binary_in(
                 "ox-plugin-stats",
@@ -848,6 +644,17 @@ mod tests {
             ]
         );
 
+        let trusted_precedence = super::resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+        assert_eq!(trusted_precedence.len(), 1);
+        assert_eq!(
+            trusted_precedence[0].command,
+            vec![
+                mcp_bin_str.clone(),
+                "--config".to_owned(),
+                project_mcp.to_string_lossy().into_owned(),
+            ]
+        );
+
         let disabled = vec![PluginConfig {
             enabled: Some(false),
             ..plugin_entry("mcp")
@@ -929,6 +736,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
+        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
+
+        for has_skills in [false, true] {
+            let dir = TempDir::new().expect("create temp dir");
+            let skills = if has_skills {
+                let skill_dir = dir.path().join(".ox").join("skills").join("helper");
+                std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+                std::fs::write(
+                    skill_dir.join("SKILL.md"),
+                    indoc! {"
+                        ---
+                        name: helper
+                        description: Helper skill
+                        ---
+                        Help body.
+                    "},
+                )
+                .expect("write SKILL.md");
+                discover_skills(dir.path(), TrustDecision::Allowed)
+            } else {
+                Arc::new(ox_core::skills::SkillRegistry::default())
+            };
+
+            let (tools, _hooks, plugins) = build_tools_and_plugins(ToolsAndPluginsParams {
+                workdir: dir.path(),
+                plugins: &[],
+                skills: &skills,
+                wire: &wire,
+                wire_model: TEST_MODEL,
+                max_turns: DEFAULT_MAX_TURNS,
+                hooks: Vec::new(),
+                state_db_path: None,
+                hint_tx: None,
+            })
+            .await
+            .expect("build tools");
+
+            assert!(plugins.is_empty(), "has_skills={has_skills}");
+            assert!(
+                tools.get("invoke_subagent").is_some(),
+                "has_skills={has_skills}"
+            );
+            assert_eq!(
+                tools.get("load_skill").is_some(),
+                has_skills,
+                "has_skills={has_skills}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
@@ -940,5 +799,178 @@ mod tests {
             .await
             .expect("disabled plugin should be skipped");
         assert!(clients.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spawn_plugins_reports_plugin_name_context_on_failure() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let bad = vec![plugin_entry("broken-plugin")];
+        let err = spawn_plugins(&bad, callback, None)
+            .await
+            .expect_err("empty command should fail");
+        assert!(
+            err.to_string()
+                .contains("failed to start plugin `broken-plugin`")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_plugins_shuts_down_started_plugins_on_partial_failure() {
+        let dir = TempDir::new().expect("create temp dir");
+        let shutdown_marker = dir.path().join("first-plugin-shutdown");
+        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
+        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+
+        let plugins = vec![
+            PluginConfig {
+                command: vec![
+                    "sh".to_owned(),
+                    script.to_string_lossy().into_owned(),
+                    "echo_shutdown".to_owned(),
+                    shutdown_marker.to_string_lossy().into_owned(),
+                ],
+                timeout_ms: Some(5_000),
+                ..plugin_entry("healthy-first")
+            },
+            plugin_entry("broken-second"),
+        ];
+
+        let err = spawn_plugins(&plugins, callback, None)
+            .await
+            .expect_err("second plugin failure should abort spawn_plugins");
+        assert!(
+            err.to_string()
+                .contains("failed to start plugin `broken-second`")
+        );
+        assert!(
+            shutdown_marker.exists(),
+            "first plugin must be shut down when a later plugin fails to start"
+        );
+    }
+
+    #[tokio::test]
+    async fn collect_plugin_prompt_sections_returns_dynamic_fallback_and_respects_overrides() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback: Arc<dyn HostCallback> =
+            Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+
+        let dyn_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "dyn".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+            })
+            .with_callback(Arc::clone(&callback))
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Result(json!({
+                    "sections": [{ "name": "dyn_sec", "content": "Dynamic plugin section" }],
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect dyn plugin"),
+        );
+
+        let static_client = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "static".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: Vec::new(),
+                prompt_sections: vec![PromptSection::new(
+                    "static_sec",
+                    "Manifest fallback section",
+                )],
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+            })
+            .with_callback(callback)
+            .connect()
+            .await
+            .expect("connect static plugin"),
+        );
+
+        let clients = vec![dyn_client, static_client];
+        let sections = collect_plugin_prompt_sections(&clients, dir.path()).await;
+        shutdown_plugins(&clients).await;
+
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[0].name, "dyn_sec");
+        assert_eq!(sections[0].content, "Dynamic plugin section");
+        assert_eq!(sections[1].name, "static_sec");
+        assert_eq!(sections[1].content, "Manifest fallback section");
+
+        let prompts_dir = dir.path().join(".ox").join("prompts");
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(prompts_dir.join("dyn_sec.md"), "Workspace override")
+            .expect("write override");
+
+        let skills = discover_skills(dir.path(), TrustDecision::Untrusted);
+        let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
+            explicit_system: None,
+            workdir: dir.path().to_path_buf(),
+            model: None,
+            memory_cfg: MemoryConfig::default(),
+            skills: Arc::clone(&skills),
+            plugin_sections: sections.clone(),
+            trust: TrustDecision::Untrusted,
+        })
+        .expect("build untrusted prompt")
+        .expect("non-empty prompt");
+        assert!(untrusted_prompt.contains("Dynamic plugin section"));
+        assert!(untrusted_prompt.contains("Manifest fallback section"));
+        assert!(!untrusted_prompt.contains("Workspace override"));
+
+        let trusted_prompt = build_system_prompt(&SystemPromptInputs {
+            explicit_system: None,
+            workdir: dir.path().to_path_buf(),
+            model: None,
+            memory_cfg: MemoryConfig::default(),
+            skills,
+            plugin_sections: sections,
+            trust: TrustDecision::Allowed,
+        })
+        .expect("build trusted prompt")
+        .expect("non-empty prompt");
+        assert!(trusted_prompt.contains("Workspace override"));
+        assert!(!trusted_prompt.contains("Dynamic plugin section"));
+        assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    struct EmptyWire;
+
+    #[async_trait]
+    impl Wire for EmptyWire {
+        async fn stream(&self, _req: Request) -> Result<EventStream, ClientError> {
+            Ok(Box::pin(stream::empty()))
+        }
+    }
+
+    fn write_executable(dir: &Path, name: &str) -> std::path::PathBuf {
+        let path = dir.join(name);
+        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write plugin stub");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod executable");
+        path
+    }
+
+    fn plugin_entry(name: &str) -> PluginConfig {
+        PluginConfig {
+            name: name.to_owned(),
+            command: Vec::new(),
+            enabled: None,
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        }
     }
 }

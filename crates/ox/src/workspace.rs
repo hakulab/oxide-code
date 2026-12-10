@@ -331,6 +331,19 @@ mod tests {
         );
         assert!(store.is_trusted(dir.path()).expect("check trust"));
 
+        let mut second_out = Vec::new();
+        assert_eq!(
+            resolve_workspace_trust_in_store(
+                &mut store,
+                dir.path(),
+                true,
+                std::io::Cursor::new(b""),
+                &mut second_out,
+            ),
+            TrustDecision::Allowed
+        );
+        assert_eq!(second_out, b"");
+
         let reloaded = TrustStore::load(&trust_file).expect("reload trust store");
         assert!(reloaded.is_trusted(dir.path()).expect("persisted trust"));
     }

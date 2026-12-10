@@ -370,6 +370,8 @@ mod tests {
     use std::ffi::OsStr;
     use std::fs;
     use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
     use std::sync::{Arc, Mutex};
 
     use tempfile::TempDir;
@@ -382,10 +384,82 @@ mod tests {
     };
 
     #[test]
-    fn rotating_file_writer_rotates_and_caps_backups() {
+    fn env_filter_prefers_ox_log_then_rust_log_then_default() {
+        let expected_default = EnvFilter::new(DEFAULT_LOG_FILTER).to_string();
+        assert_eq!(
+            build_env_filter(Some("ox=debug"), Some("ox=trace")).to_string(),
+            "ox=debug"
+        );
+        assert_eq!(
+            build_env_filter(Some("  "), Some("ox_core=debug")).to_string(),
+            "ox_core=debug"
+        );
+        assert_eq!(build_env_filter(None, None).to_string(), expected_default);
+        assert_eq!(
+            build_env_filter(Some("not[valid"), None).to_string(),
+            expected_default
+        );
+    }
+
+    #[test]
+    fn truthy_env_parses_expected_values() {
+        let cases = [
+            ("1", Some("1"), true),
+            ("TRUE", Some("TRUE"), true),
+            ("yes", Some("yes"), true),
+            ("on", Some("on"), true),
+            ("padded true", Some(" true "), true),
+            ("0", Some("0"), false),
+            ("false", Some("false"), false),
+            ("empty", Some(""), false),
+            ("none", None, false),
+        ];
+
+        for (label, raw, expected) in cases {
+            assert_eq!(
+                is_truthy_env(raw.map(OsStr::new)),
+                expected,
+                "truthy_env case: {label}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrubbing_sink_buffers_split_writes_and_writes_scrubbed_line() {
         let dir = TempDir::new().expect("create temp dir");
-        let log_path = dir.path().join("logs").join("ox.log");
+        let log_path = dir.path().join("ox.log");
+        let file = Arc::new(Mutex::new(
+            RotatingFileWriter::open(log_path.clone(), 4096, 3).expect("open rotating writer"),
+        ));
+        let sink = ScrubbingLogSink {
+            file: Some(file),
+            mirror_stderr: false,
+        };
+
+        let mut writer = sink.make_writer();
+        writer
+            .write_all(b"prefix\nAuthorization: Bea")
+            .expect("write first chunk with embedded newline");
+        writer
+            .write_all(b"rer secret-1234\n")
+            .expect("write second chunk");
+        drop(writer);
+
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("read log file"),
+            "prefix\nAuthorization: [REDACTED]\n"
+        );
+    }
+
+    #[test]
+    fn rotating_file_writer_sets_permissions_rotates_and_caps_backups() {
+        let dir = TempDir::new().expect("create temp dir");
+        let log_dir = dir.path().join("logs");
+        let log_path = log_dir.join("ox.log");
         let mut writer = RotatingFileWriter::open(log_path.clone(), 20, 3).expect("open writer");
+
+        assert_mode(&log_dir, 0o700);
+        assert_mode(&log_path, 0o600);
 
         for i in 1..=5 {
             let line = format!("line-{i:02}-payload!!\n");
@@ -394,6 +468,7 @@ mod tests {
         }
         writer.flush().expect("flush writer");
 
+        assert_mode(&log_path, 0o600);
         assert_eq!(
             fs::read_to_string(&log_path).expect("read active log"),
             "line-05-payload!!\n"
@@ -414,6 +489,27 @@ mod tests {
             !rotated_path(&log_path, 4).exists(),
             "backup 4 must not exist when max_backups is 3"
         );
+    }
+
+    #[test]
+    fn rotating_file_writer_with_zero_backups_truncates_without_backup_files() {
+        let dir = TempDir::new().expect("create temp dir");
+        let log_path = dir.path().join("no-backups").join("ox.log");
+        let mut writer = RotatingFileWriter::open(log_path.clone(), 20, 0).expect("open writer");
+
+        writer
+            .write_all(b"first-18-byte-ln!\n")
+            .expect("write first line");
+        writer
+            .write_all(b"second-18-byte-l!\n")
+            .expect("write second line");
+        writer.flush().expect("flush writer");
+
+        assert_eq!(
+            fs::read_to_string(&log_path).expect("read active log"),
+            "second-18-byte-l!\n"
+        );
+        assert!(!rotated_path(&log_path, 1).exists());
     }
 
     #[test]
@@ -477,59 +573,17 @@ mod tests {
         }
     }
 
-    #[test]
-    fn scrubbing_sink_buffers_split_writes_and_writes_scrubbed_line() {
-        let dir = TempDir::new().expect("create temp dir");
-        let log_path = dir.path().join("ox.log");
-        let file = Arc::new(Mutex::new(
-            RotatingFileWriter::open(log_path.clone(), 4096, 3).expect("open rotating writer"),
-        ));
-        let sink = ScrubbingLogSink {
-            file: Some(file),
-            mirror_stderr: false,
-        };
-
-        let mut writer = sink.make_writer();
-        writer
-            .write_all(b"prefix\nAuthorization: Bea")
-            .expect("write first chunk with embedded newline");
-        writer
-            .write_all(b"rer secret-1234\n")
-            .expect("write second chunk");
-        drop(writer);
-
+    fn assert_mode(path: &Path, expected: u32) {
+        let actual = fs::metadata(path)
+            .expect("path metadata")
+            .permissions()
+            .mode()
+            & 0o777;
         assert_eq!(
-            fs::read_to_string(&log_path).expect("read log file"),
-            "prefix\nAuthorization: [REDACTED]\n"
+            actual,
+            expected,
+            "unexpected permissions on {}",
+            path.display()
         );
-    }
-
-    #[test]
-    fn env_filter_prefers_ox_log_then_rust_log_then_default() {
-        let expected_default = EnvFilter::new(DEFAULT_LOG_FILTER).to_string();
-        assert_eq!(
-            build_env_filter(Some("ox=debug"), Some("ox=trace")).to_string(),
-            "ox=debug"
-        );
-        assert_eq!(
-            build_env_filter(Some("  "), Some("ox_core=debug")).to_string(),
-            "ox_core=debug"
-        );
-        assert_eq!(build_env_filter(None, None).to_string(), expected_default);
-        assert_eq!(
-            build_env_filter(Some("not[valid"), None).to_string(),
-            expected_default
-        );
-    }
-
-    #[test]
-    fn truthy_env_parses_expected_values() {
-        assert!(is_truthy_env(Some(OsStr::new("1"))));
-        assert!(is_truthy_env(Some(OsStr::new("TRUE"))));
-        assert!(is_truthy_env(Some(OsStr::new("yes"))));
-        assert!(is_truthy_env(Some(OsStr::new("on"))));
-        assert!(!is_truthy_env(Some(OsStr::new("0"))));
-        assert!(!is_truthy_env(Some(OsStr::new("false"))));
-        assert!(!is_truthy_env(None));
     }
 }
