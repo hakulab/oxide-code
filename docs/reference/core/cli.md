@@ -27,11 +27,11 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 
-| Flag                  | Description                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                                    |
-| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                                                  |
-| `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust][trust]) |
+| Flag                  | Description                                                                                           |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                             |
+| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                                           |
+| `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust]) |
 
 ### Session Flags
 
@@ -119,7 +119,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [acp]: ../extensions/acp.md
 [commands]: ../tui/commands.md
 [keybindings]: ../tui/keybindings.md
+[project trust]: trust.md
 [provider-flags]: #provider-flags
 [session-flags]: #session-flags
-[trust]: trust.md
 [workspace-flags]: #workspace-flags

@@ -5,7 +5,7 @@ description: Guide to writing out-of-process oxide-code plugins over stdio JSON-
 
 `oxide-code` (`ox`) keeps its Rust core (`ox-core`) minimal and exposes every major agent surface to out-of-process plugins. Plugins communicate with the host over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), so you can write them in Rust, Python, TypeScript, Go, or any language that reads stdin and writes stdout.
 
-See [Plugin Protocol][plugin-protocol] for the full wire specification and JSON schemas, and [Plugin UI][plugin-ui] for ANSI statusline rendering, fullscreen views, and `ToolDisplay` blocks.
+See [Plugin Protocol] for the full wire specification and JSON schemas, and [Plugin UI] for ANSI statusline rendering, fullscreen views, and `ToolDisplay` blocks.
 
 ## Why Build on `ox`
 
@@ -50,7 +50,7 @@ Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/c
 
 ### Lifecycle Hooks
 
-Subscribe to [lifecycle events][lifecycle-events] in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`][proto-hook-invoke] with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
+Subscribe to [lifecycle events] in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`][proto-hook-invoke] with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
 
 ### System Prompt Sections
 
@@ -71,7 +71,7 @@ Surface lightweight, contextual tips in the TUI hint bar either statically throu
 
 ## Host Callbacks
 
-While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin-to-Host Callbacks][proto-callbacks] for parameter and result fields:
+While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin-to-Host Callbacks] for parameter and result fields:
 
 | Method                | Purpose                                                                |
 | --------------------- | ---------------------------------------------------------------------- |
@@ -88,26 +88,26 @@ The workspace ships official plugins under `plugins/` covering both the `ox-core
 - [`plugins/ox-plugin-stats/`][ox-plugin-stats]: Implements `/stats` with a standalone ANSI SGR renderer consuming `context.render` to produce a 4-tab fullscreen view (`Overview`, `Models`, `Tools`, `Context`) and timeframe filters.
 - [`plugins/ox-plugin-statusline/`][ox-plugin-statusline]: Renders multi-style ANSI SGR statuslines over a shared Unix-socket daemon or stdio.
 
-See [Official Plugins][official-plugins] for the full catalog, installation, configuration, and usage.
+See [Official Plugins] for the full catalog, installation, configuration, and usage.
 
 ## Next Steps
 
-- [Plugin Protocol][plugin-protocol]: Complete NDJSON-RPC 2.0 request, response, and callback schemas.
-- [Plugin UI][plugin-ui]: Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
-- [Official Plugins][official-plugins]: Shipped plugins under `plugins/` as reference implementations.
+- [Plugin Protocol]: Complete NDJSON-RPC 2.0 request, response, and callback schemas.
+- [Plugin UI]: Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
+- [Official Plugins]: Shipped plugins under `plugins/` as reference implementations.
 - [Configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
 
 [compaction]: ../reference/core/compaction.md
 [configuration]: ../reference/core/configuration.md
-[lifecycle-events]: ../reference/extensions/hooks.md#lifecycle-events
-[official-plugins]: ../reference/plugins/index.md
+[lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
+[official plugins]: ../reference/plugins/index.md
 [ox-plugin-stats]: ../../plugins/ox-plugin-stats/
 [ox-plugin-statusline]: ../../plugins/ox-plugin-statusline/
-[plugin-protocol]: ../reference/extensions/plugin-protocol.md
-[plugin-ui]: ../reference/extensions/plugin-ui.md
+[plugin protocol]: ../reference/extensions/plugin-protocol.md
+[plugin ui]: ../reference/extensions/plugin-ui.md
+[plugin-to-host callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
 [plugin-ui-views]: ../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell
 [proto-attachment-convert]: ../reference/extensions/plugin-protocol.md#attachmentconvert
-[proto-callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
 [proto-command-invoke]: ../reference/extensions/plugin-protocol.md#commandinvoke
 [proto-command-list]: ../reference/extensions/plugin-protocol.md#commandlist
 [proto-compaction-compact]: ../reference/extensions/plugin-protocol.md#compactioncompact
