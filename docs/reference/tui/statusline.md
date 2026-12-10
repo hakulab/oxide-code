@@ -65,4 +65,4 @@ Optional field rules:
 
 Each rendered line is parsed with an ANSI SGR parser supporting 16-color, 256-color, and 24-bit RGB foreground and background colors along with bold, dim, italic, underline, and reset modifiers.
 
-[ox-plugin-statusline]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-statusline/README.md
+[ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md

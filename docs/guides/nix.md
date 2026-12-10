@@ -86,7 +86,7 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
 - `programs.oxide-code.package`: Core package to install (defaults to `packages.<system>.ox` from this flake).
 - `programs.oxide-code.defaultPlugins.<name>`: Install the corresponding official plugin binary (defaults to `true` for every plugin listed in [Official Plugins][official-plugins]).
 - `programs.oxide-code.plugins`: Extra plugin packages installed alongside `ox` in `home.packages`.
-- `programs.oxide-code.settings`: Freeform TOML attribute set written to `$XDG_CONFIG_HOME/ox/config.toml` when non-empty. See the [Configuration][configuration] reference for the full schema.
+- `programs.oxide-code.settings`: Freeform TOML attribute set written to `$XDG_CONFIG_HOME/ox/config.toml` when non-empty. See the [Configuration] reference for the full schema.
 
 [configuration]: ../reference/core/configuration.md
 [official-plugins]: ../reference/plugins/index.md

@@ -78,7 +78,9 @@ export default defineConfig({
 
   markdown: {
     processor: unified({
-      remarkPlugins: [[remarkRepoLinks, { docsDir: DOCS_DIR }]],
+      remarkPlugins: [
+        [remarkRepoLinks, { docsDir: DOCS_DIR, repoDir: '..', repoUrl: REPO_URL, repoRef: 'main' }],
+      ],
     }),
   },
 

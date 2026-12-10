@@ -9,11 +9,11 @@ description: Stdio NDJSON JSON-RPC 2.0 wire protocol and schemas for out-of-proc
 sequenceDiagram
   participant Host as ox-core Host
   participant Plugin as Plugin Process
-  Host->>Plugin: initialize (protocol_version, config, state_db_path)
+  Host->>Plugin: initialize (version, config, state_db)
   Plugin-->>Host: PluginManifest (tools, commands, hooks, ...)
-  Host->>Plugin: tool/call, command/invoke, compaction/compact, ...
+  Host->>Plugin: tool/call, command/invoke, ...
   opt Re-entrant callbacks while request is in flight
-    Plugin->>Host: host/log, host/ask_permission, host/invoke_tool, host/complete, host/emit_hint
+    Plugin->>Host: host/* callbacks (log, complete, ...)
     Host-->>Plugin: JSON-RPC result or error
   end
   opt Caller cancels in-flight request

@@ -95,14 +95,14 @@ See [Official Plugins][official-plugins] for the full catalog, installation, con
 - [Plugin Protocol][plugin-protocol]: Complete NDJSON-RPC 2.0 request, response, and callback schemas.
 - [Plugin UI][plugin-ui]: Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
 - [Official Plugins][official-plugins]: Shipped plugins under `plugins/` as reference implementations.
-- [Configuration][configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
+- [Configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
 
 [compaction]: ../reference/core/compaction.md
 [configuration]: ../reference/core/configuration.md
 [lifecycle-events]: ../reference/extensions/hooks.md#lifecycle-events
 [official-plugins]: ../reference/plugins/index.md
-[ox-plugin-stats]: https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-stats
-[ox-plugin-statusline]: https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-statusline
+[ox-plugin-stats]: ../../plugins/ox-plugin-stats/
+[ox-plugin-statusline]: ../../plugins/ox-plugin-statusline/
 [plugin-protocol]: ../reference/extensions/plugin-protocol.md
 [plugin-ui]: ../reference/extensions/plugin-ui.md
 [plugin-ui-views]: ../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell

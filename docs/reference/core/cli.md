@@ -49,11 +49,11 @@ Session-backed commands (`chat` and `run`) accept these flags:
 
 ### `ox` / `ox chat`
 
-Launches the interactive terminal UI. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags. See [Commands][commands] and [Keybindings][keybindings] for interactive slash commands and keyboard shortcuts.
+Launches the interactive terminal UI. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags. See [Commands] and [Keybindings] for interactive slash commands and keyboard shortcuts.
 
 ### `ox acp`
 
-Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags. See the [ACP][acp] reference for supported methods and streaming notifications.
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
 
 ### `ox run`
 

@@ -12,7 +12,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | ------------------------------------ | ----------------------------------------------------------------------- |
 | [Getting Started][getting-started]   | Building `ox`, minimal configuration, and first runs                    |
 | [Building Plugins][building-plugins] | Extending `ox` with out-of-process JSON-RPC 2.0 plugins in any language |
-| [Nix][nix]                           | Running `ox` with Nix, overlay, and Home Manager                        |
+| [Nix]                                | Running `ox` with Nix, overlay, and Home Manager                        |
 
 ## Reference
 
@@ -20,25 +20,25 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 | Document                       | Topic                                                                  |
 | ------------------------------ | ---------------------------------------------------------------------- |
-| [CLI][cli]                     | Shipped subcommands, flags, and SQLite session storage                 |
-| [Configuration][configuration] | `config.toml` layering, `package_roots`, providers, and model bindings |
-| [Models][models]               | Data-driven model catalog TOML schema and tier profiles                |
-| [Sessions][sessions]           | SQLite session schema, `seq` invariants, and rewind semantics          |
-| [Compaction][compaction]       | Automatic and manual compaction, preservation, and session boundaries  |
-| [Steering][steering]           | Mid-stream steering channel, injection points, and persistence         |
+| [CLI]                          | Shipped subcommands, flags, and SQLite session storage                 |
+| [Configuration]                | `config.toml` layering, `package_roots`, providers, and model bindings |
+| [Models]                       | Data-driven model catalog TOML schema and tier profiles                |
+| [Sessions]                     | SQLite session schema, `seq` invariants, and rewind semantics          |
+| [Compaction]                   | Automatic and manual compaction, preservation, and session boundaries  |
+| [Steering]                     | Mid-stream steering channel, injection points, and persistence         |
 | [System Prompt][system-prompt] | Named system prompt sections and declarative Markdown overrides        |
-| [Trust][trust]                 | Project root trust store (`trusted.toml`) and extension gating         |
-| [Performance][performance]     | Measured binary footprint, startup latency, RSS, and hot-path benches  |
+| [Trust]                        | Project root trust store (`trusted.toml`) and extension gating         |
+| [Performance]                  | Measured binary footprint, startup latency, RSS, and hot-path benches  |
 
 ### TUI Reference
 
-| Document                   | Topic                                                               |
-| -------------------------- | ------------------------------------------------------------------- |
-| [TUI][tui]                 | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
-| [Commands][commands]       | Built-in TUI slash commands and input triggers                      |
-| [Keybindings][keybindings] | Default shortcuts, overlays, fullscreen modes, and `[keybindings]`  |
-| [Themes][themes]           | Built-in palettes and custom TOML theme file schema                 |
-| [Statusline][statusline]   | TUI statusline host contract, one-shot command mode, and schema     |
+| Document      | Topic                                                               |
+| ------------- | ------------------------------------------------------------------- |
+| [TUI]         | Declarative `[tui]` layout, input, chrome, glyphs, and preset files |
+| [Commands]    | Built-in TUI slash commands and input triggers                      |
+| [Keybindings] | Default shortcuts, overlays, fullscreen modes, and `[keybindings]`  |
+| [Themes]      | Built-in palettes and custom TOML theme file schema                 |
+| [Statusline]  | TUI statusline host contract, one-shot command mode, and schema     |
 
 ### Extensions
 
@@ -46,11 +46,11 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | ---------------------------------- | ---------------------------------------------------------------- |
 | [Plugin Protocol][plugin-protocol] | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks          |
 | [Plugin UI][plugin-ui]             | Shared render context, ANSI statusline and views, and tool cards |
-| [Hooks][hooks]                     | Out-of-process command hooks, lifecycle events, and error policy |
-| [Skills][skills]                   | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
-| [Subagents][subagents]             | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
-| [Memory][memory]                   | Per-project Markdown memory directory and prompt index injection |
-| [ACP][acp]                         | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
+| [Hooks]                            | Out-of-process command hooks, lifecycle events, and error policy |
+| [Skills]                           | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
+| [Subagents]                        | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
+| [Memory]                           | Per-project Markdown memory directory and prompt index injection |
+| [ACP]                              | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
 
 ### Official Plugins
 
@@ -65,16 +65,16 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ## Architecture
 
-| Document             | Topic                                            |
-| -------------------- | ------------------------------------------------ |
-| [Overview][overview] | Workspace crate layout and dependency boundaries |
+| Document   | Topic                                            |
+| ---------- | ------------------------------------------------ |
+| [Overview] | Workspace crate layout and dependency boundaries |
 
 ## Contributing
 
-| Document                   | Topic                                                         |
-| -------------------------- | ------------------------------------------------------------- |
-| [Conventions][conventions] | Repository-specific architecture, RFC, and verification rules |
-| [Testing][testing]         | Offline test suites and opt-in live provider tests            |
+| Document      | Topic                                                         |
+| ------------- | ------------------------------------------------------------- |
+| [Conventions] | Repository-specific architecture, RFC, and verification rules |
+| [Testing]     | Offline test suites and opt-in live provider tests            |
 
 [acp]: reference/extensions/acp.md
 [building-plugins]: guides/building-plugins.md
@@ -91,11 +91,11 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 [nix]: guides/nix.md
 [official-plugins]: reference/plugins/index.md
 [overview]: architecture/overview.md
-[ox-plugin-compaction]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-compaction/README.md
-[ox-plugin-mcp]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-mcp/README.md
-[ox-plugin-stats]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-stats/README.md
-[ox-plugin-statusline]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-statusline/README.md
-[ox-plugin-tools]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-tools/README.md
+[ox-plugin-compaction]: ../plugins/ox-plugin-compaction/README.md
+[ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
+[ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
+[ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
+[ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md
 [performance]: reference/core/performance.md
 [plugin-protocol]: reference/extensions/plugin-protocol.md
 [plugin-ui]: reference/extensions/plugin-ui.md

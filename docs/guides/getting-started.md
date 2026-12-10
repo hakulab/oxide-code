@@ -62,8 +62,8 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 - [Configuration Reference][configuration]: providers, models, profiles, and layered `config.toml`.
 - [CLI Reference][cli]: subcommands, flags, and session management.
-- [Commands][commands] and [Keybindings][keybindings]: interactive slash commands and shortcuts.
-- [TUI][tui] and [Themes][themes]: layout presets, statusline styles, and color palettes.
+- [Commands] and [Keybindings]: interactive slash commands and shortcuts.
+- [TUI] and [Themes]: layout presets, statusline styles, and color palettes.
 - [Official Plugins][official-plugins]: enabling MCP servers, `/stats`, or custom compaction.
 
 [cli]: ../reference/core/cli.md

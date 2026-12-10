@@ -59,7 +59,7 @@ name = "compaction"
 config = { max_tokens = 2048 }
 ```
 
-Supplying an explicit `command` overrides auto-discovery for that plugin verbatim. See [Configuration][configuration] for the full `[[plugins]]` schema.
+Supplying an explicit `command` overrides auto-discovery for that plugin verbatim. See [Configuration] for the full `[[plugins]]` schema.
 
 ## Writing Custom Plugins
 
@@ -68,9 +68,9 @@ To build your own plugin in any language, see the [Building Plugins][building-pl
 [building-plugins]: ../../guides/building-plugins.md
 [configuration]: ../core/configuration.md
 [nix-guide]: ../../guides/nix.md
-[ox-plugin-compaction]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-compaction/README.md
-[ox-plugin-mcp]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-mcp/README.md
-[ox-plugin-stats]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-stats/README.md
-[ox-plugin-statusline]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-statusline/README.md
-[ox-plugin-tools]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-tools/README.md
+[ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
+[ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md
+[ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
+[ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
+[ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
 [plugin-protocol]: ../extensions/plugin-protocol.md

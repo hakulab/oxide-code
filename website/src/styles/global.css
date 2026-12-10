@@ -4,6 +4,6 @@
 }
 
 .sl-markdown-content th,
-.sl-markdown-content td code {
+.sl-markdown-content td:first-child code {
   white-space: nowrap;
 }
