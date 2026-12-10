@@ -78,7 +78,7 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 
 - `ox sessions list`: List persisted sessions ordered by last update time.
 
-- `ox sessions show <id> [--full | --epoch <n>] [--grep <pattern>]`: Print messages for a persisted session (displays the active post-compaction history by default):
+- `ox sessions show <id>`: Print messages for a persisted session (displays the active post-compaction history by default):
 
   - `--full`: Print all raw messages across every compaction epoch.
   - `--epoch <n>`: Print raw messages for a 1-based compaction epoch.
@@ -110,4 +110,8 @@ By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database p
 | `OX_LOG`        | Log filter directive (overrides `RUST_LOG`, defaults to `info` for `ox` crates and `warn` elsewhere) |
 | `OX_LOG_STDERR` | Set to `1` to mirror scrubbed logs to stderr in non-TUI modes (ignored in TUI mode)                  |
 
-When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is `warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info`.
+When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is:
+
+```text
+warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
+```

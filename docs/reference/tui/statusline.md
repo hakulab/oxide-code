@@ -5,6 +5,8 @@ description: TUI statusline host contract, [statusline] configuration, one-shot 
 
 The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-statusline/README.md) plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal, and if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
 
+![Comparison of pill, plain, and powerline statusline styles](../../assets/plugins/statusline-styles.webp)
+
 ## Configuration (`[statusline]`)
 
 `ox-tui` reads two host-level fields under `[statusline]` in `config.toml`:

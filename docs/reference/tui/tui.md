@@ -28,10 +28,6 @@ preset = "nerd"
 density = "compact"
 ```
 
-| Field    | Type     | Default | Description                                                                                                                   |
-| -------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------- |
-| `preset` | `string` | None    | Built-in TUI preset (`"default"`, `"ascii"`, `"nerd"`), bare `tui/<name>.toml` stem, or path to a custom TUI preset TOML file |
-
 ### Built-in Presets
 
 | Name      | Description                                                        | Source                                                                                           |
@@ -44,11 +40,16 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 ## Configuration Schema
 
+Defaults below come from [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml). See [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml) and [`nerd.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml) for preset overrides.
+
 ### `[tui.layout]`
 
-| Field   | Type       | Default                                 | Description                                                                              |
-| ------- | ---------- | --------------------------------------- | ---------------------------------------------------------------------------------------- |
-| `slots` | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, `"hints"` |
+Sets the ordered vertical slots via `slots` (`string[]`), choosing from `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`:
+
+```toml
+[tui.layout]
+slots = ["transcript", "input", "statusline"]
+```
 
 ### `[tui.input]`
 
@@ -96,7 +97,7 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 #### `[tui.chrome.prefixes]`
 
-Configures the first-line and continuation prefix for each transcript message role. Each role accepts either a plain string (hanging-indent continuation spaces matching its display width, or empty when `""`) or a table `{ first = "...", continuation = "..." }` where omitting `continuation` uses the same hanging-indent rule. Setting any role to `""` renders both first and continuation lines at column 0 with no leading space.
+Configures the first-line and continuation prefix for each transcript message role. Each role accepts either a plain `string` (hanging-indent continuation spaces matching its display width, or empty when `""`) or a table with `first` and optional `continuation` strings (omitting `continuation` uses the same hanging-indent rule). Setting any role to `""` renders both first and continuation lines at column 0 with no leading space.
 
 ```toml
 [tui.chrome.prefixes]
@@ -106,26 +107,30 @@ assistant = ""
 system = "· "
 ```
 
-| Field       | Type                                                 | Default (`default` / `ascii`)                                                       | Description                                                                 |
-| ----------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `user`      | `string \| { first: string, continuation?: string }` | `"❯ "` / `"> "`                                                                     | Prefix for user prompts (styled with `message.user_prefix`)                 |
-| `thinking`  | `string \| { first: string, continuation?: string }` | `{ first = "▎ ", continuation = "▎ " }` / `{ first = "\| ", continuation = "\| " }` | Prefix for model reasoning (styled with `message.thinking_prefix`)          |
-| `assistant` | `string \| { first: string, continuation?: string }` | `""` / `""`                                                                         | Prefix for assistant responses (styled with `message.assistant_prefix`)     |
-| `system`    | `string \| { first: string, continuation?: string }` | `"· "` / `"- "`                                                                     | Prefix for system notices and harness errors (styled with `message.system`) |
+See [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml) and [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml) for the built-in prefix values.
+
+| Role        | Theme Slot                 | Description                          |
+| ----------- | -------------------------- | ------------------------------------ |
+| `user`      | `message.user_prefix`      | Prefix for user prompts              |
+| `thinking`  | `message.thinking_prefix`  | Prefix for model reasoning           |
+| `assistant` | `message.assistant_prefix` | Prefix for assistant responses       |
+| `system`    | `message.system`           | Prefix for system notices and errors |
 
 ### `[tui.glyphs]`
 
-| Field              | Type                 | Default                                    | Description                                                                                                                                                                             |
-| ------------------ | -------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tool_collapsed`   | `string`             | `"▸"`                                      | Fold marker for collapsed tool calls                                                                                                                                                    |
-| `tool_expanded`    | `string`             | `"▾"`                                      | Fold marker for expanded tool calls                                                                                                                                                     |
-| `tool_ok`          | `string`             | `"✓"`                                      | Status icon for successful tool calls                                                                                                                                                   |
-| `tool_error`       | `string`             | `"✗"`                                      | Status icon for failed tool calls                                                                                                                                                       |
-| `spinner`          | `string \| string[]` | `["⣾", "⣽", "⣻", "⢿", "⡿", "⣟", "⣯", "⣷"]` | Static glyph or animation frames for the activity indicator (built-in presets: Braille in `default`, Nerd circular spinner `\uee06`..`\uee0b` in `nerd`, and ASCII rotation in `ascii`) |
-| `tool_running`     | `string \| string[]` | unset (inherits `spinner`)                 | Optional static glyph or animation frames for running tool calls and subagents (inherits `spinner` when unset or empty)                                                                 |
-| `status_separator` | `string`             | `" · "`                                    | Separator placed between statusline and header segments                                                                                                                                 |
-| `attachment`       | `string`             | `"◫"`                                      | Icon prefix rendered before pending attachment chips                                                                                                                                    |
-| `search`           | `string`             | `"⌕"`                                      | Search input icon shown in the command palette                                                                                                                                          |
+All glyph fields default to the Unicode values in [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml), with 7-bit ASCII and Nerd Font overrides in [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml) and [`nerd.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml).
+
+| Field              | Type                 | Description                                                                                                             |
+| ------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `tool_collapsed`   | `string`             | Fold marker for collapsed tool calls                                                                                    |
+| `tool_expanded`    | `string`             | Fold marker for expanded tool calls                                                                                     |
+| `tool_ok`          | `string`             | Status icon for successful tool calls                                                                                   |
+| `tool_error`       | `string`             | Status icon for failed tool calls                                                                                       |
+| `spinner`          | `string \| string[]` | Static glyph or animation frames for the activity indicator                                                             |
+| `tool_running`     | `string \| string[]` | Optional static glyph or animation frames for running tool calls and subagents (inherits `spinner` when unset or empty) |
+| `status_separator` | `string`             | Separator placed between statusline and header segments                                                                 |
+| `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                    |
+| `search`           | `string`             | Search input icon shown in the command palette                                                                          |
 
 ### `[tui.hints]`
 

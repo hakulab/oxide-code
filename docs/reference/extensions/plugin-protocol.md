@@ -5,6 +5,25 @@ description: Stdio NDJSON JSON-RPC 2.0 wire protocol and schemas for out-of-proc
 
 `oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr and forwards each line into `tracing::warn!` (written to the log file) so plugin diagnostics never corrupt the TUI, and terminates the child process on exit.
 
+```mermaid
+sequenceDiagram
+  participant Host as ox-core Host
+  participant Plugin as Plugin Process
+  Host->>Plugin: initialize (protocol_version, config, state_db_path)
+  Plugin-->>Host: PluginManifest (tools, commands, hooks, ...)
+  Host->>Plugin: tool/call, command/invoke, compaction/compact, ...
+  opt Re-entrant callbacks while request is in flight
+    Plugin->>Host: host/log, host/ask_permission, host/invoke_tool, host/complete
+    Host-->>Plugin: JSON-RPC result or error
+  end
+  opt Caller cancels in-flight request
+    Host--)Plugin: $/cancelRequest (id)
+  end
+  Plugin-->>Host: JSON-RPC result or -32800 RequestCancelled
+  Host->>Plugin: shutdown
+  Plugin-->>Host: {}
+```
+
 ## Configuration
 
 Plugins are configured in `config.toml` via `[[plugins]]` entries:
@@ -155,7 +174,7 @@ Response:
 | `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`, `omitted_lines`            |
 | `diff`     | `content`, optional `path`, `lang`, `additions`, `deletions`, `truncated`, `omitted_lines` |
 | `markdown` | `content`, optional `title`, `truncated`, `omitted_lines`                                  |
-| `fields`   | `fields` (`[{ "key": string, "value": string }]`), optional `title`                        |
+| `fields`   | `fields` (array of `{ key, value }` strings), optional `title`                             |
 | `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
 
 The host sanitizes single-line fields (collapsing control characters and whitespace, capping at 120 characters) and clamps every block's `content` to at most `200` lines and `16 KiB` (`16384` UTF-8 bytes), setting `truncated: true` when shortened and adding any dropped lines to `omitted_lines`.
@@ -283,14 +302,14 @@ Response:
 
 `view` is optional and carries a strictly read-only declarative `PluginView` for interactive UI hosts (non-UI hosts and hosts that ignore `view` fall back to `content` and `mode`). A `PluginView` contains `title`, optional `filters` (presets that re-invoke the command with `args`), optional `active_filter`, and ordered `tabs`. Each tab contains `id`, `label`, optional `scope_label`, optional `filterable` (default `false`), and an array of tagged `ViewBlock` objects discriminated by `"kind"`:
 
-| `kind`      | Fields                                                                                                          |
-| ----------- | --------------------------------------------------------------------------------------------------------------- |
-| `kpi_strip` | `items` (`[{ "label", "value", "detail"? }]`)                                                                   |
-| `heatmap`   | `title`, optional `subtitle`, `days` (`[{ "date", "value", "level" }]`), `metric_label`                         |
-| `bar_list`  | `title`, `items` (`[{ "label", "value_label", "share", "detail"? }]`)                                           |
-| `table`     | optional `title`, `columns` (`[{ "header", "align"?, "priority"? }]`), `rows` (`string[][]`), optional `footer` |
-| `meter`     | `title`, optional `subtitle`, `total`, `used`, `unit`, optional `threshold_pct`, optional `status`, `segments`  |
-| `notice`    | optional `tone` (`"info"`, `"tip"`, or `"warning"`), `text`                                                     |
+| `kind`      | Fields                                                                                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------------------- |
+| `kpi_strip` | `items` (array of `{ label, value, detail? }`)                                                                   |
+| `heatmap`   | `title`, optional `subtitle`, `days` (array of `{ date, value, level }`), `metric_label`                         |
+| `bar_list`  | `title`, `items` (array of `{ label, value_label, share, detail? }`)                                             |
+| `table`     | optional `title`, `columns` (array of `{ header, align?, priority? }`), `rows` (`string[][]`), optional `footer` |
+| `meter`     | `title`, optional `subtitle`, `total`, `used`, `unit`, optional `threshold_pct`, optional `status`, `segments`   |
+| `notice`    | optional `tone` (`"info"`, `"tip"`, or `"warning"`), `text`                                                      |
 
 The host sanitizes single-line strings and clamps every returned `PluginView` (`PluginView::clamp()`): up to `8` tabs, `8` filters, `32` blocks per tab, `8` KPI items, `366` heatmap days (`level` in `0..=4`), `32` bar items (`share` in `0.0..=1.0`), `16` table columns, `200` table rows, `16` meter segments (`threshold_pct` in `0.0..=100.0`), `120` characters for labels and cells, and `1024` characters for notice text.
 
