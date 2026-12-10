@@ -32,8 +32,7 @@ use sha2::{Digest as _, Sha256};
 use crate::cursor_backend::CursorTrackingBackend;
 use crate::statusline_helper::StatuslineHelper;
 use crate::{
-    SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, SHOWCASE_MODEL_PRIMARY, SHOWCASE_MODEL_SECONDARY,
-    showcase_model,
+    SHOWCASE_MODEL_ANTHROPIC, SHOWCASE_MODEL_GOOGLE, SHOWCASE_MODEL_OPENAI, showcase_model,
 };
 
 const PREVIEW_COLS: u16 = 104;
@@ -366,13 +365,13 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
         SessionStore::open_in_memory().expect("in-memory session store must open"),
     ));
     {
-        let primary_id = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
+        let anthropic_id = &showcase_model(SHOWCASE_MODEL_ANTHROPIC).id;
         let guard = store.lock().expect("session store lock must succeed");
         guard
             .create_session(
                 "s-rpc-timeout",
                 "Fix plugin RPC timeout handling",
-                primary_id,
+                anthropic_id,
                 "oxide-code",
             )
             .expect("create active session");
@@ -380,7 +379,7 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
             .create_session(
                 "s-overlay-polish",
                 "Unify overlay search and confirm UI",
-                primary_id,
+                anthropic_id,
                 "oxide-code",
             )
             .expect("create selected session");
@@ -422,13 +421,14 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
 }
 
 fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
-    let primary_id = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
-    let secondary_id = &showcase_model(SHOWCASE_MODEL_SECONDARY).id;
+    let anthropic_id = &showcase_model(SHOWCASE_MODEL_ANTHROPIC).id;
+    let openai_id = &showcase_model(SHOWCASE_MODEL_OPENAI).id;
+    let google_id = &showcase_model(SHOWCASE_MODEL_GOOGLE).id;
     vec![
         SessionSummary {
             id: "s-rpc-timeout".to_owned(),
             title: "Fix plugin RPC timeout handling".to_owned(),
-            model: primary_id.clone(),
+            model: anthropic_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: None,
             created_at: now - 30 * 60_000,
@@ -439,7 +439,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-overlay-polish".to_owned(),
             title: "Unify overlay search and confirm UI".to_owned(),
-            model: primary_id.clone(),
+            model: anthropic_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: None,
             created_at: now - 4 * 3_600_000,
@@ -450,7 +450,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-thinking-collapse".to_owned(),
             title: "Collapse multi-line thinking blocks".to_owned(),
-            model: secondary_id.clone(),
+            model: openai_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: Some("s-overlay-polish".to_owned()),
             created_at: now - 2 * 86_400_000,
@@ -461,7 +461,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-narrow-hints".to_owned(),
             title: "Fit statusline and hints at narrow width".to_owned(),
-            model: primary_id.clone(),
+            model: google_id.clone(),
             working_dir: "oxide-code".to_owned(),
             parent_session_id: None,
             created_at: now - 4 * 86_400_000,
@@ -472,7 +472,7 @@ fn preview_resume_summaries(now: i64) -> Vec<SessionSummary> {
         SessionSummary {
             id: "s-devkit-flake".to_owned(),
             title: "Update Nix flake inputs".to_owned(),
-            model: secondary_id.clone(),
+            model: anthropic_id.clone(),
             working_dir: "/repo/devkit".to_owned(),
             parent_session_id: None,
             created_at: now - 6 * 86_400_000,
@@ -565,8 +565,7 @@ fn preview_stats_view(app: &App, viewport: (u16, u16)) -> CachedPluginView {
 }
 
 fn preview_stats_report() -> StatsReport {
-    let primary = showcase_model(SHOWCASE_MODEL_PRIMARY).id.clone();
-    let secondary = showcase_model(SHOWCASE_MODEL_SECONDARY).id.clone();
+    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC).id.clone();
     let openai = showcase_model(SHOWCASE_MODEL_OPENAI).id.clone();
     let google = showcase_model(SHOWCASE_MODEL_GOOGLE).id.clone();
 
@@ -587,13 +586,13 @@ fn preview_stats_report() -> StatsReport {
             cost_micros: None,
             by_model: vec![
                 ModelUsageSummary {
-                    model: primary.clone(),
+                    model: anthropic.clone(),
                     provider: "anthropic".to_owned(),
-                    turns: 174,
-                    share_pct: 58.4,
-                    input_tokens: 2_310_000,
-                    output_tokens: 128_000,
-                    cache_read_tokens: 372_000,
+                    turns: 218,
+                    share_pct: 68.6,
+                    input_tokens: 2_700_000,
+                    output_tokens: 148_000,
+                    cache_read_tokens: 458_000,
                     cache_write_tokens: 0,
                     reasoning_tokens: 0,
                     cache_hit_pct: Some(78.1),
@@ -602,28 +601,13 @@ fn preview_stats_report() -> StatsReport {
                     cost_micros: None,
                 },
                 ModelUsageSummary {
-                    model: secondary,
-                    provider: "anthropic".to_owned(),
-                    turns: 96,
-                    share_pct: 27.8,
-                    input_tokens: 1_090_000,
-                    output_tokens: 58_000,
-                    cache_read_tokens: 192_000,
-                    cache_write_tokens: 0,
-                    reasoning_tokens: 0,
-                    cache_hit_pct: Some(71.4),
-                    avg_duration_ms: Some(2_900.0),
-                    output_tps: Some(84.6),
-                    cost_micros: None,
-                },
-                ModelUsageSummary {
                     model: openai,
                     provider: "openai".to_owned(),
-                    turns: 34,
-                    share_pct: 10.1,
-                    input_tokens: 398_000,
-                    output_tokens: 20_200,
-                    cache_read_tokens: 68_000,
+                    turns: 68,
+                    share_pct: 21.4,
+                    input_tokens: 846_000,
+                    output_tokens: 45_200,
+                    cache_read_tokens: 140_400,
                     cache_write_tokens: 0,
                     reasoning_tokens: 0,
                     cache_hit_pct: Some(64.0),
@@ -634,11 +618,11 @@ fn preview_stats_report() -> StatsReport {
                 ModelUsageSummary {
                     model: google,
                     provider: "google".to_owned(),
-                    turns: 14,
-                    share_pct: 3.7,
-                    input_tokens: 142_000,
-                    output_tokens: 8_400,
-                    cache_read_tokens: 28_000,
+                    turns: 32,
+                    share_pct: 10.0,
+                    input_tokens: 394_000,
+                    output_tokens: 21_400,
+                    cache_read_tokens: 67_000,
                     cache_write_tokens: 0,
                     reasoning_tokens: 0,
                     cache_hit_pct: Some(58.5),
@@ -653,13 +637,13 @@ fn preview_stats_report() -> StatsReport {
         current_streak_days: 12,
         longest_streak_days: 19,
         peak_day: Some(("2026-11-18".to_owned(), 412_500)),
-        favorite_model: Some((primary, 58.4)),
+        favorite_model: Some((anthropic, 68.6)),
     }
 }
 
 fn preview_stats_context_snapshot() -> SessionContextSnapshot {
     SessionContextSnapshot {
-        model: showcase_model(SHOWCASE_MODEL_PRIMARY).id.clone(),
+        model: showcase_model(SHOWCASE_MODEL_ANTHROPIC).id.clone(),
         provider: Some("anthropic".to_owned()),
         session_id: Some("session-preview".to_owned()),
         context_window: Some(1_000_000),
@@ -855,9 +839,9 @@ fn base_app(theme: Theme, hints_enabled: bool) -> App {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
     let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
     tui_config.hints.enabled = hints_enabled;
-    let primary = showcase_model(SHOWCASE_MODEL_PRIMARY);
-    App::new(&primary.id)
-        .with_model_display_name(primary.display_name())
+    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC);
+    App::new(&anthropic.id)
+        .with_model_display_name(anthropic.display_name())
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_context_window(200_000)

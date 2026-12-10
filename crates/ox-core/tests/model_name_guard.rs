@@ -6,14 +6,12 @@ use std::path::{Path, PathBuf};
 const FORBIDDEN_MODEL_PREFIXES: &[&str] = &["claude-", "gpt-", "gemini-"];
 
 /// Workspace-relative paths permitted to reference real provider model IDs (wire-protocol tests,
-/// this guard, render benchmarks, and preview showcase constants validated against
-/// `ModelCatalog::builtin()`).
+/// this guard, and preview showcase constants validated against `ModelCatalog::builtin()`).
 const ALLOWED_MODEL_AWARE_FILES: &[&str] = &[
     "crates/ox-core/src/client/anthropic/tests.rs",
     "crates/ox-core/src/client/google/tests.rs",
     "crates/ox-core/src/client/openai/tests.rs",
     "crates/ox-core/tests/model_name_guard.rs",
-    "crates/ox-tui/benches/render.rs",
     // Validated directly against `ModelCatalog::builtin()` by `showcase_model`.
     "crates/ox-tui-previews/src/lib.rs",
 ];
