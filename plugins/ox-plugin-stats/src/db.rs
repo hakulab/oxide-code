@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
 
 const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
@@ -28,8 +28,8 @@ pub enum StatsRange {
 impl StatsRange {
     /// Parses a `/stats` range token into a [`StatsRange`].
     ///
-    /// An empty string defaults to [`StatsRange::Month`] (`30d`). Legacy aliases (`day`, `today`,
-    /// `week`, `month`, `all`) are accepted alongside `7d` and `30d`.
+    /// An empty string defaults to [`StatsRange::Month`] (`30d`). Accepts `7d`, `30d`, `all`, and
+    /// shortcuts (`day`, `today`, `1d`, `24h`, `week`, `month`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "day" | "today" | "1d" | "24h" => Ok(Self::Day),
@@ -37,7 +37,7 @@ impl StatsRange {
             "" | "month" | "30d" => Ok(Self::Month),
             "all" => Ok(Self::All),
             other => Err(format!(
-                "invalid range {other:?}: expected one of 7d, 30d, all (or aliases day, today, week, month)"
+                "invalid range {other:?}: expected one of 7d, 30d, all (or day, today, 1d, 24h, week, month)"
             )),
         }
     }
@@ -237,8 +237,7 @@ fn default_state_db_path() -> Option<PathBuf> {
 
 /// Queries the SQLite state database at `db_path` for a complete [`StatsReport`] over `range`.
 ///
-/// Missing database files and legacy v1 schemas (without `tool_events`, `reasoning_tokens`,
-/// `ttft_ms`, or `is_error`) are handled gracefully without mutating the database.
+/// Missing database files return an empty [`StatsReport`] without mutating the filesystem.
 pub fn query_stats_report(
     db_path: &Path,
     range: StatsRange,
@@ -254,28 +253,25 @@ pub fn query_stats_report(
     )?;
 
     let since_ms = range.since_ms(now_ms);
-    let mut report = StatsReport::default();
+    let usage = query_usage_summary(&conn, since_ms)?;
+    let favorite_model = usage
+        .by_model
+        .first()
+        .map(|m| (m.model.clone(), m.share_pct));
+    let peak_day = query_peak_day(&conn, since_ms)?;
+    let (heatmap, current_streak_days, longest_streak_days) =
+        query_heatmap_and_streaks(&conn, now_ms)?;
+    let tools = query_tool_summary(&conn, since_ms)?;
 
-    if has_table(&conn, "usage_events")? {
-        let cols = table_columns(&conn, "usage_events")?;
-        report.usage = query_usage_summary(&conn, since_ms, &cols)?;
-        report.favorite_model = report
-            .usage
-            .by_model
-            .first()
-            .map(|m| (m.model.clone(), m.share_pct));
-        report.peak_day = query_peak_day(&conn, since_ms)?;
-        let (heatmap, current_streak, longest_streak) = query_heatmap_and_streaks(&conn, now_ms)?;
-        report.heatmap = heatmap;
-        report.current_streak_days = current_streak;
-        report.longest_streak_days = longest_streak;
-    }
-
-    if has_table(&conn, "tool_events")? {
-        report.tools = query_tool_summary(&conn, since_ms)?;
-    }
-
-    Ok(report)
+    Ok(StatsReport {
+        usage,
+        heatmap,
+        current_streak_days,
+        longest_streak_days,
+        peak_day,
+        favorite_model,
+        tools,
+    })
 }
 
 pub(crate) fn now_millis() -> i64 {
@@ -293,112 +289,71 @@ pub(crate) fn u64_to_f64(value: u64) -> f64 {
     value as f64
 }
 
-fn has_table(conn: &Connection, table: &str) -> Result<bool, rusqlite::Error> {
-    let exists: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",
-            params![table],
-            |row| row.get(0),
-        )
-        .optional()?;
-    Ok(exists.is_some())
-}
-
-fn table_columns(conn: &Connection, table: &str) -> Result<HashSet<String>, rusqlite::Error> {
-    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(1))?;
-    let mut cols = HashSet::new();
-    for col in rows {
-        cols.insert(col?);
-    }
-    Ok(cols)
-}
-
 fn query_usage_summary(
     conn: &Connection,
     since_ms: Option<i64>,
-    cols: &HashSet<String>,
 ) -> Result<UsageSummary, rusqlite::Error> {
-    let reasoning_sum = if cols.contains("reasoning_tokens") {
-        "COALESCE(SUM(reasoning_tokens), 0)"
-    } else {
-        "0"
-    };
-    let ttft_avg = if cols.contains("ttft_ms") {
-        "AVG(ttft_ms)"
-    } else {
-        "NULL"
-    };
-    let error_sum = if cols.contains("is_error") {
-        "COALESCE(SUM(CASE WHEN is_error != 0 THEN 1 ELSE 0 END), 0)"
-    } else {
-        "0"
-    };
+    let mut summary = conn.query_row(
+        indoc! {"
+            SELECT
+                COUNT(DISTINCT session_id) AS sessions,
+                COUNT(*) AS turns,
+                COALESCE(SUM(CASE WHEN is_error != 0 THEN 1 ELSE 0 END), 0) AS error_turns,
+                COALESCE(SUM(input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
+                COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
+                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                SUM(cost_micros) AS cost_micros,
+                COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
+                COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
+                AVG(duration_ms) AS avg_duration_ms,
+                AVG(ttft_ms) AS avg_ttft_ms
+            FROM usage_events
+            WHERE (?1 IS NULL OR ts_ms >= ?1)
+        "},
+        params![since_ms],
+        |row| {
+            let sessions = non_neg_u64(row.get(0)?);
+            let turns = non_neg_u64(row.get(1)?);
+            let error_turns = non_neg_u64(row.get(2)?);
+            let input_tokens = non_neg_u64(row.get(3)?);
+            let output_tokens = non_neg_u64(row.get(4)?);
+            let cache_read_tokens = non_neg_u64(row.get(5)?);
+            let cache_write_tokens = non_neg_u64(row.get(6)?);
+            let reasoning_tokens = non_neg_u64(row.get(7)?);
+            let cost_micros: Option<i64> = row.get(8)?;
+            let timed_output_tokens = non_neg_u64(row.get(9)?);
+            let total_duration_ms = non_neg_u64(row.get(10)?);
+            let avg_duration_ms: Option<f64> = row.get(11)?;
+            let avg_ttft_ms: Option<f64> = row.get(12)?;
 
-    let overall_sql = formatdoc! {"
-        SELECT
-            COUNT(DISTINCT session_id) AS sessions,
-            COUNT(*) AS turns,
-            {error_sum} AS error_turns,
-            COALESCE(SUM(input_tokens), 0) AS input_tokens,
-            COALESCE(SUM(output_tokens), 0) AS output_tokens,
-            COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            {reasoning_sum} AS reasoning_tokens,
-            SUM(cost_micros) AS cost_micros,
-            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
-            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
-            AVG(duration_ms) AS avg_duration_ms,
-            {ttft_avg} AS avg_ttft_ms
-        FROM usage_events
-        WHERE (?1 IS NULL OR ts_ms >= ?1)
-    "};
-
-    let mut summary = conn.query_row(&overall_sql, params![since_ms], |row| {
-        let sessions = non_neg_u64(row.get(0)?);
-        let turns = non_neg_u64(row.get(1)?);
-        let error_turns = non_neg_u64(row.get(2)?);
-        let input_tokens = non_neg_u64(row.get(3)?);
-        let output_tokens = non_neg_u64(row.get(4)?);
-        let cache_read_tokens = non_neg_u64(row.get(5)?);
-        let cache_write_tokens = non_neg_u64(row.get(6)?);
-        let reasoning_tokens = non_neg_u64(row.get(7)?);
-        let cost_micros: Option<i64> = row.get(8)?;
-        let timed_output_tokens = non_neg_u64(row.get(9)?);
-        let total_duration_ms = non_neg_u64(row.get(10)?);
-        let avg_duration_ms: Option<f64> = row.get(11)?;
-        let avg_ttft_ms: Option<f64> = row.get(12)?;
-
-        Ok(UsageSummary {
-            sessions,
-            turns,
-            error_turns,
-            input_tokens,
-            output_tokens,
-            cache_read_tokens,
-            cache_write_tokens,
-            reasoning_tokens,
-            cost_micros,
-            avg_duration_ms,
-            avg_ttft_ms,
-            output_tps: compute_output_tps(timed_output_tokens, total_duration_ms),
-            cache_hit_pct: compute_cache_hit_pct(
+            Ok(UsageSummary {
+                sessions,
+                turns,
+                error_turns,
                 input_tokens,
+                output_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
-            ),
-            by_model: Vec::new(),
-        })
-    })?;
+                reasoning_tokens,
+                cost_micros,
+                avg_duration_ms,
+                avg_ttft_ms,
+                output_tps: compute_output_tps(timed_output_tokens, total_duration_ms),
+                cache_hit_pct: compute_cache_hit_pct(
+                    input_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                ),
+                by_model: Vec::new(),
+            })
+        },
+    )?;
 
     if summary.turns > 0 {
-        summary.by_model = query_model_summaries(
-            conn,
-            since_ms,
-            reasoning_sum,
-            summary.total_tokens(),
-            summary.turns,
-        )?;
+        summary.by_model =
+            query_model_summaries(conn, since_ms, summary.total_tokens(), summary.turns)?;
     }
 
     Ok(summary)
@@ -407,11 +362,10 @@ fn query_usage_summary(
 fn query_model_summaries(
     conn: &Connection,
     since_ms: Option<i64>,
-    reasoning_sum: &str,
     total_tokens: u64,
     total_turns: u64,
 ) -> Result<Vec<ModelUsageSummary>, rusqlite::Error> {
-    let model_sql = formatdoc! {"
+    let mut stmt = conn.prepare(indoc! {"
         SELECT
             model,
             provider,
@@ -420,7 +374,7 @@ fn query_model_summaries(
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            {reasoning_sum} AS reasoning_tokens,
+            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
             SUM(cost_micros) AS cost_micros,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
@@ -436,9 +390,7 @@ fn query_model_summaries(
             turns DESC,
             model ASC,
             provider ASC
-    "};
-
-    let mut stmt = conn.prepare(&model_sql)?;
+    "})?;
     let rows = stmt.query_map(params![since_ms], |row| {
         let model: String = row.get(0)?;
         let provider: String = row.get(1)?;
@@ -794,9 +746,7 @@ fn format_days_to_ymd(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
     use ox_core::state::{StateStore, ToolEvent, UsageEvent};
-    use rusqlite::Connection;
     use tempfile::TempDir;
 
     use super::{
@@ -805,7 +755,7 @@ mod tests {
     };
 
     #[test]
-    fn parse_range_accepts_new_and_legacy_values_and_rejects_unknown() {
+    fn parse_range_accepts_supported_tokens_and_rejects_unknown() {
         assert_eq!(StatsRange::parse(""), Ok(StatsRange::Month));
         assert_eq!(StatsRange::parse("30d"), Ok(StatsRange::Month));
         assert_eq!(StatsRange::parse("month"), Ok(StatsRange::Month));
@@ -872,7 +822,7 @@ mod tests {
         assert_eq!(quantize_intensity(100, &[25, 100]), 4);
     }
 
-    fn seed_v2_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
+    fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
         let dir = TempDir::new().expect("tempdir should be created");
         let db_path = dir.path().join("state.db");
         let store = StateStore::open(&db_path).expect("state store should open");
@@ -934,9 +884,9 @@ mod tests {
     }
 
     #[test]
-    fn query_stats_report_aggregates_v2_usage_and_tool_events() {
+    fn query_stats_report_aggregates_usage_and_tool_events() {
         let now_ms = 1_750_000_000_000;
-        let (_dir, db_path) = seed_v2_store(now_ms);
+        let (_dir, db_path) = seed_state_store(now_ms);
 
         let report = query_stats_report(&db_path, StatsRange::Week, now_ms)
             .expect("report query should succeed");
@@ -985,54 +935,6 @@ mod tests {
         assert_eq!(report.tools[1].calls, 1);
         assert_eq!(report.tools[1].error_count, 1);
         assert!((report.tools[1].error_pct - 100.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn query_stats_report_handles_legacy_v1_schema_without_v2_columns_or_tool_events() {
-        let dir = TempDir::new().expect("tempdir should be created");
-        let db_path = dir.path().join("legacy-v1.db");
-        let conn = Connection::open(&db_path).expect("sqlite db should open");
-        let now_ms = 1_750_000_000_000_i64;
-
-        conn.execute_batch(indoc! {"
-            CREATE TABLE usage_events (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                ts_ms INTEGER NOT NULL,
-                session_id TEXT,
-                provider TEXT NOT NULL,
-                model TEXT NOT NULL,
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
-                cost_micros INTEGER,
-                duration_ms INTEGER
-            );
-            PRAGMA user_version = 1;
-        "})
-            .expect("v1 schema should initialize");
-
-        conn.execute(
-            indoc! {"
-                INSERT INTO usage_events (ts_ms, session_id, provider, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_micros, duration_ms)
-                VALUES (?1, 's1', 'test-provider', 'test-model', 400, 200, 100, 0, NULL, 1000)
-            "},
-            [now_ms - 5_000],
-        )
-        .expect("v1 row should insert");
-        drop(conn);
-
-        let report = query_stats_report(&db_path, StatsRange::All, now_ms)
-            .expect("v1 report should succeed");
-
-        assert_eq!(report.usage.turns, 1);
-        assert_eq!(report.usage.sessions, 1);
-        assert_eq!(report.usage.error_turns, 0);
-        assert_eq!(report.usage.reasoning_tokens, 0);
-        assert_eq!(report.usage.avg_ttft_ms, None);
-        assert_eq!(report.usage.cost_micros, None);
-        assert_eq!(report.tools, Vec::new());
-        assert_eq!(report.heatmap.len(), HEATMAP_DAYS);
     }
 
     #[test]

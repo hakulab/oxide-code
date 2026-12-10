@@ -15,11 +15,11 @@ nix build '.#ox-plugin-stats'
 
 ## Usage
 
-Run `/stats [7d|30d|all] [--plain]` in the TUI to view usage for the last 7 days, 30 days (default), or all time. Legacy aliases (`day`, `today`, `week`, `month`, `all`) are also accepted. Pass `--plain` to omit the interactive `PluginView` and render only the Markdown summary table.
+Run `/stats [7d|30d|all] [--plain]` in the TUI to view usage for the last 7 days, 30 days (default), or all time. Range shortcuts (`day`, `today`, `1d`, `24h`, `week`, `month`) are also accepted. Pass `--plain` to omit the interactive `PluginView` and render only the Markdown summary table.
 
 When `/stats` runs, `ox-plugin-stats`:
 
-- Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty report when the database file does not exist and falling back cleanly on v1 schemas without `tool_events` or v2 usage columns.
+- Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty report when the database file does not exist.
 - Aggregates `usage_events` and `tool_events` into overall KPIs (sessions, turns, tokens, cache hit rate, latency, output throughput, and estimated cost), a 24-week daily activity heatmap with streaks and peak day, per-model breakdowns, and per-tool breakdowns.
 - Builds a 4-tab `PluginView` (`Overview`, `Models`, `Tools`, and `Context` from `context.session_context`) together with a Markdown fallback table for non-interactive hosts.
 
