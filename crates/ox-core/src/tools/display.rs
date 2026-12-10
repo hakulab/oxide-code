@@ -234,17 +234,9 @@ pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> 
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
 ///
 /// Strips `\r` from `\r\n` line endings and slices oversized single lines at a UTF-8 character
-/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated)`.
+/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated, omitted_lines)`.
 #[must_use]
-pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
-    let (out, truncated, _) = truncate_display_text_counted(input, max_lines, max_bytes);
-    (out, truncated)
-}
-
-/// Truncates `input` line by line and also returns the count of omitted trailing lines when lines
-/// are dropped.
-#[must_use]
-pub(crate) fn truncate_display_text_counted(
+pub fn truncate_display_text(
     input: &str,
     max_lines: usize,
     max_bytes: usize,
@@ -338,12 +330,16 @@ fn clamp_content(
     omitted_lines: Option<usize>,
 ) -> (String, bool, Option<usize>) {
     let (content, was_truncated, dropped) =
-        truncate_display_text_counted(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-    let omitted_lines = match dropped {
-        Some(dropped) if dropped > 0 => Some(omitted_lines.unwrap_or(0).saturating_add(dropped)),
-        _ => omitted_lines,
-    };
-    (content, truncated || was_truncated, omitted_lines)
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    let truncated = truncated || was_truncated;
+    let omitted_lines = truncated
+        .then(|| {
+            omitted_lines
+                .unwrap_or(0)
+                .saturating_add(dropped.unwrap_or(0))
+        })
+        .filter(|&n| n > 0);
+    (content, truncated, omitted_lines)
 }
 
 fn clamp_block(block: DisplayBlock) -> DisplayBlock {
@@ -591,30 +587,42 @@ mod tests {
 
     #[test]
     fn truncate_display_text_handles_crlf_line_limit_byte_limit_and_utf8_boundaries() {
-        assert_eq!(truncate_display_text("", 10, 100), (String::new(), false));
+        assert_eq!(
+            truncate_display_text("", 10, 100),
+            (String::new(), false, None)
+        );
         assert_eq!(
             truncate_display_text("a\r\nb\r\n", 10, 100),
-            ("a\nb".into(), false)
+            ("a\nb".into(), false, None)
         );
         assert_eq!(
             truncate_display_text("\n\nthird\n", 10, 100),
-            ("\n\nthird".into(), false)
+            ("\n\nthird".into(), false, None)
         );
         assert_eq!(
             truncate_display_text("one\r\ntwo\r\nthree", 2, 100),
-            ("one\ntwo".into(), true)
+            ("one\ntwo".into(), true, Some(1))
         );
         assert_eq!(
-            truncate_display_text("first\nsecond\nthird", 10, 10),
-            ("first".into(), true)
+            truncate_display_text(
+                indoc! {"
+                    first
+                    second
+                    third"
+                },
+                10,
+                10
+            ),
+            ("first".into(), true, Some(2))
         );
 
         // Oversized single multibyte line slices cleanly at a UTF-8 char boundary.
         let emojis = "🦀🦀🦀"; // 12 bytes
-        let (sliced, truncated) = truncate_display_text(emojis, 10, 10);
+        let (sliced, truncated, omitted_lines) = truncate_display_text(emojis, 10, 10);
         assert!(truncated);
         assert_eq!(sliced, "🦀🦀");
         assert!(sliced.len() <= 10);
+        assert_eq!(omitted_lines, None);
     }
 
     #[test]
@@ -783,6 +791,20 @@ mod tests {
                 truncated: true,
                 omitted_lines: Some(7),
             })
+            .with_block(DisplayBlock::Text {
+                title: None,
+                content: "zero".into(),
+                is_error: false,
+                truncated: true,
+                omitted_lines: Some(0),
+            })
+            .with_block(DisplayBlock::Text {
+                title: None,
+                content: "not truncated".into(),
+                is_error: false,
+                truncated: false,
+                omitted_lines: Some(9),
+            })
             .clamp();
 
         assert!(matches!(
@@ -806,6 +828,22 @@ mod tests {
             DisplayBlock::Markdown {
                 truncated: true,
                 omitted_lines: Some(7),
+                ..
+            }
+        ));
+        assert!(matches!(
+            display.blocks[3],
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            display.blocks[4],
+            DisplayBlock::Text {
+                truncated: false,
+                omitted_lines: None,
                 ..
             }
         ));

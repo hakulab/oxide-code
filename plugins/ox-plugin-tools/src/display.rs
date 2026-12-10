@@ -309,6 +309,9 @@ pub(crate) fn build_diff_display(
 }
 
 /// Builds a clamped [`DisplayBlock::Text`] combining stream-level and display-level truncation.
+///
+/// Drops `omitted_lines` when `stream_truncated` is `true`, because the bounded stream buffer does
+/// not know the total line count of the spilled stream.
 #[must_use]
 pub(crate) fn clamped_text_block(
     title: Option<String>,
@@ -323,7 +326,11 @@ pub(crate) fn clamped_text_block(
         content,
         is_error,
         truncated: stream_truncated || display_truncated,
-        omitted_lines,
+        omitted_lines: if stream_truncated {
+            None
+        } else {
+            omitted_lines
+        },
     }
 }
 
@@ -465,5 +472,30 @@ mod tests {
         assert_eq!(lang_from_path("README.MD"), Some("md".into()));
         assert_eq!(lang_from_path("Makefile"), None);
         assert_eq!(lang_from_path(".gitignore"), None);
+    }
+
+    #[test]
+    fn clamped_text_block_omits_line_count_when_stream_was_truncated() {
+        let many_lines = (0..MAX_DISPLAY_LINES + 10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(matches!(
+            clamped_text_block(Some("stdout".into()), &many_lines, false, true),
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            clamped_text_block(Some("stdout".into()), &many_lines, false, false),
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: Some(10),
+                ..
+            }
+        ));
     }
 }

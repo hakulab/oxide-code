@@ -238,7 +238,7 @@ fn build_read_display(path: &str, start_idx: usize, read: &ReadSlice) -> ToolDis
             start_line: Some(start_line),
             content: read.display_content.clone(),
             truncated: read.display_truncated,
-            omitted_lines: (omitted > 0).then_some(omitted),
+            omitted_lines: (read.display_truncated && omitted > 0).then_some(omitted),
         });
     }
     display
@@ -391,7 +391,7 @@ mod tests {
                 start_line: Some(2),
                 content: "beta\ngamma".into(),
                 truncated: false,
-                omitted_lines: Some(1),
+                omitted_lines: None,
             }]
         );
 
