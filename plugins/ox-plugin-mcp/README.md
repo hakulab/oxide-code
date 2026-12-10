@@ -1,6 +1,6 @@
 # ox-plugin-mcp
 
-`ox-plugin-mcp` is an `oxide-code` plugin that bridges Model Context Protocol (MCP) servers into the `ox` tool registry over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md). It supports both local stdio MCP servers and remote Streamable HTTP MCP servers.
+`ox-plugin-mcp` is the official Model Context Protocol (MCP) bridge plugin for `oxide-code`. It bridges local stdio and remote Streamable HTTP MCP servers into the `ox` tool and command registries over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md).
 
 ## Building
 
@@ -9,9 +9,21 @@ cargo build --release -p ox-plugin-mcp
 nix build '.#ox-plugin-mcp'
 ```
 
-## Registering with `oxide-code`
+## Tool and Command Namespacing
 
-When `mcp.toml` or `mcp.json` exists in an auto-discovered path (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), `ox` enables `ox-plugin-mcp` automatically without an explicit `command`. To override discovery or point to a custom config path, add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
+Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Every discovered MCP prompt is exposed as a plugin slash command namespaced as `<server>:<prompt>`. Server names must be non-empty and must not contain `__` or `:`.
+
+## Deferred Tool Discovery
+
+By default (`defer_tools = true`), discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping deferred tools by server with one-line descriptions and instructions to call `load_tool_schemas`.
+
+Set `defer_tools = false` at the top level of the config file to load all MCP tool schemas eagerly into model requests, or set `defer_tools` on an individual server entry to override the top-level setting for that server. Eager tools (`deferred: false`) are omitted from the `mcp_tools` prompt section, and the section itself is omitted when no deferred tools remain.
+
+When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full schemas in subsequent turns. On auto-compaction, recently used deferred tool schemas are retained within a character budget, and evicted tools return to the compact index so they can be reloaded later.
+
+## Configuration
+
+`ox` auto-enables `ox-plugin-mcp` under `name = "mcp"` whenever `mcp.toml` or `mcp.json` exists in an auto-discovered path (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), inline `config` is set, or `enabled = true` is configured, without requiring an explicit `command`. To override discovery or point to a custom config path, add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
 
 ```toml
 [[plugins]]
@@ -40,15 +52,6 @@ name = "mcp"
 [plugins.config.servers.local]
 command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
 ```
-
-## CLI Flags
-
-| Flag             | Value          | Description                                                                                                                 |
-| ---------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
-| `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                                                |
-| `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                                               |
-| `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`](../../docs/reference/core/cli.md#ox-mcp) |
-| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                                                         |
 
 ## Configuration File
 
@@ -116,17 +119,14 @@ headers = { Authorization = "Bearer token" }
 | `timeout_ms`  | `integer`             | `30000`   | Per-request timeout in milliseconds                                                 |
 | `defer_tools` | `boolean`             | Inherited | Optional per-server override for top-level `defer_tools`                            |
 
-## Tool and Command Namespacing
+## CLI Flags
 
-Every discovered MCP tool is namespaced as `<server>__<tool>` to prevent collisions across servers and stay compatible with model tool-name constraints. Every discovered MCP prompt is exposed as a plugin slash command namespaced as `<server>:<prompt>`. Server names must be non-empty and must not contain `__` or `:`.
-
-## Deferred Tool Discovery
-
-By default (`defer_tools = true`), discovered MCP tools are advertised with `deferred: true` so their full JSON input schemas are omitted from model requests until needed. Alongside the tool list, `ox-plugin-mcp` publishes a compact `mcp_tools` prompt section grouping deferred tools by server with one-line descriptions and instructions to call `load_tool_schemas`.
-
-Set `defer_tools = false` at the top level of the config file to load all MCP tool schemas eagerly into model requests, or set `defer_tools` on an individual server entry to override the top-level setting for that server. Eager tools (`deferred: false`) are omitted from the `mcp_tools` prompt section, and the section itself is omitted when no deferred tools remain.
-
-When the model calls `load_tool_schemas` with one or more tool names, `ox-core` activates those tools and includes their full schemas in subsequent turns. On auto-compaction, recently used deferred tool schemas are retained within a character budget, and evicted tools return to the compact index so they can be reloaded later.
+| Flag             | Value          | Description                                                                                                                 |
+| ---------------- | -------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                                                |
+| `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                                               |
+| `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`](../../docs/reference/core/cli.md#ox-mcp) |
+| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                                                         |
 
 ## Protocol Behavior
 

@@ -27,15 +27,17 @@ When `/stats` runs, `ox-plugin-stats`:
 
 `ox-plugin-stats` resolves the SQLite database path in precedence order (highest to lowest):
 
-1. `context.state_db_path` passed in `command/invoke`.
-2. `state_db_path` passed in `initialize`.
-3. The `OX_STATE_DB` environment variable.
-4. `$XDG_STATE_HOME/ox/state.db`.
-5. `$HOME/.local/state/ox/state.db`.
+1. `context.state_db_path` passed in `command/invoke`
+2. `state_db_path` passed in `initialize`
+3. The `OX_STATE_DB` environment variable
+4. `$XDG_STATE_HOME/ox/state.db`
+5. `$HOME/.local/state/ox/state.db`
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. It accepts no CLI flags or `[[plugins]].config` options. To opt out of auto-enablement, set `enabled = false` in `config.toml`:
+`ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. It accepts no CLI flags or `[[plugins]].config` options.
+
+To opt out of auto-enablement:
 
 ```toml
 [[plugins]]

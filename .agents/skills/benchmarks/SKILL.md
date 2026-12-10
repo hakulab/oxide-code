@@ -38,7 +38,7 @@ Measure `ox` binary size, startup latency, memory footprint, and Criterion hot p
 3. **Check derived surfaces**:
 
    - `docs/assets/social-preview.svg`: update `<g id="metrics">` (1 decimal for MiB and ms, integer for µs, rounded `~<N>× smaller` ratio vs comparison CLIs) when headline numbers change noticeably.
-   - `README.md` (`## Highlights`) and `website/src/content/docs/index.mdx` (`Minimal Rust Core`): keep rounded order-of-magnitude claims linking to the performance reference, editing only if a rounded threshold changes.
+   - `README.md` (`## Highlights`) and `website/src/pages/index.astro` (`Minimal Rust Core`): keep rounded order-of-magnitude claims linking to the performance reference, editing only if a rounded threshold changes.
 
 4. **Visually inspect `docs/assets/social-preview.svg`**: Rasterize to a temporary PNG using system fonts, inspect with `read_file` to verify alignment and confirm no text clips against dividers or borders, and remove the temporary directory afterward (never commit raster exports):
 

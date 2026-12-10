@@ -566,7 +566,7 @@ mod tests {
         )
         .expect("persist message with attachment");
 
-        // Stored message on disk uses BlobRef, while resume/fork must hydrate back to Base64.
+        // Stored message on disk uses BlobRef, while resume / fork must hydrate back to Base64.
         let raw_stored = store.load_messages(&created.id).expect("load raw messages");
         assert!(matches!(
             &raw_stored[0].message.content[1],
