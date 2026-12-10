@@ -49,12 +49,12 @@ pub use render::statusline::{
 pub use render::ui::render;
 pub use runner::{run_tui, run_tui_with_app, run_tui_with_theme};
 pub use style::config::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiChromeConfig,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig,
     TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiHintsConfig,
     TuiHintsPatch, TuiInputConfig, TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiMouseConfig,
-    TuiMousePatch, TuiPasteConfig, TuiPastePatch, TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch,
-    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
-    load_tui_preset_from_toml, resolve_tui_config,
+    TuiMousePatch, TuiPasteConfig, TuiPastePatch, TuiPrefixesConfig, TuiPrefixesPatch,
+    TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch, builtin_tui_preset_names,
+    load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{
     ChromeTheme, ChromeThemePatch, CodeTheme, CodeThemePatch, MarkdownTheme, MarkdownThemePatch,

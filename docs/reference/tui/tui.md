@@ -89,15 +89,32 @@ Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[la
 
 | Field                | Type      | Default    | Description                                                                    |
 | -------------------- | --------- | ---------- | ------------------------------------------------------------------------------ |
-| `message_style`      | `string`  | `"prompt"` | Message presentation: `"prompt"` or `"accent_bar"`                             |
 | `density`            | `string`  | `"normal"` | Vertical spacing between transcript entries: `"compact"` or `"normal"`         |
 | `activity_indicator` | `boolean` | `true`     | Show the live activity spinner row above the input box while a turn is running |
+
+#### `[tui.chrome.prefixes]`
+
+Configures the first-line and continuation prefix for each transcript message role. Each role accepts either a plain string (hanging-indent continuation spaces matching its display width, or empty when `""`) or a table `{ first = "...", continuation = "..." }` where omitting `continuation` uses the same hanging-indent rule. Setting any role to `""` renders both first and continuation lines at column 0 with no leading space.
+
+```toml
+[tui.chrome.prefixes]
+user = "❯ "
+thinking = { first = "▎ ", continuation = "▎ " }
+assistant = ""
+system = "· "
+```
+
+| Field       | Type                                                 | Default (`default` / `ascii`)                                                       | Description                                                                 |
+| ----------- | ---------------------------------------------------- | ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `user`      | `string \| { first: string, continuation?: string }` | `"❯ "` / `"> "`                                                                     | Prefix for user prompts (styled with `message.user_prefix`)                 |
+| `thinking`  | `string \| { first: string, continuation?: string }` | `{ first = "▎ ", continuation = "▎ " }` / `{ first = "\| ", continuation = "\| " }` | Prefix for model reasoning (styled with `message.thinking_prefix`)          |
+| `assistant` | `string \| { first: string, continuation?: string }` | `""` / `""`                                                                         | Prefix for assistant responses (styled with `message.assistant_prefix`)     |
+| `system`    | `string \| { first: string, continuation?: string }` | `"· "` / `"- "`                                                                     | Prefix for system notices and harness errors (styled with `message.system`) |
 
 ### `[tui.glyphs]`
 
 | Field              | Type                 | Default                                    | Description                                                                                                                                                                             |
 | ------------------ | -------------------- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `accent_bar`       | `string`             | `"▎ "`                                     | Left accent bar prefix for user and thinking messages                                                                                                                                   |
 | `tool_collapsed`   | `string`             | `"▸"`                                      | Fold marker for collapsed tool calls                                                                                                                                                    |
 | `tool_expanded`    | `string`             | `"▾"`                                      | Fold marker for expanded tool calls                                                                                                                                                     |
 | `tool_ok`          | `string`             | `"✓"`                                      | Status icon for successful tool calls                                                                                                                                                   |

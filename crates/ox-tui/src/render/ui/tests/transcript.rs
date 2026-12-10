@@ -8,7 +8,7 @@ use super::{
 };
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::style::config::{
-    Density, GlyphFrames, MessageStyle, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
+    Density, GlyphFrames, MessagePrefix, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
     resolve_tui_config,
 };
 
@@ -147,13 +147,13 @@ fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
 #[test]
 fn render_message_styles_cover_all_variants() {
     let cases = [
-        ("accent_bar", MessageStyle::AccentBar),
-        ("prompt", MessageStyle::Prompt),
+        ("accent_bar", MessagePrefix::rail("▎ ")),
+        ("prompt", MessagePrefix::simple("❯ ")),
     ];
 
-    let sections = cases.into_iter().map(|(name, style)| {
+    let sections = cases.into_iter().map(|(name, user_prefix)| {
         let mut cfg = TuiConfig::default();
-        cfg.chrome.message_style = style;
+        cfg.chrome.prefixes.user = user_prefix;
 
         let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
         app.submit_user_message("hello\nline two".into(), Vec::new());
@@ -258,7 +258,7 @@ fn render_trims_trailing_blank_lines_in_thinking_blocks() {
 #[test]
 fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
     let mut cfg = TuiConfig::default();
-    cfg.chrome.message_style = MessageStyle::AccentBar;
+    cfg.chrome.prefixes.user = MessagePrefix::rail("▎ ");
     let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
     app.submit_user_message(
         "alpha beta gamma delta epsilon zeta eta theta".into(),
@@ -278,37 +278,35 @@ fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
     let cases = [
         (
             "prompt_plural",
-            MessageStyle::Prompt,
+            MessagePrefix::simple("❯ "),
             "step one\nstep two\nstep three",
         ),
         (
             "accent_bar_singular",
-            MessageStyle::AccentBar,
+            MessagePrefix::rail("▎ "),
             "first line\nsecond line",
         ),
     ];
 
-    let sections = cases
-        .into_iter()
-        .flat_map(|(name, message_style, thinking)| {
-            let mut cfg = TuiConfig::default();
-            cfg.chrome.message_style = message_style;
-            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
-            app.submit_user_message("inspect workspace".into(), Vec::new());
-            app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
-            app.apply_agent_event(AgentEvent::TextDelta("done".into()));
-            app.set_turn_started_at(None);
+    let sections = cases.into_iter().flat_map(|(name, user_prefix, thinking)| {
+        let mut cfg = TuiConfig::default();
+        cfg.chrome.prefixes.user = user_prefix;
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        app.submit_user_message("inspect workspace".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
+        app.apply_agent_event(AgentEvent::TextDelta("done".into()));
+        app.set_turn_started_at(None);
 
-            let collapsed = render_snapshot(&app, 80, 16);
+        let collapsed = render_snapshot(&app, 80, 16);
 
-            app.handle_key(ctrl('o'));
-            let expanded = render_snapshot(&app, 80, 18);
+        app.handle_key(ctrl('o'));
+        let expanded = render_snapshot(&app, 80, 18);
 
-            [
-                (format!("{name}_collapsed"), collapsed),
-                (format!("{name}_expanded"), expanded),
-            ]
-        });
+        [
+            (format!("{name}_collapsed"), collapsed),
+            (format!("{name}_expanded"), expanded),
+        ]
+    });
 
     assert_snapshot!(render_snapshot_matrix(sections));
 }
@@ -506,4 +504,156 @@ fn render_tool_header_styles_marker_muted_and_status_semantic() {
     );
     assert_eq!(buf[(5, row)].symbol(), "r");
     assert_eq!(buf[(5, row)].style().fg, theme.tool.ok.fg);
+}
+
+#[test]
+fn render_empty_prefixes_align_strictly_flush_left_across_all_roles() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.prefixes.user = MessagePrefix::simple("");
+    cfg.chrome.prefixes.thinking = MessagePrefix::simple("");
+    cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
+    cfg.chrome.prefixes.system = MessagePrefix::simple("");
+
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    app.submit_user_message("user-first\nuser-second".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::ThinkingDelta(
+        "think-first\nthink-second".into(),
+    ));
+    app.apply_agent_event(AgentEvent::TextDelta(
+        "assistant-first\n\nassistant-second".into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::MaxTurnsReached,
+        turns: 1,
+        messages: Vec::new(),
+    });
+    app.handle_key(ctrl('o'));
+
+    let screen = render_snapshot(&app, 60, 22);
+    for expected in [
+        "user-first",
+        "user-second",
+        "think-first",
+        "think-second",
+        "assistant-first",
+        "assistant-second",
+        "max turns (1) reached",
+    ] {
+        assert!(
+            screen.lines().any(|line| line == expected),
+            "expected column-0 row `{expected}` with zero leading spaces:\n{screen}"
+        );
+    }
+}
+
+#[test]
+fn render_assistant_prefix_styles_gutter_wraps_markdown_and_invalidates_cache() {
+    let mut cfg = TuiConfig::default();
+    cfg.chrome.prefixes.assistant = MessagePrefix::detailed("ox> ", "│ ");
+    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let theme = app.theme().clone();
+    app.submit_user_message("hi".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::TextDelta(
+        "Intro paragraph with enough words to wrap onto a second line.\n\n| ColA | ColB |\n| ---- | ---- |\n| val1 | val2 |\n\n```rust\nlet x = 1;\n```".into(),
+    ));
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+
+    let buf = render_buffer(&app, 44, 24);
+    let first_row = (0..24)
+        .find(|&y| buf[(0, y)].symbol() == "o" && buf[(2, y)].symbol() == ">")
+        .expect("assistant first row should start with `ox> `");
+    assert_eq!(
+        buf[(0, first_row)].style().fg,
+        theme.message.assistant_prefix.fg
+    );
+    assert_eq!(
+        buf[(0, first_row)].style().add_modifier,
+        theme.message.assistant_prefix.add_modifier
+    );
+
+    let screen = render_snapshot(&app, 44, 24);
+    let assistant_rows: Vec<&str> = screen
+        .lines()
+        .skip_while(|line| !line.starts_with("ox> "))
+        .take_while(|line| !line.starts_with('─'))
+        .filter(|line| !line.is_empty())
+        .collect();
+    assert!(assistant_rows.len() >= 6, "rows:\n{screen}");
+    assert!(assistant_rows[0].starts_with("ox> "));
+    for row in &assistant_rows[1..] {
+        assert!(
+            *row == "│" || row.starts_with("│ "),
+            "expected continuation rail `│ ` on row `{row}`:\n{screen}"
+        );
+        assert!(
+            unicode_width::UnicodeWidthStr::width(*row) <= 44,
+            "row `{row}` exceeded viewport width 44:\n{screen}"
+        );
+    }
+
+    // Changing the assistant prefix width invalidates the MarkdownCache and re-renders cleanly.
+    let mut wide_cfg = TuiConfig::default();
+    wide_cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
+    app = app.with_tui_config(wide_cfg);
+    let unprefixed = render_snapshot(&app, 44, 24);
+    assert!(
+        unprefixed
+            .lines()
+            .any(|line| line.starts_with("Intro paragraph")),
+        "unprefixed assistant should start at column 0:\n{unprefixed}"
+    );
+}
+
+#[test]
+fn render_prefixes_match_builtin_presets_for_all_roles() {
+    for (preset_name, user_pfx, think_pfx, sys_pfx) in [
+        ("default", "❯ ", "▎ ", "· "),
+        ("ascii", "> ", "| ", "- "),
+        ("nerd", "❯ ", "▎ ", "· "),
+    ] {
+        let patch = load_builtin_tui_preset(preset_name).expect("preset should load");
+        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        app.submit_user_message("u1\nu2".into(), Vec::new());
+        app.apply_agent_event(AgentEvent::ThinkingDelta("t1\nt2".into()));
+        app.apply_agent_event(AgentEvent::TextDelta("a1".into()));
+        app.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::MaxTurnsReached,
+            turns: 1,
+            messages: Vec::new(),
+        });
+        app.handle_key(ctrl('o'));
+
+        let screen = render_snapshot(&app, 80, 22);
+        assert!(
+            screen.lines().any(|line| line == format!("{user_pfx}u1")),
+            "{preset_name} user first:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == "  u2"),
+            "{preset_name} user continuation:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == format!("{think_pfx}t1")),
+            "{preset_name} thinking first:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == format!("{think_pfx}t2")),
+            "{preset_name} thinking continuation:\n{screen}"
+        );
+        assert!(
+            screen.lines().any(|line| line == "a1"),
+            "{preset_name} assistant flush-left:\n{screen}"
+        );
+        assert!(
+            screen
+                .lines()
+                .any(|line| line == format!("{sys_pfx}max turns (1) reached")),
+            "{preset_name} system first:\n{screen}"
+        );
+    }
 }

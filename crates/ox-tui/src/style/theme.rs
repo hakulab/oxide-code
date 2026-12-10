@@ -95,6 +95,8 @@ pub struct MessageTheme {
     pub thinking_prefix: Style,
     /// Body text for model reasoning.
     pub thinking_body: Style,
+    /// Prefix label for assistant responses.
+    pub assistant_prefix: Style,
     /// Body text for assistant responses.
     pub assistant_body: Style,
     /// System notice or harness error text.
@@ -113,6 +115,7 @@ impl MessageTheme {
                 user_body,
                 thinking_prefix,
                 thinking_body,
+                assistant_prefix,
                 assistant_body,
                 system,
             ]
@@ -433,6 +436,8 @@ pub struct MessageThemePatch {
     pub thinking_prefix: Option<StyleSpec>,
     /// Thinking body style override.
     pub thinking_body: Option<StyleSpec>,
+    /// Assistant prefix style override.
+    pub assistant_prefix: Option<StyleSpec>,
     /// Assistant body style override.
     pub assistant_body: Option<StyleSpec>,
     /// System notice style override.

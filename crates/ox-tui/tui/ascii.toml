@@ -3,8 +3,12 @@
 [input]
 prompt = "> "
 
+[chrome.prefixes]
+user = "> "
+thinking = { first = "| ", continuation = "| " }
+system = "- "
+
 [glyphs]
-accent_bar = "| "
 tool_collapsed = ">"
 tool_expanded = "v"
 tool_ok = "+"

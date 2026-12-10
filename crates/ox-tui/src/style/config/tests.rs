@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use indoc::{formatdoc, indoc};
 
 use super::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessageStyle, TuiChromeConfig, TuiConfig,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig, TuiConfig,
     TuiConfigPatch, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
-    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
+    TuiPrefixesConfig, builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
     load_tui_preset_from_toml, resolve_tui_config,
 };
 
@@ -47,10 +47,13 @@ fn defaults_match_minimal_chrome_and_layout() {
     assert_eq!(cfg.input.triggers.file, '@');
     assert_eq!(cfg.input.triggers.skill, '$');
     assert!(cfg.input.triggers.shell_inject_default);
-    assert_eq!(cfg.chrome.message_style, MessageStyle::Prompt);
     assert_eq!(cfg.chrome.density, Density::Normal);
     assert!(cfg.chrome.activity_indicator);
-    assert_eq!(cfg.glyphs.accent_bar, "▎ ");
+    assert_eq!(cfg.chrome.prefixes, TuiPrefixesConfig::default());
+    assert_eq!(cfg.chrome.prefixes.user, MessagePrefix::simple("❯ "));
+    assert_eq!(cfg.chrome.prefixes.thinking, MessagePrefix::rail("▎ "));
+    assert_eq!(cfg.chrome.prefixes.assistant, MessagePrefix::simple(""));
+    assert_eq!(cfg.chrome.prefixes.system, MessagePrefix::simple("· "));
     assert_eq!(cfg.glyphs.tool_collapsed, "▸");
     assert_eq!(cfg.glyphs.tool_expanded, "▾");
     assert_eq!(cfg.glyphs.tool_ok, "✓");
@@ -78,13 +81,49 @@ fn builtin_presets_load_and_layer_cleanly() {
     assert!(load_builtin_tui_preset("unknown").is_none());
 
     let cases = [
-        ("default", "❯ ", "▎ ", "▸", "▾", " · ", Density::Normal),
-        ("ascii", "> ", "| ", ">", "v", " | ", Density::Normal),
-        (" ASCII ", "> ", "| ", ">", "v", " | ", Density::Normal),
+        (
+            "default",
+            "❯ ",
+            MessagePrefix::simple("❯ "),
+            MessagePrefix::rail("▎ "),
+            MessagePrefix::simple(""),
+            MessagePrefix::simple("· "),
+            "▸",
+            "▾",
+            " · ",
+            Density::Normal,
+        ),
+        (
+            "ascii",
+            "> ",
+            MessagePrefix::simple("> "),
+            MessagePrefix::rail("| "),
+            MessagePrefix::simple(""),
+            MessagePrefix::simple("- "),
+            ">",
+            "v",
+            " | ",
+            Density::Normal,
+        ),
+        (
+            " ASCII ",
+            "> ",
+            MessagePrefix::simple("> "),
+            MessagePrefix::rail("| "),
+            MessagePrefix::simple(""),
+            MessagePrefix::simple("- "),
+            ">",
+            "v",
+            " | ",
+            Density::Normal,
+        ),
         (
             "nerd",
             "❯ ",
-            "▎ ",
+            MessagePrefix::simple("❯ "),
+            MessagePrefix::rail("▎ "),
+            MessagePrefix::simple(""),
+            MessagePrefix::simple("· "),
             "\u{f196}",
             "\u{f147}",
             " · ",
@@ -92,11 +131,29 @@ fn builtin_presets_load_and_layer_cleanly() {
         ),
     ];
 
-    for (name, prompt, accent_bar, tool_collapsed, tool_expanded, sep, density) in cases {
+    for (
+        name,
+        prompt,
+        user_prefix,
+        thinking_prefix,
+        assistant_prefix,
+        system_prefix,
+        tool_collapsed,
+        tool_expanded,
+        sep,
+        density,
+    ) in cases
+    {
         let patch = load_builtin_tui_preset(name).expect("built-in preset should load");
         let resolved = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
         assert_eq!(resolved.input.prompt, prompt, "{name}");
-        assert_eq!(resolved.glyphs.accent_bar, accent_bar, "{name}");
+        assert_eq!(resolved.chrome.prefixes.user, user_prefix, "{name}");
+        assert_eq!(resolved.chrome.prefixes.thinking, thinking_prefix, "{name}");
+        assert_eq!(
+            resolved.chrome.prefixes.assistant, assistant_prefix,
+            "{name}"
+        );
+        assert_eq!(resolved.chrome.prefixes.system, system_prefix, "{name}");
         assert_eq!(resolved.glyphs.tool_collapsed, tool_collapsed, "{name}");
         assert_eq!(resolved.glyphs.tool_expanded, tool_expanded, "{name}");
         assert_eq!(resolved.glyphs.status_separator, sep, "{name}");
@@ -187,6 +244,7 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
     let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
     let ascii = resolve_tui_config(None, Some(&ascii_patch), &TuiConfigPatch::default());
     assert!(ascii.glyphs.is_ascii());
+    assert!(ascii.chrome.prefixes.is_ascii());
     assert!(!ascii.glyphs.is_nerd());
     for (tick, expected) in ["|", "/", "-", "\\", "|"].into_iter().enumerate() {
         assert_eq!(ascii.glyphs.spinner_frame(tick), expected);
@@ -206,7 +264,9 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
 
         [chrome]
         density = "compact"
-        message_style = "accent_bar"
+
+        [chrome.prefixes]
+        assistant = "ox> "
     "#};
     let user_toml = indoc! {r#"
         [input]
@@ -214,6 +274,9 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
 
         [chrome]
         activity_indicator = false
+
+        [chrome.prefixes]
+        system = ""
 
         [glyphs]
         tool_ok = "OK"
@@ -237,7 +300,13 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
         ]
     );
     assert_eq!(resolved.input.prompt, "> ");
-    assert_eq!(resolved.chrome.message_style, MessageStyle::AccentBar);
+    assert_eq!(resolved.chrome.prefixes.user, MessagePrefix::simple("> "));
+    assert_eq!(resolved.chrome.prefixes.thinking, MessagePrefix::rail("| "));
+    assert_eq!(
+        resolved.chrome.prefixes.assistant,
+        MessagePrefix::simple("ox> ")
+    );
+    assert_eq!(resolved.chrome.prefixes.system, MessagePrefix::simple(""));
     assert_eq!(resolved.chrome.density, Density::Compact);
     assert_eq!(resolved.input.border, InputBorderStyle::None);
     assert!(!resolved.chrome.activity_indicator);
@@ -280,7 +349,10 @@ fn load_tui_preset_file_inherits_relative_parent_chain() {
         Some(&load_tui_preset_file(&rel_child).expect("relative inherits should load")),
         &TuiConfigPatch::default(),
     );
-    assert_eq!(rel_resolved.glyphs.accent_bar, "| ");
+    assert_eq!(
+        rel_resolved.chrome.prefixes.thinking,
+        MessagePrefix::rail("| ")
+    );
     assert_eq!(rel_resolved.chrome.density, Density::Compact);
     assert_eq!(rel_resolved.glyphs.tool_ok, "YES");
 }
@@ -306,7 +378,10 @@ fn load_tui_preset_file_inherits_absolute_parent_path() {
         Some(&load_tui_preset_file(&abs_child).expect("absolute inherits should load")),
         &TuiConfigPatch::default(),
     );
-    assert_eq!(abs_resolved.glyphs.accent_bar, "| ");
+    assert_eq!(
+        abs_resolved.chrome.prefixes.thinking,
+        MessagePrefix::rail("| ")
+    );
     assert_eq!(abs_resolved.input.prompt, ">> ");
 }
 

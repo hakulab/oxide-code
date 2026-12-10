@@ -1,6 +1,9 @@
 //! Declarative TUI layout, input, chrome, and glyph configuration.
 
+use std::borrow::Cow;
+
 use serde::{Deserialize, Serialize};
+use unicode_width::UnicodeWidthStr as _;
 
 /// Named vertical slot rendered in the TUI layout.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,15 +34,156 @@ pub enum InputBorderStyle {
     None,
 }
 
-/// Visual style for user, assistant, and thinking messages in the transcript.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MessageStyle {
-    /// Left accent bar (`▎ `) on user and thinking messages, unprefixed assistant prose.
-    AccentBar,
-    /// Prompt glyph (`❯ `) on user messages, unprefixed assistant prose.
-    #[default]
-    Prompt,
+/// First-line and continuation prefix for a transcript message role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum MessagePrefix {
+    /// Single string prefix for the first line.
+    ///
+    /// Continuation lines default to hanging-indent spaces matching the display width of the
+    /// first-line prefix, or `""` when empty.
+    Simple(String),
+    /// Explicit first-line and optional continuation prefix.
+    ///
+    /// When `continuation` is omitted, continuation lines default to hanging-indent spaces
+    /// matching the display width of `first`, or `""` when `first` is empty.
+    Detailed {
+        /// Prefix prepended to the first visual row of the message.
+        first: String,
+        /// Optional prefix prepended to wrapped and subsequent rows.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        continuation: Option<String>,
+    },
+}
+
+impl MessagePrefix {
+    /// Creates a simple first-line prefix whose continuation lines hang-indent to match its width.
+    #[must_use]
+    pub fn simple(first: impl Into<String>) -> Self {
+        Self::Simple(first.into())
+    }
+
+    /// Creates a detailed prefix with explicit first-line and continuation strings.
+    #[must_use]
+    pub fn detailed(first: impl Into<String>, continuation: impl Into<String>) -> Self {
+        Self::Detailed {
+            first: first.into(),
+            continuation: Some(continuation.into()),
+        }
+    }
+
+    /// Creates a repeating rail prefix where both first and continuation lines use `glyph`.
+    #[must_use]
+    pub fn rail(glyph: impl Into<String>) -> Self {
+        let glyph = glyph.into();
+        Self::Detailed {
+            first: glyph.clone(),
+            continuation: Some(glyph),
+        }
+    }
+
+    /// Returns the prefix string prepended to the first visual row.
+    #[must_use]
+    pub fn first(&self) -> &str {
+        match self {
+            Self::Simple(first) | Self::Detailed { first, .. } => first.as_str(),
+        }
+    }
+
+    /// Returns the prefix string prepended to wrapped and subsequent visual rows.
+    ///
+    /// When no explicit continuation is configured, returns `""` for an empty first-line prefix
+    /// and hanging-indent spaces matching the display width of `first` otherwise.
+    #[must_use]
+    pub fn continuation(&self) -> Cow<'_, str> {
+        match self {
+            Self::Detailed {
+                continuation: Some(continuation),
+                ..
+            } => Cow::Borrowed(continuation.as_str()),
+            Self::Simple(first)
+            | Self::Detailed {
+                first,
+                continuation: None,
+            } => {
+                if first.is_empty() {
+                    Cow::Borrowed("")
+                } else {
+                    Cow::Owned(" ".repeat(first.width()))
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when both first-line and continuation prefixes are empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.first().is_empty() && self.continuation().is_empty()
+    }
+
+    /// Returns the wider display column width between the first-line and continuation prefixes.
+    #[must_use]
+    pub fn max_width(&self) -> usize {
+        self.first().width().max(self.continuation().width())
+    }
+
+    /// Returns the available content width in terminal columns after subtracting [`Self::max_width`],
+    /// clamped to at least `1` when `inner_width > 0`.
+    #[must_use]
+    pub fn content_width(&self, inner_width: u16) -> u16 {
+        if inner_width == 0 {
+            return 0;
+        }
+        let gutter = u16::try_from(self.max_width()).unwrap_or(u16::MAX);
+        inner_width.saturating_sub(gutter).max(1)
+    }
+
+    /// Returns `true` when all configured prefix strings use only 7-bit ASCII characters.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        match self {
+            Self::Simple(first) => first.is_ascii(),
+            Self::Detailed {
+                first,
+                continuation,
+            } => first.is_ascii() && continuation.as_deref().is_none_or(str::is_ascii),
+        }
+    }
+}
+
+impl From<String> for MessagePrefix {
+    fn from(value: String) -> Self {
+        Self::Simple(value)
+    }
+}
+
+impl From<&str> for MessagePrefix {
+    fn from(value: &str) -> Self {
+        Self::Simple(value.to_owned())
+    }
+}
+
+pub(crate) fn serialize_prefix_entries<S: serde::Serializer>(
+    entries: [(&'static str, Option<&MessagePrefix>); 4],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeMap as _;
+
+    let count = entries.iter().filter(|(_, value)| value.is_some()).count();
+    let mut map = serializer.serialize_map(Some(count))?;
+    // Emit scalar (`Simple`) entries before table (`Detailed`) entries so TOML serializers never
+    // fail with `ValueAfterTable`.
+    for &(key, value) in &entries {
+        if let Some(prefix @ MessagePrefix::Simple(_)) = value {
+            map.serialize_entry(key, prefix)?;
+        }
+    }
+    for &(key, value) in &entries {
+        if let Some(prefix @ MessagePrefix::Detailed { .. }) = value {
+            map.serialize_entry(key, prefix)?;
+        }
+    }
+    map.end()
 }
 
 /// Vertical spacing density between transcript entries.
@@ -207,28 +351,53 @@ pub struct TuiInputPatch {
     pub triggers: Option<TuiTriggerPatch>,
 }
 
+/// Partial override for TUI transcript message prefixes (`[tui.chrome.prefixes]`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiPrefixesPatch {
+    /// Override for user prompt prefix.
+    pub user: Option<MessagePrefix>,
+    /// Override for model reasoning prefix.
+    pub thinking: Option<MessagePrefix>,
+    /// Override for assistant response prefix.
+    pub assistant: Option<MessagePrefix>,
+    /// Override for system notice prefix.
+    pub system: Option<MessagePrefix>,
+}
+
+impl Serialize for TuiPrefixesPatch {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serialize_prefix_entries(
+            [
+                ("user", self.user.as_ref()),
+                ("thinking", self.thinking.as_ref()),
+                ("assistant", self.assistant.as_ref()),
+                ("system", self.system.as_ref()),
+            ],
+            serializer,
+        )
+    }
+}
+
 /// Partial override for TUI transcript chrome settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiChromePatch {
-    /// Override for conversation message style.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub message_style: Option<MessageStyle>,
     /// Override for transcript vertical density.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub density: Option<Density>,
     /// Override for live activity indicator visibility above the input box.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub activity_indicator: Option<bool>,
+    /// Partial per-role message prefix overrides (`[tui.chrome.prefixes]`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prefixes: Option<TuiPrefixesPatch>,
 }
 
 /// Partial override for TUI glyph and icon settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiGlyphsPatch {
-    /// Override for left accent bar prefix.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub accent_bar: Option<String>,
     /// Override for collapsed tool fold marker.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_collapsed: Option<String>,
@@ -348,19 +517,16 @@ impl TuiConfigPatch {
             merge_input_patch(target, overlay_input);
         }
 
-        merge_nested!(
-            self,
-            overlay,
-            chrome,
-            [message_style, density, activity_indicator]
-        );
+        if let Some(overlay_chrome) = overlay.chrome {
+            let target = self.chrome.get_or_insert_default();
+            merge_chrome_patch(target, overlay_chrome);
+        }
 
         merge_nested!(
             self,
             overlay,
             glyphs,
             [
-                accent_bar,
                 tool_collapsed,
                 tool_expanded,
                 tool_ok,
@@ -413,6 +579,16 @@ fn merge_input_patch(target: &mut TuiInputPatch, overlay: TuiInputPatch) {
         overlay,
         triggers,
         [command, shell, file, skill, shell_inject_default]
+    );
+}
+
+fn merge_chrome_patch(target: &mut TuiChromePatch, overlay: TuiChromePatch) {
+    merge_fields!(target, overlay, [density, activity_indicator]);
+    merge_nested!(
+        target,
+        overlay,
+        prefixes,
+        [user, thinking, assistant, system]
     );
 }
 
@@ -469,9 +645,14 @@ mod tests {
             shell_inject_default = true
 
             [chrome]
-            message_style = "prompt"
             density = "normal"
             activity_indicator = true
+
+            [chrome.prefixes]
+            user = "❯ "
+            thinking = { first = "▎ ", continuation = "▎ " }
+            assistant = ""
+            system = "· "
         "#};
         let overlay_toml = indoc! {r##"
             [layout]
@@ -501,9 +682,12 @@ mod tests {
             shell_inject_default = false
 
             [chrome]
-            message_style = "accent_bar"
             density = "compact"
             activity_indicator = false
+
+            [chrome.prefixes]
+            user = { first = "┃ ", continuation = "┃ " }
+            assistant = "ox> "
         "##};
 
         let mut base: TuiConfigPatch = toml::from_str(base_toml).unwrap();
@@ -526,9 +710,13 @@ mod tests {
         assert_merged_input(&input);
 
         let chrome = base.chrome.expect("chrome patch should be present");
-        assert_eq!(chrome.message_style, Some(MessageStyle::AccentBar));
         assert_eq!(chrome.density, Some(Density::Compact));
         assert_eq!(chrome.activity_indicator, Some(false));
+        let prefixes = chrome.prefixes.expect("prefixes patch should be present");
+        assert_eq!(prefixes.user, Some(MessagePrefix::rail("┃ ")));
+        assert_eq!(prefixes.thinking, Some(MessagePrefix::rail("▎ ")));
+        assert_eq!(prefixes.assistant, Some(MessagePrefix::simple("ox> ")));
+        assert_eq!(prefixes.system, Some(MessagePrefix::simple("· ")));
     }
 
     fn assert_merged_input(input: &TuiInputPatch) {
@@ -564,7 +752,6 @@ mod tests {
             preset = "ascii"
 
             [glyphs]
-            accent_bar = "! "
             tool_collapsed = ">"
             tool_expanded = "v"
             tool_ok = "OK"
@@ -577,7 +764,6 @@ mod tests {
             preset = "nerd"
 
             [glyphs]
-            accent_bar = "┃ "
             tool_collapsed = "+"
             tool_expanded = "-"
             tool_ok = "Y"
@@ -594,7 +780,6 @@ mod tests {
         assert_eq!(base.preset.as_deref(), Some("nerd"));
 
         let glyphs = base.glyphs.expect("glyphs patch should be present");
-        assert_eq!(glyphs.accent_bar.as_deref(), Some("┃ "));
         assert_eq!(glyphs.tool_collapsed.as_deref(), Some("+"));
         assert_eq!(glyphs.tool_expanded.as_deref(), Some("-"));
         assert_eq!(glyphs.tool_ok.as_deref(), Some("Y"));
@@ -645,5 +830,146 @@ mod tests {
         assert_eq!(hints.max_shows_per_hint, Some(2));
         assert_eq!(hints.cooldown_secs, Some(7200));
         assert_eq!(hints.min_interval_secs, Some(120));
+    }
+
+    #[test]
+    fn message_prefix_parses_simple_detailed_empty_and_rejects_unknown_fields() {
+        let patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+            [chrome.prefixes]
+            user = "❯ "
+            thinking = { first = "▎ ", continuation = "▎ " }
+            assistant = ""
+            system = { first = "· " }
+        "#})
+        .expect("valid prefixes table should parse");
+        let prefixes = patch.chrome.unwrap().prefixes.unwrap();
+
+        let user = prefixes.user.unwrap();
+        assert_eq!(user, MessagePrefix::Simple("❯ ".into()));
+        assert_eq!(user.first(), "❯ ");
+        assert_eq!(user.continuation(), "  ");
+        assert!(!user.is_empty());
+        assert_eq!(user.max_width(), 2);
+
+        let thinking = prefixes.thinking.unwrap();
+        assert_eq!(thinking, MessagePrefix::rail("▎ "));
+        assert_eq!(thinking.first(), "▎ ");
+        assert_eq!(thinking.continuation(), "▎ ");
+        assert_eq!(thinking.max_width(), 2);
+
+        let assistant = prefixes.assistant.unwrap();
+        assert_eq!(assistant, MessagePrefix::Simple(String::new()));
+        assert_eq!(assistant.first(), "");
+        assert_eq!(assistant.continuation(), "");
+        assert!(assistant.is_empty());
+        assert_eq!(assistant.max_width(), 0);
+
+        let system = prefixes.system.unwrap();
+        assert_eq!(
+            system,
+            MessagePrefix::Detailed {
+                first: "· ".into(),
+                continuation: None,
+            }
+        );
+        assert_eq!(system.first(), "· ");
+        assert_eq!(system.continuation(), "  ");
+        assert_eq!(system.max_width(), 2);
+
+        let empty_detailed: TuiConfigPatch = toml::from_str(indoc! {r#"
+            [chrome.prefixes]
+            assistant = { first = "" }
+        "#})
+        .expect("empty detailed prefix should parse");
+        let empty_prefix = empty_detailed
+            .chrome
+            .unwrap()
+            .prefixes
+            .unwrap()
+            .assistant
+            .unwrap();
+        assert_eq!(empty_prefix.first(), "");
+        assert_eq!(empty_prefix.continuation(), "");
+        assert!(empty_prefix.is_empty());
+        assert_eq!(empty_prefix.max_width(), 0);
+
+        let explicit_empty_cont: TuiConfigPatch = toml::from_str(indoc! {r#"
+            [chrome.prefixes]
+            user = { first = "ox> ", continuation = "" }
+        "#})
+        .expect("explicit empty continuation should parse");
+        let user_prefix = explicit_empty_cont
+            .chrome
+            .unwrap()
+            .prefixes
+            .unwrap()
+            .user
+            .unwrap();
+        assert_eq!(user_prefix.first(), "ox> ");
+        assert_eq!(user_prefix.continuation(), "");
+        assert!(!user_prefix.is_empty());
+        assert_eq!(user_prefix.max_width(), 4);
+
+        let unknown_prefix_field = indoc! {r#"
+            [chrome.prefixes]
+            user = { first = "> ", extra = true }
+        "#};
+        assert!(toml::from_str::<TuiConfigPatch>(unknown_prefix_field).is_err());
+
+        let unknown_role = indoc! {r#"
+            [chrome.prefixes]
+            tool = "> "
+        "#};
+        assert!(toml::from_str::<TuiConfigPatch>(unknown_role).is_err());
+    }
+
+    #[test]
+    fn message_prefix_content_width_handles_empty_asymmetric_cjk_and_narrow_viewports() {
+        let empty = MessagePrefix::simple("");
+        assert_eq!(empty.content_width(80), 80);
+        assert_eq!(empty.content_width(1), 1);
+        assert_eq!(empty.content_width(0), 0);
+
+        let rail = MessagePrefix::rail("▎ ");
+        assert_eq!(rail.content_width(80), 78);
+        assert_eq!(rail.content_width(3), 1);
+        assert_eq!(rail.content_width(2), 1);
+        assert_eq!(rail.content_width(1), 1);
+        assert_eq!(rail.content_width(0), 0);
+
+        let asymmetric = MessagePrefix::detailed("ox> ", "│ ");
+        assert_eq!(asymmetric.max_width(), 4);
+        assert_eq!(asymmetric.content_width(80), 76);
+        assert_eq!(asymmetric.content_width(4), 1);
+
+        let wider_cont = MessagePrefix::detailed("> ", "    ");
+        assert_eq!(wider_cont.max_width(), 4);
+        assert_eq!(wider_cont.content_width(80), 76);
+
+        let cjk = MessagePrefix::simple("问 ");
+        assert_eq!(cjk.continuation(), "   ");
+        assert_eq!(cjk.max_width(), 3);
+        assert_eq!(cjk.content_width(20), 17);
+    }
+
+    #[test]
+    fn tui_prefixes_patch_roundtrips_mixed_simple_and_detailed_through_toml() {
+        let patch = TuiConfigPatch {
+            chrome: Some(TuiChromePatch {
+                density: Some(Density::Compact),
+                activity_indicator: Some(false),
+                prefixes: Some(TuiPrefixesPatch {
+                    user: Some(MessagePrefix::rail("▎ ")),
+                    thinking: Some(MessagePrefix::detailed("│ ", "│ ")),
+                    assistant: Some(MessagePrefix::simple("")),
+                    system: Some(MessagePrefix::simple("· ")),
+                }),
+            }),
+            ..TuiConfigPatch::default()
+        };
+        let serialized = toml::to_string(&patch).expect("mixed prefixes patch should serialize");
+        let parsed: TuiConfigPatch =
+            toml::from_str(&serialized).expect("serialized patch should deserialize");
+        assert_eq!(parsed, patch);
     }
 }
