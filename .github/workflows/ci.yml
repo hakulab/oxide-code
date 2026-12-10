@@ -45,6 +45,8 @@ jobs:
 
   nix:
     uses: hakulab/devkit/.github/workflows/nix.yml@v6
+    with:
+      macos: ${{ github.event_name != 'pull_request' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
@@ -55,6 +57,8 @@ jobs:
       contents: read
       id-token: write
     uses: hakulab/devkit/.github/workflows/rust.yml@v6
+    with:
+      macos: ${{ github.event_name != 'pull_request' }}
     secrets:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
