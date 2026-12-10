@@ -90,10 +90,12 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
 mod tests {
     use std::fs;
 
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
 
     use super::*;
+    use crate::test_support::{format_snapshot_matrix, format_tool_output};
 
     #[tokio::test]
     async fn write_creates_parent_dirs_and_records_tracker() {
@@ -182,5 +184,56 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn write_contract_snapshot() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let created = execute(
+            &ctx,
+            json!({
+                "path": "nested/app.rs",
+                "content": indoc! {"
+                    fn main() {
+                        println!(\"v1\");
+                    }
+                "}
+            }),
+        )
+        .await
+        .expect("create file");
+
+        let overwritten = execute(
+            &ctx,
+            json!({
+                "path": "nested/app.rs",
+                "content": indoc! {"
+                    fn main() {
+                        let version = \"v2\";
+                        println!(\"{version}\");
+                    }
+                "}
+            }),
+        )
+        .await
+        .expect("overwrite file");
+
+        let empty = execute(
+            &ctx,
+            json!({
+                "path": "nested/empty.txt",
+                "content": ""
+            }),
+        )
+        .await
+        .expect("create empty file");
+
+        insta::assert_snapshot!(format_snapshot_matrix([
+            ("create", format_tool_output(&created)),
+            ("overwrite", format_tool_output(&overwritten)),
+            ("create_empty", format_tool_output(&empty)),
+        ]));
     }
 }

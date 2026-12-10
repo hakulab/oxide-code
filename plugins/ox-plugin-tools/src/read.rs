@@ -329,6 +329,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
 
     #[tokio::test]
     async fn read_full_and_sliced_file_records_tracker() {
@@ -467,5 +468,56 @@ mod tests {
             let err = execute(&ctx, args).await.expect_err(label);
             assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn read_contract_snapshot() {
+        let dir = tempdir().expect("tempdir");
+        let src_dir = dir.path().join("src");
+        fs::create_dir_all(&src_dir).expect("mkdir src");
+        fs::write(
+            src_dir.join("sample.rs"),
+            indoc! {"
+                fn greet(name: &str) -> String {
+                    let prefix = \"hello\";
+                    format!(\"{prefix}, {name}!\")
+                }
+            "},
+        )
+        .expect("write sample.rs");
+        fs::write(dir.path().join("empty.txt"), "").expect("write empty.txt");
+        fs::write(dir.path().join("blob.bin"), b"raw\x00bytes").expect("write blob.bin");
+
+        let ctx = ToolContext::new(dir.path());
+
+        let full = execute(&ctx, json!({ "path": "src/sample.rs" }))
+            .await
+            .expect("read full");
+        let slice = execute(
+            &ctx,
+            json!({ "path": "src/sample.rs", "offset": 2, "limit": 2 }),
+        )
+        .await
+        .expect("read slice");
+        let tail = execute(
+            &ctx,
+            json!({ "path": "src/sample.rs", "offset": 4, "limit": 2 }),
+        )
+        .await
+        .expect("read tail");
+        let empty = execute(&ctx, json!({ "path": "empty.txt" }))
+            .await
+            .expect("read empty");
+        let binary_err = execute(&ctx, json!({ "path": "blob.bin" }))
+            .await
+            .expect_err("binary rejected");
+
+        insta::assert_snapshot!(format_snapshot_matrix([
+            ("full", format_tool_output(&full)),
+            ("slice", format_tool_output(&slice)),
+            ("tail", format_tool_output(&tail)),
+            ("empty", format_tool_output(&empty)),
+            ("binary_error", format_tool_error(&binary_err)),
+        ]));
     }
 }

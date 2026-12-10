@@ -25,4 +25,5 @@ tokio = { workspace = true, features = ["io-std"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
+insta.workspace = true
 ox-core.workspace = true

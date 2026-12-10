@@ -1,0 +1,36 @@
+---
+source: plugins/ox-plugin-tools/src/write.rs
+expression: "format_snapshot_matrix([(\"create\", format_tool_output(&created)),\n(\"overwrite\", format_tool_output(&overwritten)),\n(\"create_empty\", format_tool_output(&empty)),])"
+---
+=== create ===
+status: ok
+content:
+  Wrote 34 bytes to nested/app.rs
+display:
+  summary: nested/app.rs
+  preview: created 3 lines (34 B)
+  block[0]: code (lang=rs, start_line=1)
+    fn main() {
+        println!("v1");
+    }
+
+=== overwrite ===
+status: ok
+content:
+  Wrote 65 bytes to nested/app.rs
+display:
+  summary: nested/app.rs
+  preview: updated 4 lines (65 B)
+  block[0]: code (lang=rs, start_line=1)
+    fn main() {
+        let version = "v2";
+        println!("{version}");
+    }
+
+=== create_empty ===
+status: ok
+content:
+  Wrote 0 bytes to nested/empty.txt
+display:
+  summary: nested/empty.txt
+  preview: created 0 lines (0 B)
