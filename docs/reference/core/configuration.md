@@ -228,7 +228,7 @@ Related references:
 
 - [Plugin Protocol](../extensions/plugin-protocol.md#configuration): full field schema and wire protocol.
 - [Official Plugins](../plugins/index.md): shipped plugins and auto-enable rules.
-- [MCP Plugin](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-mcp/README.md): MCP server configuration.
+- [MCP Plugin](../../../plugins/ox-plugin-mcp/README.md): MCP server configuration.
 
 ## TUI
 

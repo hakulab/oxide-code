@@ -3,7 +3,7 @@ title: Model Catalog and Profiles
 description: Built-in and custom TOML model catalogs, capabilities, and provider profiles.
 ---
 
-`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load_from`, and `ModelCatalog::from_toml`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-core/catalog/models.toml).
+`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load_from`, and `ModelCatalog::from_toml`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](../../../crates/ox-core/catalog/models.toml).
 
 ## Catalog Schema
 

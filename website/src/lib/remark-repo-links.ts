@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 
 import type { Definition, Image, Link, Root } from 'mdast';
@@ -5,6 +6,9 @@ import { visit } from 'unist-util-visit';
 
 export interface RemarkRepoLinksOptions {
   docsDir: string;
+  repoDir?: string;
+  repoUrl?: string;
+  repoRef?: string;
 }
 
 interface VFileLike {
@@ -12,8 +16,15 @@ interface VFileLike {
   history?: string[];
 }
 
-export function remarkRepoLinks({ docsDir }: RemarkRepoLinksOptions) {
+export function remarkRepoLinks({
+  docsDir,
+  repoDir,
+  repoUrl,
+  repoRef = 'main',
+}: RemarkRepoLinksOptions) {
   const docsRoot = path.resolve(docsDir);
+  const repoRoot = repoDir ? path.resolve(repoDir) : undefined;
+  const normalizedRepoUrl = repoUrl?.replace(/\/+$/, '');
 
   return (tree: Root, file: VFileLike): void => {
     const filePath = file.path ?? file.history?.[0];
@@ -40,11 +51,26 @@ export function remarkRepoLinks({ docsDir }: RemarkRepoLinksOptions) {
         return url;
       }
 
-      const rel = path
-        .relative(docsRoot, path.resolve(fileDir, targetPath))
-        .split(path.sep)
-        .join('/');
+      const resolvedTarget = path.resolve(fileDir, targetPath);
+      const rel = path.relative(docsRoot, resolvedTarget).split(path.sep).join('/');
       if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
+        if (repoRoot && normalizedRepoUrl) {
+          const repoRel = path.relative(repoRoot, resolvedTarget).split(path.sep).join('/');
+          if (repoRel !== '..' && !repoRel.startsWith('../') && !path.isAbsolute(repoRel)) {
+            if (repoRel === '') {
+              return `${normalizedRepoUrl}${suffix}`;
+            }
+            let isDir = targetPath.endsWith('/');
+            if (!isDir) {
+              try {
+                isDir = fs.statSync(resolvedTarget).isDirectory();
+              } catch {
+                isDir = false;
+              }
+            }
+            return `${normalizedRepoUrl}/${isDir ? 'tree' : 'blob'}/${repoRef}/${repoRel}${suffix}`;
+          }
+        }
         return url;
       }
       if (rel === '' || rel === 'README.md' || rel === 'index.md') {

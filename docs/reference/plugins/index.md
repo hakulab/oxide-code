@@ -3,7 +3,7 @@ title: Official Plugins
 description: Shipped official plugins, auto-enable rules, and configuration for oxide-code.
 ---
 
-The `oxide-code` workspace ships official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol][plugin-protocol], while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
+The `oxide-code` workspace ships official plugins under `plugins/`, each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol], while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
 
 | Plugin / Nix Package                           | Capabilities                                                                                             |
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
@@ -27,7 +27,7 @@ The compiled plugin binaries are written to `target/release/<binary>` for each c
 
 ### Installing with Nix
 
-The repository flake bundles all official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide][nix-guide] for flake, overlay, and Home Manager setup.
+The repository flake bundles all official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide] for flake, overlay, and Home Manager setup.
 
 ## Auto-Enablement and Configuration
 
@@ -59,18 +59,18 @@ name = "compaction"
 config = { max_tokens = 2048 }
 ```
 
-Supplying an explicit `command` overrides auto-discovery for that plugin verbatim. See [Configuration][configuration] for the full `[[plugins]]` schema.
+Supplying an explicit `command` overrides auto-discovery for that plugin verbatim. See [Configuration] for the full `[[plugins]]` schema.
 
 ## Writing Custom Plugins
 
-To build your own plugin in any language, see the [Building Plugins][building-plugins] guide and the [Plugin Protocol][plugin-protocol] reference.
+To build your own plugin in any language, see the [Building Plugins] guide and the [Plugin Protocol] reference.
 
-[building-plugins]: ../../guides/building-plugins.md
-[configuration]: ../core/configuration.md
-[nix-guide]: ../../guides/nix.md
-[ox-plugin-compaction]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-compaction/README.md
-[ox-plugin-mcp]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-mcp/README.md
-[ox-plugin-stats]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-stats/README.md
-[ox-plugin-statusline]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-statusline/README.md
-[ox-plugin-tools]: https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-tools/README.md
-[plugin-protocol]: ../extensions/plugin-protocol.md
+[Building Plugins]: ../../guides/building-plugins.md
+[Configuration]: ../core/configuration.md
+[Nix guide]: ../../guides/nix.md
+[ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
+[ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md
+[ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
+[ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
+[ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
+[Plugin Protocol]: ../extensions/plugin-protocol.md

@@ -158,19 +158,19 @@ Interactive confirmations, pickers, and the command palette render inline betwee
 
 ## Related References
 
-- [Themes][themes]: color palettes, semantic slots, and theme-bundled `[tui]` defaults.
-- [Statusline][statusline]: built-in statusline styles, segments, and external ANSI command protocol.
-- [Commands][commands]: interactive TUI slash commands and input triggers.
-- [Keybindings][keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
+- [Themes]: color palettes, semantic slots, and theme-bundled `[tui]` defaults.
+- [Statusline]: built-in statusline styles, segments, and external ANSI command protocol.
+- [Commands]: interactive TUI slash commands and input triggers.
+- [Keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
 
-[commands]: commands.md
-[keybindings]: keybindings.md
+[Commands]: commands.md
+[Keybindings]: keybindings.md
 [keybindings-mouse]: keybindings.md#mouse
-[preset-ascii]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml
-[preset-default]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml
-[preset-nerd]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml
-[statusline]: statusline.md
-[themes]: themes.md
+[preset-ascii]: ../../../crates/ox-tui/tui/ascii.toml
+[preset-default]: ../../../crates/ox-tui/tui/default.toml
+[preset-nerd]: ../../../crates/ox-tui/tui/nerd.toml
+[Statusline]: statusline.md
+[Themes]: themes.md
 [themes-bundled-tui]: themes.md#bundled-tui-defaults
-[tui-dir]: https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/tui/
+[tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse

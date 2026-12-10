@@ -134,12 +134,12 @@ See [`catppuccin-mocha.toml`][catppuccin-mocha] for a complete example setting e
 
 ## Bundled `[tui]` Defaults
 
-Themes can optionally bundle default `[tui]` overrides. See [TUI][tui] for the supported subsections, fields, and `[tui] preset` options.
+Themes can optionally bundle default `[tui]` overrides. See [TUI] for the supported subsections, fields, and `[tui] preset` options.
 
-[ansi]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/ansi.toml
-[catppuccin-latte]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-latte.toml
-[catppuccin-mocha]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml
-[material-dark]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/material-dark.toml
-[themes-dir]: https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/themes/
-[tui]: tui.md
+[ansi]: ../../../crates/ox-tui/themes/ansi.toml
+[catppuccin-latte]: ../../../crates/ox-tui/themes/catppuccin-latte.toml
+[catppuccin-mocha]: ../../../crates/ox-tui/themes/catppuccin-mocha.toml
+[material-dark]: ../../../crates/ox-tui/themes/material-dark.toml
+[themes-dir]: ../../../crates/ox-tui/themes/
+[TUI]: tui.md
 [tui-precedence]: tui.md#precedence

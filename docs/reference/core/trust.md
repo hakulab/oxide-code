@@ -13,7 +13,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **Local memory**: Memory directories resolved inside the working directory, such as `.ox/memory/` under `memory.mode = "local"` or a relative `[memory].dir` within the workspace (see [Memory](../extensions/memory.md)).
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt](system-prompt.md)).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models](models.md)).
-- **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-mcp/README.md)).
+- **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin](../../../plugins/ox-plugin-mcp/README.md)).
 
 ## Storage Location
 

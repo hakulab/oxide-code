@@ -27,11 +27,11 @@ When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/conf
 
 Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 
-| Flag                  | Description                                                                                                  |
-| --------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                                    |
-| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                                                  |
-| `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust][trust]) |
+| Flag                  | Description                                                                                           |
+| --------------------- | ----------------------------------------------------------------------------------------------------- |
+| `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                             |
+| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                                           |
+| `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust]) |
 
 ### Session Flags
 
@@ -49,11 +49,11 @@ Session-backed commands (`chat` and `run`) accept these flags:
 
 ### `ox` / `ox chat`
 
-Launches the interactive terminal UI. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags. See [Commands][commands] and [Keybindings][keybindings] for interactive slash commands and keyboard shortcuts.
+Launches the interactive terminal UI. Running `ox` with no subcommand is equivalent to `ox chat`. Accepts [Provider][provider-flags], [Workspace][workspace-flags], and [Session][session-flags] flags. See [Commands] and [Keybindings] for interactive slash commands and keyboard shortcuts.
 
 ### `ox acp`
 
-Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags. See the [ACP][acp] reference for supported methods and streaming notifications.
+Serves Agent Client Protocol (ACP) clients over newline-delimited JSON-RPC 2.0 on stdin and stdout. Accepts [Provider][provider-flags] and [Workspace][workspace-flags] flags. See the [ACP] reference for supported methods and streaming notifications.
 
 ### `ox run`
 
@@ -116,10 +116,10 @@ When `OX_LOG` and `RUST_LOG` are unset, the default filter directive is:
 warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 ```
 
-[acp]: ../extensions/acp.md
-[commands]: ../tui/commands.md
-[keybindings]: ../tui/keybindings.md
+[ACP]: ../extensions/acp.md
+[Commands]: ../tui/commands.md
+[Keybindings]: ../tui/keybindings.md
+[Project Trust]: trust.md
 [provider-flags]: #provider-flags
 [session-flags]: #session-flags
-[trust]: trust.md
 [workspace-flags]: #workspace-flags

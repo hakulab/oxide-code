@@ -26,7 +26,7 @@ config:
   flowchart:
     wrappingWidth: 360
 ---
-flowchart LR
+flowchart TB
   ox["crates/ox"] --> ox_tui["crates/ox-tui"] --> ox_core["crates/ox-core"]
   ox --> ox_acp["crates/ox-acp"] --> ox_core
   ox --> ox_core
