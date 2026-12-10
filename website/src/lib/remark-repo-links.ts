@@ -33,7 +33,9 @@ export function remarkRepoLinks({ docsDir }: RemarkRepoLinksOptions) {
         return url;
       }
 
-      const [targetPath = '', suffix = ''] = url.split(/(?=[?#])/, 2);
+      const suffixIndex = url.search(/[?#]/);
+      const targetPath = suffixIndex >= 0 ? url.slice(0, suffixIndex) : url;
+      const suffix = suffixIndex >= 0 ? url.slice(suffixIndex) : '';
       if (!targetPath) {
         return url;
       }
@@ -42,10 +44,10 @@ export function remarkRepoLinks({ docsDir }: RemarkRepoLinksOptions) {
         .relative(docsRoot, path.resolve(fileDir, targetPath))
         .split(path.sep)
         .join('/');
-      if (rel.startsWith('..') || path.isAbsolute(rel)) {
+      if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
         return url;
       }
-      if (rel === 'README.md' || rel === 'index.md') {
+      if (rel === '' || rel === 'README.md' || rel === 'index.md') {
         return `/${suffix}`;
       }
       if (rel.endsWith('/index.md')) {

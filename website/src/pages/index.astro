@@ -30,17 +30,16 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
     },
   }}
 >
-  <div class="hero-demo">
-    <img
-      src="/assets/demo/ox-demo.webp"
-      alt="oxide-code terminal UI demo running an agent session"
-      width={1728}
-      height={1196}
-      loading="eager"
-      decoding="async"
-      fetchpriority="high"
-    />
-  </div>
+  <img
+    class="hero-demo"
+    src="/assets/demo/ox-demo.webp"
+    alt="oxide-code terminal UI demo running an agent session"
+    width={1728}
+    height={1196}
+    loading="eager"
+    decoding="async"
+    fetchpriority="high"
+  />
 
   <CardGrid>
     <Card title="Minimal Rust Core" icon="rocket">
@@ -50,8 +49,8 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
       <a href="/reference/core/performance/">Performance →</a>
     </Card>
     <Card title="Out-of-Process Extensions" icon="puzzle">
-      Language-agnostic stdio JSON-RPC 2.0 plugins and out-of-process MCP (
-      <code>ox-plugin-mcp</code>). <a href="/guides/building-plugins/">Building plugins →</a>
+      Language-agnostic stdio JSON-RPC 2.0 plugins and out-of-process MCP via{' '}
+      <code>ox-plugin-mcp</code>. <a href="/guides/building-plugins/">Building plugins →</a>
     </Card>
     <Card title="Customizable Control" icon="padlock">
       Hook-routed <code>PermissionRequest</code> gate, unified subagents, and deterministic
@@ -73,3 +72,19 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
     </Card>
   </CardGrid>
 </StarlightPage>
+
+<style>
+  .hero-demo {
+    display: block;
+    width: 100%;
+    height: auto;
+    margin: 2rem auto 3rem;
+    max-width: 64rem;
+    border-radius: 0.75rem;
+    box-shadow: 0 12px 32px rgba(76, 79, 105, 0.14);
+  }
+
+  :global(:root[data-theme='dark']) .hero-demo {
+    box-shadow: 0 20px 48px rgba(0, 0, 0, 0.35);
+  }
+</style>

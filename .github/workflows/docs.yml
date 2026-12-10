@@ -91,7 +91,7 @@ jobs:
     uses: hakulab/devkit/.github/workflows/workers-preview.yml@v6
     with:
       directory: website
-      dev-shell: website-deploy
+      dev-shell: website
       artifact-name: website-dist
     secrets:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -106,7 +106,7 @@ jobs:
     uses: hakulab/devkit/.github/workflows/workers-deploy.yml@v6
     with:
       directory: website
-      dev-shell: website-deploy
+      dev-shell: website
       artifact-name: website-dist
       concurrency-group: docs-production
     secrets:

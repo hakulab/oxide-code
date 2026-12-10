@@ -137,19 +137,7 @@
           website = pkgs.mkShell {
             name = "oxide-code-website";
 
-            packages =
-              builtins.attrValues dk.nodeToolchain
-              ++ (with pkgs; [
-                lychee
-                playwright-driver.browsers
-              ]);
-
-            env.PLAYWRIGHT_BROWSERS_PATH = "${pkgs.playwright-driver.browsers}";
-          };
-
-          website-deploy = pkgs.mkShell {
-            name = "oxide-code-website-deploy";
-            packages = builtins.attrValues dk.nodeToolchain;
+            packages = builtins.attrValues dk.nodeToolchain ++ [ pkgs.lychee ];
           };
         };
 
