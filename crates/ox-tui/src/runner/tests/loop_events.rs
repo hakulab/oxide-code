@@ -1014,7 +1014,7 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     let driver = async move {
-        // Initial idle frame.
+        // Initial idle frame
         _ = frames_rx.recv().await;
 
         // Submit a prompt to start a pending turn.
@@ -1080,7 +1080,7 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     let driver = async move {
-        // Initial idle frame.
+        // Initial idle frame
         _ = frames_rx.recv().await;
 
         // Single Ctrl+C arms the quit-confirmation hint.

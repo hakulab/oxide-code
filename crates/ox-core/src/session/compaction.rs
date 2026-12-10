@@ -159,8 +159,8 @@ impl SessionStore {
         Ok(epochs)
     }
 
-    /// Loads raw persisted messages for `session_id` whose `seq` falls within `start_seq..=end_seq`,
-    /// ordered by `seq` ascending.
+    /// Loads raw persisted messages for `session_id` whose `seq` falls within
+    /// `start_seq..=end_seq`, ordered by `seq` ascending.
     pub fn load_epoch_messages(
         &self,
         session_id: &str,

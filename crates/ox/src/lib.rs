@@ -141,7 +141,8 @@ pub(crate) struct WorkspaceArgs {
     /// Maximum number of model turns per prompt.
     #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
     pub(crate) max_turns: usize,
-    /// Trust the working directory (enables project-local skills, MCP configs, memory, models, and prompts).
+    /// Trust the working directory (enables project-local skills, MCP configs, memory, models,
+    /// and prompts).
     #[arg(long)]
     pub(crate) trust: bool,
 }

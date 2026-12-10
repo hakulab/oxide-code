@@ -273,7 +273,7 @@ pub struct ResumeState {
     pub confirm_delete: Option<String>,
     /// Active inline rename `(session_id, draft_title)`, if any.
     pub renaming: Option<(String, String)>,
-    /// Transient inline notice shown in the footer (for example when blocking active-session delete).
+    /// Transient footer notice (for example when blocking active-session delete).
     pub notice: Option<String>,
 }
 

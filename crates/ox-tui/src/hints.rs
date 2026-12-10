@@ -283,7 +283,7 @@ impl HintEngine {
         Ok(())
     }
 
-    /// Evaluates eligible hints against `ctx`, activating and persisting the highest-priority match.
+    /// Evaluates eligible hints against `ctx`, activating and persisting the top-priority match.
     pub fn evaluate(
         &mut self,
         ctx: &HintContext,

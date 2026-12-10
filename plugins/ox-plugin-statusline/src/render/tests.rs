@@ -125,7 +125,7 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     assert!(full.contains("main"));
     assert!(full.contains("expanded"));
 
-    // 1. Expanded (10) hides first.
+    // Expanded (10) hides first.
     let no_expanded = render_at(46);
     assert!(!no_expanded.contains("expanded"));
     assert!(no_expanded.contains("main"));
@@ -133,26 +133,27 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     assert!(no_expanded.contains("bash"));
     assert!(no_expanded.contains("Test Model"));
 
-    // 2. Command (40) hides next (" Test Model · bash · Ctx: 21% · main " = 37 cols).
+    // Command (40) hides next (" Test Model · bash · Ctx: 21% · main " = 37 cols).
     let no_command = render_at(36);
     assert!(!no_command.contains("main"));
     assert!(no_command.contains("Ctx: 21%"));
     assert!(no_command.contains("bash"));
     assert!(no_command.contains("Test Model"));
 
-    // 3. Context (50) hides next (" Test Model · bash · Ctx: 21% " = 30 cols).
+    // Context (50) hides next (" Test Model · bash · Ctx: 21% " = 30 cols).
     let no_context = render_at(29);
     assert!(!no_context.contains("Ctx: 21%"));
     assert!(no_context.contains("bash"));
     assert!(no_context.contains("Test Model"));
 
-    // 4. Status (60) hides next (" Test Model · bash " = 19 cols).
+    // Status (60) hides next (" Test Model · bash " = 19 cols).
     let model_only = render_at(18);
     assert!(!model_only.contains("bash"));
     assert!(model_only.contains("Test Model"));
     assert!(!model_only.contains('…'));
 
-    // 5. Last remaining segment (Model, 100) truncates when it alone overflows (" Test Model " = 12 cols).
+    // Last remaining segment (Model, 100) truncates when it alone overflows
+    // (" Test Model " = 12 cols).
     let truncated = render_at(10);
     assert!(truncated.contains('…'));
     assert!(truncated.trim().starts_with("Test M"));

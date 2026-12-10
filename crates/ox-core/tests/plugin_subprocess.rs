@@ -45,7 +45,7 @@ async fn spawn_tool_call_and_shutdown() {
 
 #[tokio::test]
 async fn spawn_crash_and_timeout_cleanup() {
-    // 1. Unexpected child exit yields PluginError::Closed.
+    // Unexpected child exit yields PluginError::Closed.
     let crash_config = PluginConfig {
         name: "sh-crash".to_owned(),
         command: fixture_command("crash_plugin.sh"),
@@ -67,7 +67,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         "unexpected error variant: {crash_err:?}"
     );
 
-    // 2. Hung child yields PluginError::Timeout and is cleaned up on drop.
+    // Hung child yields PluginError::Timeout and is cleaned up on drop.
     let hang_config = PluginConfig {
         name: "sh-hang".to_owned(),
         command: fixture_command("hang_plugin.sh"),
@@ -95,7 +95,7 @@ async fn spawn_crash_and_timeout_cleanup() {
 async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
     let dir = tempdir().expect("tempdir");
 
-    // 1. RPC timeout sends $/cancelRequest and keeps the subprocess transport usable.
+    // RPC timeout sends $/cancelRequest and keeps the subprocess transport usable.
     let cancel_log = dir.path().join("cancel.log");
     let timeout_script = formatdoc! {r#"
         while IFS= read -r line; do
@@ -149,7 +149,7 @@ async fn subprocess_timeout_sends_cancel_and_drop_kills_grandchildren() {
     );
     timeout_client.shutdown().await.expect("shutdown sh-cancel");
 
-    // 2. Dropping a live PluginClient kills its process group, including grandchildren.
+    // Dropping a live PluginClient kills its process group, including grandchildren.
     let drop_pid_file = dir.path().join("plugin-drop.pid");
     let drop_script = formatdoc! {r#"
         IFS= read -r _
