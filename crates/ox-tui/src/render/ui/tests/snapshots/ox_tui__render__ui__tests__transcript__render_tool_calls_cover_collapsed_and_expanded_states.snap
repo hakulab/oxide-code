@@ -5,9 +5,9 @@ expression: render_snapshot_matrix(sections)
 === collapsed ===
 ▸  ⣾ scan k=1
 
-▸  ✓ read p=a  out1
+▸  ✓ read a  2 lines
 
-▸  ✗ bash cmd=ls  err1
+▸  ✗ bash ls
    └ err1
 
 
@@ -38,19 +38,19 @@ expression: render_snapshot_matrix(sections)
 
 === expanded ===
 ▾  ⣾ scan k=1
-   │ k: 1
 
-▾  ✓ read p=a  out1
-   │ p: a
-   │
-   │ out: out1
-   │      out2
+▾  ✓ read a  2 lines
+   │ out1
+   │ out2
 
-▾  ✗ bash cmd=ls  err1
-   │ cmd: ls
-   │
-   │ err: err1
-   │      err2
+▾  ✗ bash ls
+   │ err1
+   │ err2
+
+
+
+
+
 
 
 

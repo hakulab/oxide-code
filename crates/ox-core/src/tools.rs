@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 pub use self::display::{
     DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
     ToolDisplay, extract_display_summary, lang_from_path, sanitize_single_line,
-    truncate_display_text,
+    sanitize_single_line_checked, truncate_display_text,
 };
 use crate::message::ToolSpec;
 

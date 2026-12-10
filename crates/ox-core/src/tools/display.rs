@@ -179,12 +179,13 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
     sanitize_single_line_with_limit(input, MAX_SUMMARY_CHARS)
 }
 
-/// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values.
+/// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values,
+/// returning `(sanitized, was_truncated)`.
 ///
 /// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
-/// shortened. Returns `None` if no non-whitespace characters remain.
+/// shortened. Returns `(None, false)` if no non-whitespace characters remain.
 #[must_use]
-pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> Option<String> {
+pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<String>, bool) {
     let mut normalized = String::with_capacity(input.len().min(max_chars + 3));
     let mut char_count = 0usize;
     let mut pending_space = false;
@@ -217,7 +218,7 @@ pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> 
     }
 
     if normalized.is_empty() {
-        return None;
+        return (None, false);
     }
 
     if truncated {
@@ -228,7 +229,16 @@ pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> 
         normalized.push_str("...");
     }
 
-    Some(normalized)
+    (Some(normalized), truncated)
+}
+
+/// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values.
+///
+/// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
+/// shortened. Returns `None` if no non-whitespace characters remain.
+#[must_use]
+pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> Option<String> {
+    sanitize_single_line_checked(input, max_chars).0
 }
 
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.

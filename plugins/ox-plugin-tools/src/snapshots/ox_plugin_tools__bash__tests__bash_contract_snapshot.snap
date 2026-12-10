@@ -40,5 +40,5 @@ content:
 display:
   summary: printf 'failed\n' >&2; exit 2
   preview: exit 2
-  block[0]: text (title=stderr, is_error=true)
+  block[0]: text (is_error=true)
     failed

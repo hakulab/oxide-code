@@ -4,7 +4,7 @@ expression: "render_snapshot(&app, 80, 16)"
 ---
 ❯ hello
 
-   read  ok
+   read  1 line
 
 
 

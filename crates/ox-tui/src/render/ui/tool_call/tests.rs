@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::time::Duration;
 
 use indoc::indoc;
@@ -7,8 +8,8 @@ use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    DiffStats, HeaderParts, ToolCallCtx, ToolCallView, build_header_line, digit_width, expand_tabs,
-    fallback_args_summary, format_duration, render_tool_call, strip_ansi_and_controls,
+    DiffStats, HeaderBadge, HeaderParts, ToolCallCtx, ToolCallView, build_header_line, digit_width,
+    expand_tabs, format_duration, render_tool_call, strip_ansi_and_controls, summarize_args,
 };
 use crate::app::ToolCallStatus;
 use crate::style::config::{
@@ -45,43 +46,48 @@ fn header_width_never_exceeds_inner_width_across_0_to_80_including_cjk_and_emoji
     for ascii in [false, true] {
         let marker = if ascii { ">" } else { "▸" };
         let icon = if ascii { "+" } else { "✓" };
-        for &(name, summary, preview) in &cases {
-            for width in 0..=80 {
-                let line = build_header_line(
-                    HeaderParts {
-                        marker,
-                        marker_style: theme.chrome.muted,
-                        icon,
-                        name,
-                        header_style: theme.tool.ok,
-                        summary,
-                        summary_style: theme.tool.body,
-                        diff_stats: Some(DiffStats {
-                            additions: Some(4),
-                            deletions: Some(2),
-                        }),
-                        preview: preview.map(|p| (p, theme.chrome.muted)),
-                        duration: Some("1.4s"),
-                    },
-                    &theme,
-                    width,
-                    ascii,
-                );
-                let w = line_width(&line);
-                assert!(
-                    w <= width,
-                    "width overflow for width={width} ascii={ascii} name={name}: got {w} ({:?})",
-                    line_text(&line)
-                );
-                if ascii
-                    && name.is_ascii()
-                    && summary.is_none_or(str::is_ascii)
-                    && preview.is_none_or(str::is_ascii)
-                {
-                    assert!(
-                        line_text(&line).is_ascii(),
-                        "ASCII mode emitted non-ASCII for width={width}"
+        for &(name, target, preview) in &cases {
+            let badges = [
+                preview.map(|p| HeaderBadge::Text(Cow::Borrowed(p), theme.chrome.muted)),
+                Some(HeaderBadge::Diff(DiffStats {
+                    additions: Some(4),
+                    deletions: Some(2),
+                })),
+            ];
+            for badge in badges {
+                for width in 0..=80 {
+                    let line = build_header_line(
+                        HeaderParts {
+                            marker,
+                            marker_style: theme.chrome.muted,
+                            icon,
+                            name,
+                            header_style: theme.tool.ok,
+                            target,
+                            target_style: theme.tool.body,
+                            badge: badge.clone(),
+                            duration: Some("1.4s"),
+                        },
+                        &theme,
+                        width,
+                        ascii,
                     );
+                    let w = line_width(&line);
+                    assert!(
+                        w <= width,
+                        "width overflow for width={width} ascii={ascii} name={name}: got {w} ({:?})",
+                        line_text(&line)
+                    );
+                    if ascii
+                        && name.is_ascii()
+                        && target.is_none_or(str::is_ascii)
+                        && preview.is_none_or(str::is_ascii)
+                    {
+                        assert!(
+                            line_text(&line).is_ascii(),
+                            "ASCII mode emitted non-ASCII for width={width}"
+                        );
+                    }
                 }
             }
         }
@@ -89,7 +95,7 @@ fn header_width_never_exceeds_inner_width_across_0_to_80_including_cjk_and_emoji
 }
 
 #[test]
-fn header_keeps_short_preview_intact_while_truncating_long_summary() {
+fn header_keeps_badge_intact_while_truncating_long_target() {
     let theme = Theme::default();
     let line = build_header_line(
         HeaderParts {
@@ -98,10 +104,12 @@ fn header_keeps_short_preview_intact_while_truncating_long_summary() {
             icon: "✓",
             name: "patch",
             header_style: theme.tool.ok,
-            summary: Some("crates/ox-tui/src/render/ui/very_long_module_name_here.rs"),
-            summary_style: theme.tool.body,
-            diff_stats: None,
-            preview: Some(("+4 -2", theme.chrome.muted)),
+            target: Some("crates/ox-tui/src/render/ui/very_long_module_name_here.rs"),
+            target_style: theme.tool.body,
+            badge: Some(HeaderBadge::Text(
+                Cow::Borrowed("+4 -2"),
+                theme.chrome.muted,
+            )),
             duration: None,
         },
         &theme,
@@ -112,44 +120,182 @@ fn header_keeps_short_preview_intact_while_truncating_long_summary() {
     assert!(text.width() <= 40, "line too wide: {text:?}");
     assert!(
         text.ends_with("  +4 -2"),
-        "short preview should remain intact: {text:?}"
+        "badge should remain intact: {text:?}"
     );
     assert!(
         text.contains('…'),
-        "long summary should be truncated with ellipsis: {text:?}"
+        "long target should be truncated with ellipsis: {text:?}"
     );
 }
 
 #[test]
-fn fallback_args_summary_covers_json_and_raw_variants() {
-    assert_eq!(fallback_args_summary(""), None);
-    assert_eq!(fallback_args_summary("   "), None);
-    assert_eq!(fallback_args_summary("{}"), None);
-    assert_eq!(fallback_args_summary(" { } "), None);
+fn header_keeps_badge_with_short_target_at_exact_fit_width() {
+    let theme = Theme::default();
+    // "▸  ✓ read a  2 lines" is exactly 20 columns wide.
+    let line = build_header_line(
+        HeaderParts {
+            marker: "▸",
+            marker_style: theme.chrome.muted,
+            icon: "✓",
+            name: "read",
+            header_style: theme.tool.ok,
+            target: Some("a"),
+            target_style: theme.tool.body,
+            badge: Some(HeaderBadge::Text(
+                Cow::Borrowed("2 lines"),
+                theme.chrome.muted,
+            )),
+            duration: None,
+        },
+        &theme,
+        20,
+        false,
+    );
+    assert_eq!(line_text(&line), "▸  ✓ read a  2 lines");
+}
 
+#[test]
+fn summarize_args_formats_scalars_arrays_and_single_key_objects() {
+    assert_eq!(summarize_args(""), (None, None));
+    assert_eq!(summarize_args("   "), (None, None));
+    assert_eq!(summarize_args("{}"), (None, None));
+    assert_eq!(summarize_args(" { } "), (None, None));
+
+    // Single-key string drops `key=` noise and omits overflow when single-line.
     assert_eq!(
-        fallback_args_summary(r#"{"path":"src/lib.rs"}"#).as_deref(),
-        Some("path=src/lib.rs")
+        summarize_args(r#"{"path":"src/lib.rs"}"#),
+        (Some("src/lib.rs".into()), None)
+    );
+
+    // Single-key multiline string emits a titled Text overflow block.
+    let (target, overflow) = summarize_args(r#"{"script":"echo a\necho b"}"#);
+    assert_eq!(target.as_deref(), Some("echo a echo b"));
+    assert_eq!(
+        overflow,
+        Some(DisplayBlock::Text {
+            title: Some("script".into()),
+            content: "echo a\necho b".into(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
+    );
+
+    // Single-key string array uses shell-token formatting with zero overflow.
+    assert_eq!(
+        summarize_args(r#"{"argv":["cargo","check"]}"#),
+        (Some("cargo check".into()), None)
+    );
+
+    // Single-key scalars keep `key=value` with zero overflow.
+    assert_eq!(summarize_args(r#"{"k":1}"#), (Some("k=1".into()), None));
+    assert_eq!(
+        summarize_args(r#"{"force":true}"#),
+        (Some("force=true".into()), None)
     );
     assert_eq!(
-        fallback_args_summary(r#"{"a":"","b":"hello world","c":[1,2],"d":{"x":1}}"#).as_deref(),
-        Some(r#"a="" b="hello world" c=[2]"#)
+        summarize_args(r#"{"empty":null}"#),
+        (Some("empty=null".into()), None)
+    );
+
+    // Top-level JSON string arrays use shell-token quoting.
+    assert_eq!(
+        summarize_args(r#"["cargo","check"]"#),
+        (Some("cargo check".into()), None)
     );
     assert_eq!(
-        fallback_args_summary(r#"{"flag":true,"n":7,"obj":{"k":1,"m":2}}"#).as_deref(),
-        Some("flag=true n=7 obj={2}")
+        summarize_args(r#"["rg","foo bar","src"]"#),
+        (Some(r#"rg "foo bar" src"#.into()), None)
+    );
+
+    // Top-level short scalar array formats as comma-separated scalars.
+    assert_eq!(summarize_args("[1, 2, 3]"), (Some("1, 2, 3".into()), None));
+
+    // Complex array shows `[N items]` and pretty JSON Code block.
+    let (target, overflow) = summarize_args(r#"[{"a":1},{"b":2}]"#);
+    assert_eq!(target.as_deref(), Some("[2 items]"));
+    assert!(matches!(
+        overflow.as_ref(),
+        Some(DisplayBlock::Code {
+            lang: Some(lang),
+            title: Some(title),
+            ..
+        }) if lang == "json" && title == "args"
+    ));
+}
+
+#[test]
+fn summarize_args_eliminates_duplication_for_multi_key_objects_and_raw_text() {
+    // Multi-key object with all lossless values emits NO overflow block.
+    assert_eq!(
+        summarize_args(r#"{"limit":5,"query":"tool display","tags":["tui","core"]}"#),
+        (
+            Some(r#"limit=5 query="tool display" tags=[tui, core]"#.into()),
+            None
+        )
+    );
+
+    // Multi-key object with >3 keys marks `+1` and only puts the overflow key in Fields.
+    let (target, overflow) = summarize_args(r#"{"a":"","b":"hello world","c":[1,2],"d":{"x":1}}"#);
+    assert_eq!(
+        target.as_deref(),
+        Some(r#"a="" b="hello world" c=[1, 2] +1"#)
     );
     assert_eq!(
-        fallback_args_summary(r#"{"empty":null}"#).as_deref(),
-        Some("empty=null")
+        overflow,
+        Some(DisplayBlock::Fields {
+            title: None,
+            fields: vec![DisplayField {
+                key: "d".into(),
+                value: r#"{"x":1}"#.into(),
+            }],
+        })
     );
+
+    // Multi-key object with nested object excludes lossless sibling keys from overflow.
+    let (target, overflow) = summarize_args(r#"{"flag":true,"n":7,"obj":{"k":1,"m":2}}"#);
+    assert_eq!(target.as_deref(), Some("flag=true n=7 obj={2}"));
     assert_eq!(
-        fallback_args_summary("[1, 2, 3]").as_deref(),
-        Some("[1, 2, 3]")
+        overflow,
+        Some(DisplayBlock::Fields {
+            title: None,
+            fields: vec![DisplayField {
+                key: "obj".into(),
+                value: r#"{"k":1,"m":2}"#.into(),
+            }],
+        })
     );
+
+    // Multi-key object with >4 scalar array formats overflow cleanly without JSON brackets.
+    let (target, overflow) = summarize_args(r#"{"limit":5,"tags":["a","b","c","d","e"]}"#);
+    assert_eq!(target.as_deref(), Some("limit=5 tags=[5]"));
     assert_eq!(
-        fallback_args_summary("raw\n  arg\tvalue").as_deref(),
-        Some("raw arg value")
+        overflow,
+        Some(DisplayBlock::Fields {
+            title: None,
+            fields: vec![DisplayField {
+                key: "tags".into(),
+                value: "a, b, c, d, e".into(),
+            }],
+        })
+    );
+
+    // Raw non-JSON text only emits `args` block when multiline or truncated.
+    assert_eq!(
+        summarize_args("single line raw"),
+        (Some("single line raw".into()), None)
+    );
+    let (target, overflow) = summarize_args("raw\n  arg\tvalue");
+    assert_eq!(target.as_deref(), Some("raw arg value"));
+    assert_eq!(
+        overflow,
+        Some(DisplayBlock::Text {
+            title: Some("args".into()),
+            content: "raw\n  arg\tvalue".into(),
+            is_error: false,
+            truncated: false,
+            omitted_lines: None,
+        })
     );
 }
 
@@ -190,7 +336,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         out.len() > 1,
         "expanded metadata-only display should not be blank"
     );
-    assert!(line_text(&out[1]).contains(r#"out: package = "ox""#));
+    assert_eq!(line_text(&out[1]), r#"   │ package = "ox""#);
 
     // Display with only an empty block on Error falls back to raw error.
     let empty_block_display = ToolDisplay::default().with_block(DisplayBlock::Text {
@@ -215,24 +361,26 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         },
         ctx,
     );
-    assert!(line_text(&err_out[1]).contains("err: permission denied"));
+    assert_eq!(line_text(&err_out[1]), "   │ permission denied");
+    assert_eq!(err_out[1].spans[1].style, theme.tool.error);
 
-    // Metadata-only display on Running falls back to structured args.
+    // Running with explicit summary omits redundant body lines; overflow args still render.
     let running_status = ToolCallStatus::Running;
     let mut run_out = Vec::new();
     render_tool_call(
         &mut run_out,
         ToolCallView {
             name: "fetch",
-            arguments: r#"{"url":"https://example.com"}"#,
+            arguments: r#"{"a":1,"b":2,"c":3,"url":"https://example.com"}"#,
             summary: None,
             status: &running_status,
-            display: Some(&display),
+            display: None,
             started_at: None,
             duration: None,
         },
         ctx,
     );
+    assert_eq!(run_out.len(), 2);
     assert!(line_text(&run_out[1]).contains("url: https://example.com"));
 }
 
@@ -275,7 +423,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ctx,
     );
     assert_eq!(solo_out.len(), 2);
-    assert_eq!(line_text(&solo_out[1]), "   │ out: fallback line");
+    assert_eq!(line_text(&solo_out[1]), "   │ fallback line");
 
     // Followed by a real block: emits no stray separator gutter before the real block.
     let paired = ToolDisplay::default()
@@ -343,8 +491,8 @@ fn fallback_output_strips_trailing_newline_and_crlf() {
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
     assert_eq!(texts.len(), 3, "no spurious trailing gutter row: {texts:?}");
-    assert_eq!(texts[1], "   │ out: first line");
-    assert_eq!(texts[2], "   │      second line");
+    assert_eq!(texts[1], "   │ first line");
+    assert_eq!(texts[2], "   │ second line");
     assert!(texts.iter().all(|t| !t.contains('\r')));
 }
 
@@ -522,13 +670,18 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
                 ToolCallStatus::Running => running_glyph,
             };
 
+            let (arguments, summary) = if matches!(status, ToolCallStatus::Running) {
+                (r#"{"a":1,"b":2,"c":3,"cmd":"cargo test"}"#, None)
+            } else {
+                (r#"{"cmd":"cargo test"}"#, Some("cargo test"))
+            };
             let mut out = Vec::new();
             render_tool_call(
                 &mut out,
                 ToolCallView {
                     name: "exec",
-                    arguments: r#"{"cmd":"cargo test"}"#,
-                    summary: Some("cargo test"),
+                    arguments,
+                    summary,
                     status,
                     display: None,
                     started_at: None,
@@ -958,6 +1111,148 @@ fn collapsed_error_excerpt_aligns_under_icon_col_in_unicode_and_ascii() {
 }
 
 #[test]
+fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: false,
+    };
+
+    // Bash stderr block wins over raw `stderr:\n...` header line for collapsed error excerpt.
+    let bash_status =
+        ToolCallStatus::Error("stderr:\nfatal: not a git repo\n[exit status: 128]".into());
+    let bash_display = ToolDisplay::default()
+        .with_summary("git status")
+        .with_preview("exit 128")
+        .with_block(DisplayBlock::Text {
+            title: None,
+            content: "fatal: not a git repo".into(),
+            is_error: true,
+            truncated: false,
+            omitted_lines: None,
+        });
+    let mut bash_out = Vec::new();
+    render_tool_call(
+        &mut bash_out,
+        ToolCallView {
+            name: "bash",
+            arguments: "",
+            summary: None,
+            status: &bash_status,
+            display: Some(&bash_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(line_text(&bash_out[0]), "▸  ✗ bash git status  exit 128");
+    assert_eq!(line_text(&bash_out[1]), "   └ fatal: not a git repo");
+
+    // Tautological "error" preview is suppressed; duplicate excerpt equal to badge is suppressed.
+    let mcp_status = ToolCallStatus::Error("timeout".into());
+    let mcp_display = ToolDisplay::default().with_preview("error");
+    let mut mcp_out = Vec::new();
+    render_tool_call(
+        &mut mcp_out,
+        ToolCallView {
+            name: "mcp",
+            arguments: "",
+            summary: Some("query"),
+            status: &mcp_status,
+            display: Some(&mcp_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(line_text(&mcp_out[0]), "▸  ✗ mcp query");
+    assert_eq!(line_text(&mcp_out[1]), "   └ timeout");
+
+    let dup_display = ToolDisplay::default().with_preview("Timeout");
+    let mut dup_out = Vec::new();
+    render_tool_call(
+        &mut dup_out,
+        ToolCallView {
+            name: "mcp",
+            arguments: "",
+            summary: Some("query"),
+            status: &mcp_status,
+            display: Some(&dup_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(
+        dup_out.len(),
+        1,
+        "duplicate collapsed error excerpt must be suppressed"
+    );
+    assert_eq!(line_text(&dup_out[0]), "▸  ✗ mcp query  Timeout");
+}
+
+#[test]
+fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 80,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 80,
+        ascii: false,
+    };
+
+    // Tautological "ok" preview falls back to line count; empty Ok omits badge.
+    let ok_status = ToolCallStatus::Ok("first\nsecond".into());
+    let ok_display = ToolDisplay::default().with_preview("ok");
+    let mut ok_out = Vec::new();
+    render_tool_call(
+        &mut ok_out,
+        ToolCallView {
+            name: "ping",
+            arguments: "",
+            summary: None,
+            status: &ok_status,
+            display: Some(&ok_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(line_text(&ok_out[0]), "▸  ✓ ping  2 lines");
+
+    let empty_ok = ToolCallStatus::Ok(String::new());
+    let mut empty_out = Vec::new();
+    render_tool_call(
+        &mut empty_out,
+        ToolCallView {
+            name: "noop",
+            arguments: "",
+            summary: None,
+            status: &empty_ok,
+            display: None,
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(line_text(&empty_out[0]), "▸  ✓ noop");
+}
+
+#[test]
 fn tab_expansion_ansi_stripping_and_duration_formatting_work_cleanly() {
     assert_eq!(expand_tabs("a\tb"), "a    b");
     assert_eq!(expand_tabs("plain"), "plain");
@@ -1068,5 +1363,349 @@ fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
         },
         ctx,
     );
-    assert_eq!(line_text(&ansi_out[1]), "   │ out: ok    val");
+    assert_eq!(line_text(&ansi_out[1]), "   │ ok    val");
+}
+
+#[test]
+fn summarize_args_handles_json_scalars_empty_collections_and_control_strings() {
+    assert_eq!(summarize_args(r#""   ""#), (None, None));
+    let (str_target, str_overflow) = summarize_args(r#""line1\nline2""#);
+    assert_eq!(str_target.as_deref(), Some("line1 line2"));
+    assert!(matches!(str_overflow, Some(DisplayBlock::Text { .. })));
+    assert_eq!(summarize_args("42"), (Some("42".to_owned()), None));
+    assert_eq!(summarize_args("false"), (Some("false".to_owned()), None));
+    assert_eq!(summarize_args("null"), (Some("null".to_owned()), None));
+
+    let (ctrl_target, ctrl_overflow) = summarize_args(r#"{"k":"\u0007\u0008"}"#);
+    assert_eq!(ctrl_target.as_deref(), Some(r#"k="""#));
+    assert!(matches!(ctrl_overflow, Some(DisplayBlock::Text { .. })));
+
+    let long_key = "k".repeat(super::MAX_SUMMARY_CHARS + 10);
+    let long_scalar_json = format!(r#"{{"{long_key}": 12345}}"#);
+    let (long_target, long_overflow) = summarize_args(&long_scalar_json);
+    assert!(long_target.is_some());
+    assert!(matches!(long_overflow, Some(DisplayBlock::Fields { .. })));
+
+    let (nested_target, nested_overflow) = summarize_args(r#"{"cfg":{"a":1,"b":2}}"#);
+    assert_eq!(nested_target.as_deref(), Some("cfg={2}"));
+    assert!(matches!(
+        &nested_overflow,
+        Some(DisplayBlock::Code {
+            lang: Some(lang),
+            ..
+        }) if lang == "json"
+    ));
+
+    assert_eq!(
+        summarize_args(r#"{"empty":{}}"#),
+        (Some("empty={}".to_owned()), None)
+    );
+    assert_eq!(
+        summarize_args(r#"{"list":[]}"#),
+        (Some("list=[]".to_owned()), None)
+    );
+}
+
+#[test]
+fn summarize_args_handles_multi_key_overflow_and_complex_arrays() {
+    let long_val = "x".repeat(super::MAX_SUMMARY_CHARS + 10);
+    let first_over = format!(r#"{{"first":"{long_val}","second":false}}"#);
+    let (target, overflow) = summarize_args(&first_over);
+    assert!(target.as_deref().is_some_and(|s| s.ends_with("+1")));
+    let Some(DisplayBlock::Fields { fields, .. }) = overflow else {
+        panic!("expected Fields overflow");
+    };
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[1].key, "second");
+    assert_eq!(fields[1].value, "false");
+
+    let mid_val = "y".repeat(super::MAX_SUMMARY_CHARS / 2 + 10);
+    let second_over = format!(r#"{{"a":"{mid_val}","b":"{mid_val}","c":1}}"#);
+    let (target2, overflow2) = summarize_args(&second_over);
+    assert!(target2.as_deref().is_some_and(|s| s.ends_with("+2")));
+    assert!(matches!(overflow2, Some(DisplayBlock::Fields { .. })));
+
+    let (ctrl_arr_target, ctrl_arr_overflow) =
+        summarize_args(r#"{"a_tags":["ok","bad\nline"],"b_objs":[{"x":1}],"c_ctrl":"\u0007"}"#);
+    assert_eq!(
+        ctrl_arr_target.as_deref(),
+        Some(r#"a_tags=[2] b_objs=[1] c_ctrl="""#)
+    );
+    assert_eq!(
+        summarize_args(r#"{"a":"plain","b":1}"#),
+        (Some("a=plain b=1".to_owned()), None)
+    );
+    assert!(matches!(
+        ctrl_arr_overflow,
+        Some(DisplayBlock::Fields { .. })
+    ));
+
+    let (scalar_arr_target, scalar_arr_overflow) =
+        summarize_args(r#"{"a":1,"b":2,"c":3,"z_arr":[1,false,"hi"]}"#);
+    assert_eq!(scalar_arr_target.as_deref(), Some("a=1 b=2 c=3 +1"));
+    let Some(DisplayBlock::Fields { fields, .. }) = scalar_arr_overflow else {
+        panic!("expected Fields overflow for omitted scalar array");
+    };
+    assert_eq!(fields[0].value, "1, false, hi");
+}
+
+#[test]
+fn summarize_args_handles_empty_mixed_and_truncated_arrays() {
+    assert_eq!(summarize_args("[]"), (Some("[]".to_owned()), None));
+
+    let (mixed_target, mixed_overflow) = summarize_args(r#"["", "line1\nline2", 42, false]"#);
+    assert_eq!(
+        mixed_target.as_deref(),
+        Some(r#""", line1 line2, 42, false"#)
+    );
+    assert!(matches!(mixed_overflow, Some(DisplayBlock::Text { .. })));
+
+    let (single_obj_target, single_obj_overflow) = summarize_args(r#"[{"a":1}]"#);
+    assert_eq!(single_obj_target.as_deref(), Some("[1 item]"));
+    assert!(matches!(
+        single_obj_overflow,
+        Some(DisplayBlock::Code { .. })
+    ));
+
+    let (str_arr_target, str_arr_overflow) =
+        summarize_args(r#"["", "\u0007", "hello world", "line1\nline2"]"#);
+    assert_eq!(
+        str_arr_target.as_deref(),
+        Some(r#""" "" "hello world" "line1 line2""#)
+    );
+    let Some(DisplayBlock::Text { content, .. }) = str_arr_overflow else {
+        panic!("expected Text overflow for lossy string array");
+    };
+    assert!(content.contains("\"hello world\""));
+}
+
+#[test]
+fn badge_covers_diff_only_stats_and_error_preview_override() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 60,
+        ascii: false,
+    };
+
+    let add_only = ToolDisplay {
+        summary: None,
+        preview: None,
+        blocks: vec![DisplayBlock::Diff {
+            path: None,
+            lang: None,
+            content: String::new(),
+            additions: Some(5),
+            deletions: None,
+            truncated: false,
+            omitted_lines: None,
+        }],
+    };
+    let del_only = ToolDisplay {
+        summary: None,
+        preview: Some("patch rejected".into()),
+        blocks: vec![DisplayBlock::Diff {
+            path: None,
+            lang: None,
+            content: String::new(),
+            additions: None,
+            deletions: Some(3),
+            truncated: false,
+            omitted_lines: None,
+        }],
+    };
+
+    let ok = ToolCallStatus::Ok(String::new());
+    let mut add_out = Vec::new();
+    render_tool_call(
+        &mut add_out,
+        ToolCallView {
+            name: "edit",
+            arguments: "",
+            summary: None,
+            status: &ok,
+            display: Some(&add_only),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert!(line_text(&add_out[0]).contains("+5"));
+
+    let err = ToolCallStatus::Error("raw failure".into());
+    let mut del_err_out = Vec::new();
+    render_tool_call(
+        &mut del_err_out,
+        ToolCallView {
+            name: "edit",
+            arguments: "",
+            summary: None,
+            status: &err,
+            display: Some(&del_only),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert!(line_text(&del_err_out[0]).contains("patch rejected"));
+    assert!(line_text(&del_err_out[1]).contains("raw failure"));
+}
+
+#[test]
+fn collapsed_error_covers_markdown_fallback_and_tiny_width() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 60,
+        ascii: false,
+    };
+    let err = ToolCallStatus::Error("raw failure".into());
+
+    let md_err_display = ToolDisplay {
+        summary: None,
+        preview: None,
+        blocks: vec![DisplayBlock::Markdown {
+            title: None,
+            content: "markdown error detail".into(),
+            truncated: false,
+            omitted_lines: None,
+        }],
+    };
+    let mut md_err_out = Vec::new();
+    render_tool_call(
+        &mut md_err_out,
+        ToolCallView {
+            name: "check",
+            arguments: "",
+            summary: None,
+            status: &err,
+            display: Some(&md_err_display),
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert!(line_text(&md_err_out[1]).contains("markdown error detail"));
+
+    let tiny_ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 4,
+            theme: &theme,
+            expanded: false,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 4,
+        ascii: false,
+    };
+    let mut tiny_out = Vec::new();
+    render_tool_call(
+        &mut tiny_out,
+        ToolCallView {
+            name: "check",
+            arguments: "",
+            summary: None,
+            status: &err,
+            display: Some(&md_err_display),
+            started_at: None,
+            duration: None,
+        },
+        tiny_ctx,
+    );
+    assert_eq!(tiny_out.len(), 1);
+}
+
+#[test]
+fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes() {
+    assert_eq!(strip_ansi_and_controls("\x1b(B hello\x1b7"), " hello");
+    assert_eq!(super::sanitize_body_line("\x1b[31m red\x1b[0m"), " red");
+
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ascii_ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 60,
+        ascii: true,
+    };
+
+    let diff_display = ToolDisplay {
+        summary: None,
+        preview: None,
+        blocks: vec![
+            DisplayBlock::Diff {
+                path: None,
+                lang: None,
+                content: "@@ -1,3 +1,3 @@\n\n+added\n\\ No newline at end of file\n@@ -10,1 +10,1 @@\n-old\n+new"
+                    .into(),
+                additions: Some(2),
+                deletions: Some(1),
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Diff {
+                path: Some("fallback".into()),
+                lang: None,
+                content: "--- a.rs\n+++ b.rs\n@@ invalid\n+plus\n-minus".into(),
+                additions: None,
+                deletions: None,
+                truncated: false,
+                omitted_lines: None,
+            },
+            DisplayBlock::Markdown {
+                title: Some("Notes".into()),
+                content: "hello".into(),
+                truncated: true,
+                omitted_lines: Some(4),
+            },
+            DisplayBlock::Fields {
+                title: Some("Empty".into()),
+                fields: vec![],
+            },
+        ],
+    };
+    let ok = ToolCallStatus::Ok(String::new());
+    let mut out = Vec::new();
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "patch",
+            arguments: "",
+            summary: None,
+            status: &ok,
+            display: Some(&diff_display),
+            started_at: None,
+            duration: None,
+        },
+        ascii_ctx,
+    );
+    let texts: Vec<String> = out.iter().map(line_text).collect();
+    assert!(
+        texts
+            .iter()
+            .any(|l| l.contains("No newline at end of file"))
+    );
+    assert!(texts.iter().any(|l| l.contains("...")));
+    assert!(texts.iter().any(|l| l.contains("@@ invalid")));
+    assert!(texts.iter().any(|l| l.contains("4 more lines")));
+    assert!(texts.iter().any(|l| l.contains("Empty")));
 }
