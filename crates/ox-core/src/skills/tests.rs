@@ -394,7 +394,9 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             ---
             name: rust-files
             description: Triggered on Rust files
-            on_files: "*.rs, Cargo.toml"
+            on_files:
+              - "*.rs"
+              - Cargo.toml
             ---
 
             Rust body.
@@ -407,7 +409,9 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             ---
             name: edit-guard
             description: Triggered on edit tools
-            on_tools: edit, write
+            on_tools:
+              - edit
+              - write
             ---
 
             Edit body.

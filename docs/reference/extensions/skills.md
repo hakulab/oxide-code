@@ -18,7 +18,7 @@ description: Skill discovery, progressive disclosure, auto-loading, and agent ro
 
 ## Skill File Format
 
-Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` YAML frontmatter block defining `name`, `description`, and optional activation, matcher, and role fields:
+Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` [YAML 1.2](https://yaml.org/spec/1.2.2/) frontmatter block defining `name`, `description`, and optional activation, matcher, and role fields:
 
 ```markdown
 ---
@@ -45,8 +45,8 @@ Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 
 | Field            | Type              | Default                              | Description                                                                            |
 | ---------------- | ----------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
-| `name`           | `string`          | Required                             | Unique skill identifier (single-line, quoted / unquoted)                               |
-| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index (single-line or YAML block scalar)   |
+| `name`           | `string`          | Required                             | Unique skill identifier                                                                |
+| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                                      |
 | `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start)                |
 | `on_files`       | `list` / `string` | None                                 | YAML list or comma-separated file globs matched against `path` / `file_path` tool args |
 | `on_tools`       | `list` / `string` | None                                 | YAML list or comma-separated tool name globs matched before tool execution             |
@@ -54,7 +54,7 @@ Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 | `tools`          | `list` / `string` | None                                 | Optional YAML list or comma-separated tool allowlist for agent roles                   |
 | `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command                         |
 
-Scalar fields accept single-line values and YAML folded (`>`, `>-`, `>+`) or literal (`|`, `|-`, `|+`) block scalars. List fields accept YAML block sequences (`- item`), flow sequences (`[a, b]`), or comma-separated strings. Unknown frontmatter keys and `#` comment lines are ignored. Invalid `activation` or `user_invocable` values fail parsing.
+List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user_invocable` values fail parsing.
 
 ## Progressive Disclosure and Auto-Loading
 
