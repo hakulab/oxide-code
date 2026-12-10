@@ -972,6 +972,18 @@ fn tab_expansion_ansi_stripping_and_duration_formatting_work_cleanly() {
         )),
         "redlink\tkeep"
     );
+    assert_eq!(
+        strip_ansi_and_controls(concat!(
+            "\x1b]0;title\x1b\\",
+            "\x1b[32m",
+            "日本語 🚀",
+            "\x1b[0m"
+        )),
+        "日本語 🚀"
+    );
+    assert_eq!(strip_ansi_and_controls("pre\x1b["), "pre");
+    assert_eq!(strip_ansi_and_controls("pre\x1b]unterminated"), "pre");
+    assert_eq!(strip_ansi_and_controls("pre\x1b"), "pre");
 
     assert_eq!(format_duration(Duration::from_millis(999)), None);
     assert_eq!(
@@ -983,8 +995,20 @@ fn tab_expansion_ansi_stripping_and_duration_formatting_work_cleanly() {
         Some("1.4s")
     );
     assert_eq!(
+        format_duration(Duration::from_millis(59_999)).as_deref(),
+        Some("59.9s")
+    );
+    assert_eq!(
+        format_duration(Duration::from_secs(60)).as_deref(),
+        Some("1m 0s")
+    );
+    assert_eq!(
         format_duration(Duration::from_secs(72)).as_deref(),
         Some("1m 12s")
+    );
+    assert_eq!(
+        format_duration(Duration::from_secs(3600)).as_deref(),
+        Some("1h 0m")
     );
 }
 

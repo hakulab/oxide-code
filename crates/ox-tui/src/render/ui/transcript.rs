@@ -16,6 +16,9 @@ use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
 
+/// Maximum number of output lines shown for a collapsed shell transcript entry.
+const SHELL_COLLAPSED_LINES: usize = 3;
+
 #[derive(Clone, Copy)]
 struct TranscriptCtx<'a> {
     render: RenderCtx<'a>,
@@ -551,9 +554,6 @@ fn render_markdown_entry(
         ctx.ascii,
     ));
 }
-
-/// Maximum number of output lines shown for a collapsed shell transcript entry.
-const SHELL_COLLAPSED_LINES: usize = 3;
 
 fn render_shell_entry(
     out: &mut Vec<Line<'static>>,

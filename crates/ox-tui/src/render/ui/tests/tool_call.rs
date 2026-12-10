@@ -417,7 +417,6 @@ fn render_tool_display_applies_semantic_cell_colors() {
     let buf = render_buffer(&app, 80, 30);
     let theme = app.theme();
 
-    // Header: fold marker muted, tool status ok with bold name, colored diff stats.
     assert_eq!(find_cell_fg(&buf, "▾"), theme.chrome.muted.fg);
     assert_eq!(find_cell_fg(&buf, "patch"), theme.tool.ok.fg);
     assert!(
@@ -427,18 +426,14 @@ fn render_tool_display_applies_semantic_cell_colors() {
     assert_eq!(find_cell_fg(&buf, "+3"), theme.diff.added.fg);
     assert_eq!(find_cell_fg(&buf, "-1"), theme.diff.removed.fg);
 
-    // Gutter rail uses chrome.border on ok.
     assert_eq!(find_cell_fg(&buf, "│"), theme.chrome.border.fg);
 
-    // Diff semantic colors with subtle background tints on truecolor themes.
     assert_eq!(find_cell_bg(&buf, "removed_line"), theme.diff.removed.bg);
     assert_eq!(find_cell_bg(&buf, "added_line"), theme.diff.added.bg);
 
-    // Code block syntax highlighting.
     assert_eq!(find_cell_fg(&buf, "fn "), theme.code.keyword.fg);
     assert_eq!(find_cell_fg(&buf, "\"hi\""), theme.code.string.fg);
 
-    // Error text block title + body.
     assert_eq!(find_cell_fg(&buf, "stderr_note"), theme.tool.error.fg);
     assert_eq!(find_cell_fg(&buf, "fatal_detail"), theme.tool.error.fg);
 }
