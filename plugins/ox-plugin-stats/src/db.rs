@@ -93,7 +93,7 @@ pub struct ModelUsageSummary {
     pub reasoning_tokens: u64,
     /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
     pub cache_hit_pct: Option<f64>,
-    /// Mean turn duration in milliseconds, when duration telemetry is recorded.
+    /// Mean turn duration in milliseconds, when turn duration is recorded.
     pub avg_duration_ms: Option<f64>,
     /// Output throughput in tokens per second (`output_tokens / (total_duration_ms / 1000.0)`).
     pub output_tps: Option<f64>,
@@ -132,9 +132,9 @@ pub struct UsageSummary {
     pub reasoning_tokens: u64,
     /// Total estimated cost in microdollars, when at least one turn was priced.
     pub cost_micros: Option<i64>,
-    /// Mean turn duration in milliseconds, when duration telemetry is recorded.
+    /// Mean turn duration in milliseconds, when turn duration is recorded.
     pub avg_duration_ms: Option<f64>,
-    /// Mean time to first token in milliseconds, when TTFT telemetry is recorded.
+    /// Mean time to first token in milliseconds, when TTFT metrics are recorded.
     pub avg_ttft_ms: Option<f64>,
     /// Output throughput in tokens per second across the window.
     pub output_tps: Option<f64>,

@@ -1,4 +1,4 @@
-//! SQLite-backed local state and usage telemetry store (`$XDG_STATE_HOME/ox/state.db`).
+//! SQLite-backed local state and usage metrics store (`$XDG_STATE_HOME/ox/state.db`).
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +15,7 @@ pub use crate::sqlite::now_millis;
 
 const CURRENT_SCHEMA_VERSION: u32 = 1;
 
-/// Errors produced while opening or querying a [`StateStore`].
+/// Errors produced while opening or accessing a [`StateStore`].
 #[derive(Debug, Error)]
 pub enum StateError {
     /// Could not resolve an XDG state directory from environment variables.
@@ -91,48 +91,6 @@ pub struct ToolEvent {
     pub duration_ms: Option<i64>,
     /// Optional UTF-8 byte length of the tool output.
     pub output_bytes: Option<i64>,
-}
-
-/// Aggregated usage statistics for a single model.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModelUsageSummary {
-    /// Wire model identifier.
-    pub model: String,
-    /// Number of recorded turns.
-    pub turns: u64,
-    /// Total input tokens consumed.
-    pub input_tokens: u64,
-    /// Total output tokens generated.
-    pub output_tokens: u64,
-    /// Total cache-read tokens.
-    pub cache_read_tokens: u64,
-    /// Total cache-write tokens.
-    pub cache_write_tokens: u64,
-    /// Total reasoning tokens.
-    pub reasoning_tokens: u64,
-    /// Total estimated cost in microdollars.
-    pub cost_micros: i64,
-}
-
-/// Aggregated usage statistics across all models for a time window.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct UsageSummary {
-    /// Total number of recorded turns.
-    pub turns: u64,
-    /// Total input tokens consumed.
-    pub input_tokens: u64,
-    /// Total output tokens generated.
-    pub output_tokens: u64,
-    /// Total cache-read tokens.
-    pub cache_read_tokens: u64,
-    /// Total cache-write tokens.
-    pub cache_write_tokens: u64,
-    /// Total reasoning tokens.
-    pub reasoning_tokens: u64,
-    /// Total estimated cost in microdollars.
-    pub cost_micros: i64,
-    /// Per-model breakdown ordered by turn count descending, then model name ascending.
-    pub by_model: Vec<ModelUsageSummary>,
 }
 
 /// Returns the default state database path (`$XDG_STATE_HOME/ox/state.db`).
@@ -234,140 +192,6 @@ impl StateStore {
         Ok(self.conn.last_insert_rowid())
     }
 
-    /// Lists recorded usage events with `ts_ms >= since_ms` (or all events when `since_ms` is
-    /// `None`) in insertion order.
-    pub fn list_usage_events(&self, since_ms: Option<i64>) -> Result<Vec<UsageEvent>, StateError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT
-                ts_ms, session_id, provider, model,
-                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
-                reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error
-            FROM usage_events
-            WHERE (?1 IS NULL OR ts_ms >= ?1)
-            ORDER BY id ASC
-        "})?;
-
-        let rows = stmt.query_map(params![since_ms], |row| {
-            let input_tokens: i64 = row.get(4)?;
-            let output_tokens: i64 = row.get(5)?;
-            let cache_read_tokens: i64 = row.get(6)?;
-            let cache_write_tokens: i64 = row.get(7)?;
-            let reasoning_tokens: i64 = row.get(8)?;
-            let is_error: i64 = row.get(12)?;
-            Ok(UsageEvent {
-                ts_ms: row.get(0)?,
-                session_id: row.get(1)?,
-                provider: row.get(2)?,
-                model: row.get(3)?,
-                input_tokens: u64::try_from(input_tokens).unwrap_or(0),
-                output_tokens: u64::try_from(output_tokens).unwrap_or(0),
-                cache_read_tokens: u64::try_from(cache_read_tokens).unwrap_or(0),
-                cache_write_tokens: u64::try_from(cache_write_tokens).unwrap_or(0),
-                reasoning_tokens: u64::try_from(reasoning_tokens).unwrap_or(0),
-                cost_micros: row.get(9)?,
-                duration_ms: row.get(10)?,
-                ttft_ms: row.get(11)?,
-                is_error: is_error != 0,
-            })
-        })?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StateError::from)
-    }
-
-    /// Lists recorded tool events with `ts_ms >= since_ms` (or all events when `since_ms` is
-    /// `None`) in insertion order.
-    pub fn list_tool_events(&self, since_ms: Option<i64>) -> Result<Vec<ToolEvent>, StateError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
-            FROM tool_events
-            WHERE (?1 IS NULL OR ts_ms >= ?1)
-            ORDER BY id ASC
-        "})?;
-
-        let rows = stmt.query_map(params![since_ms], |row| {
-            let is_error: i64 = row.get(3)?;
-            Ok(ToolEvent {
-                ts_ms: row.get(0)?,
-                session_id: row.get(1)?,
-                tool_name: row.get(2)?,
-                is_error: is_error != 0,
-                duration_ms: row.get(4)?,
-                output_bytes: row.get(5)?,
-            })
-        })?;
-
-        rows.collect::<Result<Vec<_>, _>>()
-            .map_err(StateError::from)
-    }
-
-    /// Queries aggregated usage statistics for events with `ts_ms >= since_ms`, or all events when
-    /// `since_ms` is `None`.
-    pub fn query_usage_since(&self, since_ms: Option<i64>) -> Result<UsageSummary, StateError> {
-        let mut stmt = self.conn.prepare(indoc! {"
-            SELECT
-                model,
-                COUNT(*) AS turns,
-                COALESCE(SUM(input_tokens), 0) AS input_tokens,
-                COALESCE(SUM(output_tokens), 0) AS output_tokens,
-                COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
-                COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
-                COALESCE(SUM(cost_micros), 0) AS cost_micros
-            FROM usage_events
-            WHERE (?1 IS NULL OR ts_ms >= ?1)
-            GROUP BY model
-            ORDER BY turns DESC, model ASC
-        "})?;
-
-        let rows = stmt.query_map(params![since_ms], |row| {
-            let turns: i64 = row.get(1)?;
-            let input_tokens: i64 = row.get(2)?;
-            let output_tokens: i64 = row.get(3)?;
-            let cache_read_tokens: i64 = row.get(4)?;
-            let cache_write_tokens: i64 = row.get(5)?;
-            let reasoning_tokens: i64 = row.get(6)?;
-            let cost_micros: i64 = row.get(7)?;
-            Ok(ModelUsageSummary {
-                model: row.get(0)?,
-                turns: u64::try_from(turns).unwrap_or(0),
-                input_tokens: u64::try_from(input_tokens).unwrap_or(0),
-                output_tokens: u64::try_from(output_tokens).unwrap_or(0),
-                cache_read_tokens: u64::try_from(cache_read_tokens).unwrap_or(0),
-                cache_write_tokens: u64::try_from(cache_write_tokens).unwrap_or(0),
-                reasoning_tokens: u64::try_from(reasoning_tokens).unwrap_or(0),
-                cost_micros,
-            })
-        })?;
-
-        let mut summary = UsageSummary::default();
-        for row in rows {
-            let model_summary = row?;
-            summary.turns = summary.turns.saturating_add(model_summary.turns);
-            summary.input_tokens = summary
-                .input_tokens
-                .saturating_add(model_summary.input_tokens);
-            summary.output_tokens = summary
-                .output_tokens
-                .saturating_add(model_summary.output_tokens);
-            summary.cache_read_tokens = summary
-                .cache_read_tokens
-                .saturating_add(model_summary.cache_read_tokens);
-            summary.cache_write_tokens = summary
-                .cache_write_tokens
-                .saturating_add(model_summary.cache_write_tokens);
-            summary.reasoning_tokens = summary
-                .reasoning_tokens
-                .saturating_add(model_summary.reasoning_tokens);
-            summary.cost_micros = summary
-                .cost_micros
-                .saturating_add(model_summary.cost_micros);
-            summary.by_model.push(model_summary);
-        }
-
-        Ok(summary)
-    }
-
     /// Reads and deserializes a JSON value from `state_kv`, returning `None` if `key` is absent.
     pub fn get_kv<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, StateError> {
         get_kv_with(&self.conn, key)
@@ -449,6 +273,11 @@ impl StateStore {
         tx.commit()?;
         Ok(Self { conn, path })
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
+    }
 }
 
 fn get_kv_with<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>, StateError> {
@@ -486,75 +315,17 @@ mod tests {
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
 
-    use super::{ModelUsageSummary, StateError, StateStore, ToolEvent, UsageEvent, UsageSummary};
-    use crate::test_support::{TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER};
+    use super::{StateError, StateStore, ToolEvent, UsageEvent};
+    use crate::test_support::{
+        TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, read_tool_events, read_usage_events,
+    };
 
     #[test]
-    fn record_usage_and_query_usage_since_aggregate_and_filter() {
+    fn record_usage_and_tool_events_persist_all_fields() {
         let store = StateStore::open_in_memory().expect("open in-memory state store");
+        assert_eq!(store.path(), None);
 
-        let empty = store.query_usage_since(None).expect("query empty");
-        assert_eq!(empty, UsageSummary::default());
-
-        store
-            .record_usage(&sample_event(1_000, TEST_MODEL, 100, 50))
-            .expect("record first");
-        store
-            .record_usage(&sample_event(2_000, TEST_MODEL, 200, 80))
-            .expect("record second");
-        store
-            .record_usage(&sample_event(3_000, TEST_MODEL_ALT, 300, 120))
-            .expect("record third");
-
-        let all = store.query_usage_since(None).expect("query all");
-        assert_eq!(all.turns, 3);
-        assert_eq!(all.input_tokens, 600);
-        assert_eq!(all.output_tokens, 250);
-        assert_eq!(all.cache_read_tokens, 30);
-        assert_eq!(all.cache_write_tokens, 15);
-        assert_eq!(all.reasoning_tokens, 60);
-        assert_eq!(all.cost_micros, 750);
-        assert_eq!(
-            all.by_model,
-            vec![
-                ModelUsageSummary {
-                    model: TEST_MODEL.into(),
-                    turns: 2,
-                    input_tokens: 300,
-                    output_tokens: 130,
-                    cache_read_tokens: 20,
-                    cache_write_tokens: 10,
-                    reasoning_tokens: 40,
-                    cost_micros: 500,
-                },
-                ModelUsageSummary {
-                    model: TEST_MODEL_ALT.into(),
-                    turns: 1,
-                    input_tokens: 300,
-                    output_tokens: 120,
-                    cache_read_tokens: 10,
-                    cache_write_tokens: 5,
-                    reasoning_tokens: 20,
-                    cost_micros: 250,
-                },
-            ]
-        );
-
-        let recent = store
-            .query_usage_since(Some(2_000))
-            .expect("query since 2000");
-        assert_eq!(recent.turns, 2);
-        assert_eq!(recent.input_tokens, 500);
-        assert_eq!(recent.output_tokens, 200);
-        assert_eq!(recent.reasoning_tokens, 40);
-        assert_eq!(recent.by_model.len(), 2);
-    }
-
-    #[test]
-    fn record_usage_and_tool_events_list_all_fields_in_order_with_since_filter() {
-        let store = StateStore::open_in_memory().expect("open in-memory state store");
-
-        let older_usage = UsageEvent {
+        let first_usage = UsageEvent {
             ts_ms: 4_000,
             session_id: Some("session-1".into()),
             provider: TEST_PROVIDER.into(),
@@ -569,7 +340,7 @@ mod tests {
             ttft_ms: None,
             is_error: false,
         };
-        let newer_usage = UsageEvent {
+        let second_usage = UsageEvent {
             ts_ms: 5_000,
             session_id: Some("session-42".into()),
             provider: TEST_PROVIDER.into(),
@@ -586,27 +357,15 @@ mod tests {
         };
 
         let first_usage_id = store
-            .record_usage(&older_usage)
-            .expect("record older usage");
+            .record_usage(&first_usage)
+            .expect("record first usage");
         let second_usage_id = store
-            .record_usage(&newer_usage)
-            .expect("record newer usage");
+            .record_usage(&second_usage)
+            .expect("record second usage");
         assert!(second_usage_id > first_usage_id);
+        assert_eq!(read_usage_events(&store), vec![first_usage, second_usage]);
 
-        assert_eq!(
-            store
-                .list_usage_events(None)
-                .expect("list all usage events"),
-            vec![older_usage, newer_usage.clone()]
-        );
-        assert_eq!(
-            store
-                .list_usage_events(Some(5_000))
-                .expect("list usage events since 5000"),
-            vec![newer_usage]
-        );
-
-        let older_tool = ToolEvent {
+        let first_tool = ToolEvent {
             ts_ms: 4_100,
             session_id: None,
             tool_name: "read".into(),
@@ -614,7 +373,7 @@ mod tests {
             duration_ms: Some(12),
             output_bytes: Some(256),
         };
-        let newer_tool = ToolEvent {
+        let second_tool = ToolEvent {
             ts_ms: 5_100,
             session_id: Some("session-42".into()),
             tool_name: "bash".into(),
@@ -624,23 +383,13 @@ mod tests {
         };
 
         let first_tool_id = store
-            .record_tool_event(&older_tool)
-            .expect("record older tool");
+            .record_tool_event(&first_tool)
+            .expect("record first tool");
         let second_tool_id = store
-            .record_tool_event(&newer_tool)
-            .expect("record newer tool");
+            .record_tool_event(&second_tool)
+            .expect("record second tool");
         assert!(second_tool_id > first_tool_id);
-
-        assert_eq!(
-            store.list_tool_events(None).expect("list all tool events"),
-            vec![older_tool, newer_tool.clone()]
-        );
-        assert_eq!(
-            store
-                .list_tool_events(Some(5_100))
-                .expect("list tool events since 5100"),
-            vec![newer_tool]
-        );
+        assert_eq!(read_tool_events(&store), vec![first_tool, second_tool]);
     }
 
     #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -727,23 +476,5 @@ mod tests {
                 max_supported: 1
             }
         ));
-    }
-
-    fn sample_event(ts_ms: i64, model: &str, input: u64, output: u64) -> UsageEvent {
-        UsageEvent {
-            ts_ms,
-            session_id: Some("session-1".into()),
-            provider: TEST_PROVIDER.into(),
-            model: model.into(),
-            input_tokens: input,
-            output_tokens: output,
-            cache_read_tokens: 10,
-            cache_write_tokens: 5,
-            reasoning_tokens: 20,
-            cost_micros: Some(250),
-            duration_ms: Some(1200),
-            ttft_ms: Some(180),
-            is_error: false,
-        }
     }
 }
