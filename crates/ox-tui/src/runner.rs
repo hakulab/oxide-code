@@ -44,13 +44,17 @@ use self::actions::{
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
-use crate::app::App;
+use crate::app::{App, FullscreenMode};
+use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::render;
 
 const SPINNER_TICK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// Minimum interval between streaming-only redraws (~60 fps).
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+/// Debounce delay before re-invoking an active plugin view after terminal resize events.
+const PLUGIN_VIEW_RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
 
 /// Maximum number of additional immediately-ready agent events drained per tick.
 const MAX_DRAIN_AGENT_EVENTS: usize = 256;
@@ -213,6 +217,11 @@ enum EditorOutcome {
 struct PluginCommandOutcome {
     plugin: String,
     command: String,
+    args: String,
+    viewport: (u16, u16),
+    is_resize_refresh: bool,
+    expected_generation: Option<u64>,
+    parsed_view: Option<CachedPluginView>,
     result: Result<PluginCommandOutput, PluginError>,
 }
 
@@ -335,7 +344,8 @@ impl Drop for CancelOnDrop {
 
 struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     terminal: &'ctx mut Terminal<B>,
-    terminal_width: &'ctx mut u16,
+    terminal_size: &'ctx mut (u16, u16),
+    plugin_view_resize_deadline: &'ctx mut Option<Instant>,
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
     handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C, U, M>,
@@ -343,6 +353,10 @@ struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     shell_cancel: &'ctx CancelOnDrop,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "top-level tokio::select! event loop multiplexing terminal, agent, timer, and plugin channels"
+)]
 async fn run_loop<'a, B, S, Sig, F, R, E, K, W, C, U, M>(
     terminal: &mut Terminal<B>,
     app: &mut App,
@@ -364,7 +378,9 @@ where
     U: FnMut(&mut Terminal<B>) -> Result<()>,
     M: FnMut(&mut Terminal<B>) -> Result<()>,
 {
-    let mut terminal_width = terminal.size()?.width;
+    let initial_size = terminal.size()?;
+    let mut terminal_size = (initial_size.width, initial_size.height);
+    let mut plugin_view_resize_deadline: Option<Instant> = None;
     let mut active_turn = ActiveTurn::default();
     let shell_cancel = CancelOnDrop::new();
     let mut refresher = StatuslineRefresher::new();
@@ -382,7 +398,7 @@ where
             terminal,
             app,
             &mut refresher,
-            terminal_width,
+            terminal_size.0,
             &mut spinner_tick,
             &mut redraw,
         )?;
@@ -401,7 +417,8 @@ where
                 }
                 Some(SignalEvent::Continue) => {
                     (handlers.on_resume)(terminal)?;
-                    terminal_width = terminal.size()?.width;
+                    let size = terminal.size()?;
+                    terminal_size = (size.width, size.height);
                     redraw.needs_redraw = true;
                 }
                 None => signals_closed = true,
@@ -410,7 +427,8 @@ where
             maybe_event = events.next() => {
                 let mut ctx = LoopContext {
                     terminal,
-                    terminal_width: &mut terminal_width,
+                    terminal_size: &mut terminal_size,
+                    plugin_view_resize_deadline: &mut plugin_view_resize_deadline,
                     app,
                     active_turn: &mut active_turn,
                     handlers: &mut handlers,
@@ -469,6 +487,11 @@ where
                 refresher.flush_resize_debounce();
             }
 
+            () = sleep_until_optional(plugin_view_resize_deadline), if plugin_view_resize_deadline.is_some() => {
+                plugin_view_resize_deadline = None;
+                flush_plugin_view_resize_debounce(app, terminal_size, &background_tx.plugin_cmd);
+            }
+
             () = sleep_until_optional(quit_confirm_deadline), if quit_confirm_deadline.is_some() => {
                 app.clear_pending_quit();
                 redraw.needs_redraw = true;
@@ -518,6 +541,32 @@ where
         redraw.last_draw = Some(Instant::now());
     }
     Ok(())
+}
+
+fn flush_plugin_view_resize_debounce(
+    app: &mut App,
+    terminal_size: (u16, u16),
+    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+) {
+    let Some(FullscreenMode::PluginView(state)) = app.fullscreen() else {
+        return;
+    };
+    if state.rendered_viewport == terminal_size {
+        return;
+    }
+    let plugin = state.plugin_name.clone();
+    let command = state.command_name.clone();
+    let args = state.last_args.clone();
+    let generation = state.generation;
+    actions::spawn_plugin_view_resize_refresh(
+        app,
+        tx,
+        plugin,
+        command,
+        args,
+        terminal_size,
+        generation,
+    );
 }
 
 fn quit_confirm_deadline(app: &App) -> Option<Instant> {
@@ -591,8 +640,12 @@ where
             Ok(LoopControl::Continue)
         }
 
-        Event::Resize(width, _) => {
-            *ctx.terminal_width = width;
+        Event::Resize(width, height) => {
+            *ctx.terminal_size = (width, height);
+            if matches!(ctx.app.fullscreen(), Some(FullscreenMode::PluginView(_))) {
+                *ctx.plugin_view_resize_deadline =
+                    Some(Instant::now() + PLUGIN_VIEW_RESIZE_DEBOUNCE);
+            }
             Ok(LoopControl::Continue)
         }
 

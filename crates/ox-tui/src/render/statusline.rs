@@ -10,13 +10,13 @@ use anyhow::{Context as _, Result, bail};
 use ox_core::process::ProcessGroupGuard;
 use ratatui::Frame;
 use ratatui::layout::Rect;
-use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::app::{App, AppStatus};
-use crate::style::config::TuiGlyphsConfig;
+use crate::render::plugin_render::parse_single_ansi_line;
+pub use crate::render::plugin_render::{GlyphsInput, ThemeStyle};
 use crate::style::theme::Theme;
 
 pub use self::config::StatusLineConfig;
@@ -41,44 +41,6 @@ pub struct ContextInput {
     pub used_tokens: u64,
     /// Maximum context window size in tokens, when known.
     pub window_size: Option<u64>,
-}
-
-/// Serializable style slot passed inside [`ThemeInput`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ThemeStyle {
-    /// Foreground color (`#RRGGBB` hex or ANSI color name).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fg: Option<String>,
-    /// Background color (`#RRGGBB` hex or ANSI color name).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bg: Option<String>,
-    /// Bold text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bold: Option<bool>,
-    /// Dim text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dim: Option<bool>,
-    /// Italic text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub italic: Option<bool>,
-    /// Underlined text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub underlined: Option<bool>,
-}
-
-impl ThemeStyle {
-    /// Converts a Ratatui [`Style`] into a wire [`ThemeStyle`].
-    #[must_use]
-    pub fn from_style(style: Style) -> Self {
-        Self {
-            fg: style.fg.and_then(format_color),
-            bg: style.bg.and_then(format_color),
-            bold: modifier_flag(style, Modifier::BOLD),
-            dim: modifier_flag(style, Modifier::DIM),
-            italic: modifier_flag(style, Modifier::ITALIC),
-            underlined: modifier_flag(style, Modifier::UNDERLINED),
-        }
-    }
 }
 
 /// Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.
@@ -135,31 +97,6 @@ impl ThemeInput {
             model: theme.statusline.model.map(ThemeStyle::from_style),
             expanded: theme.statusline.expanded.map(ThemeStyle::from_style),
             command: theme.statusline.command.map(ThemeStyle::from_style),
-        }
-    }
-}
-
-/// Glyph capabilities and separator settings passed in [`StatusLineInput`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GlyphsInput {
-    /// Whether ASCII-only fallback glyphs should be used.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub ascii: bool,
-    /// Whether Nerd Font icons are active.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub nerd: bool,
-    /// Separator placed between adjacent plain-mode segments.
-    pub status_separator: String,
-}
-
-impl GlyphsInput {
-    /// Builds a [`GlyphsInput`] from the resolved [`TuiGlyphsConfig`].
-    #[must_use]
-    pub fn from_glyphs(glyphs: &TuiGlyphsConfig) -> Self {
-        Self {
-            ascii: glyphs.is_ascii(),
-            nerd: glyphs.is_nerd(),
-            status_separator: glyphs.status_separator.clone(),
         }
     }
 }
@@ -343,48 +280,6 @@ where
         .iter()
         .map(|line| parse_single_ansi_line(line.as_ref()))
         .collect()
-}
-
-fn parse_single_ansi_line(line: &str) -> Line<'static> {
-    ansi_to_tui::IntoText::into_text(&line)
-        .ok()
-        .and_then(|text| text.lines.into_iter().next())
-        .unwrap_or_else(|| Line::raw(line.to_owned()))
-}
-
-fn format_color(color: Color) -> Option<String> {
-    let name = match color {
-        Color::Rgb(r, g, b) => return Some(format!("#{r:02x}{g:02x}{b:02x}")),
-        Color::Black => "black",
-        Color::Red => "red",
-        Color::Green => "green",
-        Color::Yellow => "yellow",
-        Color::Blue => "blue",
-        Color::Magenta => "magenta",
-        Color::Cyan => "cyan",
-        Color::Gray => "gray",
-        Color::DarkGray => "dark_gray",
-        Color::LightRed => "light_red",
-        Color::LightGreen => "light_green",
-        Color::LightYellow => "light_yellow",
-        Color::LightBlue => "light_blue",
-        Color::LightMagenta => "light_magenta",
-        Color::LightCyan => "light_cyan",
-        Color::White => "white",
-        Color::Reset => "reset",
-        Color::Indexed(_) => return None,
-    };
-    Some(name.to_owned())
-}
-
-const fn modifier_flag(style: Style, modifier: Modifier) -> Option<bool> {
-    if style.add_modifier.contains(modifier) {
-        Some(true)
-    } else if style.sub_modifier.contains(modifier) {
-        Some(false)
-    } else {
-        None
-    }
 }
 
 #[cfg(test)]

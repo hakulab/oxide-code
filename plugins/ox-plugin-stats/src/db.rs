@@ -51,12 +51,12 @@ impl StatsRange {
         }
     }
 
-    pub(crate) fn filter_id(self) -> Option<&'static str> {
+    pub(crate) fn filter_id(self) -> &'static str {
         match self {
-            Self::Day => None,
-            Self::Week => Some("7d"),
-            Self::Month => Some("30d"),
-            Self::All => Some("all"),
+            Self::Day => "24h",
+            Self::Week => "7d",
+            Self::Month => "30d",
+            Self::All => "all",
         }
     }
 

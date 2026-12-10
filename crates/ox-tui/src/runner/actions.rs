@@ -23,6 +23,7 @@ use super::{
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
+use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
 
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
@@ -128,6 +129,7 @@ where
             plugin,
             command,
             args,
+            *ctx.terminal_size,
         ),
 
         AppAction::InterruptTurn => {
@@ -136,7 +138,8 @@ where
 
         AppAction::Suspend => {
             (ctx.handlers.on_suspend)(ctx.terminal)?;
-            *ctx.terminal_width = ctx.terminal.size()?.width;
+            let size = ctx.terminal.size()?;
+            *ctx.terminal_size = (size.width, size.height);
         }
 
         AppAction::Quit => {
@@ -425,18 +428,84 @@ pub(super) fn spawn_plugin_command(
     plugin: String,
     command: String,
     args: String,
+    viewport: (u16, u16),
+) {
+    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, false, None);
+}
+
+pub(super) fn spawn_plugin_view_resize_refresh(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    plugin: String,
+    command: String,
+    args: String,
+    viewport: (u16, u16),
+    expected_generation: u64,
+) {
+    spawn_plugin_command_inner(
+        app,
+        tx,
+        plugin,
+        command,
+        args,
+        viewport,
+        true,
+        Some(expected_generation),
+    );
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "dispatches both interactive and resize-refresh plugin command invocations"
+)]
+fn spawn_plugin_command_inner(
+    app: &mut App,
+    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    plugin: String,
+    command: String,
+    args: String,
+    viewport: (u16, u16),
+    is_resize_refresh: bool,
+    expected_generation: Option<u64>,
 ) {
     let Some(client) = app.plugin_by_name(&plugin) else {
-        app.push_system_message(format!("plugin `{plugin}` is not available"));
+        if !is_resize_refresh {
+            app.push_system_message(format!("plugin `{plugin}` is not available"));
+        }
         return;
     };
-    let cmd_ctx = app.plugin_command_context();
+    let cmd_ctx = app.plugin_command_context(Some(viewport));
     let tx = tx.clone();
     tokio::spawn(async move {
         let result = client.invoke_command(&command, &args, &cmd_ctx).await;
+        let parsed_view = match &result {
+            Ok(output) => {
+                output
+                    .view
+                    .clone()
+                    .and_then(|raw| match CachedPluginView::from_value(raw) {
+                        Ok(view) => Some(view),
+                        Err(err) => {
+                            tracing::warn!(
+                                plugin = %plugin,
+                                command = %command,
+                                error = %format_args!("{err:#}"),
+                                "ignoring malformed plugin view payload"
+                            );
+                            None
+                        }
+                    })
+            }
+            Err(_) => None,
+        };
         _ = tx.send(PluginCommandOutcome {
             plugin,
             command,
+            args,
+            viewport,
+            is_resize_refresh,
+            expected_generation,
+            parsed_view,
             result,
         });
     });
@@ -450,12 +519,35 @@ pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C, U, M>(
 ) where
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
 {
+    if outcome.is_resize_refresh {
+        if outcome.result.is_ok()
+            && let Some(view) = outcome.parsed_view
+            && let Some(expected_generation) = outcome.expected_generation
+        {
+            _ = app.apply_plugin_view_resize(
+                &outcome.plugin,
+                &outcome.command,
+                view,
+                outcome.args,
+                outcome.viewport,
+                expected_generation,
+            );
+        }
+        return;
+    }
+
     match outcome.result {
         Ok(output) => {
-            if let Some(view) = output.view
+            if let Some(view) = outcome.parsed_view
                 && !view.tabs.is_empty()
             {
-                app.open_plugin_view(outcome.plugin, outcome.command, view);
+                app.open_plugin_view(
+                    outcome.plugin,
+                    outcome.command,
+                    view,
+                    outcome.args,
+                    outcome.viewport,
+                );
                 return;
             }
             match output.mode {

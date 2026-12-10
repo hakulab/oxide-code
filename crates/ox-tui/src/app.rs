@@ -376,8 +376,18 @@ impl App {
     }
 
     /// Builds a [`PluginCommandContext`] from the current application state.
+    ///
+    /// When `viewport` is `Some((width, height))`, populates `render` with body dimensions,
+    /// glyphs, theme slots, and pre-rendered ANSI palette.
     #[must_use]
-    pub fn plugin_command_context(&self) -> PluginCommandContext {
+    pub fn plugin_command_context(&self, viewport: Option<(u16, u16)>) -> PluginCommandContext {
+        let render = viewport.and_then(|size| {
+            let (body_w, body_h) = crate::render::plugin_render::plugin_view_body_size(size);
+            serde_json::to_value(crate::render::plugin_render::RenderContextInput::from_app(
+                self, body_w, body_h,
+            ))
+            .ok()
+        });
         PluginCommandContext {
             state_db_path: self.state_db_path(),
             session_id: self.session.session_id.clone(),
@@ -385,6 +395,7 @@ impl App {
             model: Some(self.session.model.clone()),
             provider: self.session.provider.clone(),
             session_context: Some(self.session_context_snapshot()),
+            render,
         }
     }
 }
