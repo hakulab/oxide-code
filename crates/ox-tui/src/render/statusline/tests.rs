@@ -1,6 +1,7 @@
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
+use ox_core::test_support::TEST_MODEL;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
@@ -13,10 +14,9 @@ use super::{
     StatusLineInput, ThemeInput, ThemeStyle, parse_ansi_line, parse_ansi_line_slice,
     parse_ansi_lines, render_statusline, run_statusline_command, statusline_height,
 };
-use crate::app::App;
 use crate::style::config::{TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
-use crate::test_support::line_text;
+use crate::test_support::{line_text, test_app};
 
 fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
     StatusLineInput {
@@ -48,8 +48,8 @@ fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
     "#})
     .expect("parse statusline config");
 
-    let mut app = App::new("claude-opus-5-5")
-        .with_model_display_name("Claude Opus 5.5")
+    let mut app = test_app()
+        .with_model_display_name("Test Model")
         .with_cwd("/tmp/repo")
         .with_context_window(200_000)
         .with_theme(Theme::by_name("catppuccin-mocha").expect("mocha theme"))
@@ -64,8 +64,8 @@ fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
 
     let input = app.statusline_input(104);
     assert_eq!(input.cwd, "/tmp/repo");
-    assert_eq!(input.model.id, "claude-opus-5-5");
-    assert_eq!(input.model.display_name.as_deref(), Some("Claude Opus 5.5"));
+    assert_eq!(input.model.id, TEST_MODEL);
+    assert_eq!(input.model.display_name.as_deref(), Some("Test Model"));
     assert_eq!(input.context.used_tokens, 42_000);
     assert_eq!(input.context.window_size, Some(200_000));
     assert_eq!(input.status, "thinking");
@@ -105,8 +105,8 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
     let input = StatusLineInput {
         cwd: "/tmp/repo".into(),
         model: ModelInput {
-            id: "gemini-4-hydrogen".into(),
-            display_name: Some("Gemini 4 Hydrogen".into()),
+            id: TEST_MODEL.into(),
+            display_name: Some("Test Model".into()),
         },
         context: ContextInput {
             used_tokens: 12_000,
@@ -168,7 +168,7 @@ fn parse_ansi_lines_parses_sgr_and_caps_line_count() {
 
 #[test]
 fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     assert_eq!(statusline_height(&app), 0);
 
     app.set_statusline_lines(vec![Line::from(Span::styled(
@@ -187,7 +187,7 @@ fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
     assert_eq!(buf[(0, 0)].fg, Color::Cyan);
     assert_eq!(buf[(15, 0)].bg, Color::Reset);
 
-    let mut disabled = App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::disabled());
+    let mut disabled = test_app().with_statusline(StatusLineConfig::disabled());
     disabled.set_statusline_lines(vec![Line::raw("should-not-render")]);
     assert_eq!(statusline_height(&disabled), 0);
 
@@ -196,11 +196,7 @@ fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
         .draw(|frame| {
             render_statusline(&disabled, frame, Rect::new(0, 0, 20, 1));
             render_statusline(&app, frame, Rect::new(0, 0, 20, 0));
-            render_statusline(
-                &App::new("gemini-4-hydrogen"),
-                frame,
-                Rect::new(0, 0, 20, 1),
-            );
+            render_statusline(&test_app(), frame, Rect::new(0, 0, 20, 1));
         })
         .expect("draw noop statuslines");
     let blank: String = (0..20)
@@ -211,7 +207,7 @@ fn statusline_height_and_render_respect_enabled_flag_and_cached_lines() {
 
 #[test]
 fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_all_theme_colors() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     assert_eq!(app.statusline_input(80).status, "idle");
 
     _ = app.submit_user_message("run".into(), Vec::new());

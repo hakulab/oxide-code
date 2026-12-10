@@ -8,15 +8,15 @@ use ox_core::message::Message;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use tempfile::TempDir;
 
-use super::super::{App, AppAction, TranscriptEntry};
-use super::{ctrl, key, shift, type_text};
+use super::super::{AppAction, TranscriptEntry};
+use super::{ctrl, key, shift, test_app, type_text};
 use crate::input::command::CommandEffect;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 
 #[test]
 fn handle_key_routes_slash_commands_and_overlays() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("hello".into(), Vec::new());
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -78,7 +78,7 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
     keymap.unbind_command(CommandId::Quit);
     keymap.bind(KeyChord::ctrl('q'), CommandId::Quit);
 
-    let mut app = App::new("gemini-4-hydrogen").with_keymap(keymap);
+    let mut app = test_app().with_keymap(keymap);
     assert_eq!(
         app.keymap().chords_for(CommandId::Quit),
         [KeyChord::ctrl('q')]
@@ -115,7 +115,7 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
     let cfg: crate::KeybindingsConfig =
         toml::from_str(&toml_src).expect("parse unbound keybinding");
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap with unbound action");
-    let mut app = App::new("test-model").with_keymap(keymap);
+    let mut app = test_app().with_keymap(keymap);
 
     assert!(!app.expanded());
     assert_eq!(app.handle_key(ctrl('o')), None);
@@ -152,7 +152,7 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
     )
     .unwrap();
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
-    let mut app = App::new("gemini-4-hydrogen").with_skills(&skills);
+    let mut app = test_app().with_skills(&skills);
 
     type_text(&mut app, "please $rev");
     assert!(app.active_trigger().is_some());

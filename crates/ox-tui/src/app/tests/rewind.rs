@@ -5,13 +5,13 @@ use ox_core::client::StopReason;
 use ox_core::message::Message;
 
 use super::super::{App, AppAction, FullscreenMode, TranscriptEntry};
-use super::{alt, ctrl, key, shift, type_text};
+use super::{alt, ctrl, key, shift, test_app, type_text};
 
 const LONG_SECOND_PROMPT: &str =
     "second turn prompt with enough words to exceed sixty characters easily";
 
 fn app_with_two_completed_turns() -> App {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("first turn".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
     app.apply_agent_event(AgentEvent::Done {
@@ -36,7 +36,7 @@ fn app_with_two_completed_turns() -> App {
 }
 
 fn app_with_three_turns() -> App {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.replace_messages(vec![
         Message::user("first turn"),
         Message::assistant("reply 1"),
@@ -69,7 +69,7 @@ fn rewind_viewport_state(app: &App) -> (usize, u16, bool) {
 fn app_with_keymap_and_two_turns(toml_src: &str) -> App {
     let cfg: crate::KeybindingsConfig = toml::from_str(toml_src).expect("parse keybindings");
     let keymap = crate::Keymap::from_config(&cfg).expect("build keymap");
-    let mut app = App::new("gemini-4-hydrogen").with_keymap(keymap);
+    let mut app = test_app().with_keymap(keymap);
     app.set_viewport_height(24);
     app.replace_messages(vec![
         Message::user("first turn"),
@@ -82,7 +82,7 @@ fn app_with_keymap_and_two_turns(toml_src: &str) -> App {
 
 #[test]
 fn rewind_command_reports_notice_when_history_is_empty() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -127,7 +127,7 @@ fn rewind_picker_confirm_truncates_and_prefills_composer() {
 
 #[test]
 fn rewind_picker_no_prefill_truncates_without_overwriting_composer() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("first turn".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
     app.apply_agent_event(AgentEvent::Done {
@@ -276,7 +276,7 @@ fn fullscreen_rewind_ignores_unbound_viewport_keys() {
 }
 
 fn app_with_injected_shell_between_turns() -> App {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("first turn".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta("reply 1".into()));
     app.apply_agent_event(AgentEvent::Done {
@@ -375,7 +375,7 @@ fn apply_rewind_keeps_messages_and_entries_in_sync_with_injected_shell_turns() {
 
 #[test]
 fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.submit_user_message("initial turn".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta("partial reply".into()));
     app.apply_agent_event(AgentEvent::SteeringInjected {
@@ -413,7 +413,7 @@ fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
 
 #[test]
 fn steering_injected_followed_by_done_does_not_duplicate_messages() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.submit_user_message("initial turn".into(), Vec::new());
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("steered turn"),

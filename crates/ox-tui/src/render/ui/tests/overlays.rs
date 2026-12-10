@@ -4,7 +4,7 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::{
     key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, row_text,
-    type_text,
+    test_app, type_text,
 };
 use crate::app::App;
 use crate::input::overlay::Overlay;
@@ -28,7 +28,7 @@ fn candidate(
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.open_overlay(Overlay::select(
         "Model",
         vec!["gemini-4-hydrogen".into(), "gpt-6.2".into()],
@@ -54,7 +54,7 @@ fn render_displays_inline_overlays_between_transcript_and_input() {
 
 #[test]
 fn render_confirm_overlay_renders_markdown_inline_code_and_wraps() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.open_overlay(Overlay::confirm(
         "Approve tool execution",
         "Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?",
@@ -100,7 +100,7 @@ fn render_confirm_overlay_renders_markdown_inline_code_and_wraps() {
 
 #[test]
 fn render_select_overlay_slides_window_past_visible_limit() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let items: Vec<String> = (0..10).map(|i| format!("option-{i}")).collect();
     app.open_overlay(Overlay::select("Pick", items));
 
@@ -113,7 +113,7 @@ fn render_select_overlay_slides_window_past_visible_limit() {
 
 #[test]
 fn render_palette_overlay_and_markdown_help_entry() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     type_text(&mut app, "/help");
     app.handle_key(key(KeyCode::Enter));
 
@@ -160,7 +160,7 @@ fn render_overlay_and_completion_align_description_column() {
     ];
 
     for case in cases {
-        let mut app = App::new("gemini-4-hydrogen");
+        let mut app = test_app();
         (case.setup)(&mut app);
 
         let rendered = render_to_string(&app, 100, 24);
@@ -258,7 +258,7 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
         if case.nerd {
             cfg.glyphs.search = "\u{f002}".to_owned();
         }
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut app = test_app().with_tui_config(cfg);
         app.set_active_trigger(Some(ActiveTrigger {
             prefix: case.prefix,
             start_byte: 0,
@@ -276,7 +276,7 @@ fn render_completion_popup_formats_source_tags_and_nerd_icons() {
 
 #[test]
 fn render_completion_popup_highlights_selected_row_source_tag() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
         start_byte: 0,
@@ -348,7 +348,7 @@ fn render_overlays_align_search_query_with_list_items_across_presets() {
         let patch = load_builtin_tui_preset(preset).expect("built-in preset");
         let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
 
-        let mut select_app = App::new("gemini-4-hydrogen").with_tui_config(cfg.clone());
+        let mut select_app = test_app().with_tui_config(cfg.clone());
         select_app.open_overlay(Overlay::select(
             "Model",
             vec!["alpha-model".into(), "beta-model".into()],
@@ -377,7 +377,7 @@ fn render_overlays_align_search_query_with_list_items_across_presets() {
             "{preset}: select query col ({query_col}) should match item col ({item_col})\n{query_row}\n{item_row}"
         );
 
-        let mut palette_app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut palette_app = test_app().with_tui_config(cfg);
         palette_app.open_palette();
         let palette_buf = render_buffer(&palette_app, 90, 24);
         let (palette_query_y, palette_query_row) = (0..palette_buf.area.height)
@@ -408,7 +408,7 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
     for (preset, divider) in [("default", "────"), ("ascii", "----")] {
         let patch = load_builtin_tui_preset(preset).expect("built-in preset");
         let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut app = test_app().with_tui_config(cfg);
         type_text(&mut app, "/he");
 
         let buf = render_buffer(&app, 90, 24);
@@ -429,7 +429,7 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
 
 #[test]
 fn render_completion_popup_and_shell_transcript_entry() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.record_shell_result("echo hi".into(), "hi".into(), Some(0), true);
     app.record_shell_result("false".into(), "boom".into(), Some(1), false);
 

@@ -13,7 +13,7 @@ use ratatui::layout::Position;
 
 use super::{
     ctrl, key, render_snapshot, render_snapshot_matrix, render_snapshot_with_cursor,
-    render_to_string, render_with_cursor, shift, type_text,
+    render_to_string, render_with_cursor, shift, test_app, type_text,
 };
 use crate::app::{App, SubagentState, SubagentStatus};
 use crate::input::overlay::Overlay;
@@ -43,7 +43,7 @@ fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
 
 #[test]
 fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
-    let app = App::new("gemini-4-hydrogen");
+    let app = test_app();
     let (screen, cursor) = render_snapshot_with_cursor(&app, 90, 12);
 
     assert_snapshot!(screen);
@@ -87,7 +87,7 @@ fn render_layout_slot_combinations() {
     // Overlay still renders when the Input slot is omitted.
     let mut cfg = TuiConfig::default();
     cfg.layout.slots = vec![Transcript, Statusline];
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.open_overlay(Overlay::confirm("Quit", "Exit now?"));
     sections.push(("overlay_without_input", render_snapshot(&app, 90, 14)));
 
@@ -96,7 +96,7 @@ fn render_layout_slot_combinations() {
 
 #[test]
 fn nerd_preset_renders_nerd_font_tool_glyphs_and_default_separator() {
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("nerd"));
+    let mut app = test_app().with_tui_config(preset_config("nerd"));
     app.submit_user_message("hello".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "c1".into(),
@@ -125,7 +125,7 @@ fn render_input_border_styles_and_cursor_positioning() {
             cfg.input.border = border;
             cfg.input.prompt = prompt.to_owned();
 
-            let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+            let mut app = test_app().with_tui_config(cfg);
             app.handle_key(key('a'));
             app.handle_key(shift(KeyCode::Enter));
             type_text(&mut app, "bc");
@@ -147,7 +147,7 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
     cfg.input.prompt = ">> ".into();
     cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.submit_user_message("line one\nline two".into(), Vec::new());
     app.set_turn_started_at(None);
 
@@ -156,7 +156,7 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
     let mut ascii_cfg = preset_config("ascii");
     ascii_cfg.layout.slots = vec![LayoutSlot::Transcript, LayoutSlot::Input, LayoutSlot::Hints];
 
-    let ascii_app = App::new("gemini-4-hydrogen").with_tui_config(ascii_cfg);
+    let ascii_app = test_app().with_tui_config(ascii_cfg);
     let ascii_screen = render_snapshot(&ascii_app, 90, 12);
 
     assert_snapshot!(render_snapshot_matrix([
@@ -167,7 +167,7 @@ fn render_uses_configured_prompt_and_hint_separator_for_prompt_style_and_hints()
 
 #[test]
 fn render_subagent_strip_appears_above_input_only_when_active() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let idle_screen = render_snapshot(&app, 80, 12);
     assert!(!idle_screen.contains("reviewer"));
     assert!(!idle_screen.contains("waiting"));
@@ -215,7 +215,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
     cfg.input.border = InputBorderStyle::TopBottom;
     cfg.input.min_height = 1;
     cfg.input.max_height = 5;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
 
     // Width 12 with "> " (2 cols): "hello world foo" wraps to 2 visual rows:
     // row 0: "> hello" (7 cols), row 1: "world foo" (9 cols).
@@ -242,7 +242,7 @@ fn soft_wrapped_single_line_input_grows_height_and_places_cursor() {
 
 #[test]
 fn ascii_preset_renders_only_seven_bit_ascii_characters() {
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(preset_config("ascii"));
+    let mut app = test_app().with_tui_config(preset_config("ascii"));
 
     app.submit_user_message("hello".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(
@@ -296,7 +296,7 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 
 #[test]
 fn render_contextual_hint_anchors_chrome_and_dismisses_with_esc() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.set_statusline_lines(parse_ansi_lines("gemini-4-hydrogen"));
     let without_hint = render_snapshot(&app, 100, 20);
     let input_y_without = find_row(&without_hint, "Ask anything...");
@@ -335,7 +335,7 @@ fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
         LayoutSlot::Statusline,
         LayoutSlot::Hints,
     ];
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(config);
+    let mut app = test_app().with_tui_config(config);
 
     let fallback = render_snapshot(&app, 100, 20);
 
@@ -353,7 +353,7 @@ fn render_hints_slot_shows_active_tip_and_falls_back_to_default_items() {
 fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
     let mut cfg = TuiConfig::default();
     cfg.hints.enabled = false;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
 
     activate_dynamic_hint(&mut app, "test.disabled", "Should not render");
     assert!(app.active_hint().is_none());
@@ -369,7 +369,7 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
     let png = dir.path().join("shot.png");
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
 
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let base_height = super::super::input::compute_input_height(
         app.input(),
         app.pending_attachments(),
@@ -392,7 +392,7 @@ fn render_input_displays_pending_attachment_chips_and_expands_height() {
 
 #[test]
 fn render_records_transcript_viewport_height() {
-    let app = App::new("gemini-4-hydrogen");
+    let app = test_app();
     assert_eq!(app.viewport_height(), 0);
     _ = render_to_string(&app, 80, 20);
     assert!(app.viewport_height() > 2);
@@ -400,7 +400,7 @@ fn render_records_transcript_viewport_height() {
 
 #[test]
 fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.set_statusline_lines(parse_ansi_lines("status-left"));
     app.submit_user_message("hello world".into(), Vec::new());
 
@@ -452,7 +452,7 @@ fn render_aligns_main_surfaces_on_col_0_and_cached_statusline() {
 
 #[test]
 fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let idle_screen = render_to_string(&app, 80, 14);
     assert!(!idle_screen.contains("Thinking..."));
     assert!(!idle_screen.contains('⣾'));
@@ -511,7 +511,7 @@ fn render_activity_indicator_above_input_when_busy_and_hides_when_idle() {
 fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
     let mut cfg = TuiConfig::default();
     cfg.chrome.activity_indicator = false;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
 
     app.submit_user_message("check status".into(), Vec::new());
     app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(4)));
@@ -562,7 +562,7 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
 }
 
 fn assert_spinner_frames(cfg: TuiConfig, prompt: &str, elapsed_secs: u64, frames: &[&str]) {
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.submit_user_message(prompt.into(), Vec::new());
     app.set_turn_started_at(Instant::now().checked_sub(Duration::from_secs(elapsed_secs)));
 
@@ -601,8 +601,8 @@ fn render_activity_indicator_uses_preset_and_custom_spinner_frames() {
 
 #[test]
 fn render_sizes_statusline_slot_for_multiline_external_command_output() {
-    let mut app = App::new("gemini-4-hydrogen")
-        .with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
+    let mut app =
+        test_app().with_statusline(StatusLineConfig::with_command(vec!["statusline".into()]));
 
     // Two-line ANSI external statusline allocates 2 bottom rows and renders both lines.
     app.set_statusline_lines(parse_ansi_lines(concat!(
@@ -632,7 +632,7 @@ fn render_sizes_statusline_slot_for_multiline_external_command_output() {
 
 #[test]
 fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     activate_dynamic_hint(&mut app, "custom", "Use /help for commands");
     let before = render_to_string(&app, 80, 12);
     assert!(before.contains("Tip: Use /help for commands"));
@@ -652,7 +652,7 @@ fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() 
     // Armed Ctrl+D confirmation renders via the transient slot even when LayoutSlot::Hints is omitted.
     let mut cfg = TuiConfig::default();
     cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
-    let mut no_hints_app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut no_hints_app = test_app().with_tui_config(cfg);
     assert_eq!(no_hints_app.handle_key(ctrl('d')), None);
     let armed_d = render_to_string(&no_hints_app, 80, 12);
     assert!(
@@ -665,7 +665,7 @@ fn quit_confirm_hint_overrides_contextual_hint_and_renders_without_hints_slot() 
 fn quit_confirm_hint_renders_when_hints_disabled() {
     let mut cfg = TuiConfig::default();
     cfg.hints.enabled = false;
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
 
     assert_eq!(app.handle_key(ctrl('c')), None);
 
@@ -685,7 +685,7 @@ fn quit_confirm_hint_replaces_default_items_in_hints_slot_without_duplication() 
         LayoutSlot::Statusline,
         LayoutSlot::Hints,
     ];
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     let before = render_to_string(&app, 80, 12);
     assert!(before.contains("Enter send"));
     let before_input_y = find_row(&before, "Ask anything...");
@@ -712,7 +712,7 @@ fn quit_confirm_hint_replaces_default_items_in_hints_slot_without_duplication() 
 
 #[test]
 fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     type_text(&mut app, "draft prompt");
     let before = render_to_string(&app, 80, 12);
     assert!(before.contains("draft prompt"));
@@ -755,7 +755,7 @@ fn render_pending_steering_strip_above_input() {
     )
     .expect("encode pdf");
 
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.submit_user_message("initial".into(), Vec::new());
     app.set_turn_started_at(None);
 
@@ -813,7 +813,7 @@ fn render_pending_steering_strip_above_input() {
     assert!(narrow.contains("↳ Queued:"));
 
     // ASCII preset uses 7-bit ASCII prefix and overflow ellipsis.
-    let mut ascii_app = App::new("test-model").with_tui_config(preset_config("ascii"));
+    let mut ascii_app = test_app().with_tui_config(preset_config("ascii"));
     ascii_app.submit_user_message("initial".into(), Vec::new());
     ascii_app.set_turn_started_at(None);
     ascii_app.set_active_steering(Some(tx.clone()));

@@ -1,14 +1,9 @@
 use crossterm::event::KeyCode;
+use ox_core::message::Message;
+use ox_core::test_support::SessionSeed;
 
 use super::super::{App, AppAction, FullscreenMode, ResumeState, TranscriptEntry};
-use super::{ctrl, key, type_text};
-use crate::test_support::seeded_resume_app;
-
-const SAMPLE_SESSIONS: &[(&str, &str, &str, &str)] = &[
-    ("s-cur", "Current Auth Fix", "claude-sonnet", "/repo/ox"),
-    ("s-other", "Other Repo", "gemini-4-hydrogen", "/repo/other"),
-    ("s-peer", "TUI Polish", "claude-sonnet", "/repo/ox"),
-];
+use super::{ctrl, key, test_app, test_app_with_sessions, type_text};
 
 fn resume_state(app: &App) -> &ResumeState {
     match app.fullscreen() {
@@ -24,7 +19,11 @@ fn open_resume_picker(app: &mut App) {
 
 #[test]
 fn resume_command_with_id_switches_directly_without_fullscreen() {
-    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-cur").working_dir("/repo/ox"),
+        SessionSeed::new("s-peer").working_dir("/repo/ox"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-cur");
 
     type_text(&mut app, "/resume s-peer");
     assert_eq!(
@@ -36,7 +35,12 @@ fn resume_command_with_id_switches_directly_without_fullscreen() {
 
 #[test]
 fn resume_picker_scopes_to_cwd_and_toggles_all_projects_with_tab() {
-    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-cur").working_dir("/repo/ox"),
+        SessionSeed::new("s-peer").working_dir("/repo/ox"),
+        SessionSeed::new("s-other").working_dir("/repo/other"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-cur");
 
     open_resume_picker(&mut app);
     let state = resume_state(&app);
@@ -51,7 +55,15 @@ fn resume_picker_scopes_to_cwd_and_toggles_all_projects_with_tab() {
 
 #[test]
 fn resume_picker_filters_by_query_and_clears_query_before_closing_on_esc() {
-    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-cur")
+            .title("Current Auth Fix")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("s-other")
+            .title("Other Repo")
+            .working_dir("/repo/other"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-cur");
 
     open_resume_picker(&mut app);
     app.handle_key(key(KeyCode::Tab));
@@ -70,7 +82,13 @@ fn resume_picker_filters_by_query_and_clears_query_before_closing_on_esc() {
 
 #[test]
 fn resume_picker_renames_selected_session_in_store() {
-    let (mut app, store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-cur").working_dir("/repo/ox"),
+        SessionSeed::new("s-other")
+            .title("Other Repo")
+            .working_dir("/repo/other"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-cur");
 
     open_resume_picker(&mut app);
     app.handle_key(key(KeyCode::Tab));
@@ -93,7 +111,13 @@ fn resume_picker_renames_selected_session_in_store() {
 
 #[test]
 fn resume_picker_deletes_non_active_session_after_confirmation() {
-    let (mut app, store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-cur").working_dir("/repo/ox"),
+        SessionSeed::new("s-other")
+            .title("Other Repo")
+            .working_dir("/repo/other"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-cur");
 
     open_resume_picker(&mut app);
     app.handle_key(key(KeyCode::Tab));
@@ -113,7 +137,11 @@ fn resume_picker_deletes_non_active_session_after_confirmation() {
 
 #[test]
 fn resume_picker_blocks_deleting_active_session() {
-    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-cur"), SAMPLE_SESSIONS);
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-cur").working_dir("/repo/ox"),
+        SessionSeed::new("s-peer").working_dir("/repo/ox"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-cur");
 
     open_resume_picker(&mut app);
     type_text(&mut app, "s-cur");
@@ -130,7 +158,7 @@ fn resume_picker_blocks_deleting_active_session() {
 
 #[test]
 fn resume_picker_reports_missing_session_store() {
-    let mut app = App::new("claude-sonnet");
+    let mut app = test_app();
     type_text(&mut app, "/resume");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(app.fullscreen().is_none());
@@ -142,7 +170,7 @@ fn resume_picker_reports_missing_session_store() {
 
 #[test]
 fn resume_picker_is_blocked_while_busy() {
-    let mut app = App::new("claude-sonnet");
+    let mut app = test_app();
     app.submit_user_message("working".into(), Vec::new());
     app.open_resume_picker(Vec::new());
     assert!(app.fullscreen().is_none());
@@ -156,29 +184,14 @@ fn resume_picker_is_blocked_while_busy() {
 
 #[test]
 fn resume_picker_loads_multiline_preview_entries_for_selected_session() {
-    let (mut app, store) = seeded_resume_app(
-        "/repo/ox",
-        Some("s-1"),
-        &[
-            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
-            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
-        ],
-    );
-    {
-        let guard = store.lock().unwrap();
-        guard
-            .append_message(
-                "s-7",
-                &ox_core::message::Message::user("line one\nline two"),
-            )
-            .unwrap();
-        guard
-            .append_message(
-                "s-7",
-                &ox_core::message::Message::assistant("reply one\nreply two"),
-            )
-            .unwrap();
-    }
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-1").working_dir("/repo/ox"),
+        SessionSeed::new("s-7").working_dir("/repo/ox").messages([
+            Message::user("line one\nline two"),
+            Message::assistant("reply one\nreply two"),
+        ]),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-1");
 
     open_resume_picker(&mut app);
     type_text(&mut app, "s-7");
@@ -194,14 +207,12 @@ fn resume_picker_loads_multiline_preview_entries_for_selected_session() {
 
 #[test]
 fn resume_picker_navigates_with_arrows_paging_and_toggles_preview() {
-    let sessions: Vec<(String, String)> = (1..=7)
-        .map(|idx| (format!("s-{idx}"), format!("Session {idx}")))
-        .collect();
-    let specs: Vec<(&str, &str, &str, &str)> = sessions
-        .iter()
-        .map(|(id, title)| (id.as_str(), title.as_str(), "claude-sonnet", "/repo/ox"))
-        .collect();
-    let (mut app, _store) = seeded_resume_app("/repo/ox", Some("s-1"), &specs);
+    let (mut app, _store) = test_app_with_sessions((1..=7).map(|idx| {
+        SessionSeed::new(format!("s-{idx}"))
+            .title(format!("Session {idx}"))
+            .working_dir("/repo/ox")
+    }));
+    app = app.with_cwd("/repo/ox").with_session_id("s-1");
 
     open_resume_picker(&mut app);
 
@@ -225,14 +236,15 @@ fn resume_picker_navigates_with_arrows_paging_and_toggles_preview() {
 
 #[test]
 fn resume_picker_cancels_rename_on_esc_and_ignores_empty_title() {
-    let (mut app, _store) = seeded_resume_app(
-        "/repo/ox",
-        Some("s-1"),
-        &[
-            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
-            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
-        ],
-    );
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-1")
+            .title("Session 1")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("s-7")
+            .title("Session 7")
+            .working_dir("/repo/ox"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-1");
 
     open_resume_picker(&mut app);
     type_text(&mut app, "s-7");
@@ -264,14 +276,11 @@ fn resume_picker_cancels_rename_on_esc_and_ignores_empty_title() {
 
 #[test]
 fn resume_picker_cancels_delete_confirmation_on_n_and_esc() {
-    let (mut app, _store) = seeded_resume_app(
-        "/repo/ox",
-        Some("s-1"),
-        &[
-            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
-            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
-        ],
-    );
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-1").working_dir("/repo/ox"),
+        SessionSeed::new("s-7").working_dir("/repo/ox"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-1");
 
     open_resume_picker(&mut app);
     type_text(&mut app, "s-7");
@@ -289,14 +298,11 @@ fn resume_picker_cancels_delete_confirmation_on_n_and_esc() {
 
 #[test]
 fn resume_picker_backspace_edits_query_and_ctrl_f_forks_selected_session() {
-    let (mut app, _store) = seeded_resume_app(
-        "/repo/ox",
-        Some("s-1"),
-        &[
-            ("s-1", "Session 1", "claude-sonnet", "/repo/ox"),
-            ("s-7", "Session 7", "claude-sonnet", "/repo/ox"),
-        ],
-    );
+    let (mut app, _store) = test_app_with_sessions([
+        SessionSeed::new("s-1").working_dir("/repo/ox"),
+        SessionSeed::new("s-7").working_dir("/repo/ox"),
+    ]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-1");
 
     open_resume_picker(&mut app);
     type_text(&mut app, "s-7");
@@ -319,14 +325,12 @@ fn resume_picker_backspace_edits_query_and_ctrl_f_forks_selected_session() {
 
 #[test]
 fn resume_picker_page_navigation_uses_list_page_size() {
-    let sessions: Vec<(String, String)> = (1..=15)
-        .map(|idx| (format!("s-{idx:02}"), format!("Session {idx}")))
-        .collect();
-    let specs: Vec<(&str, &str, &str, &str)> = sessions
-        .iter()
-        .map(|(id, title)| (id.as_str(), title.as_str(), "claude-sonnet", "/repo/ox"))
-        .collect();
-    let (mut app, _store) = seeded_resume_app("/repo/ox", None, &specs);
+    let (mut app, _store) = test_app_with_sessions((1..=15).map(|idx| {
+        SessionSeed::new(format!("s-{idx:02}"))
+            .title(format!("Session {idx}"))
+            .working_dir("/repo/ox")
+    }));
+    app = app.with_cwd("/repo/ox");
 
     open_resume_picker(&mut app);
 

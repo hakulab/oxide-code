@@ -1,4 +1,6 @@
-use crate::test_support::{alt, ctrl, key, shift, super_key, type_text};
+use crate::test_support::{
+    alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text,
+};
 
 mod commands;
 mod events;

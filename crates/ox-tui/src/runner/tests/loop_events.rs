@@ -9,7 +9,7 @@ use futures_util::{FutureExt as _, StreamExt as _, stream};
 use ox_core::agent::{AgentEvent, AgentStopReason, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::test_support::{AgentTestBuilder, TEST_MODEL, text_turn_with_usage};
+use ox_core::test_support::{AgentTestBuilder, text_turn_with_usage};
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
@@ -26,11 +26,11 @@ use super::{
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
 use crate::render::statusline::StatusLineConfig;
-use crate::test_support::{buffer_text, ctrl, key};
+use crate::test_support::{buffer_text, ctrl, key, test_app};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
-    let mut app = App::new(TEST_MODEL);
+    let mut app = test_app();
 
     let agent = AgentTestBuilder::new(".")
         .turns([text_turn_with_usage("pong", 10, 5)])
@@ -80,7 +80,7 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
 
 #[tokio::test]
 async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
-    let mut app = App::new("gpt-6.2");
+    let mut app = test_app();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
@@ -124,7 +124,7 @@ async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
 async fn run_loop_handles_non_key_eof_and_event_errors() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("claude-sonnet-5-5");
+    let mut app = test_app();
 
     let mut events = Box::pin(stream::iter(vec![Ok(Event::Resize(80, 12))]));
     run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
@@ -142,7 +142,7 @@ async fn run_loop_handles_non_key_eof_and_event_errors() {
 async fn run_loop_clears_terminal_on_ctrl_l() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     for i in 1..=3 {
         app.submit_user_message(format!("turn-{i}"), Vec::new());
@@ -171,8 +171,7 @@ async fn run_loop_clears_terminal_on_ctrl_l() {
 async fn run_loop_updates_async_statusline_sources() {
     let ext_cmd = vec!["sh".into(), "-c".into(), "printf 'async-status-ok'".into()];
     let expected = "async-status-ok";
-    let mut app =
-        App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(ext_cmd));
+    let mut app = test_app().with_statusline(StatusLineConfig::with_command(ext_cmd));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx, move |text| text.contains(expected));
@@ -202,8 +201,7 @@ async fn run_loop_debounces_resize_and_refreshes_statusline_width() {
         "-c".into(),
         r#"sed -n 's/.*"width":\([0-9]*\).*/w=\1/p'"#.into(),
     ];
-    let mut app =
-        App::new("gemini-4-hydrogen").with_statusline(StatusLineConfig::with_command(width_cmd));
+    let mut app = test_app().with_statusline(StatusLineConfig::with_command(width_cmd));
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let resize_tx = tx.clone();
@@ -237,7 +235,7 @@ async fn run_loop_debounces_resize_and_refreshes_statusline_width() {
 async fn run_loop_handles_open_editor_ok_and_err() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Ok path updates the input buffer with the edited text.
     let mut ok_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
@@ -254,7 +252,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     assert_eq!(app.input(), "from editor");
 
     // Recoverable editor failure appends a system message without crashing.
-    let mut err_app = App::new("gemini-4-hydrogen");
+    let mut err_app = test_app();
     let mut err_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     run_loop(
         &mut terminal,
@@ -274,7 +272,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     );
 
     // Fatal terminal restore error propagates out of run_loop.
-    let mut fatal_app = App::new("gemini-4-hydrogen");
+    let mut fatal_app = test_app();
     let mut fatal_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     let fatal_err = run_loop(
         &mut terminal,
@@ -293,7 +291,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
 async fn run_loop_forwards_mouse_wheel_events_to_app() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Key(key('h'))),
@@ -353,7 +351,7 @@ fn find_rendered_text(app: &App, width: u16, height: u16, needle: &str) -> (u16,
 
 #[tokio::test]
 async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
-    let mut clear_app = App::new("gemini-4-hydrogen");
+    let mut clear_app = test_app();
     for i in 1..=3 {
         clear_app.submit_user_message(format!("turn-{i}"), Vec::new());
         clear_app.apply_agent_event(AgentEvent::Done {
@@ -390,7 +388,7 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
     assert!(clear_app.overlay().is_none());
     assert!(!clear_app.should_quit());
 
-    let mut quit_app = App::new("gemini-4-hydrogen");
+    let mut quit_app = test_app();
     quit_app.open_overlay(crate::input::overlay::Overlay::palette(
         "Command Palette",
         vec![crate::input::overlay::PaletteEntry {
@@ -422,7 +420,7 @@ async fn run_loop_dispatches_app_actions_from_mouse_clicks() {
 
 #[tokio::test]
 async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (steer_tx, mut steer_rx) =
         mpsc::unbounded_channel::<(ox_core::agent::SteeringMessage, SteeringMode)>();
@@ -499,7 +497,7 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
 async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     let pasted = (1..=10)
         .map(|i| format!("line {i}"))
@@ -537,7 +535,7 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
 #[tokio::test]
 async fn run_loop_forwards_dynamic_plugin_hints_into_active_hint() {
     let (hint_tx, hint_rx) = mpsc::unbounded_channel();
-    let mut app = App::new("gemini-4-hydrogen").with_plugin_hint_receiver(hint_rx);
+    let mut app = test_app().with_plugin_hint_receiver(hint_rx);
 
     hint_tx
         .send((
@@ -595,7 +593,7 @@ fn draw_synchronized_wraps_frame_in_dec_2026_sequences() {
         viewport: Viewport::Fixed(Rect::new(0, 0, 80, 12)),
     };
     let mut terminal = Terminal::with_options(backend, options).expect("create fixed terminal");
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     draw_synchronized(&mut terminal, &mut app).expect("draw_synchronized should succeed");
 
@@ -617,7 +615,7 @@ fn draw_synchronized_wraps_frame_in_dec_2026_sequences() {
 
 #[tokio::test]
 async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let expected = "x".repeat(64);
     let expected_pred = expected.clone();
 
@@ -725,7 +723,7 @@ fn draw_synchronized_ends_sync_on_draw_error_and_surfaces_end_error() {
         }
     }
 
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     let mut draw_fail_terminal =
         Terminal::new(StubSyncBackend::new(true, false)).expect("create stub terminal");
@@ -748,7 +746,7 @@ async fn run_paused_streaming_turn<F>(prompt_char: char, delta: &str, after_delt
 where
     F: AsyncFnOnce(&mut mpsc::UnboundedReceiver<String>),
 {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
@@ -845,7 +843,7 @@ async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
 
 #[tokio::test]
 async fn run_loop_ticks_spinner_only_while_busy() {
-    let mut idle_app = App::new("gemini-4-hydrogen");
+    let mut idle_app = test_app();
     let mut idle_terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut idle_events = Box::pin(stream::unfold(false, |done| async move {
         if done {
@@ -865,7 +863,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
     .expect("idle run_loop should succeed");
     assert_eq!(idle_app.spinner_tick(), 0);
 
-    let mut busy_app = App::new("gemini-4-hydrogen");
+    let mut busy_app = test_app();
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::close_on_render(80, 12, tx.clone(), |text| {
         text.contains("⣻ Thinking...")
@@ -898,7 +896,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
 
 #[tokio::test]
 async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.upsert_subagent(SubagentStatus {
         id: "sub-1".into(),
         role: "reviewer".into(),
@@ -937,7 +935,7 @@ fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
 async fn run_loop_dispatches_write_file_and_copy_actions() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let export_path = dir.path().join("nested").join("transcript.md");
-    let mut app = App::new("gemini-4-hydrogen").with_messages(vec![
+    let mut app = test_app().with_messages(vec![
         Message::user("hello"),
         Message::assistant("reply text"),
     ]);
@@ -973,7 +971,7 @@ async fn run_loop_dispatches_write_file_and_copy_actions() {
 
 #[tokio::test]
 async fn run_loop_dispatches_shell_command_and_records_result() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| {
         text.contains("shell-dispatch-ok")
@@ -1004,7 +1002,7 @@ async fn run_loop_dispatches_shell_command_and_records_result() {
 
 #[tokio::test]
 async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
     let backend = SnapshotBackend::new(80, 12, frames_tx);
@@ -1074,7 +1072,7 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
 async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() {
     tokio::time::pause();
 
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
     let backend = SnapshotBackend::new(80, 12, frames_tx);
@@ -1118,7 +1116,7 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
 
 #[tokio::test]
 async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SignalEvent>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
@@ -1176,7 +1174,7 @@ async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
 
 #[tokio::test]
 async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SignalEvent>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
@@ -1224,7 +1222,7 @@ async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
 
 #[tokio::test]
 async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
     let backend = SnapshotBackend::new(80, 12, frames_tx);
@@ -1273,7 +1271,7 @@ async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
 
 #[tokio::test]
 async fn run_loop_continues_normally_after_signal_stream_closes() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (sig_tx, mut sig_rx) = mpsc::unbounded_channel::<SignalEvent>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
@@ -1364,7 +1362,7 @@ async fn unix_signal_stream_delivers_sigcont_as_continue() {
 
 #[tokio::test]
 async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let stale = std::time::Instant::now()
         .checked_sub(Duration::from_secs(5))
         .expect("subtract 5s");

@@ -11,19 +11,19 @@ use ox_core::agent::{
 };
 use ox_core::client::StopReason;
 use ox_core::message::{AttachmentSource, ContentBlock, Message};
-use ox_core::session::SessionStore;
+use ox_core::test_support::SessionSeed;
 
 use super::super::{
-    App, AppAction, AppStatus, FullscreenMode, QUIT_CONFIRM_WINDOW, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, FullscreenMode, QUIT_CONFIRM_WINDOW, ToolCallStatus, TranscriptEntry,
 };
-use super::{alt, ctrl, key, shift, super_key, type_text};
+use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config};
 
 #[test]
 fn handle_key_edits_input_and_submits() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Ignore non-press events
     let release = KeyEvent {
@@ -73,7 +73,7 @@ fn handle_key_edits_input_and_submits() {
 
 #[test]
 fn handle_key_scrolls_toggles_expand_and_quits_safely() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     app.handle_key(shift(KeyCode::Up));
     assert_eq!(app.scroll(), 1);
@@ -114,7 +114,7 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     assert!(app.should_quit());
 
     // CommandId::Quit exits immediately on a single press, even with text or while busy.
-    let mut app2 = App::new("gemini-4-hydrogen");
+    let mut app2 = test_app();
     app2.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
     type_text(&mut app2, "draft");
     app2.submit_user_message("working".into(), Vec::new());
@@ -124,7 +124,7 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     assert_eq!(app2.quit_confirm_hint(), None);
 
     // Command palette execution of CommandId::Quit also exits immediately.
-    let mut app3 = App::new("gemini-4-hydrogen");
+    let mut app3 = test_app();
     app3.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
     type_text(&mut app3, "unsent");
     app3.open_palette();
@@ -135,7 +135,7 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
 
 #[test]
 fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_on_double_press_when_empty() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     type_text(&mut app, "ab");
 
     // Move cursor onto `'b'` and press Ctrl+D.
@@ -160,7 +160,7 @@ fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_on_double_press_when_empty(
 
 #[test]
 fn unbound_alt_and_super_chords_do_not_insert_character() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     assert_eq!(app.handle_key(alt('x')), None);
     assert_eq!(app.handle_key(super_key('x')), None);
     assert_eq!(app.input(), "");
@@ -168,7 +168,7 @@ fn unbound_alt_and_super_chords_do_not_insert_character() {
 
 #[test]
 fn execute_input_command_dispatches_editing_commands() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     type_text(&mut app, "one two three");
 
     app.execute_input_command(CommandId::MoveLineStart);
@@ -207,7 +207,7 @@ fn execute_input_command_dispatches_editing_commands() {
 
 #[test]
 fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Empty history ignores Ctrl+P and Ctrl+N.
     app.handle_key(ctrl('p'));
@@ -252,7 +252,7 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
 
 #[test]
 fn up_and_down_navigate_multiline_input_before_history_boundaries() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     for prompt in ["older prompt", "recent prompt"] {
         type_text(&mut app, prompt);
@@ -299,7 +299,7 @@ fn up_and_down_navigate_multiline_input_before_history_boundaries() {
 
 #[test]
 fn undo_and_redo_chords_restore_and_reapply_input_edits() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     type_text(&mut app, "hello world");
 
     app.handle_key(ctrl('_'));
@@ -311,7 +311,7 @@ fn undo_and_redo_chords_restore_and_reapply_input_edits() {
 
 #[test]
 fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Empty history does not open reverse search.
     app.handle_key(ctrl('r'));
@@ -357,7 +357,7 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
 
 #[test]
 fn ctrl_g_opens_editor_only_when_idle() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     assert_eq!(app.handle_key(ctrl('g')), Some(AppAction::OpenEditor));
 
     app.submit_user_message("busy".into(), Vec::new());
@@ -366,7 +366,7 @@ fn ctrl_g_opens_editor_only_when_idle() {
 
 #[test]
 fn tui_config_overrides_mouse_capture_and_scroll_lines() {
-    let default_app = App::new("gemini-4-hydrogen");
+    let default_app = test_app();
     assert!(default_app.mouse_capture());
     let disabled = default_app.with_mouse_capture(false);
     assert!(!disabled.mouse_capture());
@@ -383,7 +383,7 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
         ..TuiConfigPatch::default()
     };
     let tui_config = resolve_tui_config(None, None, &patch);
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(tui_config);
+    let mut app = test_app().with_tui_config(tui_config);
 
     assert!(!app.mouse_capture());
     app.handle_mouse(MouseEvent {
@@ -411,7 +411,7 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
 
 #[test]
 fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Ctrl+Enter while idle does nothing.
     type_text(&mut app, "idle");
@@ -468,7 +468,7 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
     std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
 
-    let mut app = App::new("test-model").with_attachment_max_bytes(1024);
+    let mut app = test_app().with_attachment_max_bytes(1024);
 
     // Seed prompt history so fallback behavior is observable.
     type_text(&mut app, "earlier prompt");
@@ -569,7 +569,7 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
 
 #[test]
 fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Short paste inserts inline with normalized line endings.
     app.handle_paste("hello\r\nworld\r!".into());
@@ -637,7 +637,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
     std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
 
-    let mut app = App::new("gemini-4-hydrogen").with_attachment_max_bytes(1024);
+    let mut app = test_app().with_attachment_max_bytes(1024);
     app.handle_paste(format!("{} {}", png.display(), pdf.display()));
     assert_eq!(app.input(), "");
     assert_eq!(app.pending_attachments().len(), 2);
@@ -713,7 +713,7 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
 
 #[test]
 fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.replace_messages(vec![
         Message::user("first turn"),
         Message::assistant("first reply"),
@@ -758,7 +758,7 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
 
 #[test]
 fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     let t0 = std::time::Instant::now();
 
     // Ctrl+X Ctrl+E opens the external editor.
@@ -787,7 +787,7 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
 
 #[test]
 fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     let t0 = std::time::Instant::now();
 
     // Typing '/' opens the slash-command trigger popup.
@@ -828,7 +828,7 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
 
 #[test]
 fn page_scroll_step_adapts_to_viewport_height() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     assert_eq!(app.viewport_height(), 0);
     assert_eq!(app.page_scroll_step(), 5);
 
@@ -854,7 +854,7 @@ fn page_scroll_step_adapts_to_viewport_height() {
 
 #[test]
 fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.hint_engine_mut()
         .push_dynamic("test.priority", "Esc precedence tip", 100);
     app.evaluate_hints();
@@ -883,7 +883,7 @@ fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
 fn disabled_hints_suppress_active_hint_on_done_and_paste() {
     let mut cfg = crate::style::config::TuiConfig::default();
     cfg.hints.enabled = false;
-    let mut app = App::new("test-model").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
 
     app.submit_user_message("hello".into(), Vec::new());
     app.apply_agent_event(AgentEvent::Done {
@@ -899,7 +899,7 @@ fn disabled_hints_suppress_active_hint_on_done_and_paste() {
 
 #[test]
 fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
     let b64 = STANDARD.encode(png_bytes);
     let uri = format!("data:image/png;base64,{b64}");
@@ -917,7 +917,7 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
         }
     );
 
-    let mut small_app = App::new("test-model").with_attachment_max_bytes(8);
+    let mut small_app = test_app().with_attachment_max_bytes(8);
     let big_uri = format!("data:image/png;base64,{}", "!".repeat(64));
     small_app.handle_paste_with_remote(big_uri, false);
     assert_eq!(small_app.input(), "");
@@ -927,11 +927,11 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
     };
     assert!(msg.contains("exceeds max attachment size"));
 
-    let mut utf8_app = App::new("test-model");
+    let mut utf8_app = test_app();
     utf8_app.handle_paste_with_remote("你好 🎉".into(), false);
     assert_eq!(utf8_app.input(), "你好 🎉");
 
-    let mut default_names = App::new("test-model");
+    let mut default_names = test_app();
     for (mime, expected_name) in [
         ("image/png", "clipboard.png"),
         ("image/jpeg", "clipboard.jpg"),
@@ -950,7 +950,7 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
         );
     }
 
-    let mut tiny = App::new("test-model").with_attachment_max_bytes(2);
+    let mut tiny = test_app().with_attachment_max_bytes(2);
     tiny.attach_bytes(b"1234", "image/png", None);
     assert_eq!(tiny.pending_attachments(), []);
     assert!(matches!(
@@ -961,7 +961,7 @@ fn handle_paste_decodes_data_uri_image_into_pending_attachment() {
 
 #[test]
 fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.handle_paste_with_remote("/Users/alice/Desktop/screenshot.png".into(), true);
 
     assert_eq!(app.input(), "");
@@ -975,7 +975,7 @@ fn handle_paste_warns_on_missing_local_media_path_in_remote_session() {
 
 #[test]
 fn paste_clipboard_keybindings_return_paste_clipboard_action() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     assert_eq!(app.handle_key(ctrl('v')), Some(AppAction::PasteClipboard));
     assert_eq!(app.handle_key(alt('v')), Some(AppAction::PasteClipboard));
     assert_eq!(
@@ -987,18 +987,9 @@ fn paste_clipboard_keybindings_return_paste_clipboard_action() {
 #[test]
 fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     let t0 = Instant::now();
-    let store = std::sync::Arc::new(std::sync::Mutex::new(
-        SessionStore::open_in_memory().expect("in-memory session store"),
-    ));
-    store
-        .lock()
-        .expect("lock store")
-        .create_session("s1", "First", "test-model", "/work")
-        .expect("create session");
-
-    let mut app = App::new("test-model")
+    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s1").title("First")]);
+    app = app
         .with_cwd("/work")
-        .with_session_store(store)
         .with_messages(vec![Message::user("turn 1"), Message::assistant("reply 1")]);
 
     // 1a. Fullscreen Rewind: Ctrl+C cancels rewind and restores saved expanded state.
@@ -1098,7 +1089,7 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
 #[test]
 fn quit_confirm_window_expiry_cross_key_rearm_busy_ctrl_d_and_clearing() {
     let t0 = Instant::now();
-    let mut app = App::new("test-model");
+    let mut app = test_app();
 
     // Arm Ctrl+C, let window expire at exactly QUIT_CONFIRM_WINDOW -> re-arms instead of quitting.
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
@@ -1170,7 +1161,7 @@ fn quit_confirm_window_expiry_cross_key_rearm_busy_ctrl_d_and_clearing() {
 
 #[test]
 fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // Idle state: clears any armed quit confirmation and suspends.
     assert_eq!(app.handle_key(ctrl('c')), None);

@@ -7,7 +7,10 @@ use ratatui::layout::Position;
 
 use super::render;
 use crate::app::App;
-use crate::test_support::{buffer_snapshot, buffer_text, ctrl, key, row_text, shift, type_text};
+use crate::test_support::{
+    buffer_snapshot, buffer_text, ctrl, key, row_text, shift, test_app, test_app_with_sessions,
+    type_text,
+};
 
 mod fullscreen;
 mod layout;

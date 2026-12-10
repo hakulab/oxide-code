@@ -2,6 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::session::SessionStore;
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use ratatui::text::Line;
 
@@ -61,30 +62,19 @@ pub(crate) fn type_text(app: &mut App, text: &str) {
     }
 }
 
-pub(crate) fn seeded_resume_app(
-    cwd: &str,
-    active_session_id: Option<&str>,
-    sessions: &[(&str, &str, &str, &str)],
+pub(crate) fn test_app() -> App {
+    App::new(TEST_MODEL)
+}
+
+pub(crate) fn test_app_with_sessions(
+    sessions: impl IntoIterator<Item = SessionSeed>,
 ) -> (App, Arc<Mutex<SessionStore>>) {
-    let store = Arc::new(Mutex::new(
-        SessionStore::open_in_memory().expect("open in-memory store"),
-    ));
-    {
-        let guard = store.lock().expect("lock session store");
-        for &(id, title, model, session_cwd) in sessions {
-            guard
-                .create_session(id, title, model, session_cwd)
-                .expect("create seeded session");
-        }
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    for seed in sessions {
+        _ = seed.seed_into(&store);
     }
-
-    let mut app = App::new("claude-sonnet")
-        .with_cwd(cwd)
-        .with_session_store(Arc::clone(&store));
-    if let Some(id) = active_session_id {
-        app = app.with_session_id(id);
-    }
-
+    let store = Arc::new(Mutex::new(store));
+    let app = test_app().with_session_store(Arc::clone(&store));
     (app, store)
 }
 

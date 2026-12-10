@@ -14,7 +14,7 @@ use tokio::sync::Notify;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
-use crate::common::{anthropic_text_sse, ox_bin, sse_response, write_anthropic_config};
+use crate::common::{anthropic_text_sse, ox_bin, sse_response, write_mock_config};
 
 async fn send_json(stdin: &mut tokio::process::ChildStdin, msg: &Value) {
     let mut line = serde_json::to_string(msg).expect("serialize rpc message");
@@ -110,7 +110,7 @@ async fn shutdown_acp_session(
 async fn acp_initialize_new_prompt_shutdown() {
     let server = MockServer::start().await;
     let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), "");
 
     Mock::given(method("POST"))
         .and(path("/v1/messages"))
@@ -165,7 +165,7 @@ async fn acp_initialize_new_prompt_shutdown() {
 async fn acp_cancel_in_flight_prompt() {
     let server = MockServer::start().await;
     let tmp = TempDir::new().expect("create temp dir");
-    let config = write_anthropic_config(tmp.path(), &server.uri(), "");
+    let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), "");
 
     let request_started = Arc::new(Notify::new());
     let request_started_clone = Arc::clone(&request_started);

@@ -8,8 +8,8 @@ mod common;
 
 use std::process::Command;
 
-use indoc::{formatdoc, indoc};
-use tempfile::{NamedTempFile, TempDir};
+use indoc::indoc;
+use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -88,26 +88,10 @@ async fn complete_and_run_stream_from_mock_server() {
         .mount(&server)
         .await;
 
-    let config_file = NamedTempFile::new().expect("create temp config");
-    let uri = server.uri();
-    let config_toml = formatdoc! {r#"
-        default_model = "mock"
+    let config_dir = TempDir::new().expect("create temp config dir");
+    let config_file = common::write_mock_config(config_dir.path(), "openai", &server.uri(), "");
 
-        [providers.openai_mock]
-        wire = "openai"
-        base_url = "{uri}"
-        api_key = "test-key"
-        no_proxy = true
-
-        [models.mock]
-        provider = "openai_mock"
-        model = "gpt-6.2"
-    "#};
-    tokio::fs::write(config_file.path(), config_toml)
-        .await
-        .expect("write temp config");
-
-    let config_path = config_file.path().to_path_buf();
+    let config_path = config_file.clone();
     let complete_output = tokio::task::spawn_blocking(move || {
         ox_cmd()
             .args(["complete", "--config"])
@@ -130,7 +114,7 @@ async fn complete_and_run_stream_from_mock_server() {
     );
 
     let workdir = TempDir::new().expect("create temp workdir");
-    let config_path = config_file.path().to_path_buf();
+    let config_path = config_file;
     let workdir_path = workdir.path().to_path_buf();
     let run_output = tokio::task::spawn_blocking(move || {
         ox_cmd()

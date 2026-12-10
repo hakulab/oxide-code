@@ -8,12 +8,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
 
 use indoc::{formatdoc, indoc};
+use ox_core::test_support::TEST_PROVIDER;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
-use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_anthropic_config};
+use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_mock_config};
 
 /// Valid 1x1 transparent PNG image bytes.
 const TINY_PNG: &[u8] = &[
@@ -92,7 +93,7 @@ impl CliHarness {
         let server = MockServer::start().await;
         let tmp = TempDir::new().expect("create temp dir");
         let extra = extra_toml(tmp.path());
-        let config = write_anthropic_config(tmp.path(), &server.uri(), &extra);
+        let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), &extra);
         Self {
             server,
             tmp,
@@ -438,8 +439,8 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
 
     std::fs::write(
         ox_dir.join("models.toml"),
-        indoc! {r#"
-            [providers.mock]
+        formatdoc! {r#"
+            [providers.{TEST_PROVIDER}]
             wire = "anthropic"
             base_url = "http://127.0.0.1:1"
             api_key = "bad-key"

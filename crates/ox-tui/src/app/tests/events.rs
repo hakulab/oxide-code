@@ -3,17 +3,18 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
+use ox_core::test_support::TEST_MODEL;
 use ox_core::tools::{DisplayBlock, ToolDisplay};
 
 use super::super::{
-    App, AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
-use super::{ctrl, key, type_text};
+use super::{ctrl, key, test_app, type_text};
 
 #[test]
 fn new_initializes_idle_state() {
-    let app = App::new("gemini-4-hydrogen");
-    assert_eq!(app.model(), "gemini-4-hydrogen");
+    let app = test_app();
+    assert_eq!(app.model(), TEST_MODEL);
     assert_eq!(app.entries(), []);
     assert_eq!(app.messages(), []);
     assert_eq!(app.input(), "");
@@ -30,7 +31,7 @@ fn new_initializes_idle_state() {
 
 #[test]
 fn submit_user_message_records_entry_and_sets_thinking() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.handle_key(key(KeyCode::PageUp));
     assert!(app.scroll() > 0);
 
@@ -44,7 +45,7 @@ fn submit_user_message_records_entry_and_sets_thinking() {
 
 #[test]
 fn apply_agent_event_handles_streaming_tools_usage_and_done() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     app.apply_agent_event(AgentEvent::ThinkingDelta(String::new()));
     app.apply_agent_event(AgentEvent::ThinkingDelta("plan ".into()));
@@ -148,7 +149,7 @@ fn apply_agent_event_handles_streaming_tools_usage_and_done() {
 
 #[test]
 fn apply_agent_event_handles_max_turns_and_error() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::MaxTurnsReached,
@@ -177,7 +178,7 @@ fn apply_agent_event_handles_max_turns_and_error() {
 
 #[test]
 fn clear_screen_hides_earlier_turns_without_mutating_history() {
-    let mut app = App::new("gemini-4-hydrogen").with_clear_keep_turns(2);
+    let mut app = test_app().with_clear_keep_turns(2);
     assert_eq!(app.clear_keep_turns(), 2);
 
     let mut history = Vec::new();
@@ -247,7 +248,7 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
 
 #[test]
 fn subagent_status_upsert_remove_and_clear() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     assert_eq!(app.subagents(), []);
 
     app.upsert_subagent(SubagentStatus {
@@ -282,7 +283,7 @@ fn subagent_status_upsert_remove_and_clear() {
 
 #[test]
 fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
-    let mut app = App::new("test-model");
+    let mut app = test_app();
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 12_000,
         output_tokens: 500,
@@ -318,7 +319,7 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
 
 #[test]
 fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
 
     // 1. ToolCallStart records summary; ToolResult attaches non-empty display while keeping start summary.
     let display = ToolDisplay::default()

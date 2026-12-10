@@ -4,9 +4,10 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 
 use super::{
-    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, type_text,
+    ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
+    type_text,
 };
-use crate::app::{App, SubagentState, SubagentStatus};
+use crate::app::{SubagentState, SubagentStatus};
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
     resolve_tui_config,
@@ -14,7 +15,7 @@ use crate::style::config::{
 
 #[test]
 fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("check files\nline two".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ThinkingDelta("reading repo".into()));
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -68,7 +69,7 @@ fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
 
 #[test]
 fn render_reflects_input_and_scroll_offset() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     for i in 0..10 {
         app.submit_user_message(format!("msg-{i}"), Vec::new());
         app.apply_agent_event(AgentEvent::Done {
@@ -92,7 +93,7 @@ fn render_reflects_input_and_scroll_offset() {
 
 #[test]
 fn render_displays_hidden_turns_divider_after_clear_screen() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     for i in 1..=3 {
         app.submit_user_message(format!("turn-{i}"), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta(format!("reply-{i}")));
@@ -124,7 +125,7 @@ fn render_displays_hidden_turns_divider_after_clear_screen() {
 
 #[test]
 fn render_reuses_markdown_cache_and_scrolls_wrapped_lines() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("hi".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(
         "First closed line\nSecond line with enough words to wrap onto multiple visual rows in a narrow viewport TAIL_MARKER".into(),
@@ -155,7 +156,7 @@ fn render_message_styles_cover_all_variants() {
         let mut cfg = TuiConfig::default();
         cfg.chrome.prefixes.user = user_prefix;
 
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut app = test_app().with_tui_config(cfg);
         app.submit_user_message("hello\nline two".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("plan".into()));
         app.apply_agent_event(AgentEvent::TextDelta("reply".into()));
@@ -176,7 +177,7 @@ fn render_tool_calls_cover_collapsed_and_expanded_states() {
     let cases = [("collapsed", false), ("expanded", true)];
 
     let sections = cases.into_iter().map(|(name, expanded)| {
-        let mut app = App::new("gemini-4-hydrogen");
+        let mut app = test_app();
         app.apply_agent_event(AgentEvent::ToolCallStart {
             id: "c1".into(),
             name: "scan".into(),
@@ -229,7 +230,7 @@ fn render_density_controls_entry_spacing() {
         let mut cfg = TuiConfig::default();
         cfg.chrome.density = density;
 
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut app = test_app().with_tui_config(cfg);
         app.submit_user_message("first".into(), Vec::new());
         app.apply_agent_event(AgentEvent::TextDelta("second".into()));
         app.apply_agent_event(AgentEvent::Done {
@@ -246,7 +247,7 @@ fn render_density_controls_entry_spacing() {
 
 #[test]
 fn render_trims_trailing_blank_lines_in_thinking_blocks() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     app.submit_user_message("hi".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ThinkingDelta("step one\n\n  \n".into()));
     app.apply_agent_event(AgentEvent::TextDelta("done".into()));
@@ -259,7 +260,7 @@ fn render_trims_trailing_blank_lines_in_thinking_blocks() {
 fn render_preserves_accent_bar_on_wrapped_user_and_thinking_lines() {
     let mut cfg = TuiConfig::default();
     cfg.chrome.prefixes.user = MessagePrefix::rail("▎ ");
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.submit_user_message(
         "alpha beta gamma delta epsilon zeta eta theta".into(),
         Vec::new(),
@@ -291,7 +292,7 @@ fn render_collapses_multiline_thinking_until_expanded_with_ctrl_o() {
     let sections = cases.into_iter().flat_map(|(name, user_prefix, thinking)| {
         let mut cfg = TuiConfig::default();
         cfg.chrome.prefixes.user = user_prefix;
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut app = test_app().with_tui_config(cfg);
         app.submit_user_message("inspect workspace".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta(thinking.to_owned()));
         app.apply_agent_event(AgentEvent::TextDelta("done".into()));
@@ -333,7 +334,7 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
     ];
 
     for (name, thinking, expected_row) in cases {
-        let mut app = App::new("gemini-4-hydrogen");
+        let mut app = test_app();
         app.submit_user_message("hi".into(), Vec::new());
         app.set_turn_started_at(None);
         app.apply_agent_event(AgentEvent::ThinkingDelta(thinking));
@@ -369,7 +370,7 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
     ];
 
     for &(name, preset, marker, expected_frames) in cases {
-        let mut app = App::new("gemini-4-hydrogen");
+        let mut app = test_app();
         if let Some(preset_name) = preset {
             let patch = load_builtin_tui_preset(preset_name).expect("built-in preset");
             let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
@@ -398,7 +399,7 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
 fn render_custom_tool_running_glyph_stays_static_across_ticks() {
     let mut cfg = TuiConfig::default();
     cfg.glyphs.tool_running = Some(GlyphFrames::Single("*".into()));
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
         name: "bash".into(),
@@ -432,7 +433,7 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
         "◑".into(),
         "◒".into(),
     ]));
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
         name: "bash".into(),
@@ -467,7 +468,7 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
 
 #[test]
 fn render_tool_header_styles_marker_muted_and_status_semantic() {
-    let mut app = App::new("gemini-4-hydrogen");
+    let mut app = test_app();
     let theme = app.theme().clone();
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c1".into(),
@@ -514,7 +515,7 @@ fn render_empty_prefixes_align_strictly_flush_left_across_all_roles() {
     cfg.chrome.prefixes.assistant = MessagePrefix::simple("");
     cfg.chrome.prefixes.system = MessagePrefix::simple("");
 
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     app.submit_user_message("user-first\nuser-second".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ThinkingDelta(
         "think-first\nthink-second".into(),
@@ -550,7 +551,7 @@ fn render_empty_prefixes_align_strictly_flush_left_across_all_roles() {
 fn render_assistant_prefix_styles_gutter_wraps_markdown_and_invalidates_cache() {
     let mut cfg = TuiConfig::default();
     cfg.chrome.prefixes.assistant = MessagePrefix::detailed("ox> ", "│ ");
-    let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+    let mut app = test_app().with_tui_config(cfg);
     let theme = app.theme().clone();
     app.submit_user_message("hi".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(
@@ -617,7 +618,7 @@ fn render_prefixes_match_builtin_presets_for_all_roles() {
     ] {
         let patch = load_builtin_tui_preset(preset_name).expect("preset should load");
         let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
-        let mut app = App::new("gemini-4-hydrogen").with_tui_config(cfg);
+        let mut app = test_app().with_tui_config(cfg);
         app.submit_user_message("u1\nu2".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("t1\nt2".into()));
         app.apply_agent_event(AgentEvent::TextDelta("a1".into()));
