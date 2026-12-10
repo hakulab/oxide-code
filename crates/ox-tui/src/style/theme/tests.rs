@@ -458,6 +458,8 @@ fn builtin_palettes_define_table_and_syntax_highlight_tokens() {
             ("code.comment", theme.code.comment),
             ("code.number", theme.code.number),
             ("code.type", theme.code.type_name),
+            ("diff.added", theme.diff.added),
+            ("diff.removed", theme.diff.removed),
         ];
 
         for (token, style) in tokens {
@@ -527,5 +529,39 @@ fn rgb_palettes_do_not_inherit_ansi_modifiers() {
             !theme.code.keyword.add_modifier.contains(Modifier::BOLD),
             "{name} code.keyword should not inherit BOLD from ansi.toml"
         );
+        assert!(
+            theme.diff.added.bg.is_some() && theme.diff.removed.bg.is_some(),
+            "{name} diff slots should define subtle background tints"
+        );
     }
+}
+
+#[test]
+fn ansi_palette_diff_slots_omit_background_colors() {
+    let ansi = Theme::by_name("ansi").expect("ansi palette should load");
+    assert_eq!(ansi.diff.added.fg, Some(Color::Green));
+    assert_eq!(ansi.diff.added.bg, None);
+    assert_eq!(ansi.diff.removed.fg, Some(Color::Red));
+    assert_eq!(ansi.diff.removed.bg, None);
+}
+
+#[test]
+fn from_toml_overrides_diff_tokens() {
+    let toml = indoc! {r##"
+        inherits = "catppuccin-mocha"
+
+        [diff.added]
+        fg = "#00ff00"
+        bg = "#002200"
+
+        [diff.removed]
+        fg = "#ff0000"
+    "##};
+
+    let theme = Theme::from_toml(toml).expect("diff overrides should parse");
+    let base = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha should load");
+    assert_eq!(theme.diff.added.fg, Some(Color::Rgb(0x00, 0xff, 0x00)));
+    assert_eq!(theme.diff.added.bg, Some(Color::Rgb(0x00, 0x22, 0x00)));
+    assert_eq!(theme.diff.removed.fg, Some(Color::Rgb(0xff, 0x00, 0x00)));
+    assert_eq!(theme.diff.removed.bg, base.diff.removed.bg);
 }

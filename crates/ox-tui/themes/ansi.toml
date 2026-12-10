@@ -100,6 +100,12 @@ fg = "yellow"
 [code.type]
 fg = "cyan"
 
+[diff.added]
+fg = "green"
+
+[diff.removed]
+fg = "red"
+
 [overlay.title]
 fg = "cyan"
 bold = true

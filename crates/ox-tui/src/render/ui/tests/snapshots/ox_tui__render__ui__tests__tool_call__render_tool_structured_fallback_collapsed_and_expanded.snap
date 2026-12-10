@@ -6,7 +6,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ▸  ✓ query limit=5 query="tool display" tags=[2]  row 1
 
 ▸  ✗ exec ["cargo","check"]  exit status 101
-
+   └ exit status 101
 
 
 
@@ -17,15 +17,15 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 ────────────────────────────────────────────────────────────────────────────────
 
 === expanded ===
-▾  ✓ query limit=5 query="tool display" tags=[2]
+▾  ✓ query limit=5 query="tool display" tags=[2]  row 1
    │ limit: 5
    │ query: tool display
    │ tags : ["tui","core"]
    │
    │ out: row 1
-   │ row 2
+   │      row 2
 
-▾  ✗ exec ["cargo","check"]
+▾  ✗ exec ["cargo","check"]  exit status 101
    │ args: ["cargo","check"]
    │
    │ err: exit status 101

@@ -57,9 +57,10 @@ pub use style::config::{
     load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{
-    ChromeTheme, ChromeThemePatch, CodeTheme, CodeThemePatch, MarkdownTheme, MarkdownThemePatch,
-    MessageTheme, MessageThemePatch, OverlayTheme, OverlayThemePatch, RenderCtx, StatusLineTheme,
-    StatusLineThemePatch, StyleSpec, Theme, ThemePatch, ToolTheme, ToolThemePatch,
+    ChromeTheme, ChromeThemePatch, CodeTheme, CodeThemePatch, DiffTheme, DiffThemePatch,
+    MarkdownTheme, MarkdownThemePatch, MessageTheme, MessageThemePatch, OverlayTheme,
+    OverlayThemePatch, RenderCtx, StatusLineTheme, StatusLineThemePatch, StyleSpec, Theme,
+    ThemePatch, ToolTheme, ToolThemePatch,
 };
 
 /// Returns the crate version.

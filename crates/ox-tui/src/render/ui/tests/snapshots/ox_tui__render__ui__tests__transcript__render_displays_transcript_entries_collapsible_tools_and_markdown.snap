@@ -29,12 +29,12 @@ expression: "render_snapshot_matrix([(\"running\", running), (\"compact\", compa
 ▸  ✓ read path=Cargo.toml  first line
 
 ▸  ✗ bash  permission denied
+   └ permission denied
 
 Done
 • item ok
 
 · max turns (2) reached
-
 
 
 
@@ -52,13 +52,13 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 
 ▎ reading repo
 
-▾  ✓ read path=Cargo.toml
+▾  ✓ read path=Cargo.toml  first line
    │ path: Cargo.toml
    │
    │ out: first line
-   │ second line
+   │      second line
 
-▾  ✗ bash
+▾  ✗ bash  permission denied
    │ err: permission denied
 
 Done

@@ -1,5 +1,7 @@
 //! Agent event, message, shell, transcript, and hint state transitions for [`App`].
 
+use std::time::Instant;
+
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
@@ -107,6 +109,8 @@ impl App {
             summary,
             status: ToolCallStatus::Running,
             display: None,
+            started_at: Some(Instant::now()),
+            duration: None,
         });
     }
 
@@ -170,7 +174,11 @@ impl App {
         };
         let next_display = display.filter(|d| !d.is_empty());
         if let Some(TranscriptEntry::ToolCall {
-            status, display, ..
+            status,
+            display,
+            started_at,
+            duration,
+            ..
         }) =
             self.transcript.entries.iter_mut().rev().find(
                 |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
@@ -178,6 +186,7 @@ impl App {
         {
             *status = next_status;
             *display = next_display;
+            *duration = started_at.map(|started| started.elapsed());
         } else {
             self.transcript.entries.push(TranscriptEntry::ToolCall {
                 id: call_id,
@@ -186,6 +195,8 @@ impl App {
                 summary: None,
                 status: next_status,
                 display: next_display,
+                started_at: None,
+                duration: None,
             });
         }
         self.activity.set_busy(AppStatus::Thinking);
@@ -198,10 +209,16 @@ impl App {
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
         for entry in &mut self.transcript.entries {
-            if let TranscriptEntry::ToolCall { status, .. } = entry
+            if let TranscriptEntry::ToolCall {
+                status,
+                started_at,
+                duration,
+                ..
+            } = entry
                 && matches!(status, ToolCallStatus::Running)
             {
                 *status = ToolCallStatus::Error("Cancelled by user interrupt".to_owned());
+                *duration = started_at.map(|started| started.elapsed());
             }
         }
         self.transcript.push_system_message("Interrupted.");

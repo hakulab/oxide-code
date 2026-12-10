@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 
+use ox_core::tools::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -278,63 +279,18 @@ fn build_transcript_lines(
         let is_selected = is_turn && highlight_user_turn == Some(user_turn_idx);
         let entry_start = lines.len();
 
-        match entry {
-            TranscriptEntry::User(text) => {
-                render_user_entry(&mut lines, text, is_selected, ctx);
-            }
-            TranscriptEntry::Thinking(text) => {
-                render_thinking_entry(&mut lines, text, ctx);
-                if text.trim_end().contains('\n') && lines.len() > entry_start {
-                    raw_spans.push(RawEntrySpan {
-                        raw_range: entry_start..lines.len(),
-                        target: HitTarget::TranscriptToggleExpand,
-                    });
-                }
-            }
-            TranscriptEntry::Assistant(text) => {
-                render_assistant_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
-            }
-            TranscriptEntry::ToolCall {
-                name,
-                arguments,
-                summary,
-                status,
-                display,
-                ..
-            } => {
-                let view = super::tool_call::ToolCallView {
-                    name,
-                    arguments,
-                    summary: summary.as_deref(),
-                    status,
-                    display: display.as_ref(),
-                };
-                render_tool_call_entry(&mut lines, view, ctx);
-                if lines.len() > entry_start {
-                    raw_spans.push(RawEntrySpan {
-                        raw_range: entry_start..lines.len(),
-                        target: HitTarget::TranscriptToggleExpand,
-                    });
-                }
-            }
-            TranscriptEntry::System(text) => render_system_entry(&mut lines, text, ctx),
-            TranscriptEntry::Markdown(text) => {
-                render_markdown_entry(&mut lines, text, &mut markdown_caches[idx], ctx);
-            }
-            TranscriptEntry::Shell {
-                command,
-                output,
-                exit_code,
-                injected,
-            } => render_shell_entry(
-                &mut lines,
-                command,
-                output,
-                *exit_code,
-                *injected,
-                is_selected,
-                ctx,
-            ),
+        let toggleable = render_transcript_entry(
+            &mut lines,
+            entry,
+            is_selected,
+            &mut markdown_caches[idx],
+            ctx,
+        );
+        if toggleable && lines.len() > entry_start {
+            raw_spans.push(RawEntrySpan {
+                raw_range: entry_start..lines.len(),
+                target: HitTarget::TranscriptToggleExpand,
+            });
         }
 
         if is_turn {
@@ -352,6 +308,76 @@ fn build_transcript_lines(
         }
     }
     (lines, selected_range, raw_spans)
+}
+
+fn render_transcript_entry(
+    lines: &mut Vec<Line<'static>>,
+    entry: &TranscriptEntry,
+    is_selected: bool,
+    cache: &mut MarkdownCache,
+    ctx: TranscriptCtx<'_>,
+) -> bool {
+    match entry {
+        TranscriptEntry::User(text) => {
+            render_user_entry(lines, text, is_selected, ctx);
+            false
+        }
+        TranscriptEntry::Thinking(text) => {
+            render_thinking_entry(lines, text, ctx);
+            text.trim_end().contains('\n')
+        }
+        TranscriptEntry::Assistant(text) => {
+            render_assistant_entry(lines, text, cache, ctx);
+            false
+        }
+        TranscriptEntry::ToolCall {
+            name,
+            arguments,
+            summary,
+            status,
+            display,
+            started_at,
+            duration,
+            ..
+        } => {
+            let view = super::tool_call::ToolCallView {
+                name,
+                arguments,
+                summary: summary.as_deref(),
+                status,
+                display: display.as_ref(),
+                started_at: *started_at,
+                duration: *duration,
+            };
+            render_tool_call_entry(lines, view, ctx);
+            true
+        }
+        TranscriptEntry::System(text) => {
+            render_system_entry(lines, text, ctx);
+            false
+        }
+        TranscriptEntry::Markdown(text) => {
+            render_markdown_entry(lines, text, cache, ctx);
+            false
+        }
+        TranscriptEntry::Shell {
+            command,
+            output,
+            exit_code,
+            injected,
+        } => {
+            render_shell_entry(
+                lines,
+                command,
+                output,
+                *exit_code,
+                *injected,
+                is_selected,
+                ctx,
+            );
+            true
+        }
+    }
 }
 
 fn push_hidden_turns_banner(
@@ -526,6 +552,9 @@ fn render_markdown_entry(
     ));
 }
 
+/// Maximum number of output lines shown for a collapsed shell transcript entry.
+const SHELL_COLLAPSED_LINES: usize = 3;
+
 fn render_shell_entry(
     out: &mut Vec<Line<'static>>,
     command: &str,
@@ -538,40 +567,98 @@ fn render_shell_entry(
     let glyphs = &ctx.config.glyphs;
     let theme = ctx.render.theme;
     let ok = exit_code == Some(0);
-    let icon = if ok {
-        &glyphs.tool_ok
+    let marker = if ctx.render.expanded {
+        glyphs.tool_expanded.as_str()
     } else {
-        &glyphs.tool_error
+        glyphs.tool_collapsed.as_str()
     };
-    let (status_style, muted_style, body_style) = if selected {
+    let icon = if ok {
+        glyphs.tool_ok.as_str()
+    } else {
+        glyphs.tool_error.as_str()
+    };
+    let (marker_style, status_style, muted_style, body_style) = if selected {
         (
+            theme.overlay.selected,
             theme.overlay.selected,
             theme.overlay.selected,
             theme.overlay.selected,
         )
     } else {
         (
+            theme.chrome.muted,
             if ok { theme.tool.ok } else { theme.tool.error },
             theme.chrome.muted,
             theme.tool.body,
         )
     };
-    let mode_tag = if injected { "[shell]" } else { "[shell:local]" };
+
+    let name = format!("!{command}");
     let exit_label = exit_code.map_or_else(|| "err".to_owned(), |c| format!("exit {c}"));
+    let meta = if injected {
+        exit_label
+    } else {
+        format!("[local]  {exit_label}")
+    };
 
-    out.push(Line::from(vec![
-        Span::styled(format!("{icon} "), status_style),
-        Span::styled(format!("{mode_tag} "), muted_style),
-        Span::styled(format!("!{command}"), body_style),
-        Span::styled(format!(" ({exit_label})"), muted_style),
-    ]));
+    out.push(super::tool_call::build_header_line(
+        super::tool_call::HeaderParts {
+            marker,
+            marker_style,
+            icon,
+            name: &name,
+            header_style: status_style,
+            summary: None,
+            summary_style: body_style,
+            diff_stats: None,
+            preview: Some((&meta, muted_style)),
+            duration: None,
+        },
+        theme,
+        usize::from(ctx.inner_width),
+        ctx.ascii,
+    ));
 
-    if !output.is_empty() {
-        for line in output.lines() {
-            out.push(Line::from(vec![
-                Span::styled("  ", muted_style),
-                Span::styled(line.to_owned(), body_style),
-            ]));
+    if output.is_empty() {
+        return;
+    }
+
+    let gutter_ctx = super::tool_call::GutterCtx::new(
+        theme,
+        marker,
+        !ok,
+        ctx.inner_width,
+        ctx.ascii,
+        selected.then_some(theme.overlay.selected),
+    );
+
+    if ctx.render.expanded {
+        let (clamped, truncated, omitted_lines) =
+            truncate_display_text(output, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        for line in clamped.lines() {
+            let clean = super::tool_call::sanitize_body_line(line);
+            super::tool_call::push_gutter_line(
+                out,
+                Line::from(Span::styled(clean.into_owned(), body_style)),
+                &gutter_ctx,
+            );
+        }
+        if truncated {
+            super::tool_call::push_truncated_notice(out, omitted_lines, &gutter_ctx);
+        }
+    } else {
+        let mut lines = output.lines();
+        for line in lines.by_ref().take(SHELL_COLLAPSED_LINES) {
+            let clean = super::tool_call::sanitize_body_line(line);
+            super::tool_call::push_gutter_line(
+                out,
+                Line::from(Span::styled(clean.into_owned(), body_style)),
+                &gutter_ctx,
+            );
+        }
+        let omitted = lines.count();
+        if omitted > 0 {
+            super::tool_call::push_truncated_notice(out, Some(omitted), &gutter_ctx);
         }
     }
 }

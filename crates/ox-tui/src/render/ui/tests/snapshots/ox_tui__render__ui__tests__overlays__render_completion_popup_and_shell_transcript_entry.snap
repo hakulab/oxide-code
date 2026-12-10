@@ -2,11 +2,11 @@
 source: crates/ox-tui/src/render/ui/tests/overlays.rs
 expression: "render_snapshot(&app, 90, 24)"
 ---
-✓ [shell] !echo hi (exit 0)
-  hi
+▸  ✓ !echo hi  exit 0
+   │ hi
 
-✗ [shell:local] !false (exit 1)
-  boom
+▸  ✗ !false  [local]  exit 1
+   │ boom
 
 
 

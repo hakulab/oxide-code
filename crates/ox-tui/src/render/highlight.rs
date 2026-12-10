@@ -96,6 +96,11 @@ impl HighlightState {
         }
     }
 
+    /// Returns `true` when a syntax definition is active for this state.
+    pub(crate) const fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+
     /// Highlights a single line of the code block using this state.
     ///
     /// Falls back to a single `theme.markdown.code_block` span when no syntax is active, `line` is

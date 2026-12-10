@@ -42,6 +42,8 @@ pub struct Theme {
     pub markdown: MarkdownTheme,
     /// Syntax highlighting token styles for fenced code blocks.
     pub code: CodeTheme,
+    /// Unified diff added and removed line styles.
+    pub diff: DiffTheme,
     /// Overlay dialog and selection list styles.
     pub overlay: OverlayTheme,
     /// Optional statusline segment style overrides.
@@ -227,6 +229,23 @@ impl CodeTheme {
     }
 }
 
+/// Unified diff added and removed line styles.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DiffTheme {
+    /// Added diff lines and header `+N` stats.
+    pub added: Style,
+    /// Removed diff lines and header `-M` stats.
+    pub removed: Style,
+}
+
+impl DiffTheme {
+    /// Applies a partial diff patch onto this section.
+    pub fn apply(&mut self, patch: &DiffThemePatch) -> Result<()> {
+        apply_style_fields!(self, patch, apply_optional_style, [added, removed]);
+        Ok(())
+    }
+}
+
 /// Overlay dialog and selection list styles.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct OverlayTheme {
@@ -282,6 +301,7 @@ impl Theme {
             tool: ToolTheme::default(),
             markdown: MarkdownTheme::default(),
             code: CodeTheme::default(),
+            diff: DiffTheme::default(),
             overlay: OverlayTheme::default(),
             statusline: StatusLineTheme::default(),
             tui: None,
@@ -348,6 +368,9 @@ impl Theme {
         }
         if let Some(code) = &patch.code {
             self.code.apply(code)?;
+        }
+        if let Some(diff) = &patch.diff {
+            self.diff.apply(diff)?;
         }
         if let Some(overlay) = &patch.overlay {
             self.overlay.apply(overlay)?;
@@ -501,6 +524,16 @@ pub struct CodeThemePatch {
     pub type_name: Option<StyleSpec>,
 }
 
+/// Partial TOML overrides for [`DiffTheme`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiffThemePatch {
+    /// Added diff line style override.
+    pub added: Option<StyleSpec>,
+    /// Removed diff line style override.
+    pub removed: Option<StyleSpec>,
+}
+
 /// Partial TOML overrides for [`OverlayTheme`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -543,6 +576,8 @@ pub struct ThemePatch {
     pub markdown: Option<MarkdownThemePatch>,
     /// Syntax highlighting token overrides.
     pub code: Option<CodeThemePatch>,
+    /// Unified diff line overrides.
+    pub diff: Option<DiffThemePatch>,
     /// Overlay dialog and selection list overrides.
     pub overlay: Option<OverlayThemePatch>,
     /// Optional statusline segment overrides.

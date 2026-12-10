@@ -1,10 +1,14 @@
+use std::time::Duration;
+
+use indoc::indoc;
 use ox_core::tools::{DisplayBlock, DisplayField, ToolDisplay};
+use ratatui::style::Modifier;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
-    HeaderParts, ToolCallCtx, ToolCallView, build_header_line, digit_width, fallback_args_summary,
-    render_tool_call,
+    DiffStats, HeaderParts, ToolCallCtx, ToolCallView, build_header_line, digit_width, expand_tabs,
+    fallback_args_summary, format_duration, render_tool_call, strip_ansi_and_controls,
 };
 use crate::app::ToolCallStatus;
 use crate::style::config::{
@@ -46,11 +50,18 @@ fn header_width_never_exceeds_inner_width_across_0_to_80_including_cjk_and_emoji
                 let line = build_header_line(
                     HeaderParts {
                         marker,
+                        marker_style: theme.chrome.muted,
                         icon,
                         name,
                         header_style: theme.tool.ok,
                         summary,
+                        summary_style: theme.tool.body,
+                        diff_stats: Some(DiffStats {
+                            additions: Some(4),
+                            deletions: Some(2),
+                        }),
                         preview: preview.map(|p| (p, theme.chrome.muted)),
+                        duration: Some("1.4s"),
                     },
                     &theme,
                     width,
@@ -83,11 +94,15 @@ fn header_keeps_short_preview_intact_while_truncating_long_summary() {
     let line = build_header_line(
         HeaderParts {
             marker: "▸",
+            marker_style: theme.chrome.muted,
             icon: "✓",
             name: "patch",
             header_style: theme.tool.ok,
             summary: Some("crates/ox-tui/src/render/ui/very_long_module_name_here.rs"),
+            summary_style: theme.tool.body,
+            diff_stats: None,
             preview: Some(("+4 -2", theme.chrome.muted)),
+            duration: None,
         },
         &theme,
         40,
@@ -166,6 +181,8 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
             summary: None,
             status: &status,
             display: Some(&display),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
@@ -193,6 +210,8 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
             summary: None,
             status: &err_status,
             display: Some(&empty_block_display),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
@@ -209,6 +228,8 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
             summary: None,
             status: &running_status,
             display: Some(&display),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
@@ -248,6 +269,8 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
             summary: None,
             status: &status,
             display: Some(&solo),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
@@ -278,6 +301,8 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
             summary: None,
             status: &status,
             display: Some(&paired),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
@@ -311,13 +336,15 @@ fn fallback_output_strips_trailing_newline_and_crlf() {
             summary: None,
             status: &status,
             display: None,
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
     assert_eq!(texts.len(), 3, "no spurious trailing gutter row: {texts:?}");
     assert_eq!(texts[1], "   │ out: first line");
-    assert_eq!(texts[2], "   │ second line");
+    assert_eq!(texts[2], "   │      second line");
     assert!(texts.iter().all(|t| !t.contains('\r')));
 }
 
@@ -361,13 +388,15 @@ fn code_block_line_numbers_align_across_digit_width_transitions() {
             summary: Some("src/lib.rs"),
             status: &status,
             display: Some(&display),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
     let texts: Vec<String> = out.iter().map(line_text).collect();
-    assert_eq!(texts[1], "   │ rs");
-    assert_eq!(texts[2], "   │  9 let a = 1;");
-    assert_eq!(texts[3], "   │ 10 let b = 2;");
+    assert_eq!(texts.len(), 3, "standalone lang-only subheader is omitted");
+    assert_eq!(texts[1], "   │  9 │ let a = 1;");
+    assert_eq!(texts[2], "   │ 10 │ let b = 2;");
 }
 
 #[test]
@@ -410,6 +439,8 @@ fn fields_block_handles_empty_and_overlong_keys_safely() {
             summary: None,
             status: &status,
             display: Some(&display),
+            started_at: None,
+            duration: None,
         },
         ctx,
     );
@@ -500,6 +531,8 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
                     summary: Some("cargo test"),
                     status,
                     display: None,
+                    started_at: None,
+                    duration: None,
                 },
                 ctx,
             );
@@ -576,6 +609,8 @@ fn expanded_wide_marker_degrades_gracefully_at_tiny_widths() {
                 summary: Some("src/lib.rs"),
                 status: &status,
                 display: Some(&display),
+                started_at: None,
+                duration: None,
             },
             ctx,
         );
@@ -589,4 +624,425 @@ fn expanded_wide_marker_degrades_gracefully_at_tiny_widths() {
             line_text(&out[0])
         );
     }
+}
+
+#[test]
+fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 72,
+            theme: &theme,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 72,
+        ascii: false,
+    };
+
+    let diff = indoc! {"
+        --- a/src/lib.rs
+        +++ b/src/lib.rs
+        @@ -9,3 +9,3 @@
+         fn first() {
+        -    let a = 1;
+        +    let a = 2;
+         }
+        @@ -40,2 +40,3 @@
+         fn second() {
+        +    let b = 3;
+         }"
+    };
+    let display = ToolDisplay::default()
+        .with_summary("src/lib.rs")
+        .with_preview("+2 -1")
+        .with_block(DisplayBlock::Diff {
+            path: Some("src/lib.rs".into()),
+            lang: Some("rs".into()),
+            additions: Some(2),
+            deletions: Some(1),
+            content: diff.into(),
+            truncated: false,
+            omitted_lines: None,
+        });
+    let status = ToolCallStatus::Ok("patched".into());
+    let mut out = Vec::new();
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "edit",
+            arguments: "",
+            summary: Some("src/lib.rs"),
+            status: &status,
+            display: Some(&display),
+            started_at: None,
+            duration: Some(Duration::from_millis(1400)),
+        },
+        ctx,
+    );
+
+    let texts: Vec<String> = out.iter().map(line_text).collect();
+    assert_eq!(texts[0], "▾  ✓ edit src/lib.rs  +2 -1  1.4s");
+    assert!(
+        out[0]
+            .spans
+            .iter()
+            .any(|s| s.content == "edit" && s.style.add_modifier.contains(Modifier::BOLD))
+    );
+    assert!(
+        out[0]
+            .spans
+            .iter()
+            .any(|s| s.content == "+2" && s.style.fg == theme.diff.added.fg)
+    );
+    assert!(
+        out[0]
+            .spans
+            .iter()
+            .any(|s| s.content == "-1" && s.style.fg == theme.diff.removed.fg)
+    );
+    assert_eq!(texts[1], "   │  9   fn first() {");
+    assert_eq!(texts[2], "   │ 10 -     let a = 1;");
+    assert_eq!(texts[3], "   │ 10 +     let a = 2;");
+    assert_eq!(texts[4], "   │ 11   }");
+    assert_eq!(texts[5], "   │  ⋮");
+    assert_eq!(texts[6], "   │ 40   fn second() {");
+    assert_eq!(texts[7], "   │ 41 +     let b = 3;");
+    assert_eq!(texts[8], "   │ 42   }");
+
+    assert!(out[3].spans.iter().any(|s| {
+        s.content == "2" && s.style.fg == theme.code.number.fg && s.style.bg == theme.diff.added.bg
+    }));
+    assert!(out[2].spans.iter().any(|s| {
+        s.content == "1"
+            && s.style.fg == theme.code.number.fg
+            && s.style.bg == theme.diff.removed.bg
+    }));
+}
+
+#[test]
+fn diff_block_ansi_theme_never_sets_background_colors() {
+    let ansi = Theme::by_name("ansi").expect("ansi theme exists");
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 72,
+            theme: &ansi,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "*",
+        inner_width: 72,
+        ascii: true,
+    };
+
+    for lang in [Some("rs"), None] {
+        let display = ToolDisplay::default().with_block(DisplayBlock::Diff {
+            path: Some("src/lib.rs".into()),
+            lang: lang.map(str::to_owned),
+            additions: Some(1),
+            deletions: Some(1),
+            content: indoc! {"
+                @@ -1,2 +1,2 @@
+                -let old = 1;
+                +let new = 2;
+                 unchanged"
+            }
+            .into(),
+            truncated: false,
+            omitted_lines: None,
+        });
+        let status = ToolCallStatus::Ok("ok".into());
+        let mut out = Vec::new();
+        render_tool_call(
+            &mut out,
+            ToolCallView {
+                name: "edit",
+                arguments: "",
+                summary: Some("src/lib.rs"),
+                status: &status,
+                display: Some(&display),
+                started_at: None,
+                duration: None,
+            },
+            ctx,
+        );
+
+        for line in &out {
+            for span in &line.spans {
+                assert_eq!(
+                    span.style.bg, None,
+                    "ansi diff span must not set bg (lang={lang:?}): {span:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+
+    let raw_diff = ToolDisplay::default().with_block(DisplayBlock::Diff {
+        path: Some("other.txt".into()),
+        lang: None,
+        additions: Some(1),
+        deletions: Some(1),
+        content: "-old\n+new\ncontext".into(),
+        truncated: false,
+        omitted_lines: None,
+    });
+    let status = ToolCallStatus::Ok("ok".into());
+    let mut out = Vec::new();
+    render_tool_call(
+        &mut out,
+        ToolCallView {
+            name: "patch",
+            arguments: "",
+            summary: Some("src/lib.rs"),
+            status: &status,
+            display: Some(&raw_diff),
+            started_at: None,
+            duration: None,
+        },
+        ToolCallCtx {
+            render: RenderCtx {
+                width: 60,
+                theme: &theme,
+                expanded: true,
+            },
+            glyphs: &glyphs,
+            running_glyph: "⠋",
+            inner_width: 60,
+            ascii: false,
+        },
+    );
+    let texts: Vec<String> = out.iter().map(line_text).collect();
+    assert_eq!(texts[1], "   │ other.txt +1 -1");
+    assert_eq!(texts[2], "   │ -old");
+    assert_eq!(texts[3], "   │ +new");
+
+    let hunk_diff = ToolDisplay::default().with_block(DisplayBlock::Diff {
+        path: Some("src/lib.rs".into()),
+        lang: Some("rs".into()),
+        additions: Some(1),
+        deletions: Some(1),
+        content: indoc! {"
+            @@ -100,2 +100,2 @@
+            -fn old_name() {}
+            +fn new_name() {}"
+        }
+        .into(),
+        truncated: false,
+        omitted_lines: None,
+    });
+    for width in 0..=80_u16 {
+        let mut narrow_out = Vec::new();
+        render_tool_call(
+            &mut narrow_out,
+            ToolCallView {
+                name: "edit",
+                arguments: "",
+                summary: Some("src/lib.rs"),
+                status: &status,
+                display: Some(&hunk_diff),
+                started_at: None,
+                duration: None,
+            },
+            ToolCallCtx {
+                render: RenderCtx {
+                    width,
+                    theme: &theme,
+                    expanded: true,
+                },
+                glyphs: &glyphs,
+                running_glyph: "⠋",
+                inner_width: width,
+                ascii: false,
+            },
+        );
+        assert!(!narrow_out.is_empty(), "width={width} should emit header");
+    }
+}
+
+#[test]
+fn omitted_lines_truncation_notices_render_counts_and_ascii_fallback() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let status = ToolCallStatus::Ok(String::new());
+
+    for (ascii, omitted, expected) in [
+        (false, Some(1), "   │ \u{2026} +1 more line"),
+        (false, Some(42), "   │ \u{2026} +42 more lines"),
+        (false, None, "   │ \u{2026} (truncated)"),
+        (true, Some(1), "   | ... +1 more line"),
+        (true, Some(7), "   | ... +7 more lines"),
+        (true, None, "   | ... (truncated)"),
+    ] {
+        let display = ToolDisplay::default().with_block(DisplayBlock::Text {
+            title: None,
+            content: "first".into(),
+            is_error: false,
+            truncated: true,
+            omitted_lines: omitted,
+        });
+        let mut out = Vec::new();
+        render_tool_call(
+            &mut out,
+            ToolCallView {
+                name: "read",
+                arguments: "",
+                summary: None,
+                status: &status,
+                display: Some(&display),
+                started_at: None,
+                duration: None,
+            },
+            ToolCallCtx {
+                render: RenderCtx {
+                    width: 60,
+                    theme: &theme,
+                    expanded: true,
+                },
+                glyphs: &glyphs,
+                running_glyph: "⠋",
+                inner_width: 60,
+                ascii,
+            },
+        );
+        assert_eq!(line_text(out.last().expect("notice line")), expected);
+    }
+}
+
+#[test]
+fn collapsed_error_excerpt_aligns_under_icon_col_in_unicode_and_ascii() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let status = ToolCallStatus::Error(
+        concat!("\x1b[31m", "permission denied", "\x1b[0m\nsecond line").into(),
+    );
+
+    for (ascii, expected_prefix) in [(false, "   └ "), (true, "   `- ")] {
+        let mut out = Vec::new();
+        render_tool_call(
+            &mut out,
+            ToolCallView {
+                name: "bash",
+                arguments: "",
+                summary: Some("cat /root/secret"),
+                status: &status,
+                display: Some(&ToolDisplay::default().with_preview("exit 1")),
+                started_at: None,
+                duration: None,
+            },
+            ToolCallCtx {
+                render: RenderCtx {
+                    width: 60,
+                    theme: &theme,
+                    expanded: false,
+                },
+                glyphs: &glyphs,
+                running_glyph: "*",
+                inner_width: 60,
+                ascii,
+            },
+        );
+        assert_eq!(out.len(), 2);
+        let excerpt = line_text(&out[1]);
+        assert_eq!(excerpt, format!("{expected_prefix}permission denied"));
+        assert_eq!(out[1].spans[1].style, theme.tool.error);
+    }
+}
+
+#[test]
+fn tab_expansion_ansi_stripping_and_duration_formatting_work_cleanly() {
+    assert_eq!(expand_tabs("a\tb"), "a    b");
+    assert_eq!(expand_tabs("plain"), "plain");
+
+    assert_eq!(
+        strip_ansi_and_controls(concat!(
+            "\x1b[31m",
+            "red",
+            "\x1b[0m\x1b]8;;https://example.com\x07",
+            "link",
+            "\x1b]8;;\x07\r\x07\tkeep"
+        )),
+        "redlink\tkeep"
+    );
+
+    assert_eq!(format_duration(Duration::from_millis(999)), None);
+    assert_eq!(
+        format_duration(Duration::from_secs(1)).as_deref(),
+        Some("1.0s")
+    );
+    assert_eq!(
+        format_duration(Duration::from_millis(1450)).as_deref(),
+        Some("1.4s")
+    );
+    assert_eq!(
+        format_duration(Duration::from_secs(72)).as_deref(),
+        Some("1m 12s")
+    );
+}
+
+#[test]
+fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
+    let theme = Theme::default();
+    let glyphs = TuiGlyphsConfig::default();
+    let ctx = ToolCallCtx {
+        render: RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: true,
+        },
+        glyphs: &glyphs,
+        running_glyph: "⠋",
+        inner_width: 60,
+        ascii: false,
+    };
+
+    let json_status = ToolCallStatus::Ok(r#"{"ok":true,"count":3}"#.into());
+    let mut json_out = Vec::new();
+    render_tool_call(
+        &mut json_out,
+        ToolCallView {
+            name: "mcp_tool",
+            arguments: "",
+            summary: None,
+            status: &json_status,
+            display: None,
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    let json_texts: Vec<String> = json_out.iter().map(line_text).collect();
+    assert_eq!(json_texts[1], "   │ {");
+    assert!(json_texts.iter().any(|l| l.contains(r#""count": 3"#)));
+    assert!(
+        json_out
+            .iter()
+            .flat_map(|line| line.spans.iter())
+            .any(|span| span.content == "3" && span.style == theme.code.number)
+    );
+
+    let ansi_status = ToolCallStatus::Ok("\x1b[32mok\x1b[0m\tval\r".into());
+    let mut ansi_out = Vec::new();
+    render_tool_call(
+        &mut ansi_out,
+        ToolCallView {
+            name: "raw",
+            arguments: "",
+            summary: None,
+            status: &ansi_status,
+            display: None,
+            started_at: None,
+            duration: None,
+        },
+        ctx,
+    );
+    assert_eq!(line_text(&ansi_out[1]), "   │ out: ok    val");
 }

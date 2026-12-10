@@ -101,6 +101,14 @@ fg = "#fe640b"
 [code.type]
 fg = "#df8e1d"
 
+[diff.added]
+fg = "#40a02b"
+bg = "#dafbe1"
+
+[diff.removed]
+fg = "#d20f39"
+bg = "#ffebe9"
+
 [overlay.title]
 fg = "#1e66f5"
 bold = true
