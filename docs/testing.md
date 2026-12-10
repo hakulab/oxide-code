@@ -33,6 +33,7 @@ Integration tests under `tests/*.rs` run with zero external network access and e
 - `crates/ox/tests/cli_acp.rs`: drives `ox acp` over real child process stdin / stdout NDJSON against `wiremock`, covering `initialize`, `session/new`, `session/prompt`, `session/cancel`, and `shutdown`.
 - `crates/ox-core/tests/model_name_guard.rs`: scans workspace `.rs` and `.snap` files under `crates/` and `plugins/` to block hardcoded real model prefixes outside the explicit model-aware allowlist.
 - `crates/ox-core/tests/plugin_subprocess.rs`: exercises `PluginClient::spawn` against real POSIX shell subprocesses, covering `env` forwarding, `tool/call`, `shutdown`, unexpected exit, and timeout cleanup.
+- `crates/ox-core/tests/repo_skills_guard.rs`: verifies that every repository skill under `.agents/skills/*/SKILL.md` parses cleanly, matches its directory name, and carries a non-empty single-line description.
 - `crates/ox-tui-previews/tests/tui_previews.rs`: verifies deterministic intermediate-SVG SHA-256 parity and asset presence for `ox-tui` static WebP previews and the animated hero demo.
 - `plugins/ox-plugin-mcp/tests/mcp_bridge.rs`: launches `ox-plugin-mcp` via `PluginClient::spawn` against a local Streamable HTTP MCP `wiremock` server.
 

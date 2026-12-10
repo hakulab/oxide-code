@@ -1,6 +1,6 @@
 # ox-plugin-stats
 
-`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) by querying the host SQLite state database in read-only mode, returning a 4-tab interactive `PluginView` (`Overview`, `Models`, `Tools`, `Context`) alongside a Markdown fallback, and advertising a static `stats_command` contextual TUI hint.
+`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) by querying the host SQLite state database in read-only mode, rendering a 4-tab ANSI fullscreen view (`Overview`, `Models`, `Tools`, `Context`) for the [Plugin UI](../../docs/reference/extensions/plugin-ui.md) shell alongside a Markdown fallback, and advertising a static `stats_command` contextual TUI hint.
 
 ![/stats Overview tab rendered in the TUI](../../docs/assets/plugins/stats-command.webp)
 
@@ -15,13 +15,14 @@ nix build '.#ox-plugin-stats'
 
 ## Usage
 
-Run `/stats [7d|30d|all] [--plain]` in the TUI to view usage for the last 7 days, 30 days (default), or all time. Range shortcuts (`day`, `today`, `1d`, `24h`, `week`, `month`) are also accepted. Pass `--plain` to omit the interactive `PluginView` and render only the Markdown summary table.
+Run `/stats [24h|7d|30d|all] [--plain]` in the TUI to view usage for the last 24 hours, 7 days, 30 days (default), or all time. Range shortcuts (`day`, `today`, `1d`, `week`, `month`) are also accepted. Inside the fullscreen view, switch tabs with `Tab` / `1`-`4` (or click a tab header) and cycle the `24h` / `7d` / `30d` / `All` timeframe filters on `Overview`, `Models`, and `Tools` with `[` / `]` (or `f` / `t`, or by clicking a filter pill). Pass `--plain` to omit the interactive ANSI view and render only the Markdown summary table.
 
 When `/stats` runs, `ox-plugin-stats`:
 
 - Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty report when the database file does not exist.
 - Aggregates `usage_events` and `tool_events` into overall KPIs (sessions, turns, tokens, cache hit rate, latency, output throughput, and estimated cost), a 24-week daily activity heatmap with streaks and peak day, per-model breakdowns, and per-tool breakdowns.
-- Builds a 4-tab `PluginView` (populating `Context` from `context.session_context`) together with a Markdown fallback table for non-interactive hosts.
+- Renders pre-formatted ANSI SGR lines directly using `context.render` (viewport width, glyph capabilities, and theme slots) with zero TUI toolkit dependencies, returning a 4-tab view payload together with a Markdown fallback table for non-interactive hosts.
+- Populates the `Context` tab from `context.session_context` with a unified layout combining a context window meter (with health status badge and auto-compaction threshold marker), a token breakdown table, and an actionable compaction notice.
 
 ## State Database Resolution
 

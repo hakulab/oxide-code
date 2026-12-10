@@ -167,17 +167,7 @@ Response:
 }
 ```
 
-`display` is optional and carries structured presentation metadata for UI hosts without altering the model-facing `content` string. It accepts `summary` (single-line header target), `preview` (single-line status or result count), and `blocks` (an array of tagged `DisplayBlock` objects discriminated by `"type"`):
-
-| `type`     | Fields                                                                                     |
-| ---------- | ------------------------------------------------------------------------------------------ |
-| `code`     | `content`, optional `lang`, `title`, `start_line`, `truncated`, `omitted_lines`            |
-| `diff`     | `content`, optional `path`, `lang`, `additions`, `deletions`, `truncated`, `omitted_lines` |
-| `markdown` | `content`, optional `title`, `truncated`, `omitted_lines`                                  |
-| `fields`   | `fields` (array of `{ key, value }` strings), optional `title`                             |
-| `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
-
-The host sanitizes single-line fields (collapsing control characters and whitespace, capping at 120 characters) and clamps every block's `content` to at most `200` lines and `16 KiB` (`16384` UTF-8 bytes), setting `truncated: true` when shortened and adding any dropped lines to `omitted_lines`.
+`display` is optional and carries structured presentation metadata (`summary`, `preview`, and tagged `DisplayBlock` items) for UI hosts without altering the model-facing `content` string. See [Plugin UI](plugin-ui.md#tooldisplay-semantic-presentation-blocks) for the `ToolDisplay` block schema and clamping rules.
 
 ### `command/list`
 
@@ -211,7 +201,7 @@ Response:
 
 ### `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (with an optional `session_context` snapshot, as shown below). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
+Invokes a plugin slash command with a raw argument string and runtime `context` (including optional `session_context` and frontend `render` objects, as documented in [Plugin UI](plugin-ui.md#shared-rendercontext)). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
 
 Request:
 
@@ -267,25 +257,22 @@ Response:
     "description": "Weekly usage summary",
     "mode": "markdown",
     "view": {
-      "title": "Usage & Context",
+      "title": "Stats",
       "filters": [
-        { "id": "day", "label": "Today", "args": "day" },
-        { "id": "week", "label": "7d", "args": "week" }
+        { "id": "24h", "label": "24h", "args": "24h" },
+        { "id": "7d", "label": "7d", "args": "7d" },
+        { "id": "30d", "label": "30d", "args": "30d" },
+        { "id": "all", "label": "All", "args": "all" }
       ],
-      "active_filter": "week",
+      "active_filter": "7d",
       "tabs": [
         {
           "id": "overview",
           "label": "Overview",
           "scope_label": "Last 7 days",
           "filterable": true,
-          "blocks": [
-            {
-              "kind": "kpi_strip",
-              "items": [
-                { "label": "Turns", "value": "42", "detail": "Last 7d" }
-              ]
-            }
+          "lines": [
+            "\u001b[1mSessions\u001b[0m  14    \u001b[1mTokens\u001b[0m  1.2M"
           ]
         }
       ]
@@ -300,18 +287,7 @@ Response:
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
 
-`view` is optional and carries a strictly read-only declarative `PluginView` for interactive UI hosts (non-UI hosts and hosts that ignore `view` fall back to `content` and `mode`). A `PluginView` contains `title`, optional `filters` (presets that re-invoke the command with `args`), optional `active_filter`, and ordered `tabs`. Each tab contains `id`, `label`, optional `scope_label`, optional `filterable` (default `false`), and an array of tagged `ViewBlock` objects discriminated by `"kind"`:
-
-| `kind`      | Fields                                                                                                           |
-| ----------- | ---------------------------------------------------------------------------------------------------------------- |
-| `kpi_strip` | `items` (array of `{ label, value, detail? }`)                                                                   |
-| `heatmap`   | `title`, optional `subtitle`, `days` (array of `{ date, value, level }`), `metric_label`                         |
-| `bar_list`  | `title`, `items` (array of `{ label, value_label, share, detail? }`)                                             |
-| `table`     | optional `title`, `columns` (array of `{ header, align?, priority? }`), `rows` (`string[][]`), optional `footer` |
-| `meter`     | `title`, optional `subtitle`, `total`, `used`, `unit`, optional `threshold_pct`, optional `status`, `segments`   |
-| `notice`    | optional `tone` (`"info"`, `"tip"`, or `"warning"`), `text`                                                      |
-
-The host sanitizes single-line strings and clamps every returned `PluginView` (`PluginView::clamp()`): up to `8` tabs, `8` filters, `32` blocks per tab, `8` KPI items, `366` heatmap days (`level` in `0..=4`), `32` bar items (`share` in `0.0..=1.0`), `16` table columns, `200` table rows, `16` meter segments (`threshold_pct` in `0.0..=100.0`), `120` characters for labels and cells, and `1024` characters for notice text.
+`view` is optional and carries an opaque ANSI-rendered view payload for interactive UI hosts (headless hosts ignore `view` and fall back to `content` and `mode`). See [Plugin UI](plugin-ui.md#fullscreen-plugin-view-shell) for the multi-tab and single-tab shorthand schemas, shell keybindings, resize refresh, and safety caps.
 
 ### `hook/invoke`
 
