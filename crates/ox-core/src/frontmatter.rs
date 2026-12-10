@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use yaml_rust2::{Yaml, YamlLoader};
+use saphyr::{LoadableYamlNode as _, Scalar, Yaml};
 
 /// Errors produced while parsing YAML frontmatter.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -45,7 +45,7 @@ impl Frontmatter<'_> {
 /// Parses a leading `---` YAML frontmatter block and returns its fields and remaining body.
 ///
 /// Extracts the YAML document between the opening `---` line and the closing `---` or `...` line,
-/// then parses it with YAML 1.2 (`yaml-rust2`). Top-level mapping entries must have string keys
+/// then parses it with YAML 1.2 (`saphyr`). Top-level mapping entries must have string keys
 /// and scalar or scalar-sequence values.
 pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
     let Some(rest) = content
@@ -56,7 +56,7 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
     };
 
     let (header, body) = split_frontmatter(rest)?;
-    let mut docs = YamlLoader::load_from_str(header)
+    let mut docs = Yaml::load_from_str(header)
         .map_err(|err| FrontmatterError::Malformed(err.to_string()))?
         .into_iter();
 
@@ -66,10 +66,10 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
     match (docs.next(), docs.next()) {
         (None, _) => {}
 
-        (Some(Yaml::Hash(map)), None) => {
+        (Some(Yaml::Mapping(map)), None) => {
             for (raw_key, raw_value) in map {
                 let key = match raw_key {
-                    Yaml::String(key) if !key.trim().is_empty() => key,
+                    Yaml::Value(Scalar::String(key)) if !key.trim().is_empty() => key.into_owned(),
                     _ => {
                         return Err(FrontmatterError::Malformed(
                             "frontmatter keys must be non-empty strings".into(),
@@ -78,7 +78,7 @@ pub fn parse(content: &str) -> Result<Frontmatter<'_>, FrontmatterError> {
                 };
 
                 match raw_value {
-                    Yaml::Array(items) => {
+                    Yaml::Sequence(items) => {
                         let values = items
                             .into_iter()
                             .map(yaml_scalar_to_string)
@@ -143,21 +143,22 @@ fn peek_line(text: &str, cursor: usize) -> Option<(&str, usize)> {
     }
 }
 
-fn yaml_scalar_to_string(value: Yaml) -> Result<String, FrontmatterError> {
+fn yaml_scalar_to_string(value: Yaml<'_>) -> Result<String, FrontmatterError> {
     match value {
-        Yaml::String(s) | Yaml::Real(s) => Ok(s),
-        Yaml::Boolean(b) => Ok(b.to_string()),
-        Yaml::Integer(i) => Ok(i.to_string()),
-        Yaml::Null => Ok(String::new()),
-        Yaml::Hash(_) => Err(FrontmatterError::Malformed(
+        Yaml::Value(Scalar::String(s)) => Ok(s.into_owned()),
+        Yaml::Value(Scalar::FloatingPoint(f)) => Ok(f.to_string()),
+        Yaml::Value(Scalar::Boolean(b)) => Ok(b.to_string()),
+        Yaml::Value(Scalar::Integer(i)) => Ok(i.to_string()),
+        Yaml::Value(Scalar::Null) => Ok(String::new()),
+        Yaml::Mapping(_) => Err(FrontmatterError::Malformed(
             "nested YAML mappings are not supported in frontmatter".into(),
         )),
-        Yaml::Array(_) => Err(FrontmatterError::Malformed(
+        Yaml::Sequence(_) => Err(FrontmatterError::Malformed(
             "nested YAML sequences are not supported in frontmatter".into(),
         )),
-        Yaml::Alias(_) | Yaml::BadValue => Err(FrontmatterError::Malformed(
-            "unsupported YAML value in frontmatter".into(),
-        )),
+        Yaml::Alias(_) | Yaml::Tagged(..) | Yaml::Representation(..) | Yaml::BadValue => Err(
+            FrontmatterError::Malformed("unsupported YAML value in frontmatter".into()),
+        ),
     }
 }
 
@@ -549,6 +550,14 @@ mod tests {
                 ---
             "},
         ),
+        (
+            "tagged value",
+            indoc! {"
+                ---
+                value: !custom hello
+                ---
+            "},
+        ),
     ];
 
     #[test]
@@ -560,6 +569,16 @@ mod tests {
                 matches!(parse(doc), Err(FrontmatterError::Malformed(_))),
                 "case `{label}`"
             );
+        }
+    }
+
+    #[test]
+    fn yaml_scalar_to_string_rejects_unsupported_variants() {
+        for value in [Yaml::Alias(0), Yaml::BadValue] {
+            assert!(matches!(
+                yaml_scalar_to_string(value),
+                Err(FrontmatterError::Malformed(_))
+            ));
         }
     }
 }

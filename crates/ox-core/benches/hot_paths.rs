@@ -22,8 +22,13 @@ const SAMPLE_SKILL_MD: &str = indoc! {r#"
     name: rust-refactor
     description: "Safe Rust refactoring with clippy pedantic and zero-copy streaming checks."
     activation: on_demand
-    on_files: "**/*.rs, Cargo.toml"
-    on_tools: "edit, write, patch"
+    on_files:
+      - "**/*.rs"
+      - Cargo.toml
+    on_tools:
+      - edit
+      - write
+      - patch
     user_invocable: true
     ---
 
