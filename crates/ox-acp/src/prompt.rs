@@ -179,12 +179,10 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{
-        PromptBlock, PromptInput, filename_from_uri, hex_nibble, parse_file_uri, percent_decode_uri,
-    };
+    use super::{PromptBlock, PromptInput, filename_from_uri, parse_file_uri};
 
     #[test]
-    fn embedded_resource_blob_defaults_mime_type_to_octet_stream_and_rejects_both_fields() {
+    fn embedded_resource_blob_defaults_mime_type_to_octet_stream_and_rejects_invalid_variants() {
         let fallback: PromptInput = serde_json::from_value(json!([
             {
                 "type": "resource",
@@ -208,20 +206,39 @@ mod tests {
             }]
         );
 
-        let both: PromptBlock = serde_json::from_value(json!({
-            "type": "resource",
-            "resource": {
-                "uri": "file:///tmp/ambiguous.txt",
-                "text": "hello",
-                "blob": "aGVsbG8="
-            }
-        }))
-        .expect("valid prompt block");
+        let invalid_cases = [
+            (
+                "both text and blob",
+                json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///tmp/ambiguous.txt",
+                        "text": "hello",
+                        "blob": "aGVsbG8="
+                    }
+                }),
+            ),
+            (
+                "neither text nor blob",
+                json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///tmp/empty.txt"
+                    }
+                }),
+            ),
+        ];
 
-        let err = both
-            .into_content_block()
-            .expect_err("resource with both text and blob must fail");
-        assert!(err.contains("exactly one of `text` or `blob`"));
+        for (name, payload) in invalid_cases {
+            let block: PromptBlock = serde_json::from_value(payload).expect("valid prompt block");
+            let err = block
+                .into_content_block()
+                .expect_err("invalid embedded resource must fail");
+            assert!(
+                err.contains("exactly one of `text` or `blob`"),
+                "unexpected error for {name}: {err}"
+            );
+        }
     }
 
     #[test]
@@ -268,88 +285,113 @@ mod tests {
 
     #[test]
     fn filename_from_uri_decodes_last_segment_and_handles_edges() {
-        assert_eq!(
-            filename_from_uri("file:///dir/my%20file%2B1.txt"),
-            Some("my file+1.txt".to_owned())
-        );
-        assert_eq!(
-            filename_from_uri("file:///dir/note.txt///"),
-            Some("note.txt".to_owned())
-        );
-        assert_eq!(
-            filename_from_uri("file:///dir/bad%ZZname.txt"),
-            Some("bad%ZZname.txt".to_owned())
-        );
-        assert_eq!(filename_from_uri(""), None);
-        assert_eq!(filename_from_uri("///"), None);
+        let cases = [
+            (
+                "percent-encoded",
+                "file:///dir/my%20file%2B1.txt",
+                Some("my file+1.txt"),
+            ),
+            (
+                "trailing slashes",
+                "file:///dir/note.txt///",
+                Some("note.txt"),
+            ),
+            (
+                "invalid percent falls back raw",
+                "file:///dir/bad%ZZname.txt",
+                Some("bad%ZZname.txt"),
+            ),
+            ("empty string", "", None),
+            ("slashes only", "///", None),
+        ];
+
+        for (name, uri, expected) in cases {
+            assert_eq!(
+                filename_from_uri(uri).as_deref(),
+                expected,
+                "filename_from_uri case: {name}"
+            );
+        }
     }
 
     #[test]
     fn parse_file_uri_handles_localhost_percent_encoding_and_errors() {
-        assert_eq!(
-            parse_file_uri("file:///tmp/my%20file.txt"),
-            Ok(PathBuf::from("/tmp/my file.txt"))
-        );
-        assert_eq!(
-            parse_file_uri("file://localhost/tmp/note.txt"),
-            Ok(PathBuf::from("/tmp/note.txt"))
-        );
+        let valid_cases = [
+            ("plain path", "file:///tmp/plain.txt", "/tmp/plain.txt"),
+            (
+                "percent space",
+                "file:///tmp/my%20file.txt",
+                "/tmp/my file.txt",
+            ),
+            (
+                "mixed-case utf-8 escapes",
+                "file:///tmp/a%20b%2f%3A%c3%A9",
+                "/tmp/a b/:é",
+            ),
+            (
+                "localhost authority",
+                "file://localhost/tmp/note.txt",
+                "/tmp/note.txt",
+            ),
+        ];
 
-        assert!(
-            parse_file_uri("https://example.com/a.txt")
-                .expect_err("non-file scheme")
-                .contains("only file:// URIs are supported")
-        );
-        assert!(
-            parse_file_uri("file://remotehost/a.txt")
-                .expect_err("remote host")
-                .contains("only local file:// URIs are supported")
-        );
-        assert!(
-            parse_file_uri("file://localhost")
-                .expect_err("missing leading slash")
-                .contains("only local file:// URIs are supported")
-        );
-        assert!(
-            parse_file_uri("file:///tmp/bad%ZZ.txt")
-                .expect_err("invalid percent-encoding")
-                .contains("invalid percent-encoding")
-        );
-        assert!(
-            parse_file_uri("file:///tmp/%FF")
-                .expect_err("invalid utf-8 percent-encoding")
-                .contains("invalid percent-encoding")
-        );
-    }
+        for (name, uri, expected) in valid_cases {
+            assert_eq!(
+                parse_file_uri(uri),
+                Ok(PathBuf::from(expected)),
+                "valid URI case: {name}"
+            );
+        }
 
-    #[test]
-    fn percent_decode_uri_decodes_valid_escapes_and_rejects_malformed_input() {
-        assert_eq!(
-            percent_decode_uri("plain.txt"),
-            Some("plain.txt".to_owned())
-        );
-        assert_eq!(
-            percent_decode_uri("a%20b%2f%3A%c3%A9"),
-            Some("a b/:é".to_owned())
-        );
-        assert_eq!(percent_decode_uri("trailing%"), None);
-        assert_eq!(percent_decode_uri("short%2"), None);
-        assert_eq!(percent_decode_uri("bad-hi%G0"), None);
-        assert_eq!(percent_decode_uri("bad-lo%0Z"), None);
-        assert_eq!(percent_decode_uri("non-utf8%ff"), None);
-    }
+        let invalid_cases = [
+            (
+                "non-file scheme",
+                "https://example.com/a.txt",
+                "only file:// URIs are supported",
+            ),
+            (
+                "remote host",
+                "file://remotehost/a.txt",
+                "only local file:// URIs are supported",
+            ),
+            (
+                "localhost without slash",
+                "file://localhost",
+                "only local file:// URIs are supported",
+            ),
+            (
+                "trailing percent",
+                "file:///tmp/trailing%",
+                "invalid percent-encoding",
+            ),
+            (
+                "short percent",
+                "file:///tmp/short%2",
+                "invalid percent-encoding",
+            ),
+            (
+                "bad high hex nibble",
+                "file:///tmp/bad-hi%G0",
+                "invalid percent-encoding",
+            ),
+            (
+                "bad low hex nibble",
+                "file:///tmp/bad-lo%0Z",
+                "invalid percent-encoding",
+            ),
+            (
+                "invalid utf-8 sequence",
+                "file:///tmp/non-utf8%ff",
+                "invalid percent-encoding",
+            ),
+        ];
 
-    #[test]
-    fn hex_nibble_maps_hex_digits_and_rejects_other_bytes() {
-        assert_eq!(hex_nibble(b'0'), Some(0));
-        assert_eq!(hex_nibble(b'9'), Some(9));
-        assert_eq!(hex_nibble(b'a'), Some(10));
-        assert_eq!(hex_nibble(b'f'), Some(15));
-        assert_eq!(hex_nibble(b'A'), Some(10));
-        assert_eq!(hex_nibble(b'F'), Some(15));
-
-        for byte in *b"/:@G`g " {
-            assert_eq!(hex_nibble(byte), None, "byte {byte:#x} should be invalid");
+        for (name, uri, expected_err) in invalid_cases {
+            let err = parse_file_uri(uri).expect_err("invalid URI should fail");
+            assert!(
+                err.contains(expected_err),
+                "invalid URI case `{name}`: expected `{expected_err}`, got `{err}`"
+            );
         }
     }
 }

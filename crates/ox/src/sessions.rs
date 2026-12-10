@@ -412,20 +412,32 @@ mod tests {
 
     #[test]
     fn default_session_db_path_from_uses_xdg_then_home() {
-        let xdg = default_session_db_path_from(
-            Some(OsStr::new("/xdg/data")),
-            Some(OsStr::new("/home/user")),
-        )
-        .expect("xdg path should resolve");
-        assert_eq!(xdg, PathBuf::from("/xdg/data/ox/sessions.db"));
+        let valid_cases = [
+            (
+                "xdg set",
+                Some("/xdg/data"),
+                Some("/home/user"),
+                "/xdg/data/ox/sessions.db",
+            ),
+            (
+                "empty xdg falls back to home",
+                Some(""),
+                Some("/home/user"),
+                "/home/user/.local/share/ox/sessions.db",
+            ),
+            (
+                "unset xdg falls back to home",
+                None,
+                Some("/home/user"),
+                "/home/user/.local/share/ox/sessions.db",
+            ),
+        ];
 
-        let fallback =
-            default_session_db_path_from(Some(OsStr::new("")), Some(OsStr::new("/home/user")))
-                .expect("home fallback should resolve");
-        assert_eq!(
-            fallback,
-            PathBuf::from("/home/user/.local/share/ox/sessions.db")
-        );
+        for (label, xdg, home, expected) in valid_cases {
+            let resolved = default_session_db_path_from(xdg.map(OsStr::new), home.map(OsStr::new))
+                .expect("path should resolve");
+            assert_eq!(resolved, PathBuf::from(expected), "case: {label}");
+        }
 
         let err = default_session_db_path_from(None, None)
             .expect_err("missing XDG_DATA_HOME and HOME must fail");
@@ -437,16 +449,25 @@ mod tests {
 
     #[test]
     fn derive_session_title_normalizes_and_truncates() {
-        assert_eq!(derive_session_title("   \n\t  "), "Untitled");
-        assert_eq!(
-            derive_session_title("  fix   failing\n tests "),
-            "fix failing tests"
-        );
-
         let long_prompt = "a".repeat(80);
-        let title = derive_session_title(&long_prompt);
-        assert_eq!(title.len(), 63);
-        assert!(title.ends_with("..."));
+        let expected_long = format!("{}...", "a".repeat(60));
+        let cases = [
+            ("whitespace only", "   \n\t  ", "Untitled"),
+            (
+                "collapses whitespace",
+                "  fix   failing\n tests ",
+                "fix failing tests",
+            ),
+            (
+                "truncates past 60 chars",
+                long_prompt.as_str(),
+                expected_long.as_str(),
+            ),
+        ];
+
+        for (label, prompt, expected) in cases {
+            assert_eq!(derive_session_title(prompt), expected, "case: {label}");
+        }
     }
 
     #[test]
@@ -638,7 +659,7 @@ mod tests {
     }
 
     #[test]
-    fn run_sessions_list_and_delete_manage_sessions() {
+    fn run_sessions_list_handles_empty_and_populated_store() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
 
         let mut stdout = Vec::new();
@@ -665,24 +686,20 @@ mod tests {
         assert!(output.contains("session-2"));
         assert!(output.contains(TEST_MODEL_ALT));
         assert!(output.contains("Second task"));
+    }
 
-        let mut stdout = Vec::new();
-        run_sessions_delete(&store, "session-1", &mut stdout).expect("delete session-1");
-        assert_eq!(
-            String::from_utf8(stdout).expect("utf8"),
-            "Deleted session session-1\n"
-        );
-        assert!(
-            store
-                .get_session("session-1")
-                .expect("get session-1")
-                .is_none()
-        );
+    #[test]
+    fn format_timestamp_millis_formats_utc_including_leap_days() {
+        let cases = [
+            ("unix epoch", 0, "1970-01-01 00:00:00Z"),
+            ("century leap day", 951_782_400_000, "2000-02-29 00:00:00Z"),
+            ("leap day end", 1_709_251_199_000, "2024-02-29 23:59:59Z"),
+            ("standard date", 1_773_578_096_500, "2026-03-15 12:34:56Z"),
+        ];
 
-        let mut stdout = Vec::new();
-        let err = run_sessions_delete(&store, "session-1", &mut stdout)
-            .expect_err("deleting missing session must fail");
-        assert!(err.to_string().contains("session not found: session-1"));
+        for (label, millis, expected) in cases {
+            assert_eq!(format_timestamp_millis(millis), expected, "case: {label}");
+        }
     }
 
     #[test]
@@ -732,7 +749,14 @@ mod tests {
         };
 
         let active = show(false, None, None);
-        insta::assert_snapshot!(active, @"
+        let full = show(true, None, None);
+        let epoch_one = show(false, Some(1), None);
+        let filtered = show(true, None, Some("ALPHA QUESTION"));
+        let combined = format!(
+            "=== active ===\n{active}=== full ===\n{full}=== epoch 1 ===\n{epoch_one}=== grep ===\n{filtered}"
+        );
+        insta::assert_snapshot!(combined, @"
+        === active ===
         [user]
         <compaction-summary>
         Summary of Alpha
@@ -743,10 +767,7 @@ mod tests {
 
         [assistant]
         later beta answer
-        ");
-
-        let full = show(true, None, None);
-        insta::assert_snapshot!(full, @"
+        === full ===
         [user]
         early Alpha question
 
@@ -758,22 +779,61 @@ mod tests {
 
         [assistant]
         later beta answer
-        ");
-
-        let epoch_one = show(false, Some(1), None);
-        insta::assert_snapshot!(epoch_one, @"
+        === epoch 1 ===
         [user]
         early Alpha question
 
         [assistant]
         early alpha answer
-        ");
-
-        let filtered = show(true, None, Some("ALPHA QUESTION"));
-        insta::assert_snapshot!(filtered, @"
+        === grep ===
         [user]
         early Alpha question
         ");
+    }
+
+    #[test]
+    fn run_sessions_show_handles_empty_session_and_unmatched_grep() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-empty", "Empty test", TEST_MODEL, "/tmp")
+            .expect("create empty session");
+
+        let mut stdout = Vec::new();
+        run_sessions_show(
+            &store,
+            &SessionShowArgs {
+                id: "session-empty".into(),
+                full: false,
+                epoch: None,
+                grep: None,
+            },
+            &mut stdout,
+        )
+        .expect("show empty session");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "No messages found.\n"
+        );
+
+        persist_new_messages(&store, "session-empty", &[Message::user("hello world")])
+            .expect("persist message");
+
+        let mut stdout = Vec::new();
+        run_sessions_show(
+            &store,
+            &SessionShowArgs {
+                id: "session-empty".into(),
+                full: false,
+                epoch: None,
+                grep: Some("nomatch".into()),
+            },
+            &mut stdout,
+        )
+        .expect("show unmatched grep");
+        assert_eq!(
+            String::from_utf8(stdout).expect("utf8"),
+            "No matching messages.\n"
+        );
     }
 
     #[test]
@@ -880,11 +940,14 @@ mod tests {
     }
 
     #[test]
-    fn run_sessions_show_rejects_invalid_epoch_and_missing_session() {
+    fn run_sessions_show_rejects_invalid_epoch_no_epochs_and_missing_session() {
         let store = SessionStore::open_in_memory().expect("open in-memory store");
         store
             .create_session("session-show", "Show test", TEST_MODEL, "/tmp")
             .expect("create session");
+        store
+            .create_session("session-empty", "Empty test", TEST_MODEL, "/tmp")
+            .expect("create empty session");
         persist_new_messages(
             &store,
             "session-show",
@@ -900,58 +963,72 @@ mod tests {
             )
             .expect("record compaction");
 
-        let mut stdout = Vec::new();
-        let oob = run_sessions_show(
-            &store,
-            &SessionShowArgs {
-                id: "session-show".into(),
-                full: false,
-                epoch: Some(3),
-                grep: None,
-            },
-            &mut stdout,
-        )
-        .expect_err("epoch 3 must fail");
-        assert!(oob.to_string().contains("invalid epoch 3"));
-        assert!(oob.to_string().contains("1..=2"));
+        let cases = [
+            (
+                "epoch out of bounds",
+                "session-show",
+                Some(3),
+                "invalid epoch 3 for session session-show (available: 1..=2)",
+            ),
+            ("epoch zero", "session-show", Some(0), "invalid epoch 0"),
+            (
+                "session without epochs",
+                "session-empty",
+                Some(1),
+                "has no epochs",
+            ),
+            (
+                "missing session",
+                "missing",
+                None,
+                "session not found: missing",
+            ),
+        ];
 
-        let mut stdout = Vec::new();
-        let zero = run_sessions_show(
-            &store,
-            &SessionShowArgs {
-                id: "session-show".into(),
-                full: false,
-                epoch: Some(0),
-                grep: None,
-            },
-            &mut stdout,
-        )
-        .expect_err("epoch 0 must fail");
-        assert!(zero.to_string().contains("invalid epoch 0"));
-
-        let mut stdout = Vec::new();
-        let missing = run_sessions_show(
-            &store,
-            &SessionShowArgs {
-                id: "missing".into(),
-                full: false,
-                epoch: None,
-                grep: None,
-            },
-            &mut stdout,
-        )
-        .expect_err("missing session must fail");
-        assert!(missing.to_string().contains("session not found: missing"));
+        for (label, id, epoch, expected_err) in cases {
+            let mut stdout = Vec::new();
+            let err = run_sessions_show(
+                &store,
+                &SessionShowArgs {
+                    id: id.into(),
+                    full: false,
+                    epoch,
+                    grep: None,
+                },
+                &mut stdout,
+            )
+            .expect_err("invalid show call must fail");
+            assert!(
+                err.to_string().contains(expected_err),
+                "case `{label}`: expected `{expected_err}`, got `{err:#}`"
+            );
+        }
     }
 
     #[test]
-    fn format_timestamp_millis_formats_utc() {
-        assert_eq!(format_timestamp_millis(0), "1970-01-01 00:00:00Z");
-        // 2026-03-15 12:34:56 UTC
+    fn run_sessions_delete_removes_existing_and_rejects_missing() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("session-1", "First task", TEST_MODEL, "/tmp")
+            .expect("create session-1");
+
+        let mut stdout = Vec::new();
+        run_sessions_delete(&store, "session-1", &mut stdout).expect("delete session-1");
         assert_eq!(
-            format_timestamp_millis(1_773_578_096_500),
-            "2026-03-15 12:34:56Z"
+            String::from_utf8(stdout).expect("utf8"),
+            "Deleted session session-1\n"
         );
+        assert!(
+            store
+                .get_session("session-1")
+                .expect("get session-1")
+                .is_none()
+        );
+
+        let mut stdout = Vec::new();
+        let err = run_sessions_delete(&store, "session-1", &mut stdout)
+            .expect_err("deleting missing session must fail");
+        assert!(err.to_string().contains("session not found: session-1"));
     }
 
     fn run_prepare(

@@ -1807,6 +1807,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "futures-util",
+ "insta",
  "ox-core",
  "ox-jsonrpc",
  "serde",

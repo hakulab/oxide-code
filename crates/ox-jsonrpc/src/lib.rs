@@ -343,119 +343,146 @@ where
 
 #[cfg(test)]
 mod tests {
+    use indoc::indoc;
     use serde_json::json;
     use tokio::io::BufReader;
 
     use super::*;
 
     #[test]
-    fn rpc_error_constructors_set_expected_codes() {
-        let parse = RpcError::parse_error("bad json");
-        assert_eq!(parse.code, PARSE_ERROR);
-        assert_eq!(parse.message, "bad json");
-        assert_eq!(parse.data, None);
+    fn rpc_error_and_cancel_wire_contracts_use_standard_codes() {
+        let cases = [
+            (
+                "parse_error",
+                RpcError::parse_error("bad json"),
+                -32700,
+                "bad json",
+            ),
+            (
+                "invalid_request",
+                RpcError::invalid_request("bad version"),
+                -32600,
+                "bad version",
+            ),
+            (
+                "method_not_found",
+                RpcError::method_not_found("foo/bar"),
+                -32601,
+                "method not found: foo/bar",
+            ),
+            (
+                "invalid_params",
+                RpcError::invalid_params("missing field"),
+                -32602,
+                "missing field",
+            ),
+            (
+                "internal_error",
+                RpcError::internal_error("boom"),
+                -32603,
+                "boom",
+            ),
+            (
+                "request_cancelled",
+                RpcError::request_cancelled("cancelled by host"),
+                -32800,
+                "cancelled by host",
+            ),
+        ];
 
-        let invalid_req = RpcError::invalid_request("bad version");
-        assert_eq!(invalid_req.code, INVALID_REQUEST);
+        for (name, err, expected_code, expected_message) in cases {
+            let encoded = serde_json::to_value(&err).expect("serialize error");
+            assert_eq!(
+                encoded,
+                json!({ "code": expected_code, "message": expected_message }),
+                "wire contract mismatch for {name}"
+            );
+            assert!(
+                encoded.get("data").is_none(),
+                "omitted data should not serialize for {name}"
+            );
+        }
 
-        let not_found = RpcError::method_not_found("foo/bar");
-        assert_eq!(not_found.code, METHOD_NOT_FOUND);
-        assert_eq!(not_found.message, "method not found: foo/bar");
-
-        let invalid_params = RpcError::invalid_params("missing field");
-        assert_eq!(invalid_params.code, INVALID_PARAMS);
-
-        let internal = RpcError::internal_error("boom").with_data(json!({ "detail": 42 }));
-        assert_eq!(internal.code, INTERNAL_ERROR);
-        assert_eq!(internal.data, Some(json!({ "detail": 42 })));
-
-        let cancelled = RpcError::request_cancelled("cancelled by host");
-        assert_eq!(cancelled.code, REQUEST_CANCELLED);
-        assert_eq!(cancelled.message, "cancelled by host");
-        assert_eq!(cancelled.data, None);
-    }
-
-    #[test]
-    fn cancel_request_constants_and_params_roundtrip() {
-        assert_eq!(CANCEL_REQUEST_METHOD, "$/cancelRequest");
-        assert_eq!(REQUEST_CANCELLED, -32800);
+        let with_data = RpcError::internal_error("boom").with_data(json!({ "detail": 42 }));
+        assert_eq!(
+            serde_json::to_value(&with_data).expect("serialize error with data"),
+            json!({ "code": -32603, "message": "boom", "data": { "detail": 42 } })
+        );
 
         let params = CancelRequestParams { id: json!(42) };
-        let encoded = serde_json::to_string(&params).expect("serialize cancel params");
-        assert_eq!(encoded, r#"{"id":42}"#);
-        let decoded: CancelRequestParams =
-            serde_json::from_str(&encoded).expect("deserialize cancel params");
-        assert_eq!(decoded, params);
-
         let notification = Notification::new(
             CANCEL_REQUEST_METHOD,
             serde_json::to_value(&params).expect("cancel params to value"),
         );
-        let encoded_notification =
-            serde_json::to_value(&notification).expect("serialize cancel notification");
         assert_eq!(
-            encoded_notification,
+            serde_json::to_value(&notification).expect("serialize cancel notification"),
             json!({
                 "jsonrpc": "2.0",
                 "method": "$/cancelRequest",
                 "params": { "id": 42 },
             })
         );
+        let decoded: CancelRequestParams =
+            serde_json::from_value(notification.params.expect("params")).expect("decode params");
+        assert_eq!(decoded, params);
     }
 
     #[test]
-    fn request_and_notification_roundtrip() {
+    fn wire_messages_roundtrip_and_omit_absent_fields() {
         let req = Request::new(1, "initialize", json!({ "version": 1 }));
         assert!(req.is_valid_version());
-        assert_eq!(req.id, Some(json!(1)));
-
-        let encoded = serde_json::to_string(&req).expect("serialize request");
-        let decoded: Request = serde_json::from_str(&encoded).expect("deserialize request");
-        assert_eq!(decoded, req);
+        let decoded_req: Request =
+            serde_json::from_str(&serde_json::to_string(&req).expect("serialize request"))
+                .expect("deserialize request");
+        assert_eq!(decoded_req, req);
 
         let req_notification = Request::notification("ping", json!({}));
-        assert_eq!(req_notification.id, None);
         let req_notification_json =
             serde_json::to_value(&req_notification).expect("serialize notification");
         assert!(req_notification_json.get("id").is_none());
 
         let notification = Notification::new("session/update", json!({ "text": "hi" }));
-        let notification_encoded =
-            serde_json::to_string(&notification).expect("serialize Notification");
-        let notification_decoded: Notification =
-            serde_json::from_str(&notification_encoded).expect("deserialize Notification");
-        assert_eq!(notification_decoded, notification);
-    }
+        let decoded_notification: Notification = serde_json::from_str(
+            &serde_json::to_string(&notification).expect("serialize Notification"),
+        )
+        .expect("deserialize Notification");
+        assert_eq!(decoded_notification, notification);
 
-    #[test]
-    fn response_constructors_roundtrip() {
         let ok = Response::ok(1, json!({ "status": "ok" }));
-        assert_eq!(ok.jsonrpc, JSONRPC_VERSION);
-        assert_eq!(ok.result, Some(json!({ "status": "ok" })));
-        assert_eq!(ok.error, None);
-
         let ok_json = serde_json::to_value(&ok).expect("serialize ok response");
-        assert!(ok_json.get("error").is_none());
+        assert_eq!(
+            ok_json,
+            json!({ "jsonrpc": "2.0", "id": 1, "result": { "status": "ok" } })
+        );
 
         let err = Response::err(Value::Null, RpcError::method_not_found("missing"));
-        assert_eq!(err.result, None);
-        assert_eq!(err.error.as_ref().map(|e| e.code), Some(METHOD_NOT_FOUND));
-
         let err_json = serde_json::to_value(&err).expect("serialize err response");
         assert!(err_json.get("result").is_none());
+        assert_eq!(err_json["error"]["code"], json!(-32601));
     }
 
     #[test]
-    fn response_into_result_handles_ok_error_and_missing_payload() {
+    fn response_into_result_handles_ok_error_precedence_and_missing_payload() {
         let ok = Response::ok(1, json!({ "status": "ok" }));
         assert_eq!(ok.into_result(), Ok(json!({ "status": "ok" })));
 
         let err = Response::err(2, RpcError::invalid_params("bad"));
         assert_eq!(err.into_result(), Err(RpcError::invalid_params("bad")));
 
-        let empty = Response {
+        let both = Response {
             jsonrpc: JSONRPC_VERSION.to_owned(),
             id: json!(3),
+            result: Some(json!({ "ignored": true })),
+            error: Some(RpcError::invalid_request("error wins")),
+        };
+        assert_eq!(
+            both.into_result(),
+            Err(RpcError::invalid_request("error wins"))
+        );
+
+        let empty = Response {
+            jsonrpc: JSONRPC_VERSION.to_owned(),
+            id: json!(4),
             result: None,
             error: None,
         };
@@ -463,15 +490,38 @@ mod tests {
         assert_eq!(missing_err.code, INTERNAL_ERROR);
     }
 
+    #[test]
+    fn parse_request_validates_json_and_version() {
+        let valid =
+            parse_request(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).expect("valid request");
+        assert_eq!(valid.id, Some(json!(1)));
+        assert_eq!(valid.method, "ping");
+
+        let bad_json = parse_request("not json").expect_err("parse error");
+        assert_eq!(bad_json.id, Value::Null);
+        assert_eq!(bad_json.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
+
+        let bad_version = parse_request(r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#)
+            .expect_err("invalid version");
+        assert_eq!(bad_version.id, json!(9));
+        assert_eq!(
+            bad_version.error.as_ref().map(|e| e.code),
+            Some(INVALID_REQUEST)
+        );
+
+        let bad_version_no_id = parse_request(r#"{"jsonrpc":"1.0","method":"ping"}"#)
+            .expect_err("invalid version without id");
+        assert_eq!(bad_version_no_id.id, Value::Null);
+        assert_eq!(
+            bad_version_no_id.error.as_ref().map(|e| e.code),
+            Some(INVALID_REQUEST)
+        );
+    }
+
     #[tokio::test]
     async fn read_line_skips_blank_lines_and_handles_eof() {
-        let input = concat!(
-            "\n  \r\n",
-            r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#,
-            "\n\n"
-        )
-        .as_bytes();
-        let mut reader = BufReader::new(input);
+        let input = "\n  \r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\n";
+        let mut reader = BufReader::new(input.as_bytes());
 
         let first = read_line(&mut reader).await.expect("read first line");
         assert_eq!(
@@ -484,7 +534,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn read_line_into_preserves_partial_bytes_across_cancellation_and_handles_eof() {
+    async fn read_line_into_preserves_partial_bytes_across_cancellation() {
         let (mut writer, reader) = tokio::io::duplex(1024);
         let mut reader = BufReader::new(reader);
         let mut buf = Vec::new();
@@ -521,64 +571,76 @@ mod tests {
             .expect("read completed line");
         assert_eq!(line.as_deref(), Some(r#"{"text":"café"}"#));
         assert_eq!(buf, Vec::<u8>::new());
+    }
 
-        // Line terminated by EOF without trailing newline.
-        writer
-            .write_all(br#"  {"eof":true}  "#)
-            .await
-            .expect("write");
-        drop(writer);
-        let final_line = read_line_into(&mut reader, &mut buf)
+    #[tokio::test]
+    async fn read_line_into_handles_unterminated_and_whitespace_only_eof() {
+        let mut buf = Vec::new();
+
+        let mut unterminated = BufReader::new(&br#"  {"eof":true}  "#[..]);
+        let final_line = read_line_into(&mut unterminated, &mut buf)
             .await
             .expect("read eof line");
         assert_eq!(final_line.as_deref(), Some(r#"{"eof":true}"#));
         assert_eq!(
-            read_line_into(&mut reader, &mut buf).await.expect("eof"),
+            read_line_into(&mut unterminated, &mut buf)
+                .await
+                .expect("eof"),
             None
         );
 
-        let mut invalid_reader = BufReader::new(&b"\xFF\xFE\n"[..]);
-        let invalid_err = read_line_into(&mut invalid_reader, &mut buf)
-            .await
-            .expect_err("invalid UTF-8 should fail");
-        assert_eq!(invalid_err.kind(), io::ErrorKind::InvalidData);
+        let mut whitespace_only = BufReader::new(&b"   \t\r  "[..]);
+        assert_eq!(
+            read_line_into(&mut whitespace_only, &mut buf)
+                .await
+                .expect("whitespace-only before EOF should return None"),
+            None
+        );
         assert_eq!(buf, Vec::<u8>::new());
     }
 
     #[tokio::test]
-    async fn send_request_validates_id_and_handles_errors() {
+    async fn read_line_into_rejects_invalid_utf8_and_clears_buffer() {
+        let mut buf = Vec::new();
+        let mut reader = BufReader::new(&b"\xFF\xFE\n"[..]);
+
+        let err = read_line_into(&mut reader, &mut buf)
+            .await
+            .expect_err("invalid UTF-8 should fail");
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(buf, Vec::<u8>::new());
+    }
+
+    #[tokio::test]
+    async fn write_message_emits_ndjson_line() {
+        let mut buf = Vec::new();
+        let req = Request::new(7, "shutdown", json!({}));
+
+        write_message(&mut buf, &req).await.expect("write message");
+
+        let text = String::from_utf8(buf).expect("utf-8");
+        assert!(text.ends_with('\n'));
+        let decoded: Request = serde_json::from_str(text.trim()).expect("parse written request");
+        assert_eq!(decoded, req);
+    }
+
+    #[tokio::test]
+    async fn send_request_roundtrips_matching_response() {
         let (mut client_tx, server_rx) = tokio::io::duplex(1024);
         let (mut server_tx, client_rx) = tokio::io::duplex(1024);
         let mut client_reader = BufReader::new(client_rx);
         let mut server_reader = BufReader::new(server_rx);
 
         let server = tokio::spawn(async move {
-            // Matching id
-            let req1 = read_line(&mut server_reader)
+            let line = read_line(&mut server_reader)
                 .await
-                .expect("req1")
-                .expect("line");
-            assert!(req1.contains("\"ping\""));
+                .expect("read request")
+                .expect("request line");
+            assert!(line.contains("\"ping\""));
             write_message(&mut server_tx, &Response::ok(1, json!({ "pong": true })))
                 .await
-                .expect("write resp1");
-
-            // Mismatched id
-            _ = read_line(&mut server_reader).await.expect("req2");
-            write_message(&mut server_tx, &Response::ok(99, json!({})))
-                .await
-                .expect("write resp2");
-
-            // Invalid JSON
-            _ = read_line(&mut server_reader).await.expect("req3");
-            server_tx
-                .write_all(b"not-json\n")
-                .await
-                .expect("write bad json");
-
-            // EOF before response
-            _ = read_line(&mut server_reader).await.expect("req4");
-            drop(server_tx);
+                .expect("write response");
         });
 
         let ok = send_request(
@@ -588,85 +650,64 @@ mod tests {
         )
         .await
         .expect("matching response");
+
         assert_eq!(ok.result, Some(json!({ "pong": true })));
+        server.await.expect("server");
+    }
 
-        let mismatch = send_request(
-            &mut client_reader,
-            &mut client_tx,
-            &Request::new(2, "ping", json!({})),
-        )
-        .await
-        .expect_err("mismatched id should fail");
-        assert_eq!(mismatch.kind(), io::ErrorKind::InvalidData);
-        assert!(mismatch.to_string().contains("id mismatch"));
+    #[tokio::test]
+    async fn send_request_rejects_notification_without_id() {
+        let mut client_reader = BufReader::new(&b""[..]);
+        let mut client_tx = Vec::new();
 
-        let bad_json = send_request(
-            &mut client_reader,
-            &mut client_tx,
-            &Request::new(3, "ping", json!({})),
-        )
-        .await
-        .expect_err("invalid json should fail");
-        assert_eq!(bad_json.kind(), io::ErrorKind::InvalidData);
-
-        let eof = send_request(
-            &mut client_reader,
-            &mut client_tx,
-            &Request::new(4, "ping", json!({})),
-        )
-        .await
-        .expect_err("eof should fail");
-        assert_eq!(eof.kind(), io::ErrorKind::UnexpectedEof);
-
-        let missing_id = send_request(
+        let err = send_request(
             &mut client_reader,
             &mut client_tx,
             &Request::notification("notify", json!({})),
         )
         .await
         .expect_err("notification without id should fail");
-        assert_eq!(missing_id.kind(), io::ErrorKind::InvalidData);
 
-        server.await.expect("server");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(
+            client_tx,
+            Vec::<u8>::new(),
+            "rejected notification must not be written"
+        );
     }
 
     #[tokio::test]
-    async fn write_message_emits_ndjson_line() {
-        let mut buf = Vec::new();
-        let req = Request::new(7, "shutdown", json!({}));
-        write_message(&mut buf, &req).await.expect("write message");
+    async fn send_request_reports_malformed_mismatched_and_eof_responses() {
+        let cases = [
+            (
+                "mismatched id",
+                indoc! {r#"
+                    {"jsonrpc":"2.0","id":99,"result":{}}
+                "#},
+                io::ErrorKind::InvalidData,
+                "id mismatch",
+            ),
+            ("invalid json", "not-json\n", io::ErrorKind::InvalidData, ""),
+            ("eof", "", io::ErrorKind::UnexpectedEof, "connection closed"),
+        ];
 
-        let text = String::from_utf8(buf).expect("utf-8");
-        assert!(text.ends_with('\n'));
-        let decoded: Request = serde_json::from_str(text.trim()).expect("parse written request");
-        assert_eq!(decoded, req);
-    }
+        for (name, server_reply, expected_kind, expected_msg) in cases {
+            let mut client_reader = BufReader::new(server_reply.as_bytes());
+            let mut client_tx = Vec::new();
 
-    #[test]
-    fn parse_request_validates_json_and_version() {
-        let valid =
-            parse_request(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#).expect("valid request");
-        assert_eq!(valid.id, Some(json!(1)));
-        assert_eq!(valid.method, "ping");
+            let err = send_request(
+                &mut client_reader,
+                &mut client_tx,
+                &Request::new(2, "ping", json!({})),
+            )
+            .await
+            .expect_err("case should fail");
 
-        let bad_json = parse_request("not json").expect_err("parse error");
-        assert_eq!(bad_json.id, Value::Null);
-        assert_eq!(bad_json.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
-
-        let bad_version = parse_request(r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#)
-            .expect_err("invalid version");
-        assert_eq!(bad_version.id, json!(9));
-        assert_eq!(
-            bad_version.error.as_ref().map(|e| e.code),
-            Some(INVALID_REQUEST)
-        );
-
-        let bad_version_no_id = parse_request(r#"{"jsonrpc":"1.0","method":"ping"}"#)
-            .expect_err("invalid version without id");
-        assert_eq!(bad_version_no_id.id, Value::Null);
-        assert_eq!(
-            bad_version_no_id.error.as_ref().map(|e| e.code),
-            Some(INVALID_REQUEST)
-        );
+            assert_eq!(err.kind(), expected_kind, "error kind for {name}");
+            assert!(
+                err.to_string().contains(expected_msg),
+                "unexpected error for {name}: {err}"
+            );
+        }
     }
 }

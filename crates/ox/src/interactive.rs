@@ -321,21 +321,78 @@ fn attach_chat_session(
 #[cfg(test)]
 mod tests {
     use std::path::Path;
+    use std::sync::Arc;
 
+    use futures_util::StreamExt as _;
     use indoc::formatdoc;
-    use ox_core::agent::DEFAULT_MAX_TURNS;
+    use ox_core::agent::{DEFAULT_MAX_TURNS, RunOptions};
     use ox_core::catalog::ModelCatalog;
-    use ox_core::client::ReasoningEffort;
-    use ox_core::test_support::TEST_MODEL;
-    use ox_tui::Theme;
+    use ox_core::client::{ReasoningEffort, Wire};
+    use ox_core::config::{ProviderConfig, ProviderWire};
+    use ox_core::hooks::HookRunner;
+    use ox_core::message::Message;
+    use ox_core::session::SessionStore;
+    use ox_core::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn};
+    use ox_tui::{App, Theme};
     use tempfile::{NamedTempFile, TempDir};
 
-    use super::build_chat_agent_with_default_config;
-    use crate::workspace::shutdown_plugins;
+    use super::{AcpSessionFactory, attach_chat_session, build_chat_agent_with_default_config};
+    use crate::runtime::{ModelRuntime, ResolvedRuntime, TuiRuntime, WorkspaceExtensions};
+    use crate::workspace::{WorkspaceHostCallback, shutdown_plugins};
     use crate::{ChatArgs, ProviderArgs, SessionArgs, WorkspaceArgs};
 
     #[tokio::test]
-    async fn build_chat_agent_constructs_agent_and_validates_args() {
+    async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
+        let default_dir = TempDir::new().expect("default dir");
+        let session_dir = TempDir::new().expect("session dir");
+        let prompts_dir = session_dir.path().join(".ox").join("prompts");
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(prompts_dir.join("instructions.md"), "TRUSTED_ACP_OVERRIDE")
+            .expect("write prompt override");
+
+        for (trust_flag, expect_override) in [(false, false), (true, true)] {
+            let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
+            let factory = AcpSessionFactory {
+                default_workdir: default_dir.path().to_path_buf(),
+                runtime: test_resolved_runtime(),
+                wire: Arc::clone(&wire) as Arc<dyn Wire>,
+                host_callback: Arc::new(WorkspaceHostCallback::new(
+                    default_dir.path().to_path_buf(),
+                )),
+                hook_runner: HookRunner::new(Vec::new()),
+                plugins: Vec::new(),
+                plugin_sections: Vec::new(),
+                attachment_resolver: None,
+                explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
+                cli_reasoning_effort: None,
+                max_turns: DEFAULT_MAX_TURNS,
+                trust_flag,
+            };
+
+            let agent = factory
+                .create_agent(Some(session_dir.path().to_path_buf()))
+                .expect("create agent");
+            let mut stream = agent.run(vec![Message::user("hi")], RunOptions::default());
+            while stream.next().await.is_some() {}
+
+            let requests = wire.recorded_requests();
+            assert_eq!(requests.len(), 1);
+            let system = requests[0].system.as_deref().expect("system prompt");
+            assert_eq!(
+                system.contains("TRUSTED_ACP_OVERRIDE"),
+                expect_override,
+                "trust_flag={trust_flag}"
+            );
+            assert_eq!(
+                system.contains("BASE_ACP_PROMPT"),
+                !expect_override,
+                "trust_flag={trust_flag}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_resolves_builtin_and_configured_models() {
         let builtin_model = ModelCatalog::builtin()
             .models()
             .next()
@@ -408,7 +465,10 @@ mod tests {
             &Theme::by_name("catppuccin-mocha").expect("builtin theme")
         );
         assert!(plugins.is_empty());
+    }
 
+    #[tokio::test]
+    async fn build_chat_agent_rejects_missing_model() {
         let err = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
@@ -433,32 +493,7 @@ mod tests {
         let dir = TempDir::new().expect("create temp dir");
         let prompt_marker = dir.path().join("prompt-queried");
         let shutdown_marker = dir.path().join("plugin-shutdown");
-        let script_path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
-
-        let cfg_file = NamedTempFile::new().expect("create temp config");
-        let script_path_display = script_path.display();
-        let prompt_path = prompt_marker.display();
-        let shutdown_path = shutdown_marker.display();
-        let cfg_toml = formatdoc! {r#"
-            default_model = "fast"
-
-            [providers.google]
-            wire = "google"
-            api_key = "test-key"
-
-            [models.fast]
-            provider = "google"
-            model = "{TEST_MODEL}"
-
-            [[plugins]]
-            name = "chat-plugin"
-            command = ["sh", "{script_path_display}", "chat_prompt_shutdown", "{prompt_path}", "{shutdown_path}"]
-            timeout_ms = 5000"#
-        };
-        tokio::fs::write(cfg_file.path(), cfg_toml)
-            .await
-            .expect("write config");
+        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
         let (_agent, _app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
@@ -493,10 +528,162 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn build_chat_agent_shuts_down_plugins_when_session_attach_fails() {
+        let dir = TempDir::new().expect("create temp dir");
+        let prompt_marker = dir.path().join("prompt-queried");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
+        let db_path = dir.path().join("sessions.db");
+
+        let err = build_chat_agent_with_default_config(
+            ChatArgs {
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: Some(cfg_file.path().to_path_buf()),
+                        ..ProviderArgs::default()
+                    },
+                    cwd: Some(dir.path().to_path_buf()),
+                    max_turns: DEFAULT_MAX_TURNS,
+                    trust: false,
+                },
+                session: SessionArgs {
+                    session: Some("missing-session".to_owned()),
+                    session_db: Some(db_path),
+                    ..Default::default()
+                },
+            },
+            None,
+            false,
+        )
+        .await
+        .err()
+        .expect("resuming missing session should fail");
+
+        assert!(
+            err.to_string()
+                .contains("session not found: missing-session")
+        );
+        assert!(
+            shutdown_marker.exists(),
+            "plugins must be shut down when attach_chat_session fails"
+        );
+    }
+
+    #[test]
+    fn attach_chat_session_loads_prior_history_into_app_and_agent() {
+        let dir = TempDir::new().expect("create temp dir");
+        let db_path = dir.path().join("sessions.db");
+        let store = SessionStore::open(&db_path).expect("open session store");
+        store
+            .create_session("session-42", "Chat resume", TEST_MODEL, "/tmp")
+            .expect("create session");
+        store
+            .append_message("session-42", &Message::user("prior prompt"))
+            .expect("append user message");
+        store
+            .append_message("session-42", &Message::assistant("prior reply"))
+            .expect("append assistant message");
+        drop(store);
+
+        let expected = vec![
+            Message::user("prior prompt"),
+            Message::assistant("prior reply"),
+        ];
+        let (app, agent) = attach_chat_session(
+            App::new(TEST_MODEL),
+            AgentTestBuilder::new(dir.path()).build(),
+            SessionArgs {
+                session: Some("session-42".to_owned()),
+                session_db: Some(db_path),
+                ..Default::default()
+            },
+            TEST_MODEL,
+            dir.path(),
+        )
+        .expect("attach_chat_session should resume existing session");
+
+        assert_eq!(app.session_id(), Some("session-42"));
+        assert_eq!(app.messages(), expected.as_slice());
+        assert_eq!(agent.history(), expected.as_slice());
+
+        let (ephemeral_app, ephemeral_agent) = attach_chat_session(
+            App::new(TEST_MODEL),
+            AgentTestBuilder::new(dir.path()).build(),
+            ephemeral_session_args(),
+            TEST_MODEL,
+            dir.path(),
+        )
+        .expect("ephemeral attach_chat_session should succeed");
+        assert_eq!(ephemeral_app.session_id(), None);
+        assert_eq!(ephemeral_app.messages(), []);
+        assert_eq!(ephemeral_agent.history(), []);
+    }
+
     fn ephemeral_session_args() -> SessionArgs {
         SessionArgs {
             no_session: true,
             ..Default::default()
         }
+    }
+
+    fn test_resolved_runtime() -> ResolvedRuntime {
+        ResolvedRuntime {
+            model: ModelRuntime {
+                provider: ProviderConfig {
+                    wire: ProviderWire::OpenAi,
+                    base_url: None,
+                    api_key: Some("test-key".to_owned()),
+                    api_key_file: None,
+                    auth_command: None,
+                    extra_headers: std::collections::BTreeMap::new(),
+                    extra_ca_certs: Vec::new(),
+                    no_proxy: false,
+                    timeout_ms: None,
+                    max_retries: None,
+                    retry_base_delay_ms: None,
+                },
+                wire_model: TEST_MODEL.to_owned(),
+                display_name: None,
+                max_output_tokens: None,
+                context_window: None,
+                reasoning_effort: None,
+                catalog_model: None,
+            },
+            extensions: WorkspaceExtensions::default(),
+            tui: TuiRuntime::default(),
+        }
+    }
+
+    async fn write_mock_plugin_config(
+        prompt_marker: &Path,
+        shutdown_marker: &Path,
+    ) -> NamedTempFile {
+        let script_path =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
+        let cfg_file = NamedTempFile::new().expect("create temp config");
+        let script_path_display = script_path.display();
+        let prompt_path = prompt_marker.display();
+        let shutdown_path = shutdown_marker.display();
+        let cfg_toml = formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "{TEST_MODEL}"
+
+            [[plugins]]
+            name = "chat-plugin"
+            command = ["sh", "{script_path_display}", "chat_prompt_shutdown", "{prompt_path}", "{shutdown_path}"]
+            timeout_ms = 5000"#
+        };
+        tokio::fs::write(cfg_file.path(), cfg_toml)
+            .await
+            .expect("write config");
+        cfg_file
     }
 }

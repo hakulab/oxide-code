@@ -76,8 +76,12 @@ pub(crate) fn make_system_refresher(inputs: SystemPromptInputs) -> SystemPromptR
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use indoc::indoc;
     use ox_core::memory::{MemoryConfig, MemoryMode};
+    use ox_core::skills::SkillRegistry;
+    use ox_core::test_support::TEST_MODEL;
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
@@ -107,8 +111,11 @@ mod tests {
 
         let prompts_dir = dir.path().join(".ox").join("prompts");
         std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
-        std::fs::write(prompts_dir.join("instructions.md"), "Overridden base")
-            .expect("write prompt override");
+        std::fs::write(
+            prompts_dir.join("instructions.md"),
+            "Overridden base for {{model}} in {{cwd}}",
+        )
+        .expect("write prompt override");
 
         let memory_cfg = MemoryConfig {
             mode: MemoryMode::Local,
@@ -120,7 +127,7 @@ mod tests {
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
             workdir: dir.path().to_path_buf(),
-            model: Some("test-model".to_owned()),
+            model: Some(TEST_MODEL.to_owned()),
             memory_cfg: memory_cfg.clone(),
             skills: trusted_skills,
             plugin_sections: Vec::new(),
@@ -128,7 +135,10 @@ mod tests {
         })
         .expect("build trusted system prompt")
         .expect("non-empty prompt");
-        assert!(trusted_prompt.contains("Overridden base"));
+        assert!(trusted_prompt.contains(&format!(
+            "Overridden base for {TEST_MODEL} in {}",
+            dir.path().display()
+        )));
         assert!(!trusted_prompt.contains("Base instructions"));
         assert!(trusted_prompt.contains("Remember clippy rules"));
         assert!(trusted_prompt.contains("- demo: Demo skill"));
@@ -138,7 +148,7 @@ mod tests {
         let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
             workdir: dir.path().to_path_buf(),
-            model: Some("test-model".to_owned()),
+            model: Some(TEST_MODEL.to_owned()),
             memory_cfg,
             skills: untrusted_skills,
             plugin_sections: Vec::new(),
@@ -149,5 +159,24 @@ mod tests {
         assert!(untrusted_prompt.contains("Base instructions"));
         assert!(!untrusted_prompt.contains("Overridden base"));
         assert!(!untrusted_prompt.contains("Remember clippy rules"));
+    }
+
+    #[test]
+    fn build_system_prompt_returns_none_when_all_sections_are_empty() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let empty = build_system_prompt(&SystemPromptInputs {
+            explicit_system: Some("   \n\t ".to_owned()),
+            workdir: dir.path().to_path_buf(),
+            model: Some(TEST_MODEL.to_owned()),
+            memory_cfg: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: None,
+            },
+            skills: Arc::new(SkillRegistry::new()),
+            plugin_sections: Vec::new(),
+            trust: TrustDecision::Allowed,
+        })
+        .expect("build empty prompt");
+        assert_eq!(empty, None);
     }
 }

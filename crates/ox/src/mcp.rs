@@ -157,29 +157,127 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn run_mcp_list_formats_text_and_json_over_unix_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("list.sock");
+        let server_task = spawn_mock_mcp_server(&sock, 2);
+
+        let mut list_out = Vec::new();
+        run_mcp_list(&sock, false, &mut list_out)
+            .await
+            .expect("list");
+        assert_eq!(
+            String::from_utf8(list_out).expect("utf8"),
+            indoc! {"
+                demo__echo\tEcho input
+            "}
+        );
+
+        let mut list_json_out = Vec::new();
+        run_mcp_list(&sock, true, &mut list_json_out)
+            .await
+            .expect("list --json");
+        let parsed_tools: Value =
+            serde_json::from_slice(&list_json_out).expect("valid pretty JSON array");
+        assert_eq!(
+            parsed_tools,
+            json!([{"name": "demo__echo", "description": "Echo input", "input_schema": {}}])
+        );
+
+        server_task.await.expect("server");
+    }
+
+    #[tokio::test]
+    async fn run_mcp_call_handles_newlines_empty_and_errors_over_unix_socket() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sock = dir.path().join("call.sock");
+        let server_task = spawn_mock_mcp_server(&sock, 4);
+
+        let mut call_out = Vec::new();
+        run_mcp_call(
+            &sock,
+            "demo__echo",
+            None,
+            &br#"{"text":"piped"}"#[..],
+            &mut call_out,
+        )
+        .await
+        .expect("call without trailing newline");
+        assert_eq!(String::from_utf8(call_out).expect("utf8"), "piped\n");
+
+        let mut newline_out = Vec::new();
+        run_mcp_call(
+            &sock,
+            "demo__echo",
+            Some(r#"{"text":"already\n"}"#),
+            &b""[..],
+            &mut newline_out,
+        )
+        .await
+        .expect("call with trailing newline");
+        assert_eq!(String::from_utf8(newline_out).expect("utf8"), "already\n");
+
+        let mut empty_out = Vec::new();
+        run_mcp_call(
+            &sock,
+            "demo__echo",
+            Some(r#"{"text":""}"#),
+            &b""[..],
+            &mut empty_out,
+        )
+        .await
+        .expect("call with empty output");
+        assert_eq!(empty_out, b"");
+
+        let mut err_out = Vec::new();
+        let err = run_mcp_call(&sock, "demo__fail", Some("{}"), &b""[..], &mut err_out)
+            .await
+            .expect_err("is_error fails");
+        assert!(err.to_string().contains("tool failed"));
+
+        server_task.await.expect("server");
+    }
+
     #[test]
     fn parse_tool_arguments_handles_inline_stdin_empty_and_invalid() {
-        assert_eq!(
-            parse_tool_arguments(Some(r#"{"a":1}"#), &b""[..]).expect("inline"),
-            json!({"a": 1})
-        );
-        assert_eq!(
-            parse_tool_arguments(
+        let valid_cases = [
+            ("inline object", Some(r#"{"a":1}"#), "", json!({"a": 1})),
+            (
+                "dash reads stdin",
                 Some("-"),
-                indoc! {r#"
-                    {"b":2}
-                "#}
-                .as_bytes(),
-            )
-            .expect("dash stdin"),
-            json!({"b": 2})
-        );
-        assert_eq!(
-            parse_tool_arguments(None, &b"   \n"[..]).expect("empty stdin"),
-            json!({})
-        );
-        assert!(parse_tool_arguments(Some("[1,2]"), &b""[..]).is_err());
-        assert!(parse_tool_arguments(Some("not-json"), &b""[..]).is_err());
+                "{\"b\":2}\n",
+                json!({"b": 2}),
+            ),
+            (
+                "whitespace stdin defaults empty object",
+                None,
+                "   \n",
+                json!({}),
+            ),
+        ];
+
+        for (label, raw, stdin, expected) in valid_cases {
+            assert_eq!(
+                parse_tool_arguments(raw, stdin.as_bytes()).expect("valid arguments"),
+                expected,
+                "valid case: {label}"
+            );
+        }
+
+        let invalid_cases = [
+            ("array instead of object", Some("[1,2]"), "JSON object"),
+            ("malformed json", Some("not-json"), "valid JSON"),
+        ];
+
+        for (label, raw, expected_err) in invalid_cases {
+            let err =
+                parse_tool_arguments(raw, &b""[..]).expect_err("invalid arguments should fail");
+            assert!(
+                err.to_string().contains(expected_err),
+                "invalid case `{label}`: {err:#}"
+            );
+        }
     }
 
     #[tokio::test]
@@ -229,14 +327,10 @@ mod tests {
         server_task.await.expect("server");
     }
 
-    #[tokio::test]
-    async fn run_mcp_list_and_call_work_over_unix_socket() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let sock = dir.path().join("test.sock");
-        let listener = UnixListener::bind(&sock).expect("bind");
-
-        let server_task = tokio::spawn(async move {
-            for _ in 0..3 {
+    fn spawn_mock_mcp_server(sock: &Path, requests: usize) -> tokio::task::JoinHandle<()> {
+        let listener = UnixListener::bind(sock).expect("bind");
+        tokio::spawn(async move {
+            for _ in 0..requests {
                 let (mut stream, _) = listener.accept().await.expect("accept");
                 let mut reader = BufReader::new(&mut stream);
                 let mut line = String::new();
@@ -275,37 +369,6 @@ mod tests {
                 out.push('\n');
                 stream.write_all(out.as_bytes()).await.expect("write");
             }
-        });
-
-        let mut list_out = Vec::new();
-        run_mcp_list(&sock, false, &mut list_out)
-            .await
-            .expect("list");
-        assert_eq!(
-            String::from_utf8(list_out).expect("utf8"),
-            indoc! {"
-                demo__echo\tEcho input
-            "}
-        );
-
-        let mut call_out = Vec::new();
-        run_mcp_call(
-            &sock,
-            "demo__echo",
-            None,
-            &br#"{"text":"piped"}"#[..],
-            &mut call_out,
-        )
-        .await
-        .expect("call");
-        assert_eq!(String::from_utf8(call_out).expect("utf8"), "piped\n");
-
-        let mut err_out = Vec::new();
-        let err = run_mcp_call(&sock, "demo__fail", Some("{}"), &b""[..], &mut err_out)
-            .await
-            .expect_err("is_error fails");
-        assert!(err.to_string().contains("tool failed"));
-
-        server_task.await.expect("server");
+        })
     }
 }

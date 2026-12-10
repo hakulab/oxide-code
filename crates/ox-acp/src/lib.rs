@@ -39,13 +39,15 @@ where
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex};
 
     use anyhow::{Result, anyhow};
     use async_trait::async_trait;
     use futures_util::stream;
+    use insta::assert_json_snapshot;
     use ox_core::agent::Agent;
     use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
+    use ox_core::message::{AttachmentSource, ContentBlock, Role};
     use ox_core::test_support::{
         AgentTestBuilder, ScriptedWire, error_turn, events_turn, text_turn, tool_call_turn,
     };
@@ -91,33 +93,155 @@ mod tests {
                 json!([{ "type": "text", "text": "say hi" }]),
             )
             .await?;
-
-        let thought = harness.read().await?;
-        assert_eq!(thought["method"], "session/update");
-        assert_eq!(
-            thought["params"]["update"]["sessionUpdate"],
-            "agent_thought_chunk"
-        );
-        assert_eq!(thought["params"]["update"]["content"]["text"], "plan");
-
-        let chunk1 = harness.read().await?;
-        assert_eq!(
-            chunk1["params"]["update"]["sessionUpdate"],
-            "agent_message_chunk"
-        );
-        assert_eq!(chunk1["params"]["update"]["content"]["text"], "hello ");
-
-        let chunk2 = harness.read().await?;
-        assert_eq!(chunk2["params"]["update"]["content"]["text"], "world");
-
-        let prompt_resp = harness.read().await?;
-        assert_eq!(prompt_resp["id"], 3);
-        assert_eq!(prompt_resp["result"]["stopReason"], "end_turn");
+        let turn_frames = vec![
+            harness.read().await?,
+            harness.read().await?,
+            harness.read().await?,
+            harness.read().await?,
+        ];
+        assert_json_snapshot!(turn_frames, @r#"
+        [
+          {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "session-1",
+              "update": {
+                "content": {
+                  "text": "plan",
+                  "type": "text"
+                },
+                "sessionUpdate": "agent_thought_chunk"
+              }
+            }
+          },
+          {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "session-1",
+              "update": {
+                "content": {
+                  "text": "hello ",
+                  "type": "text"
+                },
+                "sessionUpdate": "agent_message_chunk"
+              }
+            }
+          },
+          {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "session-1",
+              "update": {
+                "content": {
+                  "text": "world",
+                  "type": "text"
+                },
+                "sessionUpdate": "agent_message_chunk"
+              }
+            }
+          },
+          {
+            "id": 3,
+            "jsonrpc": "2.0",
+            "result": {
+              "stopReason": "end_turn"
+            }
+          }
+        ]
+        "#);
 
         harness.send_rpc(4, "shutdown", None).await?;
         let shutdown = harness.read().await?;
         assert_eq!(shutdown["id"], 4);
         assert_eq!(shutdown["result"], json!({}));
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn session_new_accepts_null_params_forwards_cwd_and_preserves_history() -> Result<()> {
+        let dir = TempDir::new()?;
+        let session_cwd = dir.path().join("workspace");
+        std::fs::create_dir(&session_cwd)?;
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("first reply"),
+            text_turn("second reply"),
+        ]));
+        let seen_dirs = Arc::new(Mutex::new(Vec::new()));
+        let seen_dirs_clone = Arc::clone(&seen_dirs);
+        let wire_clone = Arc::clone(&wire) as Arc<dyn Wire>;
+        let default_cwd = dir.path().to_path_buf();
+
+        let mut harness = TestHarness::spawn_with_factory(move |cwd| {
+            seen_dirs_clone.lock().expect("lock dirs").push(cwd.clone());
+            Ok(make_agent(
+                Arc::clone(&wire_clone),
+                cwd.unwrap_or_else(|| default_cwd.clone()),
+            ))
+        });
+
+        harness
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "session/new",
+                "params": null,
+            }))
+            .await?;
+        let null_session = harness.read().await?;
+        assert_eq!(null_session["id"], 1);
+        assert_eq!(null_session["result"]["sessionId"], "session-1");
+
+        harness
+            .send_rpc(2, "session/new", Some(json!({ "cwd": session_cwd })))
+            .await?;
+        let cwd_session = harness.read().await?;
+        assert_eq!(cwd_session["result"]["sessionId"], "session-2");
+
+        harness.send_prompt(3, "session-2", json!("turn 1")).await?;
+        _ = harness.read().await?;
+        let first_done = harness.read().await?;
+        assert_eq!(first_done["result"]["stopReason"], "end_turn");
+
+        harness.send_prompt(4, "session-2", json!("turn 2")).await?;
+        _ = harness.read().await?;
+        let second_done = harness.read().await?;
+        assert_eq!(second_done["result"]["stopReason"], "end_turn");
+
+        assert_eq!(
+            *seen_dirs.lock().expect("lock dirs"),
+            vec![Some(session_cwd.clone()), Some(session_cwd)]
+        );
+
+        let recorded = wire.recorded_requests();
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[0].messages.len(), 1);
+        assert_eq!(recorded[1].messages.len(), 3);
+        assert_eq!(recorded[1].messages[0].role, Role::User);
+        assert_eq!(
+            recorded[1].messages[0].content,
+            vec![ContentBlock::Text {
+                text: "turn 1".to_owned(),
+            }]
+        );
+        assert_eq!(recorded[1].messages[1].role, Role::Assistant);
+        assert_eq!(
+            recorded[1].messages[1].content,
+            vec![ContentBlock::Text {
+                text: "first reply".to_owned(),
+            }]
+        );
+        assert_eq!(recorded[1].messages[2].role, Role::User);
+        assert_eq!(
+            recorded[1].messages[2].content,
+            vec![ContentBlock::Text {
+                text: "turn 2".to_owned(),
+            }]
+        );
 
         harness.finish().await
     }
@@ -143,23 +267,119 @@ mod tests {
             .send_prompt(2, &session_id, json!("read note.txt"))
             .await?;
 
+        let frames = vec![
+            harness.read().await?,
+            harness.read().await?,
+            harness.read().await?,
+            harness.read().await?,
+        ];
+        assert_json_snapshot!(frames, @r#"
+        [
+          {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "session-1",
+              "update": {
+                "rawInput": {
+                  "path": "note.txt"
+                },
+                "sessionUpdate": "tool_call",
+                "status": "in_progress",
+                "title": "read",
+                "toolCallId": "call_1"
+              }
+            }
+          },
+          {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "session-1",
+              "update": {
+                "rawOutput": "hello from disk\n",
+                "sessionUpdate": "tool_call_update",
+                "status": "completed",
+                "title": "read",
+                "toolCallId": "call_1"
+              }
+            }
+          },
+          {
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+              "sessionId": "session-1",
+              "update": {
+                "content": {
+                  "text": "read it",
+                  "type": "text"
+                },
+                "sessionUpdate": "agent_message_chunk"
+              }
+            }
+          },
+          {
+            "id": 2,
+            "jsonrpc": "2.0",
+            "result": {
+              "stopReason": "max_tokens"
+            }
+          }
+        ]
+        "#);
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn streams_tool_error_as_failed_and_reports_max_turn_requests() -> Result<()> {
+        let dir = TempDir::new()?;
+        let default_cwd = dir.path().to_path_buf();
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([tool_call_turn(
+            "call_err",
+            "read",
+            json!({}),
+        )]));
+
+        let mut harness = TestHarness::spawn_with_factory(move |cwd| {
+            let mut tools = ToolRegistry::new();
+            tools.register(Arc::new(StubReadTool));
+            Ok(
+                AgentTestBuilder::new(cwd.unwrap_or_else(|| default_cwd.clone()))
+                    .wire(Arc::clone(&wire))
+                    .tools(tools)
+                    .max_turns(1)
+                    .build(),
+            )
+        });
+
+        let session_id = harness.new_session(1).await?;
+
+        harness
+            .send_prompt(2, &session_id, json!("read missing"))
+            .await?;
+
         let start = harness.read().await?;
         assert_eq!(start["params"]["update"]["sessionUpdate"], "tool_call");
-        assert_eq!(start["params"]["update"]["toolCallId"], "call_1");
-        assert_eq!(start["params"]["update"]["status"], "in_progress");
+        assert_eq!(start["params"]["update"]["toolCallId"], "call_err");
 
-        let result = harness.read().await?;
+        let failed = harness.read().await?;
         assert_eq!(
-            result["params"]["update"]["sessionUpdate"],
+            failed["params"]["update"]["sessionUpdate"],
             "tool_call_update"
         );
-        assert_eq!(result["params"]["update"]["status"], "completed");
-
-        let text = harness.read().await?;
-        assert_eq!(text["params"]["update"]["content"]["text"], "read it");
+        assert_eq!(failed["params"]["update"]["status"], "failed");
+        assert!(
+            failed["params"]["update"]["rawOutput"]
+                .as_str()
+                .expect("rawOutput string")
+                .contains("missing path")
+        );
 
         let done = harness.read().await?;
-        assert_eq!(done["result"]["stopReason"], "max_tokens");
+        assert_eq!(done["id"], 2);
+        assert_eq!(done["result"]["stopReason"], "max_turn_requests");
 
         harness.finish().await
     }
@@ -168,7 +388,7 @@ mod tests {
     async fn multimodal_prompt_blocks_convert_and_reject_invalid_inputs() -> Result<()> {
         let dir = TempDir::new()?;
         let png_path = dir.path().join("chart.png");
-        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\nfake")?;
+        std::fs::write(&png_path, b"\x89PNG\r\n\x1a\n")?;
 
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("seen")]));
         let mut harness = TestHarness::spawn_with_wire(
@@ -178,15 +398,17 @@ mod tests {
 
         harness.send_rpc(1, "initialize", None).await?;
         let init = harness.read().await?;
-        let caps = &init["result"]["capabilities"]["promptCapabilities"];
-        assert_eq!(caps["embeddedContext"], true);
-        assert_eq!(caps["image"], true);
-        assert_eq!(caps["audio"], true);
+        assert_eq!(
+            init["result"]["capabilities"]["promptCapabilities"],
+            json!({
+                "embeddedContext": true,
+                "image": true,
+                "audio": true,
+            })
+        );
 
         let session_id = harness.new_session(2).await?;
 
-        // Invalid embedded resource, non-file://, and remote-host resource_link return
-        // INVALID_PARAMS.
         for (id, block) in [
             (
                 3,
@@ -206,7 +428,6 @@ mod tests {
             assert_eq!(err_resp["error"]["code"], INVALID_PARAMS);
         }
 
-        // Valid multimodal prompt with all five block kinds succeeds with clean history.
         let file_uri = format!("file://{}", png_path.display());
         harness
             .send_prompt(
@@ -230,73 +451,45 @@ mod tests {
         let recorded = wire.recorded_requests();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].messages.len(), 1);
-        assert_eq!(recorded[0].messages[0].content.len(), 6);
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
-    async fn handles_jsonrpc_and_agent_errors() -> Result<()> {
-        let mut harness = TestHarness::spawn_with_factory(|_cwd| Err(anyhow!("boom")));
-
-        // Parse error
-        harness.send_raw(b"not json\n\n").await?;
-        let parse_err = harness.read().await?;
-        assert_eq!(parse_err["error"]["code"], PARSE_ERROR);
-
-        // Invalid jsonrpc version
-        harness
-            .send(&json!({ "jsonrpc": "1.0", "id": 1, "method": "initialize" }))
-            .await?;
-        let ver_err = harness.read().await?;
-        assert_eq!(ver_err["error"]["code"], INVALID_REQUEST);
-
-        for (id, method, params, expected_code) in [
-            (2, "unknown/method", None, METHOD_NOT_FOUND),
-            (3, "session/new", Some(json!("bad")), INVALID_PARAMS),
-            (4, "session/prompt", None, INVALID_PARAMS),
-            (
-                5,
-                "session/prompt",
-                Some(json!({ "wrong": true })),
-                INVALID_PARAMS,
-            ),
-            (
-                6,
-                "session/prompt",
-                Some(json!({ "sessionId": "missing", "prompt": "hi" })),
-                INVALID_PARAMS,
-            ),
-            (
-                7,
-                "session/cancel",
-                Some(json!({ "wrong": true })),
-                INVALID_PARAMS,
-            ),
-            (
-                8,
-                "session/cancel",
-                Some(json!({ "sessionId": "missing" })),
-                INVALID_PARAMS,
-            ),
-        ] {
-            harness.send_rpc(id, method, params).await?;
-            let resp = harness.read().await?;
-            assert_eq!(resp["id"], id, "id {id} ({method})");
-            assert_eq!(resp["error"]["code"], expected_code, "id {id} ({method})");
-        }
-
-        let session_id = harness.new_session(9).await?;
-
-        // Idle cancel succeeds.
-        harness.send_cancel(10, &session_id).await?;
-        let idle_cancel = harness.read().await?;
-        assert_eq!(idle_cancel["result"], json!({}));
-
-        // Factory error becomes internal error.
-        harness.send_prompt(11, &session_id, json!("hi")).await?;
-        let internal_err = harness.read().await?;
-        assert_eq!(internal_err["error"]["code"], INTERNAL_ERROR);
+        assert_eq!(
+            recorded[0].messages[0].content,
+            vec![
+                ContentBlock::Text {
+                    text: "inspect".to_owned(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aW1n".to_owned(),
+                    },
+                },
+                ContentBlock::Attachment {
+                    media_type: "audio/wav".to_owned(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "YXVk".to_owned(),
+                    },
+                },
+                ContentBlock::Text {
+                    text: "ctx".to_owned(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "application/pdf".to_owned(),
+                    filename: Some("doc.pdf".to_owned()),
+                    source: AttachmentSource::Base64 {
+                        data: "cGRm".to_owned(),
+                    },
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".to_owned(),
+                    filename: Some("chart.png".to_owned()),
+                    source: AttachmentSource::Base64 {
+                        data: "iVBORw0KGgo=".to_owned(),
+                    },
+                },
+            ]
+        );
 
         harness.finish().await
     }
@@ -320,114 +513,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn suppresses_errors_for_notifications_and_handles_mid_prompt_shutdown() -> Result<()> {
-        let dir = TempDir::new()?;
-        let mut harness =
-            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
-
-        // Notification with invalid params (no `id`) must not emit an error response.
-        harness
-            .send(&json!({
-                "jsonrpc": "2.0",
-                "method": "session/prompt",
-                "params": { "wrong": true },
-            }))
-            .await?;
-
-        // Next valid request should be the very first response on the stream.
-        let session_id = harness.new_session(1).await?;
-
-        // Start a hanging prompt, then send `shutdown` mid-prompt.
-        harness.send_prompt(2, &session_id, json!("hang")).await?;
-        harness.send_rpc(3, "shutdown", None).await?;
-
-        let prompt_resp = harness.read().await?;
-        assert_eq!(prompt_resp["id"], 2);
-        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
-
-        let shutdown_resp = harness.read().await?;
-        assert_eq!(shutdown_resp["id"], 3);
-        assert_eq!(shutdown_resp["result"], json!({}));
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
-    async fn in_flight_prompt_rejects_invalid_version_and_unsupported_concurrent_requests()
-    -> Result<()> {
-        let dir = TempDir::new()?;
-        let mut harness =
-            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
-
-        let session_id = harness.new_session(1).await?;
-
-        harness.send_prompt(2, &session_id, json!("hang")).await?;
-
-        // Invalid jsonrpc version while a prompt is in flight
-        harness
-            .send(&json!({
-                "jsonrpc": "1.0",
-                "id": 3,
-                "method": "session/cancel",
-                "params": { "sessionId": session_id },
-            }))
-            .await?;
-        let version_err = harness.read().await?;
-        assert_eq!(version_err["id"], 3);
-        assert_eq!(version_err["error"]["code"], INVALID_REQUEST);
-
-        // Unsupported concurrent request while a prompt is in flight
-        harness.send_rpc(4, "session/new", Some(json!({}))).await?;
-        let concurrent_err = harness.read().await?;
-        assert_eq!(concurrent_err["id"], 4);
-        assert_eq!(concurrent_err["error"]["code"], INVALID_REQUEST);
-
-        // Cancel the in-flight prompt and shut down cleanly.
-        harness.send_cancel(5, &session_id).await?;
-        let cancel_resp = harness.read().await?;
-        assert_eq!(cancel_resp["id"], 5);
-        assert_eq!(cancel_resp["result"], json!({}));
-
-        let prompt_resp = harness.read().await?;
-        assert_eq!(prompt_resp["id"], 2);
-        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
-
-        harness.send_rpc(6, "shutdown", None).await?;
-        let shutdown_resp = harness.read().await?;
-        assert_eq!(shutdown_resp["id"], 6);
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
-    async fn stdin_eof_mid_prompt_cancels_and_ignores_in_flight_blank_lines() -> Result<()> {
-        let dir = TempDir::new()?;
-        let mut harness =
-            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
-
-        let session_id = harness.new_session(1).await?;
-
-        harness.send_prompt(2, &session_id, json!("hang")).await?;
-
-        harness.send_raw(b"\n").await?;
-        harness.close();
-
-        let prompt_resp = harness.read().await?;
-        assert_eq!(prompt_resp["id"], 2);
-        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
     async fn session_cancel_cancels_in_flight_tool_execution() -> Result<()> {
         let dir = TempDir::new()?;
         let default_cwd = dir.path().to_path_buf();
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (dropped_tx, dropped_rx) = tokio::sync::oneshot::channel();
         let tool: Arc<dyn ox_core::tools::Tool> = Arc::new(BlockingTool {
-            started: std::sync::Mutex::new(Some(started_tx)),
-            dropped: std::sync::Mutex::new(Some(dropped_tx)),
+            started: Mutex::new(Some(started_tx)),
+            dropped: Mutex::new(Some(dropped_tx)),
         });
 
         let mut harness = TestHarness::spawn_with_factory(move |cwd| {
@@ -469,52 +562,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_new_accepts_null_params() -> Result<()> {
-        let dir = TempDir::new()?;
-        let mut harness =
-            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
-
-        harness
-            .send(&json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "session/new",
-                "params": null,
-            }))
-            .await?;
-        let resp = harness.read().await?;
-        assert_eq!(resp["id"], 1);
-        assert_eq!(resp["result"]["sessionId"], "session-1");
-
-        harness.finish().await
-    }
-
-    #[tokio::test]
     async fn session_cancel_split_across_stream_events_preserves_partial_bytes() -> Result<()> {
-        struct ChannelWire {
-            rx: std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<ResponseEvent>>>,
-        }
-
-        #[async_trait]
-        impl Wire for ChannelWire {
-            async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
-                let rx = self
-                    .rx
-                    .lock()
-                    .expect("lock rx")
-                    .take()
-                    .expect("single turn");
-                let stream = stream::unfold(rx, |mut rx| async move {
-                    rx.recv().await.map(|ev| (Ok(ev), rx))
-                });
-                Ok(Box::pin(stream))
-            }
-        }
-
         let dir = TempDir::new()?;
         let (event_tx, event_rx) = tokio::sync::mpsc::channel(8);
         let wire: Arc<dyn Wire> = Arc::new(ChannelWire {
-            rx: std::sync::Mutex::new(Some(event_rx)),
+            rx: Mutex::new(Some(event_rx)),
         });
         let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
 
@@ -559,6 +611,180 @@ mod tests {
         let prompt_resp = harness.read().await?;
         assert_eq!(prompt_resp["id"], 2);
         assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn in_flight_prompt_rejects_invalid_version_other_session_cancel_and_concurrent_requests()
+    -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut harness =
+            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+        let session_id = harness.new_session(1).await?;
+        let other_session_id = harness.new_session(2).await?;
+
+        harness.send_prompt(3, &session_id, json!("hang")).await?;
+
+        harness
+            .send(&json!({
+                "jsonrpc": "1.0",
+                "id": 4,
+                "method": "session/cancel",
+                "params": { "sessionId": session_id },
+            }))
+            .await?;
+        let version_err = harness.read().await?;
+        assert_eq!(version_err["id"], 4);
+        assert_eq!(version_err["error"]["code"], INVALID_REQUEST);
+
+        harness.send_cancel(5, &other_session_id).await?;
+        let wrong_session_err = harness.read().await?;
+        assert_eq!(wrong_session_err["id"], 5);
+        assert_eq!(wrong_session_err["error"]["code"], INVALID_REQUEST);
+
+        harness.send_rpc(6, "session/new", Some(json!({}))).await?;
+        let concurrent_err = harness.read().await?;
+        assert_eq!(concurrent_err["id"], 6);
+        assert_eq!(concurrent_err["error"]["code"], INVALID_REQUEST);
+
+        harness.send_cancel(7, &session_id).await?;
+        let cancel_resp = harness.read().await?;
+        assert_eq!(cancel_resp["id"], 7);
+        assert_eq!(cancel_resp["result"], json!({}));
+
+        let prompt_resp = harness.read().await?;
+        assert_eq!(prompt_resp["id"], 3);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        harness.send_rpc(8, "shutdown", None).await?;
+        let shutdown_resp = harness.read().await?;
+        assert_eq!(shutdown_resp["id"], 8);
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn stdin_eof_mid_prompt_cancels_and_ignores_in_flight_blank_lines() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut harness =
+            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+        let session_id = harness.new_session(1).await?;
+
+        harness.send_prompt(2, &session_id, json!("hang")).await?;
+
+        harness.send_raw(b"\n").await?;
+        harness.close();
+
+        let prompt_resp = harness.read().await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn mid_prompt_shutdown_cancels_prompt_and_replies_to_both() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut harness =
+            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+        let session_id = harness.new_session(1).await?;
+
+        harness.send_prompt(2, &session_id, json!("hang")).await?;
+        harness.send_rpc(3, "shutdown", None).await?;
+
+        let prompt_resp = harness.read().await?;
+        assert_eq!(prompt_resp["id"], 2);
+        assert_eq!(prompt_resp["result"]["stopReason"], "cancelled");
+
+        let shutdown_resp = harness.read().await?;
+        assert_eq!(shutdown_resp["id"], 3);
+        assert_eq!(shutdown_resp["result"], json!({}));
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn suppresses_error_responses_for_invalid_notifications() -> Result<()> {
+        let dir = TempDir::new()?;
+        let mut harness =
+            TestHarness::spawn_with_wire(Arc::new(BlockingWire), dir.path().to_path_buf());
+
+        harness
+            .send(&json!({
+                "jsonrpc": "2.0",
+                "method": "session/prompt",
+                "params": { "wrong": true },
+            }))
+            .await?;
+
+        let session_id = harness.new_session(1).await?;
+        assert_eq!(session_id, "session-1");
+
+        harness.finish().await
+    }
+
+    #[tokio::test]
+    async fn handles_jsonrpc_and_agent_errors() -> Result<()> {
+        let mut harness = TestHarness::spawn_with_factory(|_cwd| Err(anyhow!("boom")));
+
+        harness.send_raw(b"not json\n\n").await?;
+        let parse_err = harness.read().await?;
+        assert_eq!(parse_err["error"]["code"], PARSE_ERROR);
+
+        harness
+            .send(&json!({ "jsonrpc": "1.0", "id": 1, "method": "initialize" }))
+            .await?;
+        let ver_err = harness.read().await?;
+        assert_eq!(ver_err["error"]["code"], INVALID_REQUEST);
+
+        for (id, method, params, expected_code) in [
+            (2, "unknown/method", None, METHOD_NOT_FOUND),
+            (3, "session/new", Some(json!("bad")), INVALID_PARAMS),
+            (4, "session/prompt", None, INVALID_PARAMS),
+            (
+                5,
+                "session/prompt",
+                Some(json!({ "wrong": true })),
+                INVALID_PARAMS,
+            ),
+            (
+                6,
+                "session/prompt",
+                Some(json!({ "sessionId": "missing", "prompt": "hi" })),
+                INVALID_PARAMS,
+            ),
+            (
+                7,
+                "session/cancel",
+                Some(json!({ "wrong": true })),
+                INVALID_PARAMS,
+            ),
+            (
+                8,
+                "session/cancel",
+                Some(json!({ "sessionId": "missing" })),
+                INVALID_PARAMS,
+            ),
+        ] {
+            harness.send_rpc(id, method, params).await?;
+            let resp = harness.read().await?;
+            assert_eq!(resp["id"], id, "id {id} ({method})");
+            assert_eq!(resp["error"]["code"], expected_code, "id {id} ({method})");
+        }
+
+        let session_id = harness.new_session(9).await?;
+
+        harness.send_cancel(10, &session_id).await?;
+        let idle_cancel = harness.read().await?;
+        assert_eq!(idle_cancel["result"], json!({}));
+
+        harness.send_prompt(11, &session_id, json!("hi")).await?;
+        let internal_err = harness.read().await?;
+        assert_eq!(internal_err["error"]["code"], INTERNAL_ERROR);
 
         harness.finish().await
     }
@@ -703,6 +929,26 @@ mod tests {
         }
     }
 
+    struct ChannelWire {
+        rx: Mutex<Option<tokio::sync::mpsc::Receiver<ResponseEvent>>>,
+    }
+
+    #[async_trait]
+    impl Wire for ChannelWire {
+        async fn stream(&self, _req: Request) -> std::result::Result<EventStream, ClientError> {
+            let rx = self
+                .rx
+                .lock()
+                .expect("lock rx")
+                .take()
+                .expect("single turn");
+            let stream = stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|ev| (Ok(ev), rx))
+            });
+            Ok(Box::pin(stream))
+        }
+    }
+
     struct BlockingWire;
 
     #[async_trait]
@@ -714,8 +960,8 @@ mod tests {
     }
 
     struct BlockingTool {
-        started: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
-        dropped: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        started: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
+        dropped: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     }
 
     #[async_trait]
