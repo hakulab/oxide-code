@@ -117,6 +117,12 @@ fn default_keymap_maps_modern_editing_history_and_editor_chords() {
         (KeyChord::ctrl('u'), CommandId::KillToLineStart),
         (KeyChord::ctrl('k'), CommandId::KillToLineEnd),
         (KeyChord::ctrl('y'), CommandId::Yank),
+        (KeyChord::ctrl('v'), CommandId::PasteClipboard),
+        (KeyChord::alt('v'), CommandId::PasteClipboard),
+        (
+            KeyChord::plain(KeyCode::Insert).with_shift(),
+            CommandId::PasteClipboard,
+        ),
         (KeyChord::ctrl('p'), CommandId::HistoryPrev),
         (KeyChord::ctrl('n'), CommandId::HistoryNext),
         (KeyChord::ctrl('r'), CommandId::ReverseSearch),
@@ -252,6 +258,11 @@ fn key_chord_parses_and_formats_canonically() {
         ("f12", KeyChord::plain(KeyCode::F(12)), "F12"),
         ("return", KeyChord::plain(KeyCode::Enter), "Enter"),
         ("escape", KeyChord::plain(KeyCode::Esc), "Esc"),
+        (
+            "shift+insert",
+            KeyChord::plain(KeyCode::Insert).with_shift(),
+            "Shift+Insert",
+        ),
     ];
 
     for (raw, expected, formatted) in cases {
@@ -351,6 +362,10 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
             &["Ctrl+Shift+-", "Ctrl+_", "Alt+Z", "Cmd+Z"],
         ),
         (CommandId::Redo, &["Alt+Shift+Z", "Shift+Cmd+Z"]),
+        (
+            CommandId::PasteClipboard,
+            &["Shift+Insert", "Ctrl+V", "Alt+V"],
+        ),
         (CommandId::HistoryPrev, &["Up", "Ctrl+P"]),
         (CommandId::HistoryNext, &["Down", "Ctrl+N"]),
         (CommandId::ScrollUp, &["Shift+Up"]),

@@ -717,6 +717,11 @@ fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
     bind_default_undo_redo(bindings);
     insert_chord(bindings, KeyChord::ctrl('v'), CommandId::PasteClipboard);
     insert_chord(bindings, KeyChord::alt('v'), CommandId::PasteClipboard);
+    insert_chord(
+        bindings,
+        KeyChord::plain(KeyCode::Insert).with_shift(),
+        CommandId::PasteClipboard,
+    );
 
     // History and search
     insert_chord(

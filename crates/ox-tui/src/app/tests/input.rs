@@ -978,6 +978,10 @@ fn paste_clipboard_keybindings_return_paste_clipboard_action() {
     let mut app = App::new("test-model");
     assert_eq!(app.handle_key(ctrl('v')), Some(AppAction::PasteClipboard));
     assert_eq!(app.handle_key(alt('v')), Some(AppAction::PasteClipboard));
+    assert_eq!(
+        app.handle_key(shift(KeyCode::Insert)),
+        Some(AppAction::PasteClipboard)
+    );
 }
 
 #[test]
