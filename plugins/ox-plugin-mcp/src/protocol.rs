@@ -299,10 +299,10 @@ mod tests {
                     lang: Some("json".into()),
                     title: None,
                     start_line: None,
-                    content: indoc! {"
+                    content: indoc! {r#"
                         {
-                          \"ok\": true
-                        }"
+                          "ok": true
+                        }"#
                     }
                     .into(),
                     truncated: true,

@@ -147,11 +147,11 @@ mod tests {
             &ctx,
             json!({
                 "path": "nested/app.rs",
-                "content": indoc! {"
+                "content": indoc! {r#"
                     fn main() {
-                        println!(\"v1\");
+                        println!("v1");
                     }
-                "}
+                "#}
             }),
         )
         .await
@@ -161,12 +161,12 @@ mod tests {
             &ctx,
             json!({
                 "path": "nested/app.rs",
-                "content": indoc! {"
+                "content": indoc! {r#"
                     fn main() {
-                        let version = \"v2\";
-                        println!(\"{version}\");
+                        let version = "v2";
+                        println!("{version}");
                     }
-                "}
+                "#}
             }),
         )
         .await

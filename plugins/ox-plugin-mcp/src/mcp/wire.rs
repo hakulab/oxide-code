@@ -303,14 +303,14 @@ mod tests {
                         lang: Some("json".into()),
                         title: None,
                         start_line: None,
-                        content: indoc! {"
+                        content: indoc! {r#"
                             {
-                              \"a\": 1,
-                              \"b\": [
+                              "a": 1,
+                              "b": [
                                 2,
                                 3
                               ]
-                            }"
+                            }"#
                         }
                         .into(),
                         truncated: false,
