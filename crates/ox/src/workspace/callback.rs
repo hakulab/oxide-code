@@ -267,7 +267,9 @@ mod tests {
         HostCallback, HostCompleteResult, HostInvokeToolResult, PluginClient, RPC_INVALID_PARAMS,
         RPC_METHOD_NOT_FOUND,
     };
-    use ox_core::test_support::ScriptedWire;
+    use ox_core::test_support::{
+        ScriptedWire, TEST_MODEL, error_turn, events_turn, stream_events_turn, text_turn,
+    };
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use ox_jsonrpc::INTERNAL_ERROR;
     use serde_json::{Value, json};
@@ -533,19 +535,16 @@ mod tests {
     async fn workspace_host_callback_complete_forwards_request_and_concatenates_deltas() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-            Ok(ResponseEvent::ReasoningDelta {
+        let wire = Arc::new(ScriptedWire::from_turns([events_turn([
+            ResponseEvent::ReasoningDelta {
                 text: "ignored".into(),
                 signature: None,
-            }),
-            Ok(ResponseEvent::TextDelta("Hello, ".into())),
-            Ok(ResponseEvent::TextDelta("world!".into())),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+            },
+            ResponseEvent::TextDelta("Hello, ".into()),
+            ResponseEvent::TextDelta("world!".into()),
+            ResponseEvent::Done(StopReason::EndTurn),
         ])]));
-        callback.set_completion(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            "claude-sonnet-5-5".to_owned(),
-        );
+        callback.set_completion(Arc::clone(&wire) as Arc<dyn Wire>, TEST_MODEL.to_owned());
 
         let val = callback
             .handle_request(
@@ -564,7 +563,7 @@ mod tests {
 
         let recorded = wire.recorded_requests();
         assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].model, "claude-sonnet-5-5");
+        assert_eq!(recorded[0].model, TEST_MODEL);
         assert_eq!(recorded[0].system.as_deref(), Some("Be concise"));
         assert_eq!(recorded[0].max_output_tokens, Some(512));
         assert_eq!(recorded[0].messages, vec![Message::user("Summarize this")]);
@@ -575,14 +574,14 @@ mod tests {
     async fn workspace_host_callback_complete_propagates_wire_and_stream_errors() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-        let wire = Arc::new(ScriptedWire::new(vec![
-            Err(ClientError::StreamParse("connect boom".into())),
-            Ok(vec![
+        let wire = Arc::new(ScriptedWire::from_turns([
+            error_turn(ClientError::StreamParse("connect boom".into())),
+            stream_events_turn([
                 Ok(ResponseEvent::TextDelta("partial".into())),
                 Err(ClientError::StreamParse("mid-stream boom".into())),
             ]),
         ]));
-        callback.set_completion(wire, "mock-model".to_owned());
+        callback.set_completion(wire, TEST_MODEL.to_owned());
 
         let wire_err = callback
             .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "one" }))
@@ -603,16 +602,10 @@ mod tests {
     async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
-        let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-            Ok(ResponseEvent::TextDelta(
-                "<compaction-summary>\n## Goal\nShip fixes.\n</compaction-summary>".into(),
-            )),
-            Ok(ResponseEvent::Done(StopReason::EndTurn)),
-        ])]));
-        callback.set_completion(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            "gemini-4-hydrogen".to_owned(),
-        );
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn(
+            "<compaction-summary>\n## Goal\nShip fixes.\n</compaction-summary>",
+        )]));
+        callback.set_completion(Arc::clone(&wire) as Arc<dyn Wire>, TEST_MODEL.to_owned());
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
         let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
@@ -653,7 +646,7 @@ mod tests {
 
         let recorded = wire.recorded_requests();
         assert_eq!(recorded.len(), 1);
-        assert_eq!(recorded[0].model, "gemini-4-hydrogen");
+        assert_eq!(recorded[0].model, TEST_MODEL);
         assert_eq!(recorded[0].max_output_tokens, Some(1024));
         assert!(recorded[0].system.is_some());
 

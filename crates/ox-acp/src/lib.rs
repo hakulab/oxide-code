@@ -44,9 +44,11 @@ mod tests {
     use anyhow::{Result, anyhow};
     use async_trait::async_trait;
     use futures_util::stream;
-    use ox_core::agent::{Agent, AgentConfig};
+    use ox_core::agent::Agent;
     use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
-    use ox_core::test_support::ScriptedWire;
+    use ox_core::test_support::{
+        AgentTestBuilder, ScriptedWire, error_turn, events_turn, text_turn, tool_call_turn,
+    };
     use ox_core::tools::{ToolContext, ToolRegistry};
     use ox_jsonrpc::{
         INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR,
@@ -57,17 +59,6 @@ mod tests {
     use tokio::task::JoinHandle;
 
     use super::*;
-
-    type TurnOutcome = std::result::Result<Vec<ResponseEvent>, ClientError>;
-
-    fn scripted_wire(turns: Vec<TurnOutcome>) -> Arc<ScriptedWire> {
-        Arc::new(ScriptedWire::new(
-            turns
-                .into_iter()
-                .map(|turn| turn.map(|events| events.into_iter().map(Ok).collect()))
-                .collect(),
-        ))
-    }
 
     struct BlockingWire;
 
@@ -154,12 +145,7 @@ mod tests {
     fn make_agent(wire: Arc<dyn Wire>, cwd: PathBuf) -> Agent {
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(StubReadTool));
-        Agent::new(
-            wire,
-            Arc::new(tools),
-            ToolContext::new(cwd),
-            AgentConfig::new("gemini-4-neon"),
-        )
+        AgentTestBuilder::new(cwd).wire(wire).tools(tools).build()
     }
 
     struct TestHarness {
@@ -268,7 +254,7 @@ mod tests {
     #[tokio::test]
     async fn initialize_session_prompt_and_shutdown_over_duplex() -> Result<()> {
         let dir = TempDir::new()?;
-        let wire = scripted_wire(vec![Ok(vec![
+        let wire = Arc::new(ScriptedWire::from_turns([events_turn([
             ResponseEvent::ReasoningDelta {
                 text: "plan".to_owned(),
                 signature: None,
@@ -276,7 +262,7 @@ mod tests {
             ResponseEvent::TextDelta("hello ".to_owned()),
             ResponseEvent::TextDelta("world".to_owned()),
             ResponseEvent::Done(StopReason::EndTurn),
-        ])]);
+        ])]));
         let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
 
         harness.send_rpc(1, "initialize", None).await?;
@@ -333,21 +319,13 @@ mod tests {
         let file = dir.path().join("note.txt");
         std::fs::write(&file, "hello from disk\n")?;
 
-        let wire = scripted_wire(vec![
-            Ok(vec![
-                ResponseEvent::ToolCall {
-                    id: "call_1".to_owned(),
-                    name: "read".to_owned(),
-                    arguments: json!({ "path": "note.txt" }),
-                    thought_signature: None,
-                },
-                ResponseEvent::Done(StopReason::ToolUse),
-            ]),
-            Ok(vec![
+        let wire = Arc::new(ScriptedWire::from_turns([
+            tool_call_turn("call_1", "read", json!({ "path": "note.txt" })),
+            events_turn([
                 ResponseEvent::TextDelta("read it".to_owned()),
                 ResponseEvent::Done(StopReason::MaxTokens),
             ]),
-        ]);
+        ]));
         let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
 
         let session_id = harness.new_session(1).await?;
@@ -383,10 +361,7 @@ mod tests {
         let png_path = dir.path().join("chart.png");
         std::fs::write(&png_path, b"\x89PNG\r\n\x1a\nfake")?;
 
-        let wire = scripted_wire(vec![Ok(vec![
-            ResponseEvent::TextDelta("seen".to_owned()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ])]);
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("seen")]));
         let mut harness = TestHarness::spawn_with_wire(
             Arc::clone(&wire) as Arc<dyn Wire>,
             dir.path().to_path_buf(),
@@ -520,9 +495,9 @@ mod tests {
     #[tokio::test]
     async fn prompt_agent_error_emits_internal_error() -> Result<()> {
         let dir = TempDir::new()?;
-        let wire = scripted_wire(vec![Err(ClientError::StreamParse(
-            "upstream boom".to_owned(),
-        ))]);
+        let wire = Arc::new(ScriptedWire::from_turns([error_turn(
+            ClientError::StreamParse("upstream boom".to_owned()),
+        )]));
         let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
 
         let session_id = harness.new_session(1).await?;
@@ -647,24 +622,14 @@ mod tests {
         });
 
         let mut harness = TestHarness::spawn_with_factory(move |cwd| {
-            let wire = scripted_wire(vec![Ok(vec![
-                ResponseEvent::ToolCall {
-                    id: "call_1".into(),
-                    name: "block_forever".into(),
-                    arguments: json!({}),
-                    thought_signature: None,
-                },
-                ResponseEvent::Done(StopReason::ToolUse),
-            ])]);
             let mut tools = ToolRegistry::new();
             tools.register(Arc::clone(&tool));
-            let tool_ctx = ToolContext::new(cwd.unwrap_or_else(|| default_cwd.clone()));
-            Ok(Agent::new(
-                wire,
-                Arc::new(tools),
-                tool_ctx,
-                AgentConfig::new("mock-model"),
-            ))
+            Ok(
+                AgentTestBuilder::new(cwd.unwrap_or_else(|| default_cwd.clone()))
+                    .turns([tool_call_turn("call_1", "block_forever", json!({}))])
+                    .tools(tools)
+                    .build(),
+            )
         });
 
         let session_id = harness.new_session(1).await?;

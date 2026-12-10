@@ -1,17 +1,21 @@
 use tempfile::tempdir;
 
 use super::*;
-use crate::client::{ClientError, ResponseEvent, StopReason};
+use crate::client::{ClientError, StopReason};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use crate::message::ToolSpec;
-use crate::test_support::ScriptedWire;
+use crate::test_support::{
+    ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, error_turn, text_turn_with_usage, tool_call_turn,
+};
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done!", 12, 8))]));
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "done!", 12, 8,
+    )]));
     let tools = Arc::new(stub_registry(&["read", "write"]));
-    let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5");
+    let spawner = AgentSpawner::new(wire.clone(), tools, TEST_MODEL);
 
     let spec = SpawnSpec::new("summarize repo", dir.path());
     let result = spawner.spawn(spec).await.unwrap();
@@ -28,23 +32,27 @@ async fn spawn_fresh_oneshot_collects_text_and_usage() {
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].model, "claude-sonnet-5-5");
+    assert_eq!(requests[0].model, TEST_MODEL);
     assert_eq!(requests[0].messages.len(), 1);
 }
 
 #[tokio::test]
 async fn spawn_fork_persistent_preserves_history_and_overrides() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("continued", 20, 10))]));
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "continued",
+        20,
+        10,
+    )]));
     let tools = Arc::new(stub_registry(&["read", "write", "edit", "bash"]));
-    let spawner = AgentSpawner::new(wire.clone(), tools, "claude-sonnet-5-5")
+    let spawner = AgentSpawner::new(wire.clone(), tools, TEST_MODEL)
         .with_max_turns(4)
         .with_hooks(HookRunner::default());
 
     let mut spec = SpawnSpec::new("next step", dir.path());
     spec.context = SpawnContext::Fork(vec![Message::user("prior turn")]);
     spec.lifecycle = SpawnLifecycle::Persistent;
-    spec.model = Some("gpt-6.2-sol".to_owned());
+    spec.model = Some(TEST_MODEL_ALT.to_owned());
     spec.system_prompt = Some("be concise".to_owned());
     spec.allowed_tools = Some(vec!["read".to_owned()]);
     spec.max_turns = Some(2);
@@ -55,7 +63,7 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
     assert_eq!(result.messages.len(), 3);
 
     let requests = wire.recorded_requests();
-    assert_eq!(requests[0].model, "gpt-6.2-sol");
+    assert_eq!(requests[0].model, TEST_MODEL_ALT);
     assert_eq!(requests[0].system.as_deref(), Some("be concise"));
     let tool_names: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(tool_names, vec!["read"]);
@@ -64,33 +72,29 @@ async fn spawn_fork_persistent_preserves_history_and_overrides() {
 #[tokio::test]
 async fn nested_subagent_cannot_widen_allowed_tools() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_grandchild".to_owned(),
-                name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-                arguments: json!({
-                    "prompt": "grandchild task",
-                    "allowed_tools": ["bash", "read"]
-                }),
-                thought_signature: None,
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_grandchild",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({
+                "prompt": "grandchild task",
+                "allowed_tools": ["bash", "read"]
             }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(text_turn("grandchild done", 4, 2)),
-        Ok(text_turn("child done", 6, 3)),
+        ),
+        text_turn_with_usage("grandchild done", 4, 2),
+        text_turn_with_usage("child done", 6, 3),
     ]));
 
     let mut base_tools = stub_registry(&["read", "write", "edit", "bash"]);
     let placeholder = AgentSpawner::new(
         wire.clone(),
         Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
-        "claude-sonnet-5-5",
+        TEST_MODEL,
     );
     base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
 
-    let root_spawner = AgentSpawner::new(wire.clone(), Arc::new(base_tools), "claude-sonnet-5-5")
-        .with_max_depth(3);
+    let root_spawner =
+        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(3);
 
     let mut spec = SpawnSpec::new("child task", dir.path());
     spec.allowed_tools = Some(vec![
@@ -111,7 +115,9 @@ async fn nested_subagent_cannot_widen_allowed_tools() {
 async fn subagent_fires_subagent_stop_hook_on_completion() {
     let dir = tempdir().unwrap();
     let marker = dir.path().join("subagent_stopped.txt");
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(text_turn("done", 2, 1))]));
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "done", 2, 1,
+    )]));
     let hooks = HookRunner::new(vec![HookConfig {
         event: HookEvent::SubagentStop,
         matcher: None,
@@ -124,8 +130,8 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
         on_error: HookErrorPolicy::default(),
     }]);
 
-    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), "claude-sonnet-5-5")
-        .with_hooks(hooks);
+    let spawner =
+        AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_hooks(hooks);
 
     let result = spawner
         .spawn(SpawnSpec::new("say hi", dir.path()))
@@ -140,9 +146,9 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
 #[tokio::test]
 async fn spawn_enforces_max_depth() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![]));
+    let wire = Arc::new(ScriptedWire::empty());
     let tools = Arc::new(ToolRegistry::new());
-    let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-5-5")
+    let spawner = AgentSpawner::new(wire, tools, TEST_MODEL)
         .with_max_depth(2)
         .with_depth(2);
 
@@ -162,11 +168,11 @@ async fn spawn_enforces_max_depth() {
 #[tokio::test]
 async fn spawn_propagates_wire_error() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![Err(ClientError::StreamParse(
-        "boom".to_owned(),
-    ))]));
+    let wire = Arc::new(ScriptedWire::from_turns([error_turn(
+        ClientError::StreamParse("boom".to_owned()),
+    )]));
     let tools = Arc::new(ToolRegistry::new());
-    let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-5-5");
+    let spawner = AgentSpawner::new(wire, tools, TEST_MODEL);
 
     let err = spawner
         .spawn(SpawnSpec::new("fail", dir.path()))
@@ -178,30 +184,25 @@ async fn spawn_propagates_wire_error() {
 #[tokio::test]
 async fn invoke_subagent_tool_runs_and_enforces_nested_depth() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![
-        Ok(vec![
-            Ok(ResponseEvent::ToolCall {
-                id: "call_nested".to_owned(),
-                name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-                arguments: json!({ "prompt": "go deeper" }),
-                thought_signature: None,
-            }),
-            Ok(ResponseEvent::Done(StopReason::ToolUse)),
-        ]),
-        Ok(text_turn("handled depth limit", 5, 3)),
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_nested",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "go deeper" }),
+        ),
+        text_turn_with_usage("handled depth limit", 5, 3),
     ]));
 
     let mut base_tools = stub_registry(&["read", "write", "edit", "bash"]);
     let spawner = AgentSpawner::new(
         wire.clone(),
         Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
-        "claude-sonnet-5-5",
+        TEST_MODEL,
     )
     .with_max_depth(1);
     base_tools.register(Arc::new(InvokeSubagentTool::new(spawner)));
 
-    let root_spawner =
-        AgentSpawner::new(wire, Arc::new(base_tools), "claude-sonnet-5-5").with_max_depth(1);
+    let root_spawner = AgentSpawner::new(wire, Arc::new(base_tools), TEST_MODEL).with_max_depth(1);
     let tool = InvokeSubagentTool::new(root_spawner);
 
     assert_eq!(tool.spec().name, INVOKE_SUBAGENT_TOOL_NAME);
@@ -212,7 +213,7 @@ async fn invoke_subagent_tool_runs_and_enforces_nested_depth() {
             &ctx,
             json!({
                 "prompt": "outer task",
-                "model": "claude-sonnet-5-5",
+                "model": TEST_MODEL,
                 "system_prompt": "delegate if needed",
                 "allowed_tools": ["invoke_subagent", "read"],
                 "max_turns": 3
@@ -228,9 +229,9 @@ async fn invoke_subagent_tool_runs_and_enforces_nested_depth() {
 #[tokio::test]
 async fn invoke_subagent_tool_rejects_invalid_args_and_returns_depth_error() {
     let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::new(vec![]));
+    let wire = Arc::new(ScriptedWire::empty());
     let tools = Arc::new(ToolRegistry::new());
-    let spawner = AgentSpawner::new(wire, tools, "claude-sonnet-5-5")
+    let spawner = AgentSpawner::new(wire, tools, TEST_MODEL)
         .with_max_depth(1)
         .with_depth(1);
     let tool = InvokeSubagentTool::new(spawner);
@@ -287,20 +288,4 @@ impl Tool for StubTool {
     async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
         Ok(ToolOutput::ok("ok"))
     }
-}
-
-fn text_turn(
-    text: &str,
-    input_tokens: u64,
-    output_tokens: u64,
-) -> Vec<Result<ResponseEvent, ClientError>> {
-    vec![
-        Ok(ResponseEvent::TextDelta(text.to_owned())),
-        Ok(ResponseEvent::Usage(Usage {
-            input_tokens,
-            output_tokens,
-            ..Usage::default()
-        })),
-        Ok(ResponseEvent::Done(StopReason::EndTurn)),
-    ]
 }

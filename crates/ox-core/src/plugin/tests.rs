@@ -6,11 +6,12 @@ use tempfile::tempdir;
 use tokio::sync::Notify;
 
 use super::*;
-use crate::agent::{Agent, AgentConfig, AgentEvent};
-use crate::client::{ResponseEvent, StopReason};
+use crate::agent::AgentEvent;
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, ScriptedWire, test_manifest};
+use crate::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, test_manifest, tool_call_turn,
+};
 
 #[test]
 fn plugin_config_omits_null_config_when_serialized() {
@@ -1086,23 +1087,11 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
     let mut registry = ToolRegistry::new();
     register_plugin_tools(&mut registry, &client);
 
-    let wire = Arc::new(ScriptedWire::new(vec![Ok(vec![
-        Ok(ResponseEvent::ToolCall {
-            id: "call_1".into(),
-            name: "slow_plugin_tool".into(),
-            arguments: json!({}),
-            thought_signature: None,
-        }),
-        Ok(ResponseEvent::Done(StopReason::ToolUse)),
-    ])]));
-
     let dir = tempdir().unwrap();
-    let agent = Agent::new(
-        wire,
-        Arc::new(registry),
-        ToolContext::new(dir.path()),
-        AgentConfig::new("mock-model"),
-    );
+    let agent = AgentTestBuilder::new(dir.path())
+        .turns([tool_call_turn("call_1", "slow_plugin_tool", json!({}))])
+        .tools(registry)
+        .build();
 
     let cancel = CancellationToken::new();
     let cancel_trigger = cancel.clone();

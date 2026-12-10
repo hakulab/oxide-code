@@ -297,7 +297,7 @@ mod tests {
 
     use futures_util::stream;
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
-    use ox_core::client::{ResponseEvent, StopReason, Usage, Wire};
+    use ox_core::client::{StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
     use ox_core::config::AttachmentsConfig;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
@@ -306,7 +306,7 @@ mod tests {
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
     use ox_core::skills::SkillRegistry;
-    use ox_core::test_support::ScriptedWire;
+    use ox_core::test_support::{ScriptedWire, TEST_MODEL, text_turn, tool_call_turn};
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
@@ -320,10 +320,10 @@ mod tests {
         let store = Arc::new(Mutex::new(
             SessionStore::open_in_memory().expect("open in-memory store"),
         ));
-        let wire = scripted_wire(vec![
-            text_turn_response("First answer"),
-            text_turn_response("Second answer"),
-        ]);
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("First answer"),
+            text_turn("Second answer"),
+        ]));
 
         let (stdout, stderr) = run_text_turn(
             &wire,
@@ -382,7 +382,7 @@ mod tests {
     #[tokio::test]
     async fn run_agent_with_io_ephemeral_mode_omits_session_output() {
         let dir = TempDir::new().expect("create temp dir");
-        let wire = scripted_wire(vec![text_turn_response("Ephemeral answer")]);
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("Ephemeral answer")]));
 
         let (stdout, stderr) = run_text_turn(&wire, dir.path(), "throwaway", None, None).await;
 
@@ -399,12 +399,12 @@ mod tests {
 
         let attachment =
             ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
-        let wire = scripted_wire(vec![text_turn_response("Looks like a PNG")]);
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("Looks like a PNG")]));
 
         let mut params = test_run_params(
             &wire,
             dir.path(),
-            AgentConfig::new("gemini-4-hydrogen"),
+            AgentConfig::new(TEST_MODEL),
             "describe this image",
             None,
             None,
@@ -452,23 +452,15 @@ mod tests {
             config: serde_json::Value::Null,
         }];
 
-        let wire = scripted_wire(vec![
-            vec![
-                ResponseEvent::ToolCall {
-                    id: "call-1".into(),
-                    name: "echo_plugin".into(),
-                    arguments: serde_json::json!({}),
-                    thought_signature: None,
-                },
-                ResponseEvent::Done(StopReason::ToolUse),
-            ],
-            text_turn_response("Plugin done"),
-        ]);
+        let wire = Arc::new(ScriptedWire::from_turns([
+            tool_call_turn("call-1", "echo_plugin", serde_json::json!({})),
+            text_turn("Plugin done"),
+        ]));
 
         let mut params = test_run_params(
             &wire,
             dir.path(),
-            AgentConfig::new("gemini-4-hydrogen"),
+            AgentConfig::new(TEST_MODEL),
             "run plugin",
             None,
             None,
@@ -501,23 +493,19 @@ mod tests {
             config: serde_json::Value::Null,
         }];
 
-        let wire = scripted_wire(vec![
-            vec![
-                ResponseEvent::ToolCall {
-                    id: "call-1".into(),
-                    name: "echo_plugin".into(),
-                    arguments: serde_json::json!({ "text": "original" }),
-                    thought_signature: None,
-                },
-                ResponseEvent::Done(StopReason::ToolUse),
-            ],
-            text_turn_response("All wired"),
-        ]);
+        let wire = Arc::new(ScriptedWire::from_turns([
+            tool_call_turn(
+                "call-1",
+                "echo_plugin",
+                serde_json::json!({ "text": "original" }),
+            ),
+            text_turn("All wired"),
+        ]));
 
         let mut params = test_run_params(
             &wire,
             dir.path(),
-            AgentConfig::new("gemini-4-hydrogen"),
+            AgentConfig::new(TEST_MODEL),
             "use plugin",
             None,
             None,
@@ -669,7 +657,7 @@ mod tests {
         run_with_captured_io(test_run_params(
             wire,
             workdir,
-            AgentConfig::new("gemini-4-hydrogen"),
+            AgentConfig::new(TEST_MODEL),
             prompt,
             store,
             session_mode,
@@ -719,13 +707,6 @@ mod tests {
         }
     }
 
-    fn text_turn_response(text: &str) -> Vec<ResponseEvent> {
-        vec![
-            ResponseEvent::TextDelta(text.into()),
-            ResponseEvent::Done(StopReason::EndTurn),
-        ]
-    }
-
     async fn render_events(
         events: Vec<AgentEvent>,
     ) -> (anyhow::Result<(Vec<Message>, bool)>, String, String) {
@@ -738,15 +719,6 @@ mod tests {
             String::from_utf8(stdout).expect("utf8 stdout"),
             String::from_utf8(stderr).expect("utf8 stderr"),
         )
-    }
-
-    fn scripted_wire(responses: Vec<Vec<ResponseEvent>>) -> Arc<ScriptedWire> {
-        Arc::new(ScriptedWire::new(
-            responses
-                .into_iter()
-                .map(|events| Ok(events.into_iter().map(Ok).collect()))
-                .collect(),
-        ))
     }
 
     fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {

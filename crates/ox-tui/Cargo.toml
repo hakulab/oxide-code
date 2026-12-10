@@ -34,9 +34,9 @@ two-face.workspace = true
 unicode-width.workspace = true
 
 [dev-dependencies]
-async-trait.workspace = true
 criterion.workspace = true
 insta.workspace = true
+ox-core = { workspace = true, features = ["test-support"] }
 ox-tui-svg.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
