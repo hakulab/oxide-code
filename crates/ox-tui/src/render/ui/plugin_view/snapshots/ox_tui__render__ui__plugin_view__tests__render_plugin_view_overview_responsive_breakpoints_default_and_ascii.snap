@@ -1,0 +1,189 @@
+---
+source: crates/ox-tui/src/render/ui/plugin_view/tests.rs
+expression: snapshot_matrix(sections)
+---
+=== default_120x34 ===
+ Usage & Context · [1 Overview]  2 Models  3 Context                                                   24h [7d] 30d All
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Turns                       │ Tokens                      │ Sessions                    │ Est. Cost
+ 148                         │ 1.82M                       │ 19                          │ $4.20
+ +14% vs prev                │ 68% cached                  │ 7.8 turns/session           │ $0.03/turn
+
+ Activity · 10 weeks                                         │ Top Models
+     Oct       Nov       Dec                                 │ test-model      ███████████████████░░░░░░░░░  1.24M  68%
+ Mon   ▒ █ ░ ▓ · ▒ █ ░ ▓ ·                                   │ test-model-alt  █████████░░░░░░░░░░░░░░░░░░░   580k  32%
+       · ▒ █ ░ ▓ · ▒ █ ░ ▓                                   │
+ Wed   ▓ · ▒ █ ░ ▓ · ▒ █ ░                                   │
+     · ▒ █ ░ ▓ · ▒ █ ░ ▓                                     │
+ Fri ▓ · ▒ █ ░ ▓ · ▒ █ ░                                     │
+     ░ ▓ · ▒ █ ░ ▓ · ▒ █                                     │
+     █ ░ ▓ · ▒ █ ░ ▓ · ▒                                     │
+ Less · ░ ▒ ▓ █ More (tokens)                                │
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ /stats · Tab/1-3 switch · t filter · j/k scroll · r refresh · q/Esc close
+
+=== default_104x28 ===
+ Usage & Context · [1 Overview]  2 Models  3 Context                                   24h [7d] 30d All
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Turns                   │ Tokens                  │ Sessions                │ Est. Cost
+ 148                     │ 1.82M                   │ 19                      │ $4.20
+ +14% vs prev            │ 68% cached              │ 7.8 turns/session       │ $0.03/turn
+
+ Activity · 10 weeks                                 │ Top Models
+     Oct       Nov       Dec                         │ test-model      ██████████████░░░░░░  1.24M  68%
+ Mon   ▒ █ ░ ▓ · ▒ █ ░ ▓ ·                           │ test-model-alt  ██████░░░░░░░░░░░░░░   580k  32%
+       · ▒ █ ░ ▓ · ▒ █ ░ ▓                           │
+ Wed   ▓ · ▒ █ ░ ▓ · ▒ █ ░                           │
+     · ▒ █ ░ ▓ · ▒ █ ░ ▓                             │
+ Fri ▓ · ▒ █ ░ ▓ · ▒ █ ░                             │
+     ░ ▓ · ▒ █ ░ ▓ · ▒ █                             │
+     █ ░ ▓ · ▒ █ ░ ▓ · ▒                             │
+ Less · ░ ▒ ▓ █ More (tokens)                        │
+
+
+
+
+
+
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────
+ /stats · Tab/1-3 switch · t filter · j/k scroll · r refresh · q/Esc close
+
+=== default_84x26 ===
+ Usage & Context · [1 Overview]  2 Models  3 Context               24h [7d] 30d All
+────────────────────────────────────────────────────────────────────────────────────
+ Turns              │ Tokens             │ Sessions           │ Est. Cost
+ 148                │ 1.82M              │ 19                 │ $4.20
+ +14% vs prev       │ 68% cached         │ 7.8 turns/session  │ $0.03/turn
+
+ Activity · 10 weeks
+     Oct       Nov       Dec
+ Mon   ▒ █ ░ ▓ · ▒ █ ░ ▓ ·
+       · ▒ █ ░ ▓ · ▒ █ ░ ▓
+ Wed   ▓ · ▒ █ ░ ▓ · ▒ █ ░
+     · ▒ █ ░ ▓ · ▒ █ ░ ▓
+ Fri ▓ · ▒ █ ░ ▓ · ▒ █ ░
+     ░ ▓ · ▒ █ ░ ▓ · ▒ █
+     █ ░ ▓ · ▒ █ ░ ▓ · ▒
+ Less · ░ ▒ ▓ █ More (tokens)
+
+ Top Models
+ test-model      █████████████████████████████████████░░░░░░░░░░░░░░░░░  1.24M  68%
+ test-model-alt  █████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   580k  32%
+
+
+
+
+────────────────────────────────────────────────────────────────────────────────────
+ /stats · Tab/1-3 switch · t filter · j/k scroll · r refresh · q/Esc close
+
+=== default_72x26 ===
+ Usage & Context · [1 Overview]  2 Models  3 Context   24h [7d] 30d All
+────────────────────────────────────────────────────────────────────────
+ Turns                             │ Tokens
+ 148                               │ 1.82M
+ +14% vs prev                      │ 68% cached
+
+ Sessions                          │ Est. Cost
+ 19                                │ $4.20
+ 7.8 turns/session                 │ $0.03/turn
+
+ Activity · 10 weeks
+     Oct       Nov       Dec
+ Mon   ▒ █ ░ ▓ · ▒ █ ░ ▓ ·
+       · ▒ █ ░ ▓ · ▒ █ ░ ▓
+ Wed   ▓ · ▒ █ ░ ▓ · ▒ █ ░
+     · ▒ █ ░ ▓ · ▒ █ ░ ▓
+ Fri ▓ · ▒ █ ░ ▓ · ▒ █ ░
+     ░ ▓ · ▒ █ ░ ▓ · ▒ █
+     █ ░ ▓ · ▒ █ ░ ▓ · ▒
+ Less · ░ ▒ ▓ █ More (tokens)
+
+ Top Models
+ test-model      █████████████████████████████░░░░░░░░░░░░░  1.24M  68%
+ test-model-alt  █████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░   580k  32%
+────────────────────────────────────────────────────────────────────────
+ /stats · Tab/1-3 switch · t filter · j/k scroll · q/Esc close
+
+=== ascii_120x34 ===
+ Usage & Context | [1 Overview]  2 Models  3 Context                                                   24h [7d] 30d All
+------------------------------------------------------------------------------------------------------------------------
+ Turns                       | Tokens                      | Sessions                    | Est. Cost
+ 148                         | 1.82M                       | 19                          | $4.20
+ +14% vs prev                | 68% cached                  | 7.8 turns/session           | $0.03/turn
+
+ Activity | 10 weeks                                         | Top Models
+     Oct       Nov       Dec                                 | test-model      ###################.........  1.24M  68%
+ Mon   + @ : # . + @ : # .                                   | test-model-alt  #########...................   580k  32%
+       . + @ : # . + @ : #                                   |
+ Wed   # . + @ : # . + @ :                                   |
+     . + @ : # . + @ : #                                     |
+ Fri # . + @ : # . + @ :                                     |
+     : # . + @ : # . + @                                     |
+     @ : # . + @ : # . +                                     |
+ Less . : + # @ More (tokens)                                |
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+------------------------------------------------------------------------------------------------------------------------
+ /stats | Tab/1-3 switch | t filter | j/k scroll | r refresh | q/Esc close
+
+=== ascii_72x26 ===
+ Usage & Context | [1 Overview]  2 Models  3 Context   24h [7d] 30d All
+------------------------------------------------------------------------
+ Turns                             | Tokens
+ 148                               | 1.82M
+ +14% vs prev                      | 68% cached
+
+ Sessions                          | Est. Cost
+ 19                                | $4.20
+ 7.8 turns/session                 | $0.03/turn
+
+ Activity | 10 weeks
+     Oct       Nov       Dec
+ Mon   + @ : # . + @ : # .
+       . + @ : # . + @ : #
+ Wed   # . + @ : # . + @ :
+     . + @ : # . + @ : #
+ Fri # . + @ : # . + @ :
+     : # . + @ : # . + @
+     @ : # . + @ : # . +
+ Less . : + # @ More (tokens)
+
+ Top Models
+ test-model      #############################.............  1.24M  68%
+ test-model-alt  #############.............................   580k  32%
+------------------------------------------------------------------------
+ /stats | Tab/1-3 switch | t filter | j/k scroll | q/Esc close

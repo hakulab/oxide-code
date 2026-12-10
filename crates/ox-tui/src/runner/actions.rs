@@ -449,22 +449,30 @@ pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C, U, M>(
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
 {
     match outcome.result {
-        Ok(output) => match output.mode {
-            PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
+        Ok(output) => {
+            if let Some(view) = output.view
+                && !view.tabs.is_empty()
+            {
+                app.open_plugin_view(outcome.plugin, outcome.command, view);
+                return;
+            }
+            match output.mode {
+                PluginCommandOutputMode::Markdown => app.push_markdown_message(output.content),
 
-            PluginCommandOutputMode::System => app.push_system_message(output.content),
+                PluginCommandOutputMode::System => app.push_system_message(output.content),
 
-            PluginCommandOutputMode::Prompt => {
-                if app.is_busy() {
-                    app.push_system_message(
-                        "cannot submit plugin prompt while a turn is in progress",
-                    );
-                } else {
-                    let messages = app.submit_user_message(output.content, Vec::new());
-                    start_agent_turn(app, messages, active_turn, &mut handlers.start_turn);
+                PluginCommandOutputMode::Prompt => {
+                    if app.is_busy() {
+                        app.push_system_message(
+                            "cannot submit plugin prompt while a turn is in progress",
+                        );
+                    } else {
+                        let messages = app.submit_user_message(output.content, Vec::new());
+                        start_agent_turn(app, messages, active_turn, &mut handlers.start_turn);
+                    }
                 }
             }
-        },
+        }
 
         Err(err) => {
             app.push_system_message(format!(

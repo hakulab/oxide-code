@@ -4,6 +4,7 @@ mod completion;
 mod hint_bar;
 mod input;
 mod overlay;
+mod plugin_view;
 mod resume;
 mod tool_call;
 mod transcript;
@@ -267,6 +268,18 @@ fn render_fullscreen(
                     render: ctx,
                     config,
                 },
+                frame,
+                content_area,
+                footer_area,
+                hits,
+            );
+        }
+
+        FullscreenMode::PluginView(state) => {
+            plugin_view::render_plugin_view(
+                state,
+                ctx,
+                config,
                 frame,
                 content_area,
                 footer_area,

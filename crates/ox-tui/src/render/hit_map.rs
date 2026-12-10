@@ -24,6 +24,14 @@ pub(crate) enum RewindFooterAction {
     Cancel,
 }
 
+/// Clickable footer actions in fullscreen plugin view mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PluginViewFooterAction {
+    CycleFilter,
+    Refresh,
+    Close,
+}
+
 /// Interactive UI target mapped to a rendered screen rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitTarget {
@@ -41,6 +49,10 @@ pub(crate) enum HitTarget {
     RewindTranscriptPane,
     RewindTurn(usize),
     RewindAction(RewindFooterAction),
+    PluginViewBodyPane,
+    PluginViewTab(usize),
+    PluginViewFilter(usize),
+    PluginViewAction(PluginViewFooterAction),
     TranscriptPane,
     TranscriptToggleExpand,
     AttachmentChip(usize),

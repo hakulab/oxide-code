@@ -3,6 +3,7 @@
 mod dispatch;
 mod events;
 mod mouse;
+mod plugin_view;
 mod resume;
 mod rewind;
 mod state;
@@ -37,8 +38,8 @@ use self::types::{
 };
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
-    QUIT_CONFIRM_WINDOW, ResumeState, RewindState, SubagentState, SubagentStatus, ToolCallStatus,
-    TranscriptEntry,
+    PluginViewState, QUIT_CONFIRM_WINDOW, ResumeState, RewindState, SubagentState, SubagentStatus,
+    ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;

@@ -7,7 +7,9 @@ use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use super::resume::ResumeOutcome;
 use super::{App, AppAction, FullscreenMode, LastClick};
 use crate::input::overlay::{Overlay, OverlayOutcome};
-use crate::render::hit_map::{HitTarget, ResumeFooterAction, RewindFooterAction};
+use crate::render::hit_map::{
+    HitTarget, PluginViewFooterAction, ResumeFooterAction, RewindFooterAction,
+};
 
 /// Maximum interval between two left-clicks on the same target to trigger a double-click action.
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
@@ -57,7 +59,66 @@ impl App {
         match self.fullscreen {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
+            Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse),
             None => None,
+        }
+    }
+
+    fn handle_plugin_view_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+        let step = self.tui_config.input.mouse.scroll_lines;
+        match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                }
+                None
+            }
+
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.last_click = None;
+                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
+                match hit {
+                    Some(HitTarget::PluginViewTab(idx)) => {
+                        if let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_mut() {
+                            state.select_tab(idx);
+                        }
+                        None
+                    }
+
+                    Some(HitTarget::PluginViewFilter(idx)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.select_filter_action(idx)
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::CycleFilter)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        state.cycle_filter_action(true)
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Refresh)) => {
+                        let Some(FullscreenMode::PluginView(state)) = self.fullscreen.as_ref()
+                        else {
+                            return None;
+                        };
+                        Some(state.refresh_action())
+                    }
+
+                    Some(HitTarget::PluginViewAction(PluginViewFooterAction::Close)) => {
+                        self.fullscreen = None;
+                        None
+                    }
+
+                    _ => None,
+                }
+            }
+
+            _ => None,
         }
     }
 
