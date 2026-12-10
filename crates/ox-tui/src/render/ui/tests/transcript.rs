@@ -1,4 +1,5 @@
 use crossterm::event::KeyCode;
+use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
@@ -249,7 +250,18 @@ fn render_assistant_prefix_styles_gutter_wraps_markdown_and_invalidates_cache() 
     let theme = app.theme().clone();
     app.submit_user_message("hi".into(), Vec::new());
     app.apply_agent_event(AgentEvent::TextDelta(
-        "Intro paragraph with enough words to wrap onto a second line.\n\n| ColA | ColB |\n| ---- | ---- |\n| val1 | val2 |\n\n```rust\nlet x = 1;\n```".into(),
+        indoc! {"
+            Intro paragraph with enough words to wrap onto a second line.
+
+            | ColA | ColB |
+            | ---- | ---- |
+            | val1 | val2 |
+
+            ```rust
+            let x = 1;
+            ```"
+        }
+        .into(),
     ));
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),

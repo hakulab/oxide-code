@@ -312,11 +312,11 @@ mod tests {
         let normal_pid_file = dir.path().join("normal.pid");
         let trapped_pid_file = dir.path().join("trapped.pid");
 
-        let script = formatdoc! {"
+        let script = formatdoc! {r#"
             sleep 30 &
             echo $! > '{}'
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
+            sh -c "trap '' TERM; echo \$\$ > '{}'; sleep 30" &
+            wait"#,
             normal_pid_file.display(),
             trapped_pid_file.display(),
         };
@@ -378,9 +378,9 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let pid_file = dir.path().join("mid_grace.pid");
 
-        let script = formatdoc! {"
-            sh -c \"trap '' TERM; echo \\$\\$ > '{}'; sleep 30\" &
-            wait",
+        let script = formatdoc! {r#"
+            sh -c "trap '' TERM; echo \$\$ > '{}'; sleep 30" &
+            wait"#,
             pid_file.display(),
         };
 
