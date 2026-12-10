@@ -231,7 +231,7 @@ mod tests {
         assert_eq!(plain.width(), 50);
         assert_snapshot!(
             plain,
-            @" Sonnet 5.5 · Ctx: 21% · bash            expanded "
+            @" Test Model · Ctx: 21% · bash            expanded "
         );
 
         let spans = parse_ansi_spans(&line);

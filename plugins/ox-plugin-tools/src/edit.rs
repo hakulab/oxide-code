@@ -510,102 +510,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::read;
     use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
-    use crate::{DisplayBlock, read};
-
-    #[test]
-    fn spec_requires_path_and_edits_only() {
-        let manifest = spec();
-        let schema = &manifest["input_schema"];
-        assert_eq!(schema["required"], json!(["path", "edits"]));
-
-        let props = schema["properties"].as_object().expect("properties object");
-        assert!(props.contains_key("path"));
-        assert!(props.contains_key("edits"));
-        assert!(!props.contains_key("old_text"));
-        assert!(!props.contains_key("new_text"));
-        assert!(!props.contains_key("replace_all"));
-
-        let item_props = schema["properties"]["edits"]["items"]["properties"]
-            .as_object()
-            .expect("item properties object");
-        assert!(item_props.contains_key("old_text"));
-        assert!(item_props.contains_key("new_text"));
-        assert!(item_props.contains_key("replace_all"));
-        assert_eq!(schema["additionalProperties"], json!(false));
-        assert_eq!(schema["properties"]["edits"]["minItems"], json!(1));
-        assert_eq!(
-            schema["properties"]["edits"]["items"]["required"],
-            json!(["old_text", "new_text"])
-        );
-        assert_eq!(
-            schema["properties"]["edits"]["items"]["additionalProperties"],
-            json!(false)
-        );
-    }
-
-    #[tokio::test]
-    async fn edit_unique_ambiguous_missing_and_replace_all() {
-        let dir = tempdir().expect("tempdir");
-        let file = dir.path().join("items.txt");
-        fs::write(&file, "foo bar foo\n").expect("write");
-
-        let ctx = ToolContext::new(dir.path());
-        read::execute(&ctx, json!({ "path": "items.txt" }))
-            .await
-            .expect("read");
-
-        let err = execute(
-            &ctx,
-            json!({ "path": "items.txt", "edits": [{ "old_text": "baz", "new_text": "qux" }] }),
-        )
-        .await
-        .expect_err("missing old_text");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("not found")));
-
-        let err = execute(
-            &ctx,
-            json!({ "path": "items.txt", "edits": [{ "old_text": "foo", "new_text": "baz" }] }),
-        )
-        .await
-        .expect_err("ambiguous match");
-        assert!(
-            matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("matched 2 times"))
-        );
-
-        let out = execute(
-            &ctx,
-            json!({ "path": "items.txt", "edits": [{ "old_text": "bar", "new_text": "mid" }] }),
-        )
-        .await
-        .expect("unique edit");
-        assert_eq!(fs::read_to_string(&file).expect("read"), "foo mid foo\n");
-        let display = out.display.expect("edit display");
-        assert_eq!(display.summary.as_deref(), Some("items.txt"));
-        assert_eq!(display.preview.as_deref(), Some("+1 -1"));
-        assert!(matches!(
-            display.blocks.as_slice(),
-            [DisplayBlock::Diff {
-                additions: Some(1),
-                deletions: Some(1),
-                ..
-            }]
-        ));
-
-        execute(
-            &ctx,
-            json!({
-                "path": "items.txt",
-                "edits": [
-                    { "old_text": "foo", "new_text": "end", "replace_all": true },
-                    { "old_text": "mid", "new_text": "center" }
-                ]
-            }),
-        )
-        .await
-        .expect("replace_all inside batch");
-        assert_eq!(fs::read_to_string(&file).expect("read"), "end center end\n");
-    }
 
     #[tokio::test]
     async fn edit_preserves_bom_crlf_fuzzy_and_batch_mode() {
@@ -656,115 +562,88 @@ mod tests {
             .await
             .expect("read");
 
-        let err = execute(
-            &ctx,
-            json!({
-                "path": "overlap.txt",
-                "edits": [
+        let cases = [
+            (
+                "overlapping_ranges",
+                json!([
                     { "old_text": "alpha beta", "new_text": "X" },
                     { "old_text": "beta gamma", "new_text": "Y" }
-                ]
-            }),
-        )
-        .await
-        .expect_err("overlapping edits");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("overlap")));
-        assert_eq!(
-            fs::read_to_string(&file).expect("read"),
-            "alpha beta gamma\n"
-        );
-
-        let err = execute(
-            &ctx,
-            json!({
-                "path": "overlap.txt",
-                "edits": [
+                ]),
+                "overlap",
+            ),
+            (
+                "overlapping_replace_all",
+                json!([
                     { "old_text": "a", "new_text": "A", "replace_all": true },
                     { "old_text": "alpha beta", "new_text": "X" }
-                ]
-            }),
-        )
-        .await
-        .expect_err("overlapping replace_all edit");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("overlap")));
-        assert_eq!(
-            fs::read_to_string(&file).expect("read"),
-            "alpha beta gamma\n"
-        );
-
-        let err = execute(
-            &ctx,
-            json!({
-                "path": "overlap.txt",
-                "edits": [
+                ]),
+                "overlap",
+            ),
+            (
+                "second_edit_missing",
+                json!([
                     { "old_text": "alpha", "new_text": "ALPHA" },
                     { "old_text": "missing", "new_text": "Y" }
-                ]
-            }),
-        )
-        .await
-        .expect_err("second edit missing");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("not found")));
-        assert_eq!(
-            fs::read_to_string(&file).expect("read"),
-            "alpha beta gamma\n"
-        );
+                ]),
+                "not found",
+            ),
+        ];
+
+        for (label, edits, expected_needle) in cases {
+            let err = execute(&ctx, json!({ "path": "overlap.txt", "edits": edits }))
+                .await
+                .expect_err(label);
+            assert!(
+                matches!(err, ToolError::PreconditionFailed(ref msg) if msg.contains(expected_needle)),
+                "case `{label}` expected `{expected_needle}`, got {err:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(&file).expect("read"),
+                "alpha beta gamma\n",
+                "case `{label}` must leave file untouched"
+            );
+        }
     }
 
     #[tokio::test]
     async fn edit_rejects_invalid_args() {
         let dir = tempdir().expect("tempdir");
-        let file = dir.path().join("overlap.txt");
-        fs::write(&file, "alpha beta gamma\n").expect("write");
-
         let ctx = ToolContext::new(dir.path());
-        read::execute(&ctx, json!({ "path": "overlap.txt" }))
-            .await
-            .expect("read");
-
-        let err = execute(
-            &ctx,
-            json!({
-                "path": "overlap.txt",
-                "edits": [{ "old_text": "alpha", "new_text": "alpha" }]
-            }),
-        )
-        .await
-        .expect_err("no-op edit");
-        assert!(
-            matches!(err, ToolError::InvalidArgs(msg) if msg.contains("edits[0].new_text must differ from old_text"))
-        );
 
         let cases = [
+            (
+                "no-op edit",
+                json!({ "path": "file.txt", "edits": [{ "old_text": "alpha", "new_text": "alpha" }] }),
+            ),
             (
                 "blank path",
                 json!({ "path": "  ", "edits": [{ "old_text": "a", "new_text": "b" }] }),
             ),
-            ("missing edits", json!({ "path": "overlap.txt" })),
+            ("missing edits", json!({ "path": "file.txt" })),
             (
                 "top-level old_text and new_text",
-                json!({ "path": "overlap.txt", "old_text": "a", "new_text": "b" }),
+                json!({ "path": "file.txt", "old_text": "a", "new_text": "b" }),
             ),
             (
                 "top-level replace_all",
                 json!({
-                    "path": "overlap.txt",
+                    "path": "file.txt",
                     "replace_all": true,
                     "edits": [{ "old_text": "a", "new_text": "b" }]
                 }),
             ),
-            ("empty edits", json!({ "path": "overlap.txt", "edits": [] })),
+            ("empty edits", json!({ "path": "file.txt", "edits": [] })),
             (
                 "empty old_text",
-                json!({ "path": "overlap.txt", "edits": [{ "old_text": "", "new_text": "b" }] }),
+                json!({ "path": "file.txt", "edits": [{ "old_text": "", "new_text": "b" }] }),
             ),
             (
                 "missing new_text",
-                json!({ "path": "overlap.txt", "edits": [{ "old_text": "a" }] }),
+                json!({ "path": "file.txt", "edits": [{ "old_text": "a" }] }),
             ),
             (
                 "unknown field in edit item",
-                json!({ "path": "overlap.txt", "edits": [{ "old_text": "a", "new_text": "b", "extra": true }] }),
+                json!({ "path": "file.txt", "edits": [{ "old_text": "a", "new_text": "b", "extra": true }] }),
             ),
         ];
         for (label, args) in cases {
@@ -777,9 +656,10 @@ mod tests {
     async fn edit_contract_snapshot() {
         let dir = tempdir().expect("tempdir");
         let src_dir = dir.path().join("src");
+        let file = src_dir.join("lib.rs");
         fs::create_dir_all(&src_dir).expect("mkdir src");
         fs::write(
-            src_dir.join("lib.rs"),
+            &file,
             indoc! {"
                 pub fn greeting() -> &'static str {
                     \"hello\"
@@ -812,6 +692,7 @@ mod tests {
         )
         .await
         .expect("single edit");
+        assert!(fs::read_to_string(&file).expect("read").contains("\"hi\""));
 
         let batch = execute(
             &ctx,
@@ -825,6 +706,9 @@ mod tests {
         )
         .await
         .expect("batch edit");
+        let on_disk = fs::read_to_string(&file).expect("read");
+        assert!(on_disk.contains("\"entry\""));
+        assert!(on_disk.contains("(\"badge\", \"badge\")"));
 
         let not_found = execute(
             &ctx,

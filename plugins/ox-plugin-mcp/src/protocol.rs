@@ -325,4 +325,30 @@ mod tests {
             serde_json::to_value(&decoded_core).expect("re-serialize ox_core::ToolDisplay");
         assert_eq!(re_encoded_core, encoded);
     }
+
+    #[test]
+    fn truncate_display_text_clamps_lines_bytes_and_utf8() {
+        let cases = [
+            ("empty", "", 5, 100, "", false, None),
+            (
+                "crlf_line_limit",
+                "a\r\nb\r\nc",
+                2,
+                100,
+                "a\nb",
+                true,
+                Some(1),
+            ),
+            ("byte_limit", "one\ntwo\nthree", 10, 5, "one", true, Some(2)),
+            ("utf8_boundary", "é🚀ab\nnext", 10, 4, "é", true, Some(1)),
+        ];
+
+        for (name, input, max_lines, max_bytes, expected, truncated, omitted) in cases {
+            assert_eq!(
+                truncate_display_text(input, max_lines, max_bytes),
+                (expected.to_owned(), truncated, omitted),
+                "case `{name}`"
+            );
+        }
+    }
 }

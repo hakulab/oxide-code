@@ -221,7 +221,9 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use ox_jsonrpc::{INVALID_REQUEST, METHOD_NOT_FOUND, Request, Response, send_request};
+    use ox_jsonrpc::{
+        INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request, Response, send_request,
+    };
     use serde_json::{Value, json};
     use tempfile::tempdir;
     use tokio::io::BufReader;
@@ -272,6 +274,58 @@ mod tests {
             Some(METHOD_NOT_FOUND)
         );
         assert_eq!(responses[2].result, Some(json!({})));
+    }
+
+    #[tokio::test]
+    async fn stdio_rejects_invalid_render_params_and_config() {
+        let engine = Arc::new(StatuslineEngine::new());
+        let cases = [
+            (
+                "invalid_params",
+                1,
+                json!({ "width": "wide" }),
+                "invalid render params",
+            ),
+            (
+                "invalid_config",
+                2,
+                sample_render_params("", &json!({ "left": ["unknown_segment"] })),
+                "invalid statusline config",
+            ),
+        ];
+
+        let mut input = String::new();
+        for &(_, id, ref params, _) in &cases {
+            input.push_str(
+                &serde_json::to_string(&Request::new(id, "render", params.clone()))
+                    .expect("serialize request"),
+            );
+            input.push('\n');
+        }
+
+        let mut output = Vec::new();
+        serve_stdio(input.as_bytes(), &mut output, engine)
+            .await
+            .expect("serve_stdio succeeds");
+
+        let responses: Vec<Response> = String::from_utf8(output)
+            .expect("utf8")
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("parse response"))
+            .collect();
+        assert_eq!(responses.len(), cases.len());
+
+        for ((name, _, _, expected_needle), resp) in cases.iter().zip(responses) {
+            let err = resp
+                .error
+                .unwrap_or_else(|| panic!("case `{name}` should error"));
+            assert_eq!(err.code, INVALID_PARAMS, "case `{name}`");
+            assert!(
+                err.message.contains(expected_needle),
+                "case `{name}` expected `{expected_needle}` in `{}`",
+                err.message
+            );
+        }
     }
 
     async fn rpc_call(stream: &mut UnixStream, req: &Request) -> Response {

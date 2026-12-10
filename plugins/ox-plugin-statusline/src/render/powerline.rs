@@ -206,20 +206,12 @@ mod tests {
         let unicode_plain = strip_ansi(&unicode_line);
         assert_eq!(unicode_plain.width(), 50);
         assert_no_pua_chrome(&unicode_plain);
-        assert_snapshot!(
-            unicode_plain,
-            @" Sonnet 5.5 > Ctx: 21% >               < expanded "
-        );
 
         let mut nerd_input = sample_input();
         nerd_input.glyphs.nerd = true;
         let nerd_line = render_statusline_line(&cfg, &nerd_input, &BTreeMap::new());
         let nerd_plain = strip_ansi(&nerd_line);
         assert_eq!(nerd_plain.width(), 50);
-        assert_snapshot!(
-            nerd_plain,
-            @" Sonnet 5.5 \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded "
-        );
 
         let mut ascii_input = sample_input();
         ascii_input.glyphs.ascii = true;
@@ -228,9 +220,14 @@ mod tests {
         let ascii_plain = strip_ansi(&ascii_line);
         assert_eq!(ascii_plain.width(), 50);
         assert_no_pua_chrome(&ascii_plain);
+
         assert_snapshot!(
-            ascii_plain,
-            @" Sonnet 5.5 > Ctx: 21% >                          "
+            format!("unicode: |{unicode_plain}|\nnerd:    |{nerd_plain}|\nascii:   |{ascii_plain}|"),
+            @"
+        unicode: | Test Model > Ctx: 21% >               < expanded |
+        nerd:    | Test Model \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded |
+        ascii:   | Test Model > Ctx: 21% >                          |
+        "
         );
     }
 }

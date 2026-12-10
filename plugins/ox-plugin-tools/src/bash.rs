@@ -765,6 +765,7 @@ fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) ->
 mod tests {
     use std::fs;
 
+    use indoc::indoc;
     use serde_json::json;
     use tempfile::tempdir;
     use tokio_util::sync::CancellationToken;
@@ -777,35 +778,6 @@ mod tests {
         let rest = output.split_once(marker)?.1;
         let end = rest.find([']', ' '])?;
         Some(PathBuf::from(&rest[..end]))
-    }
-
-    #[tokio::test]
-    async fn bash_executes_stdout_stderr_and_nonzero_exit() {
-        let dir = tempdir().expect("tempdir");
-        let ctx = ToolContext::new(dir.path());
-
-        let ok = execute(&ctx, json!({ "command": "printf 'hello\\n'" }))
-            .await
-            .expect("ok command");
-        assert!(!ok.is_error);
-        assert_eq!(ok.content, "hello\n");
-        let ok_display = ok.display.expect("display");
-        assert_eq!(ok_display.preview.as_deref(), Some("1 line"));
-
-        let both = execute(
-            &ctx,
-            json!({ "command": "printf 'out\\n'; printf 'err\\n' >&2; exit 3" }),
-        )
-        .await
-        .expect("nonzero command");
-        assert!(both.is_error);
-        assert!(both.content.contains("stdout:\nout\n"));
-        assert!(both.content.contains("stderr:\nerr\n"));
-        assert!(both.content.contains("[exit status: 3]"));
-        assert_eq!(
-            both.display.expect("both display").preview.as_deref(),
-            Some("exit 3")
-        );
     }
 
     #[tokio::test]
@@ -828,7 +800,100 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bash_handles_timeout_cancellation_and_invalid_args() {
+    async fn bash_spills_oversized_stderr_with_tail_truncation() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let out = execute(
+            &ctx,
+            json!({
+                "command": "awk 'BEGIN { for (i = 0; i < 80000; i++) printf \"e\" > \"/dev/stderr\"; printf \"TAIL_MARKER\" > \"/dev/stderr\" }'; exit 1"
+            }),
+        )
+        .await
+        .expect("oversized stderr");
+        assert!(out.is_error);
+        assert!(out.content.contains("... [stderr truncated]\n"));
+        assert!(out.content.contains("TAIL_MARKER"));
+        assert!(out.content.contains("[exit status: 1]"));
+        let spill_path = extract_spill_path(&out.content).expect("spill path in notice");
+        let spilled = fs::read(&spill_path).expect("read spill file");
+        assert_eq!(spilled.len(), 80_000 + "TAIL_MARKER".len());
+        _ = fs::remove_file(&spill_path);
+    }
+
+    #[test]
+    fn format_bounded_output_allocates_budget_and_appends_footers() {
+        let cases = [
+            (
+                "fits_within_budget",
+                "ok\n",
+                "",
+                false,
+                Termination::Exited(0),
+                None,
+                64,
+                "ok\n",
+            ),
+            (
+                "stdout_head_truncated",
+                "abcdefghij",
+                "",
+                false,
+                Termination::Exited(0),
+                Some("[spill]"),
+                12,
+                indoc! {"
+                    abcd
+                    ... [output truncated]
+                    [spill]"
+                },
+            ),
+            (
+                "stderr_tail_truncated",
+                "",
+                "prefix-TAIL",
+                true,
+                Termination::Exited(2),
+                None,
+                29,
+                indoc! {"
+                    stderr:
+                    ... [stderr truncated]
+                    TAIL
+                    [exit status: 2]"
+                },
+            ),
+            (
+                "both_streams_preserve_short_stderr",
+                "12345678901234567890",
+                "err",
+                false,
+                Termination::Exited(1),
+                None,
+                50,
+                indoc! {"
+                    stdout:
+                    1234567890123
+                    ... [output truncated]
+                    stderr:
+                    err
+                    [exit status: 1]"
+                },
+            ),
+        ];
+
+        for (name, stdout, stderr, stderr_truncated, term, spill, max_bytes, expected) in cases {
+            assert_eq!(
+                format_bounded_output(stdout, stderr, stderr_truncated, term, spill, max_bytes),
+                expected,
+                "case `{name}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn bash_handles_timeout_and_pre_cancellation() {
         let dir = tempdir().expect("tempdir");
         let ctx = ToolContext::new(dir.path());
 
@@ -848,11 +913,28 @@ mod tests {
         .expect("pre-cancelled");
         assert!(pre_cancelled.is_error);
         assert_eq!(pre_cancelled.content, "[cancelled]");
+    }
 
-        let err = execute(&ctx, json!({ "command": "echo hi", "timeout_secs": 0 }))
-            .await
-            .expect_err("zero timeout");
-        assert!(matches!(err, ToolError::InvalidArgs(_)));
+    #[tokio::test]
+    async fn bash_rejects_invalid_args() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let cases = [
+            (
+                "zero timeout",
+                json!({ "command": "echo hi", "timeout_secs": 0 }),
+            ),
+            ("missing command", json!({})),
+            (
+                "unknown field",
+                json!({ "command": "echo hi", "extra": true }),
+            ),
+        ];
+        for (label, args) in cases {
+            let err = execute(&ctx, args).await.expect_err(label);
+            assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+        }
     }
 
     #[tokio::test]

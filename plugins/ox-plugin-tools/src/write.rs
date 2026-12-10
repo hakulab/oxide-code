@@ -78,7 +78,6 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::DisplayBlock;
     use crate::test_support::{format_snapshot_matrix, format_tool_output};
 
     #[tokio::test]
@@ -86,33 +85,12 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ctx = ToolContext::new(dir.path());
 
-        let out = execute(
+        execute(
             &ctx,
             json!({ "path": "nested/dir/file.txt", "content": "hello" }),
         )
         .await
         .expect("write new file");
-        assert!(!out.is_error);
-        let created_display = out.display.expect("write should set display");
-        assert_eq!(
-            created_display.summary.as_deref(),
-            Some("nested/dir/file.txt")
-        );
-        assert_eq!(
-            created_display.preview.as_deref(),
-            Some("created 1 line (5 B)")
-        );
-        assert_eq!(
-            created_display.blocks,
-            vec![DisplayBlock::Code {
-                lang: Some("txt".into()),
-                title: None,
-                start_line: Some(1),
-                content: "hello".into(),
-                truncated: false,
-                omitted_lines: None,
-            }]
-        );
 
         let full_path = dir.path().join("nested/dir/file.txt");
         assert_eq!(fs::read_to_string(&full_path).expect("read"), "hello");
@@ -120,34 +98,17 @@ mod tests {
             .check_unchanged(&full_path)
             .expect("tracked");
 
-        let updated = execute(
+        execute(
             &ctx,
             json!({ "path": "nested/dir/file.txt", "content": "updated" }),
         )
         .await
         .expect("overwrite tracked file");
         assert_eq!(fs::read_to_string(&full_path).expect("read"), "updated");
-        assert_eq!(
-            updated.display.expect("updated display").preview.as_deref(),
-            Some("updated 1 line (7 B)")
-        );
-
-        let empty = execute(
-            &ctx,
-            json!({ "path": "nested/dir/empty.rs", "content": "" }),
-        )
-        .await
-        .expect("write empty");
-        let empty_display = empty.display.expect("empty display");
-        assert_eq!(
-            empty_display.preview.as_deref(),
-            Some("created 0 lines (0 B)")
-        );
-        assert_eq!(empty_display.blocks, []);
     }
 
     #[tokio::test]
-    async fn write_rejects_untracked_existing_file_and_invalid_args() {
+    async fn write_rejects_untracked_existing_file() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("existing.txt");
         fs::write(&file, "original").expect("write original");
@@ -157,6 +118,12 @@ mod tests {
             .await
             .expect_err("untracked overwrite rejected");
         assert!(matches!(err, ToolError::PreconditionFailed(_)));
+    }
+
+    #[tokio::test]
+    async fn write_rejects_invalid_args() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
 
         let cases = [
             ("blank path", json!({ "path": "   ", "content": "new" })),

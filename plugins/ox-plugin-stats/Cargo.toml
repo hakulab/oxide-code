@@ -22,5 +22,6 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 
 [dev-dependencies]
+insta.workspace = true
 ox-core.workspace = true
 tempfile.workspace = true

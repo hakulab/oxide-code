@@ -377,20 +377,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_client_handles_eof_notifications_blank_lines_and_timeout() {
-        let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            timeout_ms: Some(5_000),
-            defer_tools: None,
-        });
-        let err = McpClient::connect(&eof_cfg)
-            .await
-            .err()
-            .expect("eof should fail");
-        assert!(matches!(err, McpError::Closed));
-
+    async fn stdio_client_ignores_notifications_and_blank_lines() {
         let mock_mcp = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/mock_mcp.sh")
             .to_string_lossy()
@@ -402,22 +389,53 @@ mod tests {
             timeout_ms: Some(5_000),
             defer_tools: None,
         });
+
         let client = McpClient::connect(&noisy_cfg)
             .await
             .expect("noisy server handshake should succeed");
         client.shutdown().await;
+    }
 
-        let timeout_cfg = McpServerConfig::Stdio(StdioServerConfig {
+    #[tokio::test]
+    async fn stdio_client_returns_closed_on_premature_eof() {
+        let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+            defer_tools: None,
+        });
+
+        let err = McpClient::connect(&eof_cfg)
+            .await
+            .err()
+            .expect("eof should fail");
+        assert!(matches!(err, McpError::Closed));
+    }
+
+    #[tokio::test]
+    async fn stdio_client_times_out_on_stalled_server_and_poisons_client() {
+        let timeout_cfg = StdioServerConfig {
             command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: Some(50),
             defer_tools: None,
-        });
-        let err = McpClient::connect(&timeout_cfg)
+        };
+        let client = StdioMcpClient::spawn(&timeout_cfg).expect("spawn stalled server");
+
+        let err = client
+            .request("initialize", json!({}))
             .await
-            .err()
-            .expect("stalled server should time out");
+            .expect_err("stalled server should time out");
         assert!(matches!(err, McpError::Timeout { ref method, .. } if method == "initialize"));
+
+        let poisoned_err = client
+            .request("ping", json!({}))
+            .await
+            .expect_err("poisoned client should immediately return Closed");
+        assert!(matches!(poisoned_err, McpError::Closed));
+
+        client.shutdown().await;
     }
 }

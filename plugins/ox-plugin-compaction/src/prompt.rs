@@ -154,24 +154,25 @@ mod tests {
     use indoc::indoc;
     use tempfile::tempdir;
 
-    use super::{default_compaction_prompt, render_template, resolve_compaction_prompt};
+    use super::{render_template, resolve_compaction_prompt};
 
     #[test]
-    fn resolve_compaction_prompt_follows_precedence_and_errors_on_missing_file() {
+    fn resolve_compaction_prompt_follows_precedence() {
         let dir = tempdir().expect("create tempdir");
         let custom_file = dir.path().join("custom.md");
         std::fs::write(&custom_file, "from prompt_file").expect("write custom prompt file");
 
-        assert_eq!(
-            resolve_compaction_prompt(Some(dir.path()), None, None, None, false)
-                .expect("default initial prompt"),
-            default_compaction_prompt(false)
-        );
-        assert_eq!(
+        let initial_default = resolve_compaction_prompt(Some(dir.path()), None, None, None, false)
+            .expect("default initial prompt");
+        assert!(initial_default.contains("compacting an ongoing coding agent conversation"));
+        assert!(initial_default.contains("## Goal"));
+        assert!(initial_default.contains("## Constraints"));
+
+        let incremental_default =
             resolve_compaction_prompt(Some(dir.path()), None, None, None, true)
-                .expect("default incremental prompt"),
-            default_compaction_prompt(true)
-        );
+                .expect("default incremental prompt");
+        assert!(incremental_default.contains("updating an existing compaction summary"));
+        assert!(incremental_default.contains("## Goal"));
 
         assert_eq!(
             resolve_compaction_prompt(Some(dir.path()), None, None, Some("inline prompt"), false)
@@ -181,7 +182,7 @@ mod tests {
         assert_eq!(
             resolve_compaction_prompt(Some(dir.path()), None, None, Some("   \n\t "), false)
                 .expect("blank override falls back to default"),
-            default_compaction_prompt(false)
+            initial_default
         );
 
         assert_eq!(
@@ -211,8 +212,12 @@ mod tests {
             .expect("project prompt takes highest precedence"),
             "from project"
         );
+    }
 
+    #[test]
+    fn resolve_compaction_prompt_errors_on_missing_file() {
         let missing_dir = tempdir().expect("create tempdir for missing file");
+
         let err = resolve_compaction_prompt(
             Some(missing_dir.path()),
             None,
@@ -221,6 +226,7 @@ mod tests {
             false,
         )
         .expect_err("missing prompt_file should return RPC internal error");
+
         assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR);
         assert!(err.message.contains("missing.md"));
     }

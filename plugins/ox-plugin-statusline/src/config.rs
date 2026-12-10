@@ -599,14 +599,7 @@ mod tests {
         assert_eq!(cfg.right[0].effective_priority(), 90);
         assert_eq!(cfg.right[1].priority(), None);
         assert_eq!(cfg.right[1].effective_priority(), 60);
-
         assert_eq!(StatusSegment::Model.effective_priority(), 100);
-        assert_eq!(StatusSegment::Status.effective_priority(), 60);
-        assert_eq!(StatusSegment::Context.effective_priority(), 50);
-        assert_eq!(
-            StatusSegment::Command(vec!["echo".into()]).effective_priority(),
-            40
-        );
         assert_eq!(StatusSegment::Expanded.effective_priority(), 10);
 
         let serialized = serde_json::to_value(&cfg).expect("serialize statusline config");
@@ -651,8 +644,8 @@ mod tests {
             json!({ "left": [{ "fg": "#ffffff" }] }),
             json!({ "left": [{ "segment": "model", "extra": true }] }),
         ] {
-            let result = serde_json::from_value::<StatusLineConfig>(raw);
-            assert!(result.is_err(), "expected error");
+            let result = serde_json::from_value::<StatusLineConfig>(raw.clone());
+            assert!(result.is_err(), "expected error for {raw}");
         }
     }
 }

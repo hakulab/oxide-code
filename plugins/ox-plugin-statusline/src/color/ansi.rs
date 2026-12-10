@@ -316,20 +316,6 @@ mod tests {
     }
 
     #[test]
-    fn render_ansi_line_merges_adjacent_identical_styles() {
-        let style = Style::default().fg(Color::Green);
-        let spans = vec![
-            StyledSpan::styled("foo", style),
-            StyledSpan::styled("", style),
-            StyledSpan::styled("bar", style),
-        ];
-        assert_eq!(
-            render_ansi_line(&spans),
-            concat!("\x1b[32m", "foobar", "\x1b[0m")
-        );
-    }
-
-    #[test]
     fn parse_and_render_all_color_variants_roundtrip() {
         let cases = [
             (Color::Black, "30", "40"),
@@ -424,5 +410,19 @@ mod tests {
                 .collect();
             assert_eq!(text, expected, "{label}");
         }
+    }
+
+    #[test]
+    fn render_ansi_line_merges_adjacent_identical_styles() {
+        let style = Style::default().fg(Color::Green);
+        let spans = vec![
+            StyledSpan::styled("foo", style),
+            StyledSpan::styled("", style),
+            StyledSpan::styled("bar", style),
+        ];
+        assert_eq!(
+            render_ansi_line(&spans),
+            concat!("\x1b[32m", "foobar", "\x1b[0m")
+        );
     }
 }
