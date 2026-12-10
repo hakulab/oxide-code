@@ -8,8 +8,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::db::{StatsRange, now_millis, query_usage_since, resolve_db_path};
+use crate::db::{StatsRange, now_millis, query_stats_report, resolve_db_path};
 use crate::report::format_usage_markdown;
+use crate::view::{SessionContextSnapshot, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
@@ -21,6 +22,7 @@ struct InitializeParams {
 #[derive(Debug, Default, Deserialize)]
 struct CommandContext {
     state_db_path: Option<PathBuf>,
+    session_context: Option<SessionContextSnapshot>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -30,6 +32,35 @@ struct CommandInvokeParams {
     args: String,
     #[serde(default)]
     context: CommandContext,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedStatsArgs {
+    range: StatsRange,
+    plain: bool,
+}
+
+fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String> {
+    let mut range: Option<StatsRange> = None;
+    let mut plain = false;
+
+    for token in raw.split_whitespace() {
+        if token.eq_ignore_ascii_case("--plain") {
+            plain = true;
+            continue;
+        }
+        if range.is_some() {
+            return Err(format!(
+                "unexpected extra argument {token:?}: expected at most one range and optional --plain"
+            ));
+        }
+        range = Some(StatsRange::parse(token)?);
+    }
+
+    Ok(ParsedStatsArgs {
+        range: range.unwrap_or(StatsRange::Month),
+        plain,
+    })
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -81,7 +112,7 @@ fn plugin_manifest_json() -> Value {
         "hints": [
             {
                 "id": "stats_command",
-                "text": "Run /stats [day|week|month|all] to inspect token usage and estimated cost.",
+                "text": "Run /stats [7d|30d|all] [--plain] to inspect usage, models, tools, and session context.",
                 "priority": 0
             }
         ]
@@ -91,11 +122,11 @@ fn plugin_manifest_json() -> Value {
 fn stats_command_json() -> Value {
     json!({
         "name": "stats",
-        "description": "Show token usage and cost summary from the state database",
+        "description": "Show usage analytics, model and tool breakdowns, and session context",
         "arguments": [
             {
                 "name": "range",
-                "description": "Time window: day, week, month, or all (default: all)",
+                "description": "Time window: 7d, 30d, or all (default: 30d, supports --plain)",
                 "required": false
             }
         ]
@@ -116,22 +147,39 @@ fn handle_command_invoke(
         )));
     }
 
-    let range = StatsRange::parse(&invoke.args).map_err(RpcError::invalid_params)?;
+    let parsed = parse_command_args(&invoke.args).map_err(RpcError::invalid_params)?;
     let db_path = resolve_db_path(invoke.context.state_db_path.as_deref(), init_db_path)
         .ok_or_else(|| RpcError::internal_error("could not resolve state database path"))?;
 
-    let summary = query_usage_since(&db_path, range.since_ms(now_millis())).map_err(|err| {
+    let report = query_stats_report(&db_path, parsed.range, now_millis()).map_err(|err| {
         RpcError::internal_error(format!(
             "failed to query state database {}: {err}",
             db_path.display()
         ))
     })?;
 
-    Ok(json!({
-        "content": format_usage_markdown(range, &summary),
-        "description": format!("Usage summary ({})", range.label()),
-        "mode": "markdown"
-    }))
+    let content = format_usage_markdown(parsed.range, &report.usage);
+    let description = format!("Usage summary ({})", parsed.range.label());
+
+    if parsed.plain {
+        Ok(json!({
+            "content": content,
+            "description": description,
+            "mode": "markdown"
+        }))
+    } else {
+        let view = build_stats_view(
+            parsed.range,
+            &report,
+            invoke.context.session_context.as_ref(),
+        );
+        Ok(json!({
+            "content": content,
+            "description": description,
+            "mode": "markdown",
+            "view": view
+        }))
+    }
 }
 
 #[cfg(test)]
@@ -139,15 +187,18 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use anyhow::Result;
-    use ox_core::plugin::{PluginCommandOutput, PluginCommandOutputMode, PluginManifest};
-    use ox_core::state::{StateStore, UsageEvent, now_millis};
+    use ox_core::plugin::{
+        PluginCommandOutput, PluginCommandOutputMode, PluginManifest, SessionContextSnapshot,
+        ViewBlock,
+    };
+    use ox_core::state::{StateStore, ToolEvent, UsageEvent, now_millis};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
-    use super::serve;
-    use crate::db::MS_PER_DAY;
+    use super::{ParsedStatsArgs, parse_command_args, serve};
+    use crate::db::{MS_PER_DAY, StatsRange};
 
     struct StatsTestClient {
         tx: WriteHalf<DuplexStream>,
@@ -157,7 +208,7 @@ mod tests {
 
     impl StatsTestClient {
         fn spawn() -> Self {
-            let (client_io, server_io) = duplex(16 * 1024);
+            let (client_io, server_io) = duplex(64 * 1024);
             let (server_rx, server_tx) = tokio::io::split(server_io);
             let (client_rx, client_tx) = tokio::io::split(client_io);
             let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
@@ -213,16 +264,16 @@ mod tests {
             .record_usage(&UsageEvent {
                 ts_ms: now - 1_000,
                 session_id: Some("s1".to_owned()),
-                provider: "anthropic".to_owned(),
-                model: "claude-sonnet".to_owned(),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
                 input_tokens: 1_000,
                 output_tokens: 500,
                 cache_read_tokens: 200,
                 cache_write_tokens: 100,
-                reasoning_tokens: 0,
+                reasoning_tokens: 50,
                 cost_micros: Some(12_500),
                 duration_ms: Some(900),
-                ttft_ms: None,
+                ttft_ms: Some(150),
                 is_error: false,
             })
             .expect("recent usage event should record");
@@ -231,8 +282,8 @@ mod tests {
             .record_usage(&UsageEvent {
                 ts_ms: now - 10 * MS_PER_DAY,
                 session_id: Some("s0".to_owned()),
-                provider: "openai".to_owned(),
-                model: "gpt-6.2-sol".to_owned(),
+                provider: "test-provider".to_owned(),
+                model: "test-model-alt".to_owned(),
                 input_tokens: 3_000,
                 output_tokens: 1_000,
                 cache_read_tokens: 0,
@@ -240,12 +291,57 @@ mod tests {
                 reasoning_tokens: 0,
                 cost_micros: Some(50_000),
                 duration_ms: Some(1_200),
-                ttft_ms: None,
+                ttft_ms: Some(250),
                 is_error: false,
             })
             .expect("older usage event should record");
 
+        store
+            .record_tool_event(&ToolEvent {
+                ts_ms: now - 500,
+                session_id: Some("s1".to_owned()),
+                tool_name: "read".to_owned(),
+                is_error: false,
+                duration_ms: Some(15),
+                output_bytes: Some(2_048),
+            })
+            .expect("recent tool event should record");
+
         (dir, db_path)
+    }
+
+    #[test]
+    fn parse_command_args_handles_ranges_plain_flag_and_errors() {
+        assert_eq!(
+            parse_command_args(""),
+            Ok(ParsedStatsArgs {
+                range: StatsRange::Month,
+                plain: false,
+            })
+        );
+        assert_eq!(
+            parse_command_args("--plain"),
+            Ok(ParsedStatsArgs {
+                range: StatsRange::Month,
+                plain: true,
+            })
+        );
+        assert_eq!(
+            parse_command_args("7d --plain"),
+            Ok(ParsedStatsArgs {
+                range: StatsRange::Week,
+                plain: true,
+            })
+        );
+        assert_eq!(
+            parse_command_args("--plain all"),
+            Ok(ParsedStatsArgs {
+                range: StatsRange::All,
+                plain: true,
+            })
+        );
+        assert!(parse_command_args("7d 30d").is_err());
+        assert!(parse_command_args("century").is_err());
     }
 
     #[tokio::test]
@@ -302,7 +398,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_command_invoke_day_filters_to_recent_usage() {
+    async fn serve_command_invoke_day_filters_to_recent_usage_and_includes_view() {
         let (_dir, db_path) = seed_state_store();
         let mut client = StatsTestClient::spawn();
 
@@ -320,34 +416,98 @@ mod tests {
             serde_json::from_value(day_resp.result.expect("day stats should succeed"))
                 .expect("output should deserialize");
         assert_eq!(day_out.mode, PluginCommandOutputMode::Markdown);
-        assert!(day_out.content.contains("claude-sonnet"));
-        assert!(!day_out.content.contains("gpt-6.2-sol"));
+        assert!(day_out.content.contains("test-model"));
+        assert!(!day_out.content.contains("test-model-alt"));
         assert!(day_out.content.contains("$0.0125"));
+
+        let view = day_out.view.expect("non-plain stats should include view");
+        assert_eq!(view.title, "Stats");
+        assert_eq!(view.active_filter, None);
+        assert_eq!(view.tabs.len(), 4);
 
         client.shutdown(3).await;
     }
 
     #[tokio::test]
-    async fn serve_command_invoke_all_aggregates_all_models() {
+    async fn serve_command_invoke_all_aggregates_models_tools_and_session_context() {
         let (_dir, db_path) = seed_state_store();
         let mut client = StatsTestClient::spawn();
 
         let init_resp = client.initialize(&db_path).await;
         assert!(init_resp.error.is_none());
 
+        let snapshot = SessionContextSnapshot {
+            model: "test-model".to_owned(),
+            provider: Some("test-provider".to_owned()),
+            session_id: Some("s1".to_owned()),
+            context_window: Some(200_000),
+            latest_context_tokens: 42_000,
+            auto_compact_threshold_pct: Some(85),
+            system_tokens: 1_200,
+            tool_schema_tokens: 2_400,
+            compaction_summary_tokens: 0,
+            user_tokens: 800,
+            assistant_tokens: 1_500,
+            tool_output_tokens: 3_000,
+            reasoning_tokens: 500,
+            attachment_tokens: 0,
+            user_turns: 3,
+            assistant_messages: 4,
+            tool_count: 10,
+            deferred_tools_loaded: 2,
+            tool_result_count: 5,
+            largest_tool_output: Some(("read".to_owned(), 1_400)),
+        };
+
         let all_resp = client
             .rpc(
                 2,
                 "command/invoke",
-                json!({ "name": "stats", "args": "all", "context": {} }),
+                json!({
+                    "name": "stats",
+                    "args": "all",
+                    "context": { "session_context": snapshot }
+                }),
             )
             .await;
         let all_out: PluginCommandOutput =
             serde_json::from_value(all_resp.result.expect("all stats should succeed"))
                 .expect("output should deserialize");
-        assert!(all_out.content.contains("claude-sonnet"));
-        assert!(all_out.content.contains("gpt-6.2-sol"));
+        assert!(all_out.content.contains("test-model"));
+        assert!(all_out.content.contains("test-model-alt"));
         assert!(all_out.content.contains("$0.0625"));
+
+        let view = all_out.view.expect("view should be populated");
+        assert_eq!(view.active_filter.as_deref(), Some("all"));
+        assert_eq!(view.tabs.len(), 4);
+        assert!(matches!(view.tabs[2].blocks[0], ViewBlock::BarList { .. }));
+        assert!(matches!(view.tabs[3].blocks[0], ViewBlock::Meter { .. }));
+
+        client.shutdown(3).await;
+    }
+
+    #[tokio::test]
+    async fn serve_command_invoke_plain_omits_view_and_preserves_markdown() {
+        let (_dir, db_path) = seed_state_store();
+        let mut client = StatsTestClient::spawn();
+
+        let init_resp = client.initialize(&db_path).await;
+        assert!(init_resp.error.is_none());
+
+        let plain_resp = client
+            .rpc(
+                2,
+                "command/invoke",
+                json!({ "name": "stats", "args": "7d --plain", "context": {} }),
+            )
+            .await;
+        let plain_out: PluginCommandOutput =
+            serde_json::from_value(plain_resp.result.expect("plain stats should succeed"))
+                .expect("output should deserialize");
+        assert_eq!(plain_out.mode, PluginCommandOutputMode::Markdown);
+        assert!(plain_out.view.is_none());
+        assert!(plain_out.content.contains("Last 7 Days"));
+        assert!(plain_out.content.contains("test-model"));
 
         client.shutdown(3).await;
     }

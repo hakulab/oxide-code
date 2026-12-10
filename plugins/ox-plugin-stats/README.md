@@ -1,6 +1,6 @@
 # ox-plugin-stats
 
-`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) by querying the host SQLite state database in read-only mode, and advertises a static `stats_command` contextual TUI hint.
+`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) by querying the host SQLite state database in read-only mode, returning a 4-tab interactive `PluginView` (`Overview`, `Models`, `Tools`, `Context`) alongside a Markdown fallback, and advertising a static `stats_command` contextual TUI hint.
 
 ![/stats usage summary table rendered in the TUI](../../docs/assets/plugins/stats-command.webp)
 
@@ -13,13 +13,13 @@ nix build '.#ox-plugin-stats'
 
 ## Usage
 
-Run `/stats [day|week|month|all]` in the TUI to view usage for the last 24 hours, 7 days, 30 days, or all time (default: `all`).
+Run `/stats [7d|30d|all] [--plain]` in the TUI to view usage for the last 7 days, 30 days (default), or all time. Legacy aliases (`day`, `today`, `week`, `month`, `all`) are also accepted. Pass `--plain` to omit the interactive `PluginView` and render only the Markdown summary table.
 
 When `/stats` runs, `ox-plugin-stats`:
 
-- Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty summary when the database file does not exist.
-- Aggregates rows from `usage_events`, ordered by turns descending, then model name ascending, followed by a total row.
-- Renders a Markdown table with per-model turns, input tokens, output tokens, cache read and write tokens, and estimated USD cost.
+- Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty report when the database file does not exist and falling back cleanly on v1 schemas without `tool_events` or v2 usage columns.
+- Aggregates `usage_events` and `tool_events` into overall KPIs (sessions, turns, tokens, cache hit rate, latency, output throughput, and estimated cost), a 24-week daily activity heatmap with streaks and peak day, per-model breakdowns, and per-tool breakdowns.
+- Builds a 4-tab `PluginView` (`Overview`, `Models`, `Tools`, and `Context` from `context.session_context`) together with a Markdown fallback table for non-interactive hosts.
 
 ## State Database Resolution
 
