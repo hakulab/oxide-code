@@ -227,7 +227,7 @@ Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 pl
 Related references:
 
 - [Plugin Protocol](../extensions/plugin-protocol.md#configuration): full field schema and wire protocol.
-- [Official Plugins](../plugins/index.md): shipped plugins and auto-enable rules.
+- [Official Plugins](../../../plugins/README.md): shipped plugins and auto-enable rules.
 - [MCP Plugin](../../../plugins/ox-plugin-mcp/README.md): MCP server configuration.
 
 ## TUI

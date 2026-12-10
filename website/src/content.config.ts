@@ -11,6 +11,8 @@ const REPO_URL = 'https://github.com/hakulab/oxide-code';
 const BRANCH = 'main';
 const PLUGINS_ROUTE_PREFIX = 'reference/plugins';
 const PLUGIN_DIR_PREFIX = 'ox-plugin-';
+const PLUGINS_OVERVIEW_DESCRIPTION =
+  'Shipped official plugins, auto-enable rules, and configuration for oxide-code.';
 
 const localDocs = glob({ pattern: '**/*.{md,mdx}', base: './src/content/docs' });
 const repoDocs = glob({ pattern: ['**/*.md', '!README.md'], base: '../docs' });
@@ -47,6 +49,43 @@ async function loadPluginReadmes(context: LoaderContext, localIds: Set<string>):
     .sort((a, b) => a.localeCompare(b));
 
   const loadedPluginIds = new Set<string>();
+
+  const absOverviewPath = path.join(pluginsRoot, 'README.md');
+  const rawOverview = await readOptionalFile(absOverviewPath);
+  if (rawOverview !== undefined) {
+    const { title, body } = extractLeadingHeading(rawOverview, 'Official Plugins');
+    const id = PLUGINS_ROUTE_PREFIX;
+    const filePath = '../plugins/README.md';
+    const editUrl = `${REPO_URL}/edit/${BRANCH}/plugins/README.md`;
+    const digest = context.generateDigest(rawOverview);
+
+    const data = await context.parseData({
+      id,
+      data: {
+        title,
+        description: PLUGINS_OVERVIEW_DESCRIPTION,
+        sidebar: {
+          label: 'Overview',
+          order: 0,
+        },
+        editUrl,
+      },
+      filePath,
+    });
+    const rendered = await context.renderMarkdown(body, {
+      fileURL: pathToFileURL(absOverviewPath),
+    });
+
+    context.store.set({
+      id,
+      data,
+      body,
+      filePath,
+      rendered,
+      digest,
+    });
+    loadedPluginIds.add(id);
+  }
 
   for (const dirName of pluginDirs) {
     const short = dirName.slice(PLUGIN_DIR_PREFIX.length);
@@ -93,7 +132,7 @@ async function loadPluginReadmes(context: LoaderContext, localIds: Set<string>):
 
   for (const [key, entry] of context.store.entries()) {
     if (
-      key.startsWith(`${PLUGINS_ROUTE_PREFIX}/`) &&
+      (key === PLUGINS_ROUTE_PREFIX || key.startsWith(`${PLUGINS_ROUTE_PREFIX}/`)) &&
       !localIds.has(key) &&
       !loadedPluginIds.has(key) &&
       entry.filePath?.startsWith('../plugins/')

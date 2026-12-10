@@ -63,11 +63,13 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
 
     const absFilePath = path.isAbsolute(filePath) ? filePath : path.resolve(websiteDir, filePath);
     const isInDocs = isSubPath(docsRoot, absFilePath);
+    const isPluginsOverview =
+      pluginsRoot !== undefined && isPluginsOverviewPath(pluginsRoot, absFilePath);
     const sourcePluginShort = pluginsRoot
       ? resolvePluginShortName(pluginsRoot, absFilePath)
       : undefined;
 
-    if (!isInDocs && !sourcePluginShort) {
+    if (!isInDocs && !isPluginsOverview && !sourcePluginShort) {
       return;
     }
 
@@ -94,6 +96,10 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
       const absTarget = path.resolve(fileDir, targetPath);
 
       if (pluginsRoot) {
+        if (absTarget === pluginsRoot || isPluginsOverviewPath(pluginsRoot, absTarget)) {
+          return `/${pluginsRoutePrefix}/${suffix}`;
+        }
+
         const targetPluginShort = resolvePluginShortName(pluginsRoot, absTarget);
         if (targetPluginShort) {
           return `/${pluginsRoutePrefix}/${targetPluginShort}/${suffix}`;
@@ -164,10 +170,16 @@ export function remarkRepoLinks(options: RemarkRepoLinksOptions) {
     // plugins (such as starlight-links-validator) resolve the same route slug.
     const normalizedPath = sourcePluginShort
       ? path.join(contentDocsRoot, pluginsRoutePrefix, `${sourcePluginShort}.md`)
-      : path.join(contentDocsRoot, path.relative(docsRoot, absFilePath));
+      : isPluginsOverview
+        ? path.join(contentDocsRoot, pluginsRoutePrefix, 'index.md')
+        : path.join(contentDocsRoot, path.relative(docsRoot, absFilePath));
     file.path = normalizedPath;
     file.history = [normalizedPath];
   };
+}
+
+function isPluginsOverviewPath(pluginsRoot: string, absPath: string): boolean {
+  return absPath === path.join(pluginsRoot, 'README.md');
 }
 
 function resolvePluginShortName(pluginsRoot: string, absPath: string): string | undefined {

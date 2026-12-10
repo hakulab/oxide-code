@@ -158,6 +158,10 @@ test.describe('oxide-code docs smoke tests', () => {
     await page.goto('/reference/plugins/');
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.locator('h1')).toHaveText('Official Plugins');
+    await expect(page.locator('a[href="/reference/plugins/compaction/"]').first()).toBeVisible();
+    await expect(
+      page.locator('a[href="https://github.com/hakulab/oxide-code/edit/main/plugins/README.md"]'),
+    ).toBeVisible();
 
     const plugins = [
       { short: 'compaction' },

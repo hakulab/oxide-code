@@ -55,7 +55,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 | Document                                                            | Topic                                                                  |
 | ------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| [Official Plugins](reference/plugins/index.md)                      | Shipped official plugins, installation, and auto-enable rules          |
+| [Official Plugins](../plugins/README.md)                            | Shipped official plugins, installation, and auto-enable rules          |
 | [`ox-plugin-compaction`](../plugins/ox-plugin-compaction/README.md) | `ox-plugin-compaction` summarization, file tracking, and prompt config |
 | [`ox-plugin-mcp`](../plugins/ox-plugin-mcp/README.md)               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
 | [`ox-plugin-stats`](../plugins/ox-plugin-stats/README.md)           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |

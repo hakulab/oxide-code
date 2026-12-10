@@ -81,10 +81,10 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 ## Official Plugins
 
-The workspace ships official plugins under `plugins/` covering both the `ox-core` plugin protocol and `ox-tui` rendering. See [Official Plugins](../reference/plugins/index.md) for the catalog, installation, configuration, and usage.
+The workspace ships official plugins under `plugins/` covering both the `ox-core` plugin protocol and `ox-tui` rendering. See [Official Plugins](../../plugins/README.md) for the catalog, installation, configuration, and usage.
 
 ## Next Steps
 
 - [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
-- [Official Plugins](../reference/plugins/index.md): Shipped plugins under `plugins/` as reference implementations.
+- [Official Plugins](../../plugins/README.md): Shipped plugins under `plugins/` as reference implementations.
 - [Configuration](../reference/core/configuration.md): Layering `[[plugins]]` and distributing plugins via `package_roots`.

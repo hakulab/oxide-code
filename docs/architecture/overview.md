@@ -7,16 +7,16 @@ description: Workspace layout, dependency boundaries, and out-of-process extensi
 
 ## Workspace Layout
 
-| Path                     | Role                                                                                                                                                     |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `crates/ox-jsonrpc`      | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                                                         |
-| `crates/ox-core`         | Frontend-agnostic core library: message types, provider configuration, wire adapters, tool registry, and extension hosts.                                |
-| `crates/ox-tui-svg`      | Leaf crate rendering a `ratatui::buffer::Buffer` to deterministic SVG snapshots with vector box-drawing.                                                 |
-| `crates/ox-tui`          | Terminal UI crate built on `ox-core`.                                                                                                                    |
-| `crates/ox-tui-previews` | Internal tooling crate (`publish = false`) generating deterministic `ox-tui` SVG previews, animated demo frames, and SHA-256 parity tests.               |
-| `crates/ox-acp`          | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                                                       |
-| `crates/ox`              | Binary crate (`ox`): CLI parsing and runtime bootstrap.                                                                                                  |
-| `plugins/*`              | Official out-of-process plugins: stdio JSON-RPC core plugins and Unix-socket / stdio TUI plugins. See [Official Plugins](../reference/plugins/index.md). |
+| Path                     | Role                                                                                                                                               |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `crates/ox-jsonrpc`      | Protocol-agnostic leaf crate providing JSON-RPC 2.0 wire types and NDJSON async framing helpers.                                                   |
+| `crates/ox-core`         | Frontend-agnostic core library: message types, provider configuration, wire adapters, tool registry, and extension hosts.                          |
+| `crates/ox-tui-svg`      | Leaf crate rendering a `ratatui::buffer::Buffer` to deterministic SVG snapshots with vector box-drawing.                                           |
+| `crates/ox-tui`          | Terminal UI crate built on `ox-core`.                                                                                                              |
+| `crates/ox-tui-previews` | Internal tooling crate (`publish = false`) generating deterministic `ox-tui` SVG previews, animated demo frames, and SHA-256 parity tests.         |
+| `crates/ox-acp`          | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                                                 |
+| `crates/ox`              | Binary crate (`ox`): CLI parsing and runtime bootstrap.                                                                                            |
+| `plugins/*`              | Official out-of-process plugins: stdio JSON-RPC core plugins and Unix-socket / stdio TUI plugins. See [Official Plugins](../../plugins/README.md). |
 
 ## Dependency Boundaries
 

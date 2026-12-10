@@ -31,11 +31,11 @@ The flake exports core and plugin packages per system:
 
 - `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH`.
 - `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins.
-- `packages.<system>.<plugin>`: Individual official plugin binaries. See [Official Plugins](../reference/plugins/index.md) for package names and descriptions.
+- `packages.<system>.<plugin>`: Individual official plugin binaries. See [Official Plugins](../../plugins/README.md) for package names and descriptions.
 
 ## Overlay
 
-Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.ox` alongside `pkgs.<plugin>` for each shipped plugin listed in [Official Plugins](../reference/plugins/index.md):
+Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.ox` alongside `pkgs.<plugin>` for each shipped plugin listed in [Official Plugins](../../plugins/README.md):
 
 ```nix
 {
@@ -55,7 +55,7 @@ Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.o
 
 ## Home Manager
 
-Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.homeManagerModules.oxide-code`) in your Home Manager configuration to enable `programs.oxide-code`. Official plugins are installed by default and can be disabled individually under `defaultPlugins.<name>` (see [Official Plugins](../reference/plugins/index.md) for plugin names):
+Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.homeManagerModules.oxide-code`) in your Home Manager configuration to enable `programs.oxide-code`. Official plugins are installed by default and can be disabled individually under `defaultPlugins.<name>` (see [Official Plugins](../../plugins/README.md) for plugin names):
 
 ```nix
 { inputs, ... }:
@@ -84,6 +84,6 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
 
 - `programs.oxide-code.enable`: Install `ox` and manage its configuration.
 - `programs.oxide-code.package`: Core package to install (defaults to `packages.<system>.ox` from this flake).
-- `programs.oxide-code.defaultPlugins.<name>`: Install the corresponding official plugin binary (defaults to `true` for every plugin listed in [Official Plugins](../reference/plugins/index.md)).
+- `programs.oxide-code.defaultPlugins.<name>`: Install the corresponding official plugin binary (defaults to `true` for every plugin listed in [Official Plugins](../../plugins/README.md)).
 - `programs.oxide-code.plugins`: Extra plugin packages installed alongside `ox` in `home.packages`.
 - `programs.oxide-code.settings`: Freeform TOML attribute set written to `$XDG_CONFIG_HOME/ox/config.toml` when non-empty. See the [Configuration](../reference/core/configuration.md) reference for the full schema.
