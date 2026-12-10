@@ -12,7 +12,7 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
     hero: {
       title: 'oxide-code',
       tagline:
-        'Minimal Rust AI coding agent harness with out-of-process extensions, declarative TUI, and ACP.',
+        'Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent harness with direct control over models, gateways, and config.',
       actions: [
         {
           text: 'Get Started',
@@ -43,31 +43,37 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 
   <CardGrid>
     <Card title="Minimal Rust Core" icon="rocket">
-      Small, TUI-free Rust core (<code>ox-core</code>) with SQLite persistence, zero telemetry, and
-      a workspace trust gate. ~12 MiB stripped binary, &lt;10 ms startup, ~12 MiB idle TUI RSS, and
-      sub-millisecond frame draws. <a href="/architecture/overview/">Architecture →</a> ·{' '}
+      ~12 MiB stripped binary, &lt;10 ms startup, ~12 MiB idle TUI memory, sub-millisecond frame
+      draws, local SQLite sessions, and zero telemetry.{' '}
+      <a href="/architecture/overview/">Architecture →</a> ·{' '}
       <a href="/reference/core/performance/">Performance →</a>
     </Card>
-    <Card title="Out-of-Process Extensions" icon="puzzle">
-      Language-agnostic stdio JSON-RPC 2.0 plugins and out-of-process MCP via{' '}
-      <code>ox-plugin-mcp</code>. <a href="/guides/building-plugins/">Building plugins →</a>
+    <Card title="Everything-as-a-Plugin" icon="puzzle">
+      Process-isolated JSON-RPC 2.0 plugins in any language for filesystem / shell tools, MCP
+      servers, compaction, statuslines, and fullscreen views.{' '}
+      <a href="/reference/plugins/">Official plugins →</a> ·{' '}
+      <a href="/guides/building-plugins/">Building plugins →</a>
     </Card>
-    <Card title="Customizable Control" icon="padlock">
-      Hook-routed <code>PermissionRequest</code> gate, unified subagents, and deterministic
-      matcher-triggered skills. <a href="/reference/extensions/hooks/">Hooks reference →</a>
+    <Card title="Provider-Agnostic Wires & Gateways" icon="external">
+      Direct Anthropic, OpenAI, and Gemini wire adapters with custom gateways, auth commands, and
+      per-model defaults.{' '}
+      <a href="/reference/core/configuration/#models-and-providers">Providers &amp; models →</a> ·{' '}
+      <a href="/reference/core/models/">Model catalog →</a>
     </Card>
-    <Card title="Declarative TUI" icon="setting">
-      Composable TOML color palettes, glyph and layout presets, and configurable out-of-process
-      statuslines. <a href="/reference/tui/tui/">TUI reference →</a> ·{' '}
-      <a href="/reference/tui/statusline/">Statusline →</a>
+    <Card title="Declarative, Themeable TUI" icon="setting">
+      Composable TOML themes, glyph and layout presets, custom keybindings, session resume /
+      branching, and plugin-rendered UI surfaces. <a href="/reference/tui/tui/">TUI reference →</a>{' '}
+      · <a href="/reference/tui/themes/">Themes →</a>
     </Card>
-    <Card title="Reproducible Packaging" icon="nix">
-      Layered TOML configuration and shareable <code>package_roots</code> for Nix and Home Manager.{' '}
-      <a href="/guides/nix/">Nix guide →</a>
+    <Card title="Reproducible, Auditable Control" icon="padlock">
+      Layered read-only TOML config and shareable bundles for Git and Nix, workspace trust gates,
+      permission hooks, subagents, and matcher-triggered skills.{' '}
+      <a href="/guides/nix/">Nix guide →</a> · <a href="/reference/extensions/hooks/">Hooks →</a>
     </Card>
-    <Card title="Native ACP & Headless" icon="laptop">
-      Native <code>ox acp</code> stdio server (<code>ox-acp</code>, zero TUI dependency) for editors
-      alongside headless <code>ox run</code>.{' '}
+    <Card title="Headless CLI & Native ACP" icon="laptop">
+      Scriptable non-interactive runs (<code>ox run</code>) alongside a native Agent Client Protocol
+      server (<code>ox acp</code>) for editor integration.{' '}
+      <a href="/reference/core/cli/">CLI reference →</a> ·{' '}
       <a href="/reference/extensions/acp/">ACP reference →</a>
     </Card>
   </CardGrid>
