@@ -374,40 +374,6 @@ mod tests {
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
 
-    fn write_skill(root: &std::path::Path, dir: &str, content: &str) {
-        let skill_dir = root.join(dir);
-        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-        std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
-    }
-
-    fn sample_skills(root: &std::path::Path) -> SkillRegistry {
-        write_skill(
-            root,
-            "review",
-            indoc! {"
-                ---
-                name: review
-                description: Review changes for correctness
-                ---
-
-                Inspect all modified files carefully.
-            "},
-        );
-        write_skill(
-            root,
-            "help",
-            indoc! {"
-                ---
-                name: help
-                description: Skill colliding with /help
-                ---
-
-                Skill help body.
-            "},
-        );
-        SkillRegistry::discover(&[root.to_path_buf()])
-    }
-
     #[test]
     fn shared_prefix_merges_commands_and_skills_at_line_start_and_skills_only_inline() {
         let temp = TempDir::new().expect("tempdir");
@@ -520,5 +486,72 @@ mod tests {
         assert_eq!(expanded.matches(r#"<skill name="review">"#).count(), 1);
         assert!(expanded.contains("Inspect all modified files carefully."));
         assert!(expanded.ends_with("please $review this and $review $HOME"));
+    }
+
+    #[test]
+    fn detect_suppresses_mid_word_slash_at_and_skill_triggers() {
+        let temp = TempDir::new().expect("tempdir");
+        std::fs::create_dir_all(temp.path().join("src")).expect("create src");
+        std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").expect("write main.rs");
+        let skills = sample_skills(temp.path());
+        let commands = CommandRegistry::with_builtins();
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: Some(&skills),
+            cwd: Some(temp.path()),
+            cached_files: None,
+        };
+
+        let suppressed = [
+            ("url with slash", "https://example.com/help"),
+            ("relative path with slash", "path/to/file"),
+            ("email with at", "user@example.com"),
+            ("mid-word file trigger", "foo@main"),
+            ("mid-word skill trigger", "price$review"),
+            ("mid-line command trigger", "please /help"),
+        ];
+
+        for (name, input) in suppressed {
+            assert_eq!(
+                router.detect(input, input.len(), &ctx),
+                None,
+                "{name}: `{input}` must not activate a trigger"
+            );
+        }
+    }
+
+    fn write_skill(root: &std::path::Path, dir: &str, content: &str) {
+        let skill_dir = root.join(dir);
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
+    }
+
+    fn sample_skills(root: &std::path::Path) -> SkillRegistry {
+        write_skill(
+            root,
+            "review",
+            indoc! {"
+                ---
+                name: review
+                description: Review changes for correctness
+                ---
+
+                Inspect all modified files carefully.
+            "},
+        );
+        write_skill(
+            root,
+            "help",
+            indoc! {"
+                ---
+                name: help
+                description: Skill colliding with /help
+                ---
+
+                Skill help body.
+            "},
+        );
+        SkillRegistry::discover(&[root.to_path_buf()])
     }
 }

@@ -10,10 +10,6 @@ use super::{
 use crate::style::theme::Theme;
 use crate::test_support::line_text;
 
-fn rendered_text(lines: &[Line<'_>]) -> String {
-    lines.iter().map(line_text).collect::<Vec<_>>().join("\n")
-}
-
 #[test]
 fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
     let theme = Theme::default();
@@ -796,9 +792,53 @@ fn extract_code_blocks_handles_fenced_unlabeled_and_multiple_blocks() {
 }
 
 #[test]
+fn render_markdown_ascii_renders_tables_blockquotes_bullets_and_rules() {
+    let theme = Theme::default();
+    let md = indoc! {"
+        > Quoted line
+        > > Nested quote
+
+        - Outer bullet
+          - Inner bullet
+
+        ---
+
+        | Key | Val |
+        | :--- | ---: |
+        | alpha | 1 |"
+    };
+
+    let opts = MarkdownOptions::new(&theme).width(Some(30)).ascii(true);
+    let rendered = rendered_text(&render_markdown(md, &opts));
+    assert!(
+        rendered.is_ascii(),
+        "ASCII markdown output contained non-ASCII:\n{rendered}"
+    );
+    insta::assert_snapshot!(rendered, @"
+    | Quoted line
+    | | Nested quote
+
+    * Outer bullet
+      * Inner bullet
+
+    ------------------------------
+
+    +-------+-----+
+    | Key   | Val |
+    +-------+-----+
+    | alpha |   1 |
+    +-------+-----+
+    ");
+}
+
+#[test]
 fn extract_code_blocks_returns_empty_when_none_present() {
     assert_eq!(
         extract_code_blocks("Just a paragraph with `inline` code."),
         Vec::new()
     );
+}
+
+fn rendered_text(lines: &[Line<'_>]) -> String {
+    lines.iter().map(line_text).collect::<Vec<_>>().join("\n")
 }

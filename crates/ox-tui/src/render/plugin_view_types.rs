@@ -262,7 +262,7 @@ mod tests {
                     "label": "Overview",
                     "scope_label": "Last 7 days",
                     "filterable": true,
-                    "lines": [concat!("\x1b[1m", "Hello", "\x1b[0m"), "Line 2"],
+                    "lines": ["\x1b[1mHello\x1b[0m", "Line 2"],
                 },
                 {
                     "label": "Models",

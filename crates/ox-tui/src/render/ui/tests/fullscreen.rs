@@ -68,74 +68,54 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
 }
 
 #[test]
-fn render_fullscreen_resume_footers_empty_list_and_preview_states() {
-    let (mut app, store) = test_app_with_sessions([
-        SessionSeed::new("s-empty")
-            .title("Empty Session")
-            .working_dir("/a/b/c/ox"),
-        SessionSeed::new("s-active")
-            .title("")
-            .working_dir("/a/b/c/ox")
-            .message(Message::user("only one")),
-    ]);
-    let fork_id = store
-        .lock()
-        .unwrap()
-        .fork_session("s-active", ForkPoint::Head)
-        .unwrap()
-        .id;
+fn render_fullscreen_resume_ascii_and_empty_preview_states() {
+    let (mut app, fork_id) = open_ascii_resume_app();
 
-    let mut ascii_cfg = TuiConfig::default();
-    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
-    ascii_cfg.apply(&ascii_patch);
+    let wide = render_snapshot(&app, 110, 16).replace(&fork_id, "<fork-id>");
 
-    app = app
-        .with_tui_config(ascii_cfg)
-        .with_cwd("/a/b/c/ox")
-        .with_session_id("s-active");
-
-    type_text(&mut app, "/resume");
-    app.handle_key(key(KeyCode::Enter));
-
-    let mut sections = Vec::new();
-
-    // Wide layout with ASCII border, untitled session, fork badge, and shortened path
-    sections.push((
-        "wide",
-        render_snapshot(&app, 110, 16).replace(&fork_id, "<fork-id>"),
-    ));
-
-    // Filter to s-empty so it is deterministically selected for empty-preview, rename, and delete.
     type_text(&mut app, "s-empty");
-    sections.push(("empty_preview_wide", render_snapshot(&app, 110, 16)));
+    let empty_preview_wide = render_snapshot(&app, 110, 16);
 
-    // Narrow preview-only mode on the empty session
     app.handle_key(ctrl('e'));
-    sections.push(("empty_preview_narrow", render_snapshot(&app, 80, 16)));
+    let empty_preview_narrow = render_snapshot(&app, 80, 16);
     app.handle_key(ctrl('e'));
 
-    // Rename footer (ASCII preset uses `|` separator)
+    type_text(&mut app, "zzz-no-match");
+    let empty_filtered = render_snapshot(&app, 110, 16);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("wide", wide),
+        ("empty_preview_wide", empty_preview_wide),
+        ("empty_preview_narrow", empty_preview_narrow),
+        ("empty_filtered", empty_filtered),
+    ]));
+    assert_ne!(fork_id, "");
+}
+
+#[test]
+fn render_fullscreen_resume_action_footers() {
+    let (mut app, _fork_id) = open_ascii_resume_app();
+
+    type_text(&mut app, "s-empty");
+
     app.handle_key(ctrl('r'));
-    sections.push(("rename_footer", render_snapshot(&app, 100, 16)));
+    let rename_footer = render_snapshot(&app, 100, 16);
     app.handle_key(key(KeyCode::Esc));
 
-    // Delete-confirm footer (on non-active session)
     app.handle_key(ctrl('d'));
-    sections.push(("delete_footer", render_snapshot(&app, 100, 16)));
+    let delete_footer = render_snapshot(&app, 100, 16);
     app.handle_key(key(KeyCode::Esc));
 
-    // Clear query, then filter to s-active for the notice footer.
     app.handle_key(key(KeyCode::Esc));
     type_text(&mut app, "s-active");
     app.handle_key(ctrl('d'));
-    sections.push(("active_delete_notice", render_snapshot(&app, 100, 16)));
+    let active_delete_notice = render_snapshot(&app, 100, 16);
 
-    // Empty filtered list in wide layout
-    type_text(&mut app, "zzz-no-match");
-    sections.push(("empty_filtered", render_snapshot(&app, 110, 16)));
-
-    assert_snapshot!(render_snapshot_matrix(sections));
-    assert_ne!(fork_id, "");
+    assert_snapshot!(render_snapshot_matrix([
+        ("rename_footer", rename_footer),
+        ("delete_footer", delete_footer),
+        ("active_delete_notice", active_delete_notice),
+    ]));
 }
 
 #[test]
@@ -234,6 +214,37 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
 
     // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
     assert_snapshot!(render_snapshot(&app, 110, 5));
+}
+
+fn open_ascii_resume_app() -> (App, String) {
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-empty")
+            .title("Empty Session")
+            .working_dir("/a/b/c/ox"),
+        SessionSeed::new("s-active")
+            .title("")
+            .working_dir("/a/b/c/ox")
+            .message(Message::user("only one")),
+    ]);
+    let fork_id = store
+        .lock()
+        .unwrap()
+        .fork_session("s-active", ForkPoint::Head)
+        .unwrap()
+        .id;
+
+    let mut ascii_cfg = TuiConfig::default();
+    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
+    ascii_cfg.apply(&ascii_patch);
+
+    app = app
+        .with_tui_config(ascii_cfg)
+        .with_cwd("/a/b/c/ox")
+        .with_session_id("s-active");
+
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+    (app, fork_id)
 }
 
 fn resume_state(app: &App) -> &ResumeState {

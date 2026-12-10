@@ -769,6 +769,39 @@ fn shift_modified_mouse_events_are_ignored_and_empty_hit_map_wheel_falls_back() 
     assert_eq!(app.scroll(), 0);
 }
 
+#[test]
+fn non_left_mouse_clicks_and_drag_events_are_ignored() {
+    let mut app = test_app();
+    push_completed_tool_turn(&mut app, "check", "read_file", "ok");
+    let buf = render_buffer(&app, 80, 14);
+    let (tool_col, tool_row) = find_text(&buf, "read_file");
+
+    let ignored = [
+        ("right click", MouseEventKind::Down(MouseButton::Right)),
+        ("middle click", MouseEventKind::Down(MouseButton::Middle)),
+        ("left release", MouseEventKind::Up(MouseButton::Left)),
+        ("left drag", MouseEventKind::Drag(MouseButton::Left)),
+        ("mouse move", MouseEventKind::Moved),
+    ];
+
+    for (name, kind) in ignored {
+        assert_eq!(
+            app.handle_mouse(MouseEvent {
+                kind,
+                column: tool_col,
+                row: tool_row,
+                modifiers: KeyModifiers::NONE,
+            }),
+            None,
+            "{name}: should return None"
+        );
+        assert!(
+            !app.expanded(),
+            "{name}: must not toggle tool call expansion"
+        );
+    }
+}
+
 fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {
     app.submit_user_message(prompt.into(), Vec::new());
     app.apply_agent_event(AgentEvent::ToolCallStart {

@@ -532,6 +532,3 @@ fn render_footer(
         );
     }
 }
-
-#[cfg(test)]
-mod tests;

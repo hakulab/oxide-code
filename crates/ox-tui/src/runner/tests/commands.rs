@@ -30,10 +30,6 @@ use super::noop_loop_handlers;
 use crate::app::{App, TranscriptEntry};
 use crate::clipboard::ClipboardContent;
 
-fn idle_active_turn() -> ActiveTurn {
-    ActiveTurn::default()
-}
-
 #[test]
 fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
     let mut app = App::new("test-model").with_messages(vec![
@@ -72,23 +68,32 @@ fn apply_compact_result_replaces_messages_and_resets_context_tokens() {
 }
 
 #[test]
-fn apply_compact_result_reports_nothing_to_compact() {
-    let mut app = App::new("test-model");
-    apply_compact_result(&mut app, Err(CompactionError::NothingToCompact));
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System("Nothing to compact yet.".into()))
-    );
-}
+fn apply_compact_result_reports_errors() {
+    let cases = [
+        (
+            "nothing to compact",
+            CompactionError::NothingToCompact,
+            "Nothing to compact yet.",
+        ),
+        (
+            "empty summary",
+            CompactionError::EmptySummary,
+            "compaction failed:",
+        ),
+    ];
 
-#[test]
-fn apply_compact_result_reports_compaction_failure() {
-    let mut app = App::new("test-model");
-    apply_compact_result(&mut app, Err(CompactionError::EmptySummary));
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("compaction failed:")
-    ));
+    for (name, err, expected_substr) in cases {
+        let mut app = App::new("test-model");
+        apply_compact_result(&mut app, Err(err));
+        assert!(
+            matches!(
+                app.entries().last(),
+                Some(TranscriptEntry::System(msg)) if msg.contains(expected_substr)
+            ),
+            "{name}: expected {expected_substr:?}, got {:?}",
+            app.entries().last()
+        );
+    }
 }
 
 #[tokio::test]
@@ -531,91 +536,6 @@ fn write_file_and_report_formats_singular_line_and_reports_errors() {
     ));
 }
 
-async fn mock_command_plugin(
-    name: &str,
-    command: &str,
-    response: PluginCommandOutput,
-) -> Arc<PluginClient> {
-    let (client_write, server_read) = tokio::io::duplex(4096);
-    let (server_write, client_read) = tokio::io::duplex(4096);
-    let manifest = PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands: vec![PluginCommand {
-            name: command.into(),
-            description: "Mock command".into(),
-            default_keybinding: None,
-            arguments: Vec::new(),
-        }],
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-    };
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(server_read);
-        let mut server_write = server_write;
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            let init_resp = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": manifest,
-            });
-            let mut raw = serde_json::to_string(&init_resp).expect("serialize init response");
-            raw.push('\n');
-            _ = server_write.write_all(raw.as_bytes()).await;
-            _ = server_write.flush().await;
-        }
-        line.clear();
-        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            let invoke_resp = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 2,
-                "result": response,
-            });
-            let mut raw = serde_json::to_string(&invoke_resp).expect("serialize invoke response");
-            raw.push('\n');
-            _ = server_write.write_all(raw.as_bytes()).await;
-            _ = server_write.flush().await;
-        }
-    });
-    Arc::new(
-        PluginClient::from_io(
-            client_read,
-            client_write,
-            serde_json::Value::Null,
-            Duration::from_secs(2),
-            Arc::new(NoopHostCallback),
-        )
-        .await
-        .expect("connect mock command plugin"),
-    )
-}
-
-#[test]
-fn spawn_plugin_command_reports_missing_plugin() {
-    let mut app = App::new("test-model");
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    spawn_plugin_command(
-        &mut app,
-        &tx,
-        "ox-missing".into(),
-        "ping".into(),
-        String::new(),
-        (104, 25),
-    );
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "plugin `ox-missing` is not available".into()
-        ))
-    );
-    assert!(rx.try_recv().is_err());
-}
-
 #[tokio::test]
 async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
     let expected = PluginCommandOutput {
@@ -643,94 +563,94 @@ async fn spawn_plugin_command_invokes_plugin_and_forwards_outcome() {
 }
 
 #[test]
-fn apply_plugin_command_outcome_appends_markdown_entry() {
+fn spawn_plugin_command_reports_missing_plugin() {
     let mut app = App::new("test-model");
-    let mut active_turn = idle_active_turn();
-    let mut handlers = noop_loop_handlers::<TestBackend>();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    spawn_plugin_command(
+        &mut app,
+        &tx,
+        "ox-missing".into(),
+        "ping".into(),
+        String::new(),
+        (104, 25),
+    );
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "plugin `ox-missing` is not available".into()
+        ))
+    );
+    assert!(rx.try_recv().is_err());
+}
 
-    apply_plugin_command_outcome(
-        PluginCommandOutcome {
-            plugin: "ox-stats".into(),
-            command: "stats".into(),
-            args: String::new(),
-            viewport: (104, 25),
-            is_resize_refresh: false,
-            expected_generation: None,
-            parsed_view: None,
-            result: Ok(PluginCommandOutput {
+#[test]
+fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() {
+    let cases = [
+        (
+            "markdown output",
+            Ok(PluginCommandOutput {
                 content: "## Custom Stats".into(),
                 description: None,
                 mode: PluginCommandOutputMode::Markdown,
                 view: None,
             }),
-        },
-        &mut app,
-        &mut active_turn,
-        &mut handlers,
-    );
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::Markdown("## Custom Stats".into()))
-    );
-}
-
-#[test]
-fn apply_plugin_command_outcome_appends_system_entry() {
-    let mut app = App::new("test-model");
-    let mut active_turn = idle_active_turn();
-    let mut handlers = noop_loop_handlers::<TestBackend>();
-
-    apply_plugin_command_outcome(
-        PluginCommandOutcome {
-            plugin: "ox-stats".into(),
-            command: "stats".into(),
-            args: String::new(),
-            viewport: (104, 25),
-            is_resize_refresh: false,
-            expected_generation: None,
-            parsed_view: None,
-            result: Ok(PluginCommandOutput {
+            Some(TranscriptEntry::Markdown("## Custom Stats".into())),
+            None,
+        ),
+        (
+            "system output",
+            Ok(PluginCommandOutput {
                 content: "done".into(),
                 description: None,
                 mode: PluginCommandOutputMode::System,
                 view: None,
             }),
-        },
-        &mut app,
-        &mut active_turn,
-        &mut handlers,
-    );
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System("done".into()))
-    );
-}
+            Some(TranscriptEntry::System("done".into())),
+            None,
+        ),
+        (
+            "plugin error",
+            Err(PluginError::Closed),
+            None,
+            Some("plugin `ox-stats` command `/stats` failed"),
+        ),
+    ];
 
-#[test]
-fn apply_plugin_command_outcome_reports_plugin_error() {
-    let mut app = App::new("test-model");
-    let mut active_turn = idle_active_turn();
-    let mut handlers = noop_loop_handlers::<TestBackend>();
+    for (name, result, exact_entry, err_substr) in cases {
+        let mut app = App::new("test-model");
+        let mut active_turn = idle_active_turn();
+        let mut handlers = noop_loop_handlers::<TestBackend>();
 
-    apply_plugin_command_outcome(
-        PluginCommandOutcome {
-            plugin: "ox-stats".into(),
-            command: "stats".into(),
-            args: String::new(),
-            viewport: (104, 25),
-            is_resize_refresh: false,
-            expected_generation: None,
-            parsed_view: None,
-            result: Err(PluginError::Closed),
-        },
-        &mut app,
-        &mut active_turn,
-        &mut handlers,
-    );
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("plugin `ox-stats` command `/stats` failed")
-    ));
+        apply_plugin_command_outcome(
+            PluginCommandOutcome {
+                plugin: "ox-stats".into(),
+                command: "stats".into(),
+                args: String::new(),
+                viewport: (104, 25),
+                is_resize_refresh: false,
+                expected_generation: None,
+                parsed_view: None,
+                result,
+            },
+            &mut app,
+            &mut active_turn,
+            &mut handlers,
+        );
+
+        if let Some(expected) = exact_entry {
+            assert_eq!(app.entries().last(), Some(&expected), "{name}");
+        }
+        if let Some(substr) = err_substr {
+            assert!(
+                matches!(
+                    app.entries().last(),
+                    Some(TranscriptEntry::System(msg)) if msg.contains(substr)
+                ),
+                "{name}: expected {substr:?}, got {:?}",
+                app.entries().last()
+            );
+        }
+    }
 }
 
 #[test]
@@ -956,4 +876,72 @@ async fn spawn_clipboard_paste_with_reports_reader_panic() {
         .expect("panic outcome")
         .expect_err("expected join error");
     assert!(panic_err.contains("panicked"));
+}
+
+fn idle_active_turn() -> ActiveTurn {
+    ActiveTurn::default()
+}
+
+async fn mock_command_plugin(
+    name: &str,
+    command: &str,
+    response: PluginCommandOutput,
+) -> Arc<PluginClient> {
+    let (client_write, server_read) = tokio::io::duplex(4096);
+    let (server_write, client_read) = tokio::io::duplex(4096);
+    let manifest = PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        tools: Vec::new(),
+        commands: vec![PluginCommand {
+            name: command.into(),
+            description: "Mock command".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        }],
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+    };
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_read);
+        let mut server_write = server_write;
+        let mut line = String::new();
+        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let init_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": manifest,
+            });
+            let mut raw = serde_json::to_string(&init_resp).expect("serialize init response");
+            raw.push('\n');
+            _ = server_write.write_all(raw.as_bytes()).await;
+            _ = server_write.flush().await;
+        }
+        line.clear();
+        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let invoke_resp = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": response,
+            });
+            let mut raw = serde_json::to_string(&invoke_resp).expect("serialize invoke response");
+            raw.push('\n');
+            _ = server_write.write_all(raw.as_bytes()).await;
+            _ = server_write.flush().await;
+        }
+    });
+    Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            serde_json::Value::Null,
+            Duration::from_secs(2),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("connect mock command plugin"),
+    )
 }

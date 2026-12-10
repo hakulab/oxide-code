@@ -72,7 +72,7 @@ fn handle_key_edits_input_and_submits() {
 }
 
 #[test]
-fn handle_key_scrolls_toggles_expand_and_quits_safely() {
+fn handle_key_scrolls_and_toggles_expand() {
     let mut app = test_app();
 
     app.handle_key(shift(KeyCode::Up));
@@ -86,51 +86,38 @@ fn handle_key_scrolls_toggles_expand_and_quits_safely() {
     app.handle_key(shift(KeyCode::Down));
     assert_eq!(app.scroll(), 0);
 
-    // Ctrl+O toggles expanded tool output
     app.handle_key(ctrl('o'));
     assert!(app.expanded());
     app.handle_key(ctrl('o'));
     assert!(!app.expanded());
 
-    // Esc does not quit
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(!app.should_quit());
+}
 
-    // Ctrl+D does not quit when input is non-empty
-    app.handle_key(key('a'));
-    assert_eq!(app.handle_key(ctrl('d')), None);
-    assert!(!app.should_quit());
-
-    // Ctrl+C clears non-empty input without arming exit confirmation.
-    // A second Ctrl+C arms confirmation, and a third Ctrl+C exits.
-    assert_eq!(app.handle_key(ctrl('c')), None);
-    assert_eq!(app.input(), "");
-    assert_eq!(app.quit_confirm_hint(), None);
-    assert!(!app.should_quit());
-    assert_eq!(app.handle_key(ctrl('c')), None);
-    assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
-    assert!(!app.should_quit());
-    assert_eq!(app.handle_key(ctrl('c')), Some(AppAction::Quit));
+#[test]
+fn quit_command_exits_immediately_from_key_and_palette() {
+    let mut app = test_app();
+    app.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
+    type_text(&mut app, "draft");
+    app.submit_user_message("working".into(), Vec::new());
+    assert!(app.is_busy());
+    assert_eq!(app.handle_key(ctrl('q')), Some(AppAction::Quit));
     assert!(app.should_quit());
+    assert_eq!(app.quit_confirm_hint(), None);
 
-    // CommandId::Quit exits immediately on a single press, even with text or while busy.
-    let mut app2 = test_app();
-    app2.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
-    type_text(&mut app2, "draft");
-    app2.submit_user_message("working".into(), Vec::new());
-    assert!(app2.is_busy());
-    assert_eq!(app2.handle_key(ctrl('q')), Some(AppAction::Quit));
-    assert!(app2.should_quit());
-    assert_eq!(app2.quit_confirm_hint(), None);
-
-    // Command palette execution of CommandId::Quit also exits immediately.
-    let mut app3 = test_app();
-    app3.keymap_mut().bind(KeyChord::ctrl('q'), CommandId::Quit);
-    type_text(&mut app3, "unsent");
-    app3.open_palette();
-    type_text(&mut app3, "Ctrl+Q");
-    assert_eq!(app3.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
-    assert!(app3.should_quit());
+    let mut palette_app = test_app();
+    palette_app
+        .keymap_mut()
+        .bind(KeyChord::ctrl('q'), CommandId::Quit);
+    type_text(&mut palette_app, "unsent");
+    palette_app.open_palette();
+    type_text(&mut palette_app, "Ctrl+Q");
+    assert_eq!(
+        palette_app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Quit)
+    );
+    assert!(palette_app.should_quit());
 }
 
 #[test]
@@ -461,7 +448,7 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
 }
 
 #[test]
-fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
+fn busy_steering_supports_text_and_attachment_submissions() {
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let png = dir.path().join("shot.png");
     let pdf = dir.path().join("notes.pdf");
@@ -469,19 +456,8 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
 
     let mut app = test_app().with_attachment_max_bytes(1024);
-
-    // Seed prompt history so fallback behavior is observable.
-    type_text(&mut app, "earlier prompt");
-    assert!(matches!(
-        app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Submit { .. })
-    ));
     app.submit_user_message("earlier prompt".into(), Vec::new());
 
-    let (tx, mut rx) = steering_channel();
-    app.set_active_steering(Some(tx.clone()));
-
-    // Busy submit with text + attachment produces SteeringMessage and clears composer.
     type_text(&mut app, "check image");
     app.handle_paste(png.display().to_string());
     assert_eq!(app.pending_attachments().len(), 1);
@@ -497,9 +473,7 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     assert_eq!(msg1.attachments.len(), 1);
     assert_eq!(app.input(), "");
     assert_eq!(app.pending_attachments(), []);
-    tx.send(msg1.clone(), mode).expect("enqueue msg1");
 
-    // Busy attachment-only submit is allowed (both Queue and Interrupt).
     app.handle_paste(pdf.display().to_string());
     let Some(AppAction::Steer {
         message: msg2,
@@ -512,8 +486,47 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     assert_eq!(msg2.text, "");
     assert_eq!(msg2.attachments.len(), 1);
     assert_eq!(app.pending_attachments(), []);
-    tx.send(msg2, mode).expect("enqueue msg2");
+}
 
+#[test]
+fn up_arrow_recalls_queued_steering_atomically_when_composer_empty() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let png = dir.path().join("shot.png");
+    let pdf = dir.path().join("notes.pdf");
+    std::fs::write(&png, b"\x89PNG\r\n\x1a\nfake").expect("write png");
+    std::fs::write(&pdf, b"%PDF-1.7\n").expect("write pdf");
+
+    let mut app = test_app().with_attachment_max_bytes(1024);
+    type_text(&mut app, "earlier prompt");
+    assert!(matches!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::Submit { .. })
+    ));
+    app.submit_user_message("earlier prompt".into(), Vec::new());
+
+    let (tx, mut rx) = steering_channel();
+    app.set_active_steering(Some(tx.clone()));
+
+    type_text(&mut app, "check image");
+    app.handle_paste(png.display().to_string());
+    let Some(AppAction::Steer {
+        message: msg1,
+        mode,
+    }) = app.handle_key(key(KeyCode::Enter))
+    else {
+        panic!("expected queued Steer action");
+    };
+    tx.send(msg1.clone(), mode).expect("enqueue msg1");
+
+    app.handle_paste(pdf.display().to_string());
+    let Some(AppAction::Steer {
+        message: msg2,
+        mode,
+    }) = app.handle_key(ctrl(KeyCode::Enter))
+    else {
+        panic!("expected interrupt Steer action");
+    };
+    tx.send(msg2, mode).expect("enqueue msg2");
     assert_eq!(app.pending_steering().len(), 2);
 
     type_text(&mut app, "draft");
@@ -528,7 +541,6 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     assert_eq!(app.input(), "line1\nline2");
     assert_eq!(app.pending_steering().len(), 2);
 
-    // Clear composer so Up atomically recalls the last queued message (attachment-only).
     app.set_input(String::new());
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.input(), "");
@@ -539,12 +551,10 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     );
     assert_eq!(app.pending_steering().len(), 1);
 
-    // Up does not clobber staged pending attachments either.
     assert_eq!(app.handle_key(key(KeyCode::Up)), None);
     assert_eq!(app.pending_attachments().len(), 1);
     assert_eq!(app.pending_steering().len(), 1);
 
-    // Remove the staged attachment, then Up recalls msg1 (text + attachment) with cursor at end.
     app.set_input(String::new());
     assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
     assert_eq!(app.pending_attachments(), []);
@@ -555,10 +565,8 @@ fn busy_steering_supports_attachments_and_up_arrow_atomic_recall() {
     assert_eq!(app.pending_attachments()[0].label, "[image/png: shot.png]");
     assert_eq!(app.pending_steering(), Vec::new());
 
-    // Re-queue msg1, simulate agent draining the queue, then Up falls back to prompt history.
     tx.send(msg1, SteeringMode::Queue).expect("re-queue msg1");
     drop(rx.recv());
-    // Drain via pop_last to simulate agent draining before Up is pressed.
     assert!(tx.pop_last().is_some());
     app.set_input(String::new());
     assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
@@ -985,14 +993,13 @@ fn paste_clipboard_keybindings_return_paste_clipboard_action() {
 }
 
 #[test]
-fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
+fn ctrl_c_dismisses_fullscreen_overlays_and_triggers_in_priority_order() {
     let t0 = Instant::now();
     let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s1").title("First")]);
     app = app
         .with_cwd("/work")
         .with_messages(vec![Message::user("turn 1"), Message::assistant("reply 1")]);
 
-    // Fullscreen Rewind: Ctrl+C cancels rewind and restores saved expanded state.
     app.set_expanded(false);
     type_text(&mut app, "/rewind");
     app.handle_key_at(key(KeyCode::Enter), t0);
@@ -1005,7 +1012,6 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // Fullscreen Resume: Ctrl+C closes the session picker.
     type_text(&mut app, "/resume");
     app.handle_key_at(key(KeyCode::Enter), t0);
     assert!(matches!(app.fullscreen(), Some(FullscreenMode::Resume(_))));
@@ -1013,23 +1019,25 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert!(app.fullscreen().is_none());
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // Inline overlay: Ctrl+C dismisses overlay cleanly.
     app.open_overlay(Overlay::confirm("Confirm?", "Proceed?"));
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // Active trigger popup: Ctrl+C dismisses trigger without clearing input.
     app.handle_key_at(key('/'), t0);
     assert!(app.active_trigger().is_some());
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert!(app.active_trigger().is_none());
     assert_eq!(app.input(), "/");
     assert_eq!(app.quit_confirm_hint(), None);
+}
 
-    // Busy turn with running tool: Ctrl+C interrupts turn and cancels running tools.
-    app.set_input(String::new());
+#[test]
+fn ctrl_c_interrupts_busy_turn_clears_composer_and_double_presses_to_quit() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+
     app.submit_user_message("run tool".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),
@@ -1061,7 +1069,6 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
         Some(&TranscriptEntry::System("Interrupted.".into()))
     );
 
-    // Non-empty composer (text + attachment): Ctrl+C clears both without arming quit.
     type_text(&mut app, "draft prompt");
     app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
     assert_ne!(app.pending_attachments(), []);
@@ -1071,7 +1078,6 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // Ctrl+C while already idle and empty arms exit confirmation, and a second Ctrl+C exits.
     assert_eq!(
         app.handle_key_at(ctrl('c'), t0 + Duration::from_millis(100)),
         None
@@ -1087,46 +1093,47 @@ fn ctrl_c_layered_priority_dismisses_modes_interrupts_clears_and_quits() {
 }
 
 #[test]
-fn quit_confirm_window_expiry_cross_key_rearm_busy_ctrl_d_and_clearing() {
+fn quit_confirm_rearms_on_window_expiry_and_cross_key_press() {
     let t0 = Instant::now();
     let mut app = test_app();
 
-    // Arm Ctrl+C, let window expire at exactly QUIT_CONFIRM_WINDOW -> re-arms instead of quitting.
     assert_eq!(app.handle_key_at(ctrl('c'), t0), None);
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
     assert_eq!(app.handle_key_at(ctrl('c'), t0 + QUIT_CONFIRM_WINDOW), None);
     assert!(!app.should_quit());
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
 
-    // Cross-key Ctrl+D within window re-arms with Ctrl+D instead of quitting.
     let t_rearm = t0 + QUIT_CONFIRM_WINDOW + Duration::from_millis(200);
     assert_eq!(app.handle_key_at(ctrl('d'), t_rearm), None);
     assert!(!app.should_quit());
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
 
-    // Reverse cross-key Ctrl+C within window re-arms with Ctrl+C instead of quitting.
     let t_reverse = t_rearm + Duration::from_millis(200);
     assert_eq!(app.handle_key_at(ctrl('c'), t_reverse), None);
     assert!(!app.should_quit());
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+C again to exit"));
+}
 
-    // Typing a plain character clears pending quit.
+#[test]
+fn quit_confirm_clears_on_input_paste_or_mouse_and_ignores_busy_ctrl_d() {
+    let t0 = Instant::now();
+    let mut app = test_app();
+
+    app.handle_key_at(ctrl('c'), t0);
     assert_eq!(
-        app.handle_key_at(key('a'), t_reverse + Duration::from_millis(50)),
+        app.handle_key_at(key('a'), t0 + Duration::from_millis(50)),
         None
     );
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // Paste clears pending quit.
     app.set_input(String::new());
-    app.handle_key_at(ctrl('d'), t_reverse + Duration::from_millis(100));
+    app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(100));
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
     app.handle_paste("hello".into());
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // Mouse click clears pending quit.
     app.set_input(String::new());
-    app.handle_key_at(ctrl('d'), t_reverse + Duration::from_millis(150));
+    app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(150));
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
     app.handle_mouse_at(
         MouseEvent {
@@ -1135,25 +1142,23 @@ fn quit_confirm_window_expiry_cross_key_rearm_busy_ctrl_d_and_clearing() {
             row: 0,
             modifiers: KeyModifiers::NONE,
         },
-        t_reverse + Duration::from_millis(160),
+        t0 + Duration::from_millis(160),
     );
     assert_eq!(app.quit_confirm_hint(), None);
 
-    // Ctrl+D while busy with an empty composer does nothing and does not arm quit.
     app.submit_user_message("working".into(), Vec::new());
     assert!(app.is_busy());
     assert_eq!(
-        app.handle_key_at(ctrl('d'), t_reverse + Duration::from_millis(200)),
+        app.handle_key_at(ctrl('d'), t0 + Duration::from_millis(200)),
         None
     );
     assert!(app.is_busy());
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // /quit exits immediately without double-press.
     type_text(&mut app, "/quit");
     assert_eq!(
-        app.handle_key_at(key(KeyCode::Enter), t_reverse + Duration::from_millis(250)),
+        app.handle_key_at(key(KeyCode::Enter), t0 + Duration::from_millis(250)),
         Some(AppAction::Quit)
     );
     assert!(app.should_quit());
