@@ -483,7 +483,6 @@ fn set_kv_with<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
     use serde::{Deserialize, Serialize};
     use tempfile::TempDir;
 
@@ -552,81 +551,95 @@ mod tests {
     }
 
     #[test]
-    fn record_usage_and_tool_events_persist_all_fields() {
+    fn record_usage_and_tool_events_list_all_fields_in_order_with_since_filter() {
         let store = StateStore::open_in_memory().expect("open in-memory state store");
 
-        let usage_id = store
-            .record_usage(&UsageEvent {
-                ts_ms: 5_000,
-                session_id: Some("session-42".into()),
-                provider: TEST_PROVIDER.into(),
-                model: TEST_MODEL.into(),
-                input_tokens: 400,
-                output_tokens: 150,
-                cache_read_tokens: 50,
-                cache_write_tokens: 0,
-                reasoning_tokens: 90,
-                cost_micros: Some(700),
-                duration_ms: Some(1_500),
-                ttft_ms: Some(210),
-                is_error: true,
-            })
-            .expect("record usage");
-        assert!(usage_id > 0);
+        let older_usage = UsageEvent {
+            ts_ms: 4_000,
+            session_id: Some("session-1".into()),
+            provider: TEST_PROVIDER.into(),
+            model: TEST_MODEL.into(),
+            input_tokens: 100,
+            output_tokens: 40,
+            cache_read_tokens: 10,
+            cache_write_tokens: 5,
+            reasoning_tokens: 0,
+            cost_micros: None,
+            duration_ms: Some(500),
+            ttft_ms: None,
+            is_error: false,
+        };
+        let newer_usage = UsageEvent {
+            ts_ms: 5_000,
+            session_id: Some("session-42".into()),
+            provider: TEST_PROVIDER.into(),
+            model: TEST_MODEL_ALT.into(),
+            input_tokens: 400,
+            output_tokens: 150,
+            cache_read_tokens: 50,
+            cache_write_tokens: 0,
+            reasoning_tokens: 90,
+            cost_micros: Some(700),
+            duration_ms: Some(1_500),
+            ttft_ms: Some(210),
+            is_error: true,
+        };
 
-        let (reasoning, ttft, is_error): (i64, Option<i64>, i64) = store
-            .conn
-            .query_row(
-                "SELECT reasoning_tokens, ttft_ms, is_error FROM usage_events WHERE id = ?1",
-                [usage_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .expect("query usage row");
-        assert_eq!((reasoning, ttft, is_error), (90, Some(210), 1));
+        let first_usage_id = store
+            .record_usage(&older_usage)
+            .expect("record older usage");
+        let second_usage_id = store
+            .record_usage(&newer_usage)
+            .expect("record newer usage");
+        assert!(second_usage_id > first_usage_id);
 
-        let tool_id = store
-            .record_tool_event(&ToolEvent {
-                ts_ms: 5_100,
-                session_id: Some("session-42".into()),
-                tool_name: "bash".into(),
-                is_error: true,
-                duration_ms: Some(340),
-                output_bytes: Some(2_048),
-            })
-            .expect("record tool event");
-        assert!(tool_id > 0);
-
-        let row: (i64, Option<String>, String, i64, Option<i64>, Option<i64>) = store
-            .conn
-            .query_row(
-                indoc! {"
-                    SELECT ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
-                    FROM tool_events
-                    WHERE id = ?1
-                "},
-                [tool_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get(3)?,
-                        row.get(4)?,
-                        row.get(5)?,
-                    ))
-                },
-            )
-            .expect("query tool_events row");
         assert_eq!(
-            row,
-            (
-                5_100,
-                Some("session-42".into()),
-                "bash".into(),
-                1,
-                Some(340),
-                Some(2_048),
-            )
+            store
+                .list_usage_events(None)
+                .expect("list all usage events"),
+            vec![older_usage, newer_usage.clone()]
+        );
+        assert_eq!(
+            store
+                .list_usage_events(Some(5_000))
+                .expect("list usage events since 5000"),
+            vec![newer_usage]
+        );
+
+        let older_tool = ToolEvent {
+            ts_ms: 4_100,
+            session_id: None,
+            tool_name: "read".into(),
+            is_error: false,
+            duration_ms: Some(12),
+            output_bytes: Some(256),
+        };
+        let newer_tool = ToolEvent {
+            ts_ms: 5_100,
+            session_id: Some("session-42".into()),
+            tool_name: "bash".into(),
+            is_error: true,
+            duration_ms: Some(340),
+            output_bytes: Some(2_048),
+        };
+
+        let first_tool_id = store
+            .record_tool_event(&older_tool)
+            .expect("record older tool");
+        let second_tool_id = store
+            .record_tool_event(&newer_tool)
+            .expect("record newer tool");
+        assert!(second_tool_id > first_tool_id);
+
+        assert_eq!(
+            store.list_tool_events(None).expect("list all tool events"),
+            vec![older_tool, newer_tool.clone()]
+        );
+        assert_eq!(
+            store
+                .list_tool_events(Some(5_100))
+                .expect("list tool events since 5100"),
+            vec![newer_tool]
         );
     }
 

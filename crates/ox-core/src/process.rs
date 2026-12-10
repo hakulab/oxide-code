@@ -248,18 +248,17 @@ async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use rustix::io::Errno;
     use rustix::process::{Pid, test_kill_process};
     use tempfile::tempdir;
     use tokio::process::Command;
     use tokio_util::sync::CancellationToken;
 
     use super::{ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD};
+    use crate::test_support::{assert_process_exits, wait_for_pid_file};
 
     fn fixture_script(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -267,48 +266,61 @@ mod tests {
             .join(name)
     }
 
-    async fn wait_for_pid_file(path: &Path) -> Pid {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(raw) = fs::read_to_string(path)
-                && let Ok(pid) = raw.trim().parse::<i32>()
-                && let Some(pid) = Pid::from_raw(pid)
-            {
-                return pid;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for pid file {}",
-                path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
+    #[tokio::test]
+    async fn process_group_guard_kills_on_drop_and_skips_when_disarmed() {
+        let dir = tempdir().expect("tempdir");
 
-    async fn assert_process_exits(pid: Pid, context: &str) {
-        for _ in 0..40 {
-            if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("{context}: process {} still alive", pid.as_raw_nonzero());
-    }
+        // Armed guard sends SIGKILL to the process group on drop.
+        let armed_pid_file = dir.path().join("armed.pid");
+        let mut armed_cmd = Command::new("sh");
+        armed_cmd
+            .arg(fixture_script("spawn_grandchild.sh"))
+            .arg(&armed_pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
 
-    #[test]
-    fn guard_constructors_and_disarm() {
-        let mut from_raw = ProcessGroupGuard::from_raw_pid(42);
-        assert_eq!(from_raw.pgid(), Pid::from_raw(42));
-        from_raw.disarm();
-        assert_eq!(from_raw.pgid(), None);
+        let mut armed_child = armed_cmd.spawn().expect("spawn armed child");
+        let armed_guard = ProcessGroupGuard::from_raw_pid(armed_child.id().expect("child id"));
+        let armed_grandchild = wait_for_pid_file(&armed_pid_file).await;
 
-        let zero = ProcessGroupGuard::from_raw_pid(0);
-        assert_eq!(zero.pgid(), None);
+        drop(armed_guard);
+        assert_process_exits(
+            armed_grandchild,
+            "dropping armed ProcessGroupGuard should SIGKILL process group",
+        )
+        .await;
+        _ = armed_child.wait().await;
 
-        let mut from_pid = ProcessGroupGuard::from_pid(Pid::from_raw(99));
-        assert_eq!(from_pid.pgid(), Pid::from_raw(99));
-        from_pid.disarm();
-        assert_eq!(from_pid.pgid(), None);
+        // Disarmed guard leaves the process group running on drop.
+        let disarmed_pid_file = dir.path().join("disarmed.pid");
+        let mut disarmed_cmd = Command::new("sh");
+        disarmed_cmd
+            .arg(fixture_script("spawn_grandchild.sh"))
+            .arg(&disarmed_pid_file)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+
+        let mut disarmed_child = disarmed_cmd.spawn().expect("spawn disarmed child");
+        let disarmed_raw = disarmed_child.id().expect("child id");
+        let disarmed_pid = i32::try_from(disarmed_raw).ok().and_then(Pid::from_raw);
+        let mut disarmed_guard = ProcessGroupGuard::from_pid(disarmed_pid);
+        let disarmed_grandchild = wait_for_pid_file(&disarmed_pid_file).await;
+
+        disarmed_guard.disarm();
+        drop(disarmed_guard);
+        assert!(
+            test_kill_process(disarmed_grandchild).is_ok(),
+            "dropping disarmed ProcessGroupGuard must not signal process group"
+        );
+
+        // Clean up the process group via an armed guard before reaping.
+        drop(ProcessGroupGuard::from_pid(disarmed_pid));
+        assert_process_exits(disarmed_grandchild, "cleanup guard should kill grandchild").await;
+        _ = disarmed_child.wait().await;
     }
 
     #[tokio::test]

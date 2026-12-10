@@ -292,20 +292,15 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::test_support::{StubDeferredTool, StubTool};
 
     #[test]
     fn registry_lists_registered_tools_in_deterministic_order() {
         let mut registry = ToolRegistry::new();
         assert_eq!(registry.specs(), Vec::<ToolSpec>::new());
 
-        registry.register(Arc::new(StubDeferredTool {
-            name: "zeta",
-            deferred: false,
-        }));
-        registry.register(Arc::new(StubDeferredTool {
-            name: "alpha",
-            deferred: false,
-        }));
+        registry.register(Arc::new(StubTool::new("zeta")));
+        registry.register(Arc::new(StubTool::new("alpha")));
 
         let names: Vec<String> = registry.specs().into_iter().map(|s| s.name).collect();
         assert_eq!(names, vec!["alpha", "zeta"]);
@@ -318,10 +313,7 @@ mod tests {
         let dir = tempdir().expect("create tempdir");
         let ctx = ToolContext::new(dir.path());
         let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubDeferredTool {
-            name: "echo",
-            deferred: false,
-        }));
+        registry.register(Arc::new(StubTool::new("echo")));
 
         let out = registry
             .execute(&ctx, "echo", json!({}))
@@ -340,20 +332,11 @@ mod tests {
     #[test]
     fn registry_has_deferred_and_active_specs_filter_correctly() {
         let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubDeferredTool {
-            name: "eager",
-            deferred: false,
-        }));
+        registry.register(Arc::new(StubTool::new("eager")));
         assert!(!registry.has_deferred());
 
-        registry.register(Arc::new(StubDeferredTool {
-            name: "mcp__alpha",
-            deferred: true,
-        }));
-        registry.register(Arc::new(StubDeferredTool {
-            name: "mcp__beta",
-            deferred: true,
-        }));
+        registry.register(Arc::new(StubDeferredTool::new("mcp__alpha")));
+        registry.register(Arc::new(StubDeferredTool::new("mcp__beta")));
         assert!(registry.has_deferred());
 
         let active_none: Vec<String> = registry
@@ -375,32 +358,8 @@ mod tests {
     #[test]
     fn execute_load_tool_schemas_handles_valid_partial_and_error_inputs() {
         let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubDeferredTool {
-            name: "eager",
-            deferred: false,
-        }));
-        registry.register(Arc::new(StubDeferredTool {
-            name: "mcp__alpha",
-            deferred: true,
-        }));
-
-        let (out, activated) = execute_load_tool_schemas(&json!({}), &registry);
-        assert!(out.is_error);
-        assert_eq!(activated, Vec::<String>::new());
-
-        let (out, activated) = execute_load_tool_schemas(&json!({ "names": [] }), &registry);
-        assert!(out.is_error);
-        assert_eq!(activated, Vec::<String>::new());
-
-        let (out, activated) = execute_load_tool_schemas(&json!({ "names": ["  "] }), &registry);
-        assert!(out.is_error);
-        assert_eq!(activated, Vec::<String>::new());
-
-        let (out, activated) =
-            execute_load_tool_schemas(&json!({ "names": ["missing"] }), &registry);
-        assert!(out.is_error);
-        assert!(out.content.contains("missing"));
-        assert_eq!(activated, Vec::<String>::new());
+        registry.register(Arc::new(StubTool::new("eager")));
+        registry.register(Arc::new(StubDeferredTool::new("mcp__alpha")));
 
         let (out, activated) = execute_load_tool_schemas(
             &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
@@ -433,27 +392,28 @@ mod tests {
             load_tool_schemas_spec().display_arg.as_deref(),
             Some("names")
         );
-    }
 
-    struct StubDeferredTool {
-        name: &'static str,
-        deferred: bool,
-    }
-
-    #[async_trait]
-    impl Tool for StubDeferredTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: self.name.to_owned(),
-                description: "stub".to_owned(),
-                input_schema: json!({ "type": "object" }),
-                deferred: self.deferred,
-                display_arg: None,
+        let error_cases = [
+            ("missing names field", json!({}), None),
+            ("empty names list", json!({ "names": [] }), None),
+            ("blank name entry", json!({ "names": ["  "] }), None),
+            (
+                "unknown tool",
+                json!({ "names": ["missing"] }),
+                Some("missing"),
+            ),
+        ];
+        for (label, args, expected_substr) in error_cases {
+            let (out, activated) = execute_load_tool_schemas(&args, &registry);
+            assert!(out.is_error, "case `{label}` expected error output");
+            assert_eq!(activated, Vec::<String>::new(), "case `{label}`");
+            if let Some(substr) = expected_substr {
+                assert!(
+                    out.content.contains(substr),
+                    "case `{label}` expected content containing `{substr}`, got `{}`",
+                    out.content
+                );
             }
-        }
-
-        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-            Ok(ToolOutput::ok("ok"))
         }
     }
 }

@@ -10,7 +10,7 @@ use super::stub_file_tools_registry;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Usage, Wire};
-use crate::config::{AttachmentPolicy, AttachmentsConfig, ProviderWire};
+use crate::config::{AttachmentPolicy, AttachmentsConfig};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest};
 use crate::test_support::{
@@ -541,14 +541,7 @@ async fn signature_only_reasoning_is_preserved_in_assistant_message() {
 fn text_only_model() -> CatalogModel {
     CatalogModel {
         id: "text-only".into(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 4_096,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text],
-        max_attachment_bytes: None,
+        ..crate::test_support::test_catalog_model(vec![InputModality::Text], None)
     }
 }
 

@@ -214,6 +214,33 @@ mod tests {
     }
 
     #[test]
+    fn user_with_attachments_omits_empty_text_block() {
+        let attachment = ContentBlock::Attachment {
+            media_type: "image/png".into(),
+            filename: Some("shot.png".into()),
+            source: AttachmentSource::Base64 {
+                data: "aGVsbG8=".into(),
+            },
+        };
+
+        let with_text = Message::user_with_attachments("Describe this", vec![attachment.clone()]);
+        assert_eq!(with_text.role, Role::User);
+        assert_eq!(
+            with_text.content,
+            vec![
+                ContentBlock::Text {
+                    text: "Describe this".into(),
+                },
+                attachment.clone(),
+            ]
+        );
+
+        let without_text = Message::user_with_attachments("", vec![attachment.clone()]);
+        assert_eq!(without_text.role, Role::User);
+        assert_eq!(without_text.content, vec![attachment]);
+    }
+
+    #[test]
     fn tool_spec_deserializes_from_json() {
         let raw = indoc! {r#"
             {

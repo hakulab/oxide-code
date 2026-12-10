@@ -169,7 +169,60 @@ mod tests {
         fs::write(&blocker, b"data").expect("write blocker");
 
         let err = ensure_parent_dir(&blocker.join("child.txt")).expect_err("parent is a file");
-        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {
+        let dir = TempDir::new().expect("tempdir");
+        let created = dir.path().join("fresh").join("nested");
+
+        ensure_private_dir(&created).expect("create private dir");
+        let created_mode = fs::metadata(&created)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(created_mode, 0o700);
+
+        let loose = dir.path().join("loose");
+        fs::create_dir(&loose).expect("create loose dir");
+        fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
+
+        ensure_private_dir(&loose).expect("tighten loose dir");
+        let tightened_mode = fs::metadata(&loose).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(tightened_mode, 0o700);
+    }
+
+    #[test]
+    fn ensure_private_dir_preserves_sticky_dir() {
+        let dir = TempDir::new().expect("tempdir");
+        let sticky = dir.path().join("sticky-tmp");
+        fs::create_dir(&sticky).expect("create sticky dir");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
+
+        ensure_private_dir(&sticky).expect("sticky dir succeeds without chmod");
+        let sticky_mode = fs::metadata(&sticky)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o1777;
+        assert_eq!(sticky_mode, 0o1777);
+    }
+
+    #[test]
+    fn ensure_private_dir_rejects_file() {
+        let dir = TempDir::new().expect("tempdir");
+        let blocker = dir.path().join("blocker");
+        fs::write(&blocker, b"data").expect("write blocker");
+
+        let err = ensure_private_dir(&blocker).expect_err("file is not a dir");
+        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn ensure_private_parent_dir_handles_bare_filename() {
+        ensure_private_parent_dir(Path::new("bare.txt")).expect("bare filename is a no-op");
     }
 
     #[test]
@@ -222,113 +275,12 @@ mod tests {
     }
 
     #[test]
-    fn read_optional_returns_some_none_and_propagates_other_errors() {
+    fn atomic_write_private_creates_0700_parent_and_0600_file() {
         let dir = TempDir::new().expect("tempdir");
-        let file = dir.path().join("hello.txt");
-        fs::write(&file, "hello").expect("write file");
-
-        assert_eq!(
-            read_optional(&file).expect("read existing"),
-            Some("hello".to_owned())
-        );
-        assert_eq!(
-            read_optional(&dir.path().join("missing.txt")).expect("read missing"),
-            None
-        );
-        assert!(read_optional(dir.path()).is_err());
-    }
-
-    #[test]
-    fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {
-        let dir = TempDir::new().expect("tempdir");
-        let created = dir.path().join("fresh").join("nested");
-
-        ensure_private_dir(&created).expect("create private dir");
-        let created_mode = fs::metadata(&created)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(created_mode, 0o700);
-
-        let loose = dir.path().join("loose");
-        fs::create_dir(&loose).expect("create loose dir");
-        fs::set_permissions(&loose, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
-
-        ensure_private_dir(&loose).expect("tighten loose dir");
-        let tightened_mode = fs::metadata(&loose).expect("metadata").permissions().mode() & 0o777;
-        assert_eq!(tightened_mode, 0o700);
-    }
-
-    #[test]
-    fn ensure_private_dir_rejects_file_and_preserves_sticky_dir() {
-        let dir = TempDir::new().expect("tempdir");
-        let blocker = dir.path().join("blocker");
-        fs::write(&blocker, b"data").expect("write blocker");
-
-        let err = ensure_private_dir(&blocker).expect_err("file is not a dir");
-        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
-
-        let sticky = dir.path().join("sticky-tmp");
-        fs::create_dir(&sticky).expect("create sticky dir");
-        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
-
-        ensure_private_dir(&sticky).expect("sticky dir succeeds without chmod");
-        let sticky_mode = fs::metadata(&sticky)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o1777;
-        assert_eq!(sticky_mode, 0o1777);
-
-        ensure_private_parent_dir(Path::new("bare.txt")).expect("bare filename is a no-op");
-    }
-
-    #[test]
-    fn atomic_write_private_enforces_0600_and_preserves_sticky_or_existing_parent() {
-        let dir = TempDir::new().expect("tempdir");
-
-        // Pre-existing 0o644 file is tightened to 0o600.
-        let existing = dir.path().join("existing.txt");
-        fs::write(&existing, "old").expect("write initial");
-        fs::set_permissions(&existing, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
-
-        atomic_write_private(&existing, "new").expect("atomic private overwrite");
-        let mode = fs::metadata(&existing)
-            .expect("metadata")
-            .permissions()
-            .mode()
-            & 0o777;
-        assert_eq!(mode, 0o600);
-        assert_eq!(fs::read_to_string(&existing).expect("read"), "new");
-
-        // Sticky parent directory (like /tmp) is not altered and child file gets 0o600.
-        let sticky = dir.path().join("sticky");
-        fs::create_dir(&sticky).expect("create sticky dir");
-        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
-
-        let exported = sticky.join("export.md");
-        atomic_write_private(&exported, "secret").expect("write in sticky dir");
-        assert_eq!(
-            fs::metadata(&exported)
-                .expect("metadata")
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-        assert_eq!(
-            fs::metadata(&sticky)
-                .expect("sticky metadata")
-                .permissions()
-                .mode()
-                & 0o1777,
-            0o1777
-        );
-
-        // Missing parent directory is created with 0o700.
         let nested = dir.path().join("new-parent").join("secret.txt");
+
         atomic_write_private(&nested, "payload").expect("write in new parent");
+
         assert_eq!(
             fs::metadata(dir.path().join("new-parent"))
                 .expect("parent metadata")
@@ -344,6 +296,52 @@ mod tests {
                 .mode()
                 & 0o777,
             0o600
+        );
+    }
+
+    #[test]
+    fn atomic_write_private_tightens_existing_file_to_0600() {
+        let dir = TempDir::new().expect("tempdir");
+        let existing = dir.path().join("existing.txt");
+        fs::write(&existing, "old").expect("write initial");
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        atomic_write_private(&existing, "new").expect("atomic private overwrite");
+
+        let mode = fs::metadata(&existing)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(fs::read_to_string(&existing).expect("read"), "new");
+    }
+
+    #[test]
+    fn atomic_write_private_preserves_sticky_parent() {
+        let dir = TempDir::new().expect("tempdir");
+        let sticky = dir.path().join("sticky");
+        fs::create_dir(&sticky).expect("create sticky dir");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
+
+        let exported = sticky.join("export.md");
+        atomic_write_private(&exported, "secret").expect("write in sticky dir");
+
+        assert_eq!(
+            fs::metadata(&exported)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        assert_eq!(
+            fs::metadata(&sticky)
+                .expect("sticky metadata")
+                .permissions()
+                .mode()
+                & 0o1777,
+            0o1777
         );
     }
 
@@ -378,5 +376,22 @@ mod tests {
                 .expect("open fifo nonblocking")
                 .is_none()
         );
+    }
+
+    #[test]
+    fn read_optional_returns_some_none_and_propagates_other_errors() {
+        let dir = TempDir::new().expect("tempdir");
+        let file = dir.path().join("hello.txt");
+        fs::write(&file, "hello").expect("write file");
+
+        assert_eq!(
+            read_optional(&file).expect("read existing"),
+            Some("hello".to_owned())
+        );
+        assert_eq!(
+            read_optional(&dir.path().join("missing.txt")).expect("read missing"),
+            None
+        );
+        assert!(read_optional(dir.path()).is_err());
     }
 }

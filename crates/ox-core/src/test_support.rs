@@ -1,26 +1,31 @@
 //! Shared test helpers for `ox-core` and workspace tests.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fs;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream;
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
 use crate::agent::{Agent, AgentConfig};
+use crate::catalog::{CatalogModel, InputModality};
 use crate::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
 #[cfg(test)]
-use crate::config::{ProviderConfig, ProviderWire};
-use crate::message::Message;
+use crate::config::ProviderConfig;
+use crate::config::ProviderWire;
+use crate::message::{Message, ToolSpec};
 use crate::plugin::{
     HostCallback, NoopHostCallback, PluginClient, PluginError, PluginManifest, RpcError,
 };
 use crate::session::{SessionRecord, SessionStore};
-use crate::tools::{ToolContext, ToolRegistry};
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Synthetic model identifier for model-agnostic tests.
 pub const TEST_MODEL: &str = "test-model";
@@ -545,6 +550,135 @@ impl ScriptedPlugin {
         tokio::spawn(driver(PluginPeer::new(peer_read, peer_write)));
 
         PluginClient::from_io(client_read, client_write, config, timeout, callback).await
+    }
+}
+
+/// Polls `path` until it contains a valid non-zero Unix PID, failing after 5 seconds.
+pub async fn wait_for_pid_file(path: &Path) -> Pid {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = fs::read_to_string(path)
+            && let Ok(pid) = raw.trim().parse::<i32>()
+            && let Some(pid) = Pid::from_raw(pid)
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for pid file {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Polls until process `pid` no longer exists (`Errno::SRCH`), panicking with `context` if it
+/// stays alive beyond 400 ms.
+pub async fn assert_process_exits(pid: Pid, context: &str) {
+    for _ in 0..40 {
+        if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{context}: process {} still alive", pid.as_raw_nonzero());
+}
+
+/// Returns a minimal [`CatalogModel`] using [`TEST_MODEL`] and [`ProviderWire::OpenAi`].
+pub fn test_catalog_model(
+    modalities: Vec<InputModality>,
+    max_attachment_bytes: Option<u64>,
+) -> CatalogModel {
+    CatalogModel {
+        id: TEST_MODEL.into(),
+        name: None,
+        wire: ProviderWire::OpenAi,
+        context_window: 128_000,
+        max_output_tokens: 4_096,
+        supports_reasoning: false,
+        supported_efforts: Vec::new(),
+        input_modalities: modalities,
+        max_attachment_bytes,
+    }
+}
+
+/// Minimal eager [`Tool`] stub returning `ToolOutput::ok("ok")` for tests.
+pub struct StubTool {
+    name: String,
+    description: String,
+}
+
+impl StubTool {
+    /// Creates an eager stub tool named `name`.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: "stub tool".into(),
+        }
+    }
+
+    /// Overrides the tool description.
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+}
+
+#[async_trait]
+impl Tool for StubTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::ok("ok"))
+    }
+}
+
+/// Minimal deferred [`Tool`] stub returning `ToolOutput::ok("ok")` for tests.
+pub struct StubDeferredTool {
+    name: String,
+    description: String,
+}
+
+impl StubDeferredTool {
+    /// Creates a deferred stub tool named `name`.
+    pub fn new(name: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            description: "stub tool".into(),
+        }
+    }
+
+    /// Overrides the tool description.
+    #[must_use]
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+}
+
+#[async_trait]
+impl Tool for StubDeferredTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: self.name.clone(),
+            description: self.description.clone(),
+            input_schema: json!({ "type": "object" }),
+            deferred: true,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
+        Ok(ToolOutput::ok("ok"))
     }
 }
 

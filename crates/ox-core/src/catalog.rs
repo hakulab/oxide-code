@@ -478,16 +478,14 @@ mod tests {
 
     #[test]
     fn clamp_reasoning_effort_handles_non_reasoning_and_supported_efforts() {
+        let base = crate::test_support::test_catalog_model(vec![InputModality::Text], None);
+
         let non_reasoning = CatalogModel {
             id: "my-local-model".to_owned(),
-            name: None,
-            wire: ProviderWire::OpenAi,
             context_window: 32_768,
-            max_output_tokens: 4_096,
             supports_reasoning: false,
             supported_efforts: vec![ReasoningEffort::Low],
-            input_modalities: vec![InputModality::Text],
-            max_attachment_bytes: None,
+            ..base.clone()
         };
         assert_eq!(non_reasoning.display_name(), "my-local-model");
         assert_eq!(
@@ -498,13 +496,9 @@ mod tests {
         let unconstrained = CatalogModel {
             id: "my-reasoning-model".to_owned(),
             name: Some("My Reasoning Model".to_owned()),
-            wire: ProviderWire::OpenAi,
-            context_window: 128_000,
             max_output_tokens: 16_384,
             supports_reasoning: true,
-            supported_efforts: Vec::new(),
-            input_modalities: vec![InputModality::Text],
-            max_attachment_bytes: None,
+            ..base.clone()
         };
         assert_eq!(unconstrained.display_name(), "My Reasoning Model");
         assert_eq!(
@@ -514,39 +508,26 @@ mod tests {
 
         let bounded_unsorted = CatalogModel {
             id: "my-bounded-model".to_owned(),
-            name: None,
-            wire: ProviderWire::OpenAi,
-            context_window: 128_000,
             max_output_tokens: 16_384,
             supports_reasoning: true,
             supported_efforts: vec![ReasoningEffort::High, ReasoningEffort::Low],
-            input_modalities: vec![InputModality::Text],
-            max_attachment_bytes: None,
+            ..base
         };
-        assert_eq!(
-            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::High),
-            Some(ReasoningEffort::High)
-        );
-        assert_eq!(
-            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Xhigh),
-            Some(ReasoningEffort::High)
-        );
-        assert_eq!(
-            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Max),
-            Some(ReasoningEffort::High)
-        );
-        assert_eq!(
-            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Medium),
-            Some(ReasoningEffort::Low)
-        );
-        assert_eq!(
-            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Minimal),
-            Some(ReasoningEffort::Low)
-        );
-        assert_eq!(
-            bounded_unsorted.clamp_reasoning_effort(ReasoningEffort::Off),
-            Some(ReasoningEffort::Low)
-        );
+        let clamp_cases = [
+            (ReasoningEffort::High, ReasoningEffort::High),
+            (ReasoningEffort::Xhigh, ReasoningEffort::High),
+            (ReasoningEffort::Max, ReasoningEffort::High),
+            (ReasoningEffort::Medium, ReasoningEffort::Low),
+            (ReasoningEffort::Minimal, ReasoningEffort::Low),
+            (ReasoningEffort::Off, ReasoningEffort::Low),
+        ];
+        for (requested, expected) in clamp_cases {
+            assert_eq!(
+                bounded_unsorted.clamp_reasoning_effort(requested),
+                Some(expected),
+                "requested {requested:?}"
+            );
+        }
     }
 
     #[test]

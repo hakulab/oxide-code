@@ -4,24 +4,9 @@ use serde_json::json;
 
 use super::*;
 use crate::catalog::InputModality;
-use crate::config::ProviderWire;
 use crate::message::Role;
 use crate::plugin::{PluginManifest, RpcError};
-use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
-
-fn test_model(modalities: Vec<InputModality>, max_attachment_bytes: Option<u64>) -> CatalogModel {
-    CatalogModel {
-        id: "test-model".into(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 4_096,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: modalities,
-        max_attachment_bytes,
-    }
-}
+use crate::test_support::{ScriptedPlugin, ScriptedReply, test_catalog_model, test_manifest};
 
 fn base64_attachment(media_type: &str, data: &str) -> ContentBlock {
     ContentBlock::Attachment {
@@ -56,66 +41,85 @@ async fn converter_plugin(
 
 #[test]
 fn infer_media_type_sniffs_magic_bytes_before_extension() {
-    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
-    assert_eq!(
-        infer_media_type(Some(Path::new("misnamed.txt")), &png),
-        "image/png"
-    );
-    assert_eq!(
-        infer_media_type(None, &[0xFF, 0xD8, 0xFF, 0xE0]),
-        "image/jpeg"
-    );
-    assert_eq!(infer_media_type(None, b"GIF89a..."), "image/gif");
-    assert_eq!(
-        infer_media_type(None, b"RIFF\x00\x00\x00\x00WEBP"),
-        "image/webp"
-    );
-    assert_eq!(infer_media_type(None, b"%PDF-1.7\n"), "application/pdf");
-    assert_eq!(
-        infer_media_type(None, b"RIFF\x00\x00\x00\x00WAVE"),
-        "audio/wav"
-    );
-    assert_eq!(infer_media_type(None, b"ID3\x03\x00"), "audio/mpeg");
-    assert_eq!(
-        infer_media_type(None, &[0xFF, 0xFB, 0x90, 0x00]),
-        "audio/mpeg"
-    );
     let ftyp = |brand: &[u8; 4]| {
         let mut buf = [0, 0, 0, 0x18, b'f', b't', b'y', b'p', 0, 0, 0, 0];
         buf[8..12].copy_from_slice(brand);
         buf
     };
-    assert_eq!(infer_media_type(None, &ftyp(b"isom")), "video/mp4");
-    assert_eq!(infer_media_type(None, &ftyp(b"M4A ")), "audio/mp4");
-    assert_eq!(infer_media_type(None, &ftyp(b"qt  ")), "video/quicktime");
-    assert_eq!(
-        infer_media_type(Some(Path::new("clip.bin")), &ftyp(b"\x80\x81\x82\x83")),
-        "application/octet-stream"
-    );
+    let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
+    let jpeg = [0xFF, 0xD8, 0xFF, 0xE0];
+    let mp3_frame = [0xFF, 0xFB, 0x90, 0x00];
+    let mp4 = ftyp(b"isom");
+    let m4a = ftyp(b"M4A ");
+    let mov = ftyp(b"qt  ");
+    let unknown_ftyp = ftyp(b"\x80\x81\x82\x83");
+
+    let cases: [(&str, Option<&str>, &[u8], &str); 12] = [
+        ("png beats txt ext", Some("misnamed.txt"), &png, "image/png"),
+        ("jpeg", None, &jpeg, "image/jpeg"),
+        ("gif", None, b"GIF89a...", "image/gif"),
+        ("webp", None, b"RIFF\x00\x00\x00\x00WEBP", "image/webp"),
+        ("pdf", None, b"%PDF-1.7\n", "application/pdf"),
+        ("wav", None, b"RIFF\x00\x00\x00\x00WAVE", "audio/wav"),
+        ("mp3 id3", None, b"ID3\x03\x00", "audio/mpeg"),
+        ("mp3 frame sync", None, &mp3_frame, "audio/mpeg"),
+        ("mp4 ftyp", None, &mp4, "video/mp4"),
+        ("m4a ftyp", None, &m4a, "audio/mp4"),
+        ("quicktime ftyp", None, &mov, "video/quicktime"),
+        (
+            "unknown ftyp binary",
+            Some("clip.bin"),
+            &unknown_ftyp,
+            "application/octet-stream",
+        ),
+    ];
+
+    for (label, path, bytes, expected) in cases {
+        assert_eq!(
+            infer_media_type(path.map(Path::new), bytes),
+            expected,
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]
 fn infer_media_type_falls_back_to_extension_and_utf8_heuristic() {
-    assert_eq!(
-        infer_media_type(Some(Path::new("diagram.SVG")), b"<svg/>"),
-        "image/svg+xml"
-    );
-    assert_eq!(
-        infer_media_type(Some(Path::new("notes.md")), b"# title"),
-        "text/markdown"
-    );
-    assert_eq!(
-        infer_media_type(Some(Path::new("data.unknown")), b"plain utf-8 text"),
-        "text/plain"
-    );
-    assert_eq!(
-        infer_media_type(Some(Path::new("blob.unknown")), &[0xFF, 0xFE, 0x00, 0x80]),
-        "application/octet-stream"
-    );
-    assert_eq!(
-        infer_media_type(None, &[0x80, 0x81]),
-        "application/octet-stream"
-    );
+    let cases: [(&str, Option<&str>, &[u8], &str); 5] = [
+        (
+            "uppercase svg",
+            Some("diagram.SVG"),
+            b"<svg/>",
+            "image/svg+xml",
+        ),
+        ("markdown", Some("notes.md"), b"# title", "text/markdown"),
+        (
+            "unknown ext valid utf-8",
+            Some("data.unknown"),
+            b"plain utf-8 text",
+            "text/plain",
+        ),
+        (
+            "unknown ext invalid utf-8",
+            Some("blob.unknown"),
+            &[0xFF, 0xFE, 0x00, 0x80],
+            "application/octet-stream",
+        ),
+        (
+            "no path invalid utf-8",
+            None,
+            &[0x80, 0x81],
+            "application/octet-stream",
+        ),
+    ];
+
+    for (label, path, bytes, expected) in cases {
+        assert_eq!(
+            infer_media_type(path.map(Path::new), bytes),
+            expected,
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]
@@ -124,6 +128,8 @@ fn load_attachment_from_path_loads_file_and_rejects_oversized_or_directory() {
     let file = dir.path().join("hello.png");
     let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x01];
     std::fs::write(&file, png_bytes).expect("write png");
+    let empty = dir.path().join("empty.txt");
+    std::fs::write(&empty, b"").expect("write empty file");
 
     let block = load_attachment_from_path(&file, 64).expect("load valid file");
     assert_eq!(
@@ -136,6 +142,7 @@ fn load_attachment_from_path_loads_file_and_rejects_oversized_or_directory() {
             },
         }
     );
+    assert!(load_attachment_from_path(&empty, 0).is_ok());
 
     assert!(matches!(
         load_attachment_from_path(&file, 4),
@@ -143,6 +150,14 @@ fn load_attachment_from_path_loads_file_and_rejects_oversized_or_directory() {
             path: Some(ref p),
             size_bytes: 9,
             max_bytes: 4,
+        }) if p == &file
+    ));
+    assert!(matches!(
+        load_attachment_from_path(&file, 0),
+        Err(AttachmentLoadError::TooLarge {
+            path: Some(ref p),
+            size_bytes: 9,
+            max_bytes: 0,
         }) if p == &file
     ));
 
@@ -193,6 +208,7 @@ fn attachment_from_bytes_enforces_max_bytes() {
             },
         }
     );
+    assert!(attachment_from_bytes(b"", "text/plain", None, 0).is_ok());
 
     assert!(matches!(
         attachment_from_bytes(b"hello!", "text/plain", None, 5),
@@ -202,26 +218,6 @@ fn attachment_from_bytes_enforces_max_bytes() {
             max_bytes: 5,
         })
     ));
-}
-
-#[tokio::test]
-async fn zero_max_bytes_rejects_non_empty_attachments() {
-    let dir = tempfile::TempDir::new().expect("create temp dir");
-    let non_empty = dir.path().join("one.txt");
-    let empty = dir.path().join("empty.txt");
-    std::fs::write(&non_empty, b"a").expect("write non-empty file");
-    std::fs::write(&empty, b"").expect("write empty file");
-
-    assert!(matches!(
-        load_attachment_from_path(&non_empty, 0),
-        Err(AttachmentLoadError::TooLarge {
-            path: Some(ref p),
-            size_bytes: 1,
-            max_bytes: 0,
-        }) if p == &non_empty
-    ));
-    assert!(load_attachment_from_path(&empty, 0).is_ok());
-
     assert!(matches!(
         attachment_from_bytes(b"a", "text/plain", None, 0),
         Err(AttachmentLoadError::TooLarge {
@@ -230,52 +226,75 @@ async fn zero_max_bytes_rejects_non_empty_attachments() {
             max_bytes: 0,
         })
     ));
-    assert!(attachment_from_bytes(b"", "text/plain", None, 0).is_ok());
-
-    let model = test_model(vec![InputModality::Text, InputModality::Image], None);
-    let cfg = AttachmentsConfig {
-        policy: AttachmentPolicy::Auto,
-        max_bytes: 0,
-        converters: BTreeMap::new(),
-    };
-    let resolver = AttachmentResolver::new(cfg, model);
-
-    let img = base64_attachment("image/png", "YQ==");
-    assert!(matches!(
-        resolver.resolve_block(&img).await,
-        Err(AttachmentError::TooLarge {
-            size_bytes: 1,
-            max_bytes: 0,
-            ..
-        })
-    ));
 }
 
 #[test]
 fn media_type_matching_handles_exact_wildcards_and_params() {
-    assert!(media_type_matches("image/png", "IMAGE/PNG; charset=binary"));
-    assert!(media_type_matches("video/*", "video/mp4"));
-    assert!(media_type_matches("*/*", "application/pdf"));
-    assert!(media_type_matches("*", "audio/mpeg"));
-    assert!(!media_type_matches("image/*", "video/mp4"));
-    assert!(!media_type_matches("", "image/png"));
-    assert!(!media_type_matches("invalid", "image/png"));
+    let cases = [
+        (
+            "exact case-insensitive with params",
+            "image/png",
+            "IMAGE/PNG; charset=binary",
+            true,
+        ),
+        ("type wildcard", "video/*", "video/mp4", true),
+        ("catchall slash", "*/*", "application/pdf", true),
+        ("catchall star", "*", "audio/mpeg", true),
+        ("mismatched type wildcard", "image/*", "video/mp4", false),
+        ("empty pattern", "", "image/png", false),
+        ("malformed pattern", "invalid", "image/png", false),
+    ];
+
+    for (label, pattern, media_type, expected) in cases {
+        assert_eq!(
+            media_type_matches(pattern, media_type),
+            expected,
+            "case `{label}`"
+        );
+    }
 }
 
 #[test]
 fn decoded_base64_len_handles_short_padded_and_no_padding_inputs() {
-    assert_eq!(decoded_base64_len(""), 0);
-    assert_eq!(decoded_base64_len("="), 0);
-    assert_eq!(decoded_base64_len("=="), 0);
-    assert_eq!(decoded_base64_len("aGVsbG8="), 5);
-    assert_eq!(decoded_base64_len("aGVsbG8"), 5);
-    assert_eq!(decoded_base64_len("YQ=="), 1);
-    assert_eq!(decoded_base64_len("YWI="), 2);
+    let cases = [
+        ("empty", "", 0),
+        ("single pad", "=", 0),
+        ("double pad", "==", 0),
+        ("padded 5 bytes", "aGVsbG8=", 5),
+        ("no padding 5 bytes", "aGVsbG8", 5),
+        ("padded 1 byte", "YQ==", 1),
+        ("padded 2 bytes", "YWI=", 2),
+    ];
+
+    for (label, encoded, expected) in cases {
+        assert_eq!(decoded_base64_len(encoded), expected, "case `{label}`");
+    }
+}
+
+#[test]
+fn effective_max_bytes_takes_stricter_of_config_and_model() {
+    let cases = [
+        ("config stricter than model", 1024, Some(4096), 1024),
+        ("model stricter than config", 4096, Some(1024), 1024),
+        ("model unset uses config", 2048, None, 2048),
+        ("zero config limit wins", 0, Some(4096), 0),
+    ];
+
+    for (label, config_max, model_max, expected) in cases {
+        let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], model_max);
+        let cfg = AttachmentsConfig {
+            policy: AttachmentPolicy::Auto,
+            max_bytes: config_max,
+            converters: BTreeMap::new(),
+        };
+        let resolver = AttachmentResolver::new(cfg, model);
+        assert_eq!(resolver.effective_max_bytes(), expected, "case `{label}`");
+    }
 }
 
 #[tokio::test]
 async fn auto_policy_passes_through_native_and_converts_unsupported_or_oversized() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
     let plugin = converter_plugin(
         "doc-converter",
         vec!["application/pdf", "image/*"],
@@ -315,7 +334,7 @@ async fn auto_policy_passes_through_native_and_converts_unsupported_or_oversized
 
 #[tokio::test]
 async fn auto_policy_errors_when_no_converter_available() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], Some(4));
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], Some(4));
     let resolver = AttachmentResolver::new(AttachmentsConfig::default(), model);
 
     let pdf = base64_attachment("application/pdf", "aGVsbG8=");
@@ -333,11 +352,29 @@ async fn auto_policy_errors_when_no_converter_available() {
             ..
         })
     ));
+
+    let zero_resolver = AttachmentResolver::new(
+        AttachmentsConfig {
+            policy: AttachmentPolicy::Auto,
+            max_bytes: 0,
+            converters: BTreeMap::new(),
+        },
+        test_catalog_model(vec![InputModality::Text, InputModality::Image], None),
+    );
+    let one_byte_img = base64_attachment("image/png", "YQ==");
+    assert!(matches!(
+        zero_resolver.resolve_block(&one_byte_img).await,
+        Err(AttachmentError::TooLarge {
+            size_bytes: 1,
+            max_bytes: 0,
+            ..
+        })
+    ));
 }
 
 #[tokio::test]
 async fn native_only_policy_never_invokes_plugins() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
     let plugin = converter_plugin("pdf-converter", vec!["application/pdf"], "converted").await;
     let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
     let cfg = AttachmentsConfig {
@@ -368,7 +405,7 @@ async fn native_only_policy_never_invokes_plugins() {
 
 #[tokio::test]
 async fn plugin_first_policy_prefers_converter_and_falls_back_to_native() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
     let img_plugin = converter_plugin("img-ocr", vec!["image/png"], "ocr text").await;
     let plugins = Arc::new(PluginManager::from_clients(vec![img_plugin]));
     let cfg = AttachmentsConfig {
@@ -394,7 +431,7 @@ async fn plugin_first_policy_prefers_converter_and_falls_back_to_native() {
 
 #[tokio::test]
 async fn error_policy_rejects_non_text_and_allows_text_within_limit() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
     let cfg = AttachmentsConfig {
         policy: AttachmentPolicy::Error,
         max_bytes: 6,
@@ -419,29 +456,15 @@ async fn error_policy_rejects_non_text_and_allows_text_within_limit() {
 }
 
 #[tokio::test]
-async fn converter_override_selects_configured_plugin_and_propagates_errors() {
-    let model = test_model(vec![InputModality::Text], None);
+async fn converter_override_selects_configured_plugin() {
+    let model = test_catalog_model(vec![InputModality::Text], None);
     let default_converter =
         converter_plugin("default-converter", vec!["application/pdf"], "default").await;
     let custom_converter = converter_plugin("custom-converter", vec![], "custom").await;
-    let failing_manifest = PluginManifest {
-        attachment_converters: vec!["video/*".into()],
-        ..test_manifest("broken-converter")
-    };
-    let failing_converter = Arc::new(
-        ScriptedPlugin::new(failing_manifest)
-            .on_request("attachment/convert", |_| {
-                ScriptedReply::Error(RpcError::new(-32000, "ffmpeg failed"))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    );
 
     let plugins = Arc::new(PluginManager::from_clients(vec![
         default_converter,
         custom_converter,
-        failing_converter,
     ]));
     let mut converters = BTreeMap::new();
     converters.insert("application/pdf".into(), "custom-converter".into());
@@ -475,6 +498,28 @@ async fn converter_override_selects_configured_plugin_and_propagates_errors() {
             },
         ]
     );
+}
+
+#[tokio::test]
+async fn converter_propagates_plugin_rpc_error() {
+    let model = test_catalog_model(vec![InputModality::Text], None);
+    let failing_manifest = PluginManifest {
+        attachment_converters: vec!["video/*".into()],
+        ..test_manifest("broken-converter")
+    };
+    let failing_converter = Arc::new(
+        ScriptedPlugin::new(failing_manifest)
+            .on_request("attachment/convert", |_| {
+                ScriptedReply::Error(RpcError::new(-32000, "ffmpeg failed"))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let plugins = Arc::new(PluginManager::from_clients(vec![failing_converter]));
+    let resolver =
+        AttachmentResolver::new(AttachmentsConfig::default(), model).with_plugins(plugins);
 
     let video = base64_attachment("video/mp4", "aGVsbG8=");
     assert!(matches!(
@@ -485,7 +530,7 @@ async fn converter_override_selects_configured_plugin_and_propagates_errors() {
 
 #[tokio::test]
 async fn wildcard_override_prefers_type_wildcard_over_catchall() {
-    let model = test_model(vec![InputModality::Text], None);
+    let model = test_catalog_model(vec![InputModality::Text], None);
     let catchall = converter_plugin("catchall-converter", vec![], "catchall").await;
     let video_only = converter_plugin("video-converter", vec![], "video").await;
     let plugins = Arc::new(PluginManager::from_clients(vec![catchall, video_only]));
@@ -520,7 +565,7 @@ async fn wildcard_override_prefers_type_wildcard_over_catchall() {
 
 #[tokio::test]
 async fn blob_ref_passes_through_natively_and_errors_when_conversion_needed() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], None);
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
     let plugin = converter_plugin("pdf-converter", vec!["application/pdf"], "text").await;
     let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
     let resolver =
@@ -555,7 +600,7 @@ async fn blob_ref_passes_through_natively_and_errors_when_conversion_needed() {
 
 #[tokio::test]
 async fn converter_output_rejects_empty_and_invalid_attachment_blocks() {
-    let model = test_model(vec![InputModality::Text, InputModality::Image], Some(6));
+    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], Some(6));
     let empty_plugin = Arc::new(
         ScriptedPlugin::new(PluginManifest {
             attachment_converters: vec!["application/pdf".into()],

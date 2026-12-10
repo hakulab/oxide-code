@@ -226,6 +226,169 @@ mod tests {
         assert_eq!(parsed.body, "Body\n");
     }
 
+    #[test]
+    fn parse_supports_folded_and_literal_block_scalars() {
+        let doc = indoc! {"
+            ---
+            folded_strip: >- # folded without trailing newline
+              First line
+              second line.
+
+              Second paragraph
+                more indented
+              back to base.
+
+            folded_clip: >
+              Clipped
+              text.
+            folded_keep: >+
+              Kept
+              text.
+
+            literal_strip: |-
+              line 1
+              line 2
+            literal_clip: |
+              line 1
+              line 2
+            literal_keep: |+
+              line 1
+
+            empty_strip: >-
+            empty_clip: |
+            empty_keep: |+
+
+            leading_blank: >-
+
+              after blank
+            ---
+
+            Body.
+        "};
+
+        let parsed = parse(doc).expect("parse block scalars");
+        assert_eq!(
+            parsed.get("folded_strip"),
+            Some(indoc! {"
+                First line second line.
+                Second paragraph
+                  more indented
+                back to base."
+            })
+        );
+        assert_eq!(parsed.get("folded_clip"), Some("Clipped text.\n"));
+        assert_eq!(parsed.get("folded_keep"), Some("Kept text.\n\n"));
+        assert_eq!(parsed.get("literal_strip"), Some("line 1\nline 2"));
+        assert_eq!(parsed.get("literal_clip"), Some("line 1\nline 2\n"));
+        assert_eq!(parsed.get("literal_keep"), Some("line 1\n\n"));
+        assert_eq!(parsed.get("empty_strip"), None);
+        assert_eq!(parsed.get("empty_clip"), None);
+        assert_eq!(parsed.get("empty_keep"), Some("\n"));
+        assert_eq!(parsed.get("leading_blank"), Some("\nafter blank"));
+        assert_eq!(parsed.body, "Body.\n");
+    }
+
+    #[test]
+    fn parse_supports_block_and_flow_sequences() {
+        let doc = indoc! {r#"
+            ---
+            name: demo
+            empty_scalar:
+            on_files:
+              # comment before item
+              - "*.rs"
+              - 'Cargo.toml'
+
+              - docs/reference/core/performance.md
+              -
+            zero_indent:
+            - first
+            - second
+            flow_items: [edit, "write, patch", 'it''s', "a\"b\\c",]
+            empty_flow: []
+            ---
+            Body
+        "#};
+
+        let parsed = parse(doc).expect("parse sequences");
+        assert_eq!(parsed.get("name"), Some("demo"));
+        assert_eq!(parsed.get("empty_scalar"), None);
+        assert_eq!(parsed.get_list("empty_scalar"), None);
+        assert_eq!(
+            parsed.get_list("on_files"),
+            Some(
+                &[
+                    "*.rs".to_owned(),
+                    "Cargo.toml".to_owned(),
+                    "docs/reference/core/performance.md".to_owned(),
+                    String::new(),
+                ][..]
+            )
+        );
+        assert_eq!(
+            parsed.get_list("zero_indent"),
+            Some(&["first".to_owned(), "second".to_owned()][..])
+        );
+        assert_eq!(
+            parsed.get_list("flow_items"),
+            Some(
+                &[
+                    "edit".to_owned(),
+                    "write, patch".to_owned(),
+                    "it's".to_owned(),
+                    "a\"b\\c".to_owned(),
+                ][..]
+            )
+        );
+        assert_eq!(parsed.get_list("empty_flow"), Some(&[][..]));
+        assert_eq!(parsed.body, "Body\n");
+    }
+
+    #[test]
+    fn parse_supports_yaml_1_2_features_and_empty_blocks() {
+        let doc = indoc! {r#"
+            ---
+            name: demo # inline comment
+            unicode: "hi \u2764"
+            enabled: true
+            count: 42
+            ratio: 1.5
+            mixed: [alpha, false, 7, null]
+            ...
+
+            Body after ellipsis.
+        "#};
+
+        let parsed = parse(doc).expect("parse YAML 1.2 features");
+        assert_eq!(parsed.get("name"), Some("demo"));
+        assert_eq!(parsed.get("unicode"), Some("hi ❤"));
+        assert_eq!(parsed.get("enabled"), Some("true"));
+        assert_eq!(parsed.get("count"), Some("42"));
+        assert_eq!(parsed.get("ratio"), Some("1.5"));
+        assert_eq!(
+            parsed.get_list("mixed"),
+            Some(
+                &[
+                    "alpha".to_owned(),
+                    "false".to_owned(),
+                    "7".to_owned(),
+                    String::new(),
+                ][..]
+            )
+        );
+        assert_eq!(parsed.body, "Body after ellipsis.\n");
+
+        let empty = parse("---\n---\nBody\n").expect("parse empty frontmatter");
+        assert!(empty.fields.is_empty());
+        assert!(empty.lists.is_empty());
+        assert_eq!(empty.body, "Body\n");
+
+        let comment_only = parse("---\n# only a comment\n...\nBody\n").expect("parse comment-only");
+        assert!(comment_only.fields.is_empty());
+        assert!(comment_only.lists.is_empty());
+        assert_eq!(comment_only.body, "Body\n");
+    }
+
     const MALFORMED_CASES: &[(&str, &str)] = &[
         (
             "unclosed block",
@@ -398,168 +561,5 @@ mod tests {
                 "case `{label}`"
             );
         }
-    }
-
-    #[test]
-    fn parse_supports_folded_and_literal_block_scalars() {
-        let doc = indoc! {"
-            ---
-            folded_strip: >- # folded without trailing newline
-              First line
-              second line.
-
-              Second paragraph
-                more indented
-              back to base.
-
-            folded_clip: >
-              Clipped
-              text.
-            folded_keep: >+
-              Kept
-              text.
-
-            literal_strip: |-
-              line 1
-              line 2
-            literal_clip: |
-              line 1
-              line 2
-            literal_keep: |+
-              line 1
-
-            empty_strip: >-
-            empty_clip: |
-            empty_keep: |+
-
-            leading_blank: >-
-
-              after blank
-            ---
-
-            Body.
-        "};
-
-        let parsed = parse(doc).expect("parse block scalars");
-        assert_eq!(
-            parsed.get("folded_strip"),
-            Some(indoc! {"
-                First line second line.
-                Second paragraph
-                  more indented
-                back to base."
-            })
-        );
-        assert_eq!(parsed.get("folded_clip"), Some("Clipped text.\n"));
-        assert_eq!(parsed.get("folded_keep"), Some("Kept text.\n\n"));
-        assert_eq!(parsed.get("literal_strip"), Some("line 1\nline 2"));
-        assert_eq!(parsed.get("literal_clip"), Some("line 1\nline 2\n"));
-        assert_eq!(parsed.get("literal_keep"), Some("line 1\n\n"));
-        assert_eq!(parsed.get("empty_strip"), None);
-        assert_eq!(parsed.get("empty_clip"), None);
-        assert_eq!(parsed.get("empty_keep"), Some("\n"));
-        assert_eq!(parsed.get("leading_blank"), Some("\nafter blank"));
-        assert_eq!(parsed.body, "Body.\n");
-    }
-
-    #[test]
-    fn parse_supports_block_and_flow_sequences() {
-        let doc = indoc! {r#"
-            ---
-            name: demo
-            empty_scalar:
-            on_files:
-              # comment before item
-              - "*.rs"
-              - 'Cargo.toml'
-
-              - docs/reference/core/performance.md
-              -
-            zero_indent:
-            - first
-            - second
-            flow_items: [edit, "write, patch", 'it''s', "a\"b\\c",]
-            empty_flow: []
-            ---
-            Body
-        "#};
-
-        let parsed = parse(doc).expect("parse sequences");
-        assert_eq!(parsed.get("name"), Some("demo"));
-        assert_eq!(parsed.get("empty_scalar"), None);
-        assert_eq!(parsed.get_list("empty_scalar"), None);
-        assert_eq!(
-            parsed.get_list("on_files"),
-            Some(
-                &[
-                    "*.rs".to_owned(),
-                    "Cargo.toml".to_owned(),
-                    "docs/reference/core/performance.md".to_owned(),
-                    String::new(),
-                ][..]
-            )
-        );
-        assert_eq!(
-            parsed.get_list("zero_indent"),
-            Some(&["first".to_owned(), "second".to_owned()][..])
-        );
-        assert_eq!(
-            parsed.get_list("flow_items"),
-            Some(
-                &[
-                    "edit".to_owned(),
-                    "write, patch".to_owned(),
-                    "it's".to_owned(),
-                    "a\"b\\c".to_owned(),
-                ][..]
-            )
-        );
-        assert_eq!(parsed.get_list("empty_flow"), Some(&[][..]));
-        assert_eq!(parsed.body, "Body\n");
-    }
-
-    #[test]
-    fn parse_supports_yaml_1_2_features_and_empty_blocks() {
-        let doc = indoc! {r#"
-            ---
-            name: demo # inline comment
-            unicode: "hi \u2764"
-            enabled: true
-            count: 42
-            ratio: 1.5
-            mixed: [alpha, false, 7, null]
-            ...
-
-            Body after ellipsis.
-        "#};
-
-        let parsed = parse(doc).expect("parse YAML 1.2 features");
-        assert_eq!(parsed.get("name"), Some("demo"));
-        assert_eq!(parsed.get("unicode"), Some("hi ❤"));
-        assert_eq!(parsed.get("enabled"), Some("true"));
-        assert_eq!(parsed.get("count"), Some("42"));
-        assert_eq!(parsed.get("ratio"), Some("1.5"));
-        assert_eq!(
-            parsed.get_list("mixed"),
-            Some(
-                &[
-                    "alpha".to_owned(),
-                    "false".to_owned(),
-                    "7".to_owned(),
-                    String::new(),
-                ][..]
-            )
-        );
-        assert_eq!(parsed.body, "Body after ellipsis.\n");
-
-        let empty = parse("---\n---\nBody\n").expect("parse empty frontmatter");
-        assert!(empty.fields.is_empty());
-        assert!(empty.lists.is_empty());
-        assert_eq!(empty.body, "Body\n");
-
-        let comment_only = parse("---\n# only a comment\n...\nBody\n").expect("parse comment-only");
-        assert!(comment_only.fields.is_empty());
-        assert!(comment_only.lists.is_empty());
-        assert_eq!(comment_only.body, "Body\n");
     }
 }

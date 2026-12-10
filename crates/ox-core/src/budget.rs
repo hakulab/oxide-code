@@ -76,52 +76,76 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allocate_fair_budgets_handles_empty_and_zero_budget() {
-        assert_eq!(allocate_fair_budgets(&[], 100), Vec::<usize>::new());
-        assert_eq!(allocate_fair_budgets(&[10, 20, 30], 0), vec![0, 0, 0]);
+    fn allocate_fair_budgets_cases() {
+        let cases: [(&str, &[usize], usize, &[usize]); 8] = [
+            ("empty inputs", &[], 100, &[]),
+            ("zero budget", &[10, 20, 30], 0, &[0, 0, 0]),
+            ("exact budget fit", &[5, 10, 15], 30, &[5, 10, 15]),
+            ("surplus budget", &[5, 10, 15], 100, &[5, 10, 15]),
+            (
+                "redistributes unused share",
+                &[10, 100, 100],
+                90,
+                &[10, 40, 40],
+            ),
+            (
+                "multi-round redistribution",
+                &[5, 25, 100, 100],
+                100,
+                &[5, 25, 35, 35],
+            ),
+            (
+                "deterministic tie break by index",
+                &[10, 10, 10],
+                5,
+                &[2, 2, 1],
+            ),
+            (
+                "zero-length item skipped in tie break",
+                &[0, 100],
+                1,
+                &[0, 1],
+            ),
+        ];
+
+        for (label, lengths, budget, expected) in cases {
+            assert_eq!(
+                allocate_fair_budgets(lengths, budget),
+                expected,
+                "case `{label}`"
+            );
+        }
     }
 
     #[test]
-    fn allocate_fair_budgets_grants_full_lengths_when_within_budget() {
-        assert_eq!(allocate_fair_budgets(&[5, 10, 15], 30), vec![5, 10, 15]);
-        assert_eq!(allocate_fair_budgets(&[5, 10, 15], 100), vec![5, 10, 15]);
-    }
+    fn truncate_chars_with_marker_cases() {
+        let cases = [
+            ("exact fit unchanged", "hello", 5, "\n[truncated]", "hello"),
+            (
+                "under limit unchanged",
+                "hello",
+                10,
+                "\n[truncated]",
+                "hello",
+            ),
+            (
+                "utf-8 boundary with marker",
+                "你好世界再见",
+                5,
+                "...",
+                "你好...",
+            ),
+            ("limit shorter than marker", "abcdef", 2, "...", ".."),
+            ("zero limit returns empty", "abcdef", 0, "...", ""),
+        ];
 
-    #[test]
-    fn allocate_fair_budgets_redistributes_unused_share_from_small_items() {
-        assert_eq!(allocate_fair_budgets(&[10, 100, 100], 90), vec![10, 40, 40]);
-        assert_eq!(
-            allocate_fair_budgets(&[5, 25, 100, 100], 100),
-            vec![5, 25, 35, 35]
-        );
-    }
-
-    #[test]
-    fn allocate_fair_budgets_breaks_ties_deterministically_by_index() {
-        assert_eq!(allocate_fair_budgets(&[10, 10, 10], 5), vec![2, 2, 1]);
-        assert_eq!(allocate_fair_budgets(&[0, 100], 1), vec![0, 1]);
-    }
-
-    #[test]
-    fn truncate_chars_with_marker_preserves_short_strings() {
-        assert_eq!(
-            truncate_chars_with_marker("hello", 5, "\n[truncated]"),
-            "hello"
-        );
-        assert_eq!(
-            truncate_chars_with_marker("hello", 10, "\n[truncated]"),
-            "hello"
-        );
-    }
-
-    #[test]
-    fn truncate_chars_with_marker_respects_utf8_boundaries_and_small_limits() {
-        let text = "你好世界再见";
-        let truncated = truncate_chars_with_marker(text, 5, "...");
-        assert_eq!(truncated, "你好...");
-        assert_eq!(truncated.chars().count(), 5);
-
-        assert_eq!(truncate_chars_with_marker("abcdef", 2, "..."), "..");
-        assert_eq!(truncate_chars_with_marker("abcdef", 0, "..."), "");
+        for (label, text, max_chars, marker, expected) in cases {
+            let truncated = truncate_chars_with_marker(text, max_chars, marker);
+            assert_eq!(truncated, expected, "case `{label}`");
+            assert!(
+                truncated.chars().count() <= max_chars,
+                "case `{label}` exceeded max_chars {max_chars}"
+            );
+        }
     }
 }

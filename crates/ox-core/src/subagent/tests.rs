@@ -3,9 +3,9 @@ use tempfile::tempdir;
 use super::*;
 use crate::client::{ClientError, StopReason};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
-use crate::message::ToolSpec;
 use crate::test_support::{
-    ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, error_turn, text_turn_with_usage, tool_call_turn,
+    ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn, text_turn_with_usage,
+    tool_call_turn,
 };
 
 #[tokio::test]
@@ -237,23 +237,15 @@ async fn invoke_subagent_tool_rejects_invalid_args_and_returns_depth_error() {
     let tool = InvokeSubagentTool::new(spawner);
     let ctx = ToolContext::new(dir.path());
 
-    let empty_err = tool
-        .execute(&ctx, json!({ "prompt": "   " }))
-        .await
-        .unwrap_err();
-    assert!(matches!(empty_err, ToolError::InvalidArgs(_)));
-
-    let zero_turns_err = tool
-        .execute(&ctx, json!({ "prompt": "hi", "max_turns": 0 }))
-        .await
-        .unwrap_err();
-    assert!(matches!(zero_turns_err, ToolError::InvalidArgs(_)));
-
-    let unknown_field_err = tool
-        .execute(&ctx, json!({ "prompt": "hi", "extra": true }))
-        .await
-        .unwrap_err();
-    assert!(matches!(unknown_field_err, ToolError::InvalidArgs(_)));
+    let invalid_cases = [
+        ("blank prompt", json!({ "prompt": "   " })),
+        ("zero max_turns", json!({ "prompt": "hi", "max_turns": 0 })),
+        ("unknown field", json!({ "prompt": "hi", "extra": true })),
+    ];
+    for (label, args) in invalid_cases {
+        let err = tool.execute(&ctx, args).await.expect_err(label);
+        assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+    }
 
     let depth_out = tool
         .execute(&ctx, json!({ "prompt": "blocked" }))
@@ -266,26 +258,7 @@ async fn invoke_subagent_tool_rejects_invalid_args_and_returns_depth_error() {
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in names {
-        registry.register(Arc::new(StubTool(name)));
+        registry.register(Arc::new(StubTool::new(*name)));
     }
     registry
-}
-
-struct StubTool(&'static str);
-
-#[async_trait]
-impl Tool for StubTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.0.to_owned(),
-            description: "stub tool".to_owned(),
-            input_schema: json!({ "type": "object" }),
-            deferred: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::ok("ok"))
-    }
 }
