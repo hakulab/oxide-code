@@ -1,5 +1,5 @@
 use std::collections::VecDeque;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -8,13 +8,15 @@ use std::time::Duration;
 use futures_util::{StreamExt as _, stream};
 use indoc::indoc;
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+use sse_stream::Error as SseError;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
 use super::{
     ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, ResponseEvent, SseParser,
-    StopReason, build_http_client, collect_sse_chunks, normalize_media_type, parse_retry_after,
-    resolve_credential, retry_delay, send_with_retry, sse_event_stream_from_bytes,
+    StopReason, build_http_client, collect_sse_chunks, map_sse_error, normalize_media_type,
+    parse_retry_after, resolve_credential, retry_delay, send_with_retry,
+    sse_event_stream_from_bytes,
 };
 use crate::config::ProviderWire;
 use crate::test_support::test_provider_config;
@@ -296,6 +298,38 @@ async fn sse_event_stream_reports_invalid_utf8_and_line_overflow() {
             assert!(s.next().await.is_none(), "{name}: expected stream to end");
         }
     }
+}
+
+#[test]
+fn map_sse_error_maps_body_utf8_and_parse_errors() {
+    let client_err = map_sse_error(SseError::Body(Box::new(ClientError::StreamParse(
+        "line limit".into(),
+    ))));
+    assert!(matches!(
+        client_err,
+        ClientError::StreamParse(msg) if msg == "line limit"
+    ));
+
+    let body_err = map_sse_error(SseError::Body(Box::new(io::Error::other("broken pipe"))));
+    assert!(matches!(
+        body_err,
+        ClientError::StreamParse(msg) if msg.contains("SSE body error: broken pipe")
+    ));
+
+    let invalid_utf8 = vec![0xff];
+    let utf8_err = map_sse_error(SseError::Utf8Parse(
+        std::str::from_utf8(&invalid_utf8).unwrap_err(),
+    ));
+    assert!(matches!(
+        utf8_err,
+        ClientError::StreamParse(msg) if msg.contains("invalid UTF-8 in SSE stream:")
+    ));
+
+    let parse_err = map_sse_error(SseError::UnknownField);
+    assert!(matches!(
+        parse_err,
+        ClientError::StreamParse(msg) if msg.contains("SSE parse error:")
+    ));
 }
 
 #[test]
