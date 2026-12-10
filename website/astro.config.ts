@@ -3,22 +3,16 @@ import path from 'node:path';
 import { unified } from '@astrojs/markdown-remark';
 import starlight from '@astrojs/starlight';
 import catppuccin from '@catppuccin/starlight';
-import tailwindcss from '@tailwindcss/vite';
 import mermaid from 'astro-mermaid';
 import { defineConfig } from 'astro/config';
-import starlightLinksValidator from 'starlight-links-validator';
 
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
 
 const REPO_URL = 'https://github.com/hakulab/oxide-code';
-const BRANCH = 'main';
 const DOCS_DIR = '../docs';
-const PLUGINS_DIR = '../plugins';
-const REPO_ROOT = '..';
 
 export default defineConfig({
   site: 'https://ox.hakula.xyz',
-  output: 'static',
 
   integrations: [
     mermaid({
@@ -32,7 +26,7 @@ export default defineConfig({
       favicon: '/assets/icon.svg',
 
       editLink: {
-        baseUrl: `${REPO_URL}/edit/${BRANCH}/website/`,
+        baseUrl: `${REPO_URL}/edit/main/website/`,
       },
 
       social: [
@@ -54,100 +48,44 @@ export default defineConfig({
           dark: { flavor: 'mocha', accent: 'blue' },
           light: { flavor: 'latte', accent: 'blue' },
         }),
-        starlightLinksValidator({
-          exclude: ['/assets/**'],
-        }),
       ],
 
+      // Starlight resolves `autogenerate.directory` against `entry.filePath`, which `glob({ base: '../docs' })`
+      // records under `../docs/`.
       sidebar: [
-        {
-          label: 'Guides',
-          items: [
-            { slug: 'guides/getting-started' },
-            { slug: 'guides/building-plugins' },
-            { slug: 'guides/nix' },
-          ],
-        },
-
+        { label: 'Guides', items: [{ autogenerate: { directory: `${DOCS_DIR}/guides` } }] },
         {
           label: 'Core Reference',
-          items: [
-            { slug: 'reference/core/cli' },
-            { slug: 'reference/core/configuration' },
-            { slug: 'reference/core/models' },
-            { slug: 'reference/core/sessions' },
-            { slug: 'reference/core/compaction' },
-            { slug: 'reference/core/steering' },
-            { slug: 'reference/core/system-prompt' },
-            { slug: 'reference/core/trust' },
-            { slug: 'reference/core/performance' },
-          ],
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/core` } }],
         },
-
         {
           label: 'TUI Reference',
-          items: [
-            { slug: 'reference/tui/tui' },
-            { slug: 'reference/tui/commands' },
-            { slug: 'reference/tui/keybindings' },
-            { slug: 'reference/tui/themes' },
-            { slug: 'reference/tui/statusline' },
-          ],
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/tui` } }],
         },
-
         {
           label: 'Extensions',
-          items: [
-            { slug: 'reference/extensions/plugin-protocol' },
-            { slug: 'reference/extensions/hooks' },
-            { slug: 'reference/extensions/skills' },
-            { slug: 'reference/extensions/subagents' },
-            { slug: 'reference/extensions/memory' },
-            { slug: 'reference/extensions/acp' },
-          ],
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } }],
         },
-
-        {
-          label: 'Official Plugins',
-          items: [{ autogenerate: { directory: 'reference/plugins' } }],
-        },
-
+        { label: 'Official Plugins', slug: 'reference/plugins' },
         {
           label: 'Architecture',
-          items: [{ slug: 'architecture/overview' }],
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/architecture` } }],
         },
-
-        {
-          label: 'Contributing',
-          items: [{ slug: 'conventions' }, { slug: 'testing' }],
-        },
+        { label: 'Contributing', items: [{ slug: 'conventions' }, { slug: 'testing' }] },
       ],
     }),
   ],
 
   markdown: {
     processor: unified({
-      remarkPlugins: [
-        [
-          remarkRepoLinks,
-          {
-            docsDir: DOCS_DIR,
-            pluginsDir: PLUGINS_DIR,
-            pluginsRoutePrefix: 'reference/plugins',
-            repoRoot: REPO_ROOT,
-            repoUrl: REPO_URL,
-            branch: BRANCH,
-          },
-        ],
-      ],
+      remarkPlugins: [[remarkRepoLinks, { docsDir: DOCS_DIR }]],
     }),
   },
 
   vite: {
-    plugins: [tailwindcss()],
     server: {
       fs: {
-        allow: [path.resolve(REPO_ROOT)],
+        allow: [path.resolve('..')],
       },
     },
   },

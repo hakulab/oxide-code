@@ -3,7 +3,7 @@ title: Themes
 description: Built-in color palettes and custom TOML theme files for ox-tui.
 ---
 
-`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](../../../crates/ox-tui/themes/).
+`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/themes/).
 
 ## Selecting a Theme
 
@@ -19,12 +19,12 @@ theme = "catppuccin-mocha"
 
 ## Built-in Palettes
 
-| Name               | Description                                                              | Source                                                                         |
-| ------------------ | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette (default)                       | [`catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) |
-| `catppuccin-latte` | Catppuccin Latte light true-color palette                                | [`catppuccin-latte.toml`](../../../crates/ox-tui/themes/catppuccin-latte.toml) |
-| `material-dark`    | Google Material 3 Dark true-color palette                                | [`material-dark.toml`](../../../crates/ox-tui/themes/material-dark.toml)       |
-| `ansi`             | Dark / light-safe 16-color terminal ANSI palette (uses terminal fg / bg) | [`ansi.toml`](../../../crates/ox-tui/themes/ansi.toml)                         |
+| Name               | Description                                                              | Source                                                                                                                |
+| ------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette (default)                       | [`catppuccin-mocha.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml) |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette                                | [`catppuccin-latte.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-latte.toml) |
+| `material-dark`    | Google Material 3 Dark true-color palette                                | [`material-dark.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/material-dark.toml)       |
+| `ansi`             | Dark / light-safe 16-color terminal ANSI palette (uses terminal fg / bg) | [`ansi.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/ansi.toml)                         |
 
 ### Previews
 
@@ -128,7 +128,7 @@ Slots are grouped into 7 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `statusline.expanded`      | Optional override for the statusline `expanded` segment         |
 | `statusline.command`       | Optional override for statusline `{ command = [...] }` segments |
 
-See [`crates/ox-tui/themes/catppuccin-mocha.toml`](../../../crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
+See [`crates/ox-tui/themes/catppuccin-mocha.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
 
 ## Bundled `[tui]` Defaults
 

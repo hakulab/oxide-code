@@ -51,7 +51,7 @@ Before persisting or inserting the returned summary into active history, `ox-cor
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 
-The official [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) plugin is auto-enabled when installed and handles tool-output budgeting, file tracking, incremental merge prompts, and prompt resolution.
+The official [`ox-plugin-compaction`](https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-compaction/README.md) plugin is auto-enabled when installed and handles tool-output budgeting, file tracking, incremental merge prompts, and prompt resolution.
 
 Additional customization hooks into the same pipeline:
 

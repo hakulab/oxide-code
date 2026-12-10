@@ -84,7 +84,10 @@
 
             # Config
             markdownlint-cli2.settings.configPath = ".markdownlint-cli2.jsonc";
-            prettier.enable = true;
+            prettier = {
+              enable = true;
+              excludes = [ "^website/" ];
+            };
             taplo.enable = true;
 
             # Shell

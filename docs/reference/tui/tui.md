@@ -1,15 +1,17 @@
 ---
 title: TUI
 description: Declarative layout, input box, transcript chrome, and glyph customization for ox-tui.
+sidebar:
+  order: 1
 ---
 
-`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](../../../crates/ox-tui/tui/).
+`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/tui/).
 
 ## Precedence
 
 Effective TUI settings resolve across four layers from lowest to highest precedence:
 
-1. Built-in [`tui/default.toml`](../../../crates/ox-tui/tui/default.toml)
+1. Built-in [`tui/default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml)
 2. Active theme `[tui]` defaults (see [Themes](themes.md#bundled-tui-defaults))
 3. Selected `[tui] preset` (built-in preset, bare `tui/<name>.toml` stem, or custom TOML file path)
 4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
@@ -32,11 +34,11 @@ density = "compact"
 
 ### Built-in Presets
 
-| Name      | Description                                                        | Source                                                    |
-| --------- | ------------------------------------------------------------------ | --------------------------------------------------------- |
-| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`](../../../crates/ox-tui/tui/default.toml) |
-| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`](../../../crates/ox-tui/tui/ascii.toml)     |
-| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](../../../crates/ox-tui/tui/nerd.toml)       |
+| Name      | Description                                                        | Source                                                                                           |
+| --------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
+| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml) |
+| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml)     |
+| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml)       |
 
 Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, and `[hints]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
