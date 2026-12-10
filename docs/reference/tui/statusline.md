@@ -36,7 +36,7 @@ command = ["my-statusline", "--compact"]
 
 ## `StatusLineInput` Schema
 
-`ox-tui` sends the same enriched `StatusLineInput` JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin (`model.display_name` is omitted when empty, `context.window_size` is `null` when unknown, and `expanded` is omitted when `false`):
+`ox-tui` sends the same enriched `StatusLineInput` JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin:
 
 ```json
 {
@@ -54,6 +54,12 @@ command = ["my-statusline", "--compact"]
   "config": { "style": "pill" }
 }
 ```
+
+Optional field rules:
+
+- `model.display_name` is omitted when empty.
+- `context.window_size` is `null` when unknown.
+- `expanded` is omitted when `false`.
 
 ## ANSI SGR Parsing
 

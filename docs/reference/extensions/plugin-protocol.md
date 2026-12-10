@@ -211,7 +211,7 @@ Response:
 
 ### `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (including `state_db_path`, `session_id`, `cwd`, `model`, `provider`, and an optional `session_context` snapshot). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
+Invokes a plugin slash command with a raw argument string and runtime `context` (with an optional `session_context` snapshot, as shown below). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
 
 Request:
 
