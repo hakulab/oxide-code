@@ -88,17 +88,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn check_unchanged_requires_prior_read() {
-        let dir = tempdir().expect("tempdir");
-        let file = dir.path().join("sample.txt");
-        fs::write(&file, "hello").expect("write");
-
-        let tracker = FileTracker::new();
-        let err = tracker.check_unchanged(&file).expect_err("requires read");
-        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("must be read")));
-    }
-
-    #[test]
     fn check_unchanged_passes_after_read_and_detects_external_drift() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("sample.txt");
@@ -134,5 +123,16 @@ mod tests {
             .check_unchanged(&file)
             .expect_err("inode change must fail precondition");
         assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("modified")));
+    }
+
+    #[test]
+    fn check_unchanged_requires_prior_read() {
+        let dir = tempdir().expect("tempdir");
+        let file = dir.path().join("sample.txt");
+        fs::write(&file, "hello").expect("write");
+
+        let tracker = FileTracker::new();
+        let err = tracker.check_unchanged(&file).expect_err("requires read");
+        assert!(matches!(err, ToolError::PreconditionFailed(msg) if msg.contains("must be read")));
     }
 }

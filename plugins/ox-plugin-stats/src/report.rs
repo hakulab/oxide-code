@@ -105,7 +105,65 @@ mod tests {
     use super::{
         format_bytes, format_cost_usd, format_duration_ms, format_tokens, format_usage_markdown,
     };
-    use crate::db::{StatsRange, UsageSummary};
+    use crate::db::{ModelUsageSummary, StatsRange, UsageSummary};
+
+    #[test]
+    fn format_usage_markdown_renders_populated_summary_table() {
+        let summary = UsageSummary {
+            turns: 3,
+            input_tokens: 1_500,
+            output_tokens: 750,
+            cache_read_tokens: 3_000,
+            cache_write_tokens: 200,
+            cost_micros: Some(12_500),
+            by_model: vec![
+                ModelUsageSummary {
+                    model: "test-model".to_owned(),
+                    provider: "test-provider".to_owned(),
+                    turns: 2,
+                    share_pct: 75.0,
+                    input_tokens: 1_000,
+                    output_tokens: 500,
+                    cache_read_tokens: 3_000,
+                    cache_write_tokens: 200,
+                    reasoning_tokens: 0,
+                    cache_hit_pct: None,
+                    avg_duration_ms: None,
+                    output_tps: None,
+                    cost_micros: Some(12_500),
+                },
+                ModelUsageSummary {
+                    model: "test-model-alt".to_owned(),
+                    provider: "test-provider".to_owned(),
+                    turns: 1,
+                    share_pct: 25.0,
+                    input_tokens: 500,
+                    output_tokens: 250,
+                    cache_read_tokens: 0,
+                    cache_write_tokens: 0,
+                    reasoning_tokens: 0,
+                    cache_hit_pct: None,
+                    avg_duration_ms: None,
+                    output_tps: None,
+                    cost_micros: None,
+                },
+            ],
+            ..UsageSummary::default()
+        };
+
+        insta::assert_snapshot!(
+            format_usage_markdown(StatsRange::Week, &summary),
+            @"
+        ## Usage Summary (Last 7 Days)
+
+        | Model | Turns | Input | Output | Cache Read | Cache Write | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `test-model` | 2 | 1000 | 500 | 3000 | 200 | $0.0125 |
+        | `test-model-alt` | 1 | 500 | 250 | 0 | 0 | -- |
+        | **Total** | **3** | **1500** | **750** | **3000** | **200** | **$0.0125** |
+        "
+        );
+    }
 
     #[test]
     fn format_usage_markdown_handles_empty_summary() {
@@ -116,16 +174,31 @@ mod tests {
 
     #[test]
     fn compact_formatters_scale_units() {
-        assert_eq!(format_cost_usd(12_500), "$0.0125");
-        assert_eq!(format_tokens(850), "850");
-        assert_eq!(format_tokens(42_500), "42.5K");
-        assert_eq!(format_tokens(1_250_000), "1.25M");
-        assert_eq!(format_duration_ms(420.0), "420ms");
-        assert_eq!(format_duration_ms(1_450.0), "1.45s");
-        assert_eq!(format_duration_ms(119_600.0), "2m 0s");
-        assert_eq!(format_duration_ms(125_000.0), "2m 5s");
-        assert_eq!(format_bytes(512.0), "512 B");
-        assert_eq!(format_bytes(1_536.0), "1.5 KB");
-        assert_eq!(format_bytes(2_097_152.0), "2.0 MB");
+        for (micros, expected) in [(0, "$0.0000"), (12_500, "$0.0125"), (-250_000, "-$0.2500")] {
+            assert_eq!(format_cost_usd(micros), expected, "micros={micros}");
+        }
+        for (tokens, expected) in [
+            (850, "850"),
+            (42_500, "42.5K"),
+            (1_250_000, "1.25M"),
+            (2_500_000_000, "2.50B"),
+        ] {
+            assert_eq!(format_tokens(tokens), expected, "tokens={tokens}");
+        }
+        for (ms, expected) in [
+            (420.0, "420ms"),
+            (1_450.0, "1.45s"),
+            (119_600.0, "2m 0s"),
+            (125_000.0, "2m 5s"),
+        ] {
+            assert_eq!(format_duration_ms(ms), expected, "ms={ms}");
+        }
+        for (bytes, expected) in [
+            (512.0, "512 B"),
+            (1_536.0, "1.5 KB"),
+            (2_097_152.0, "2.0 MB"),
+        ] {
+            assert_eq!(format_bytes(bytes), expected, "bytes={bytes}");
+        }
     }
 }

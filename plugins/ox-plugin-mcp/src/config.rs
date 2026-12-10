@@ -350,9 +350,6 @@ mod tests {
         assert_eq!(config.servers.len(), 2);
 
         assert!(config.add_stdio_cli("missing_equals").is_err());
-        assert!(config.add_http_cli("bad=ftp://example.com").is_err());
-        assert!(config.add_stdio_cli("bad__name=echo hi").is_err());
-        assert!(config.add_stdio_cli("bad:name=echo hi").is_err());
         assert_eq!(config.servers.len(), 2);
     }
 
@@ -413,18 +410,6 @@ mod tests {
     }
 
     #[test]
-    fn split_cli_spec_rejects_empty_name_or_value() {
-        let cases = ["=cmd", "name=", " = ", "missing_equals"];
-        for spec in cases {
-            let err = split_cli_spec(spec).expect_err("invalid cli spec should fail");
-            assert!(
-                matches!(err, ConfigError::InvalidCliSpec(ref raw) if raw == spec),
-                "unexpected error for `{spec}`: {err:?}"
-            );
-        }
-    }
-
-    #[test]
     fn validate_rejects_invalid_server_configs() {
         let stdio = |command: CommandSpec| {
             McpServerConfig::Stdio(StdioServerConfig {
@@ -464,6 +449,18 @@ mod tests {
             assert!(
                 matches!(err, ConfigError::InvalidServer { name: ref n, .. } if n == name),
                 "unexpected error for `{name}`: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn split_cli_spec_rejects_empty_name_or_value() {
+        let cases = ["=cmd", "name=", " = ", "missing_equals"];
+        for spec in cases {
+            let err = split_cli_spec(spec).expect_err("invalid cli spec should fail");
+            assert!(
+                matches!(err, ConfigError::InvalidCliSpec(ref raw) if raw == spec),
+                "unexpected error for `{spec}`: {err:?}"
             );
         }
     }

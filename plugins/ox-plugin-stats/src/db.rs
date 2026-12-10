@@ -746,141 +746,47 @@ fn format_days_to_ymd(days: i64) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use ox_core::state::{StateStore, ToolEvent, UsageEvent};
     use tempfile::TempDir;
 
     use super::{
         HEATMAP_DAYS, MS_PER_DAY, StatsRange, StatsReport, compute_streaks, format_days_to_ymd,
-        parse_ymd_to_days, quantize_intensity, query_stats_report,
+        parse_ymd_to_days, quantize_intensity, query_stats_report, resolve_db_path,
     };
 
     #[test]
     fn parse_range_accepts_supported_tokens_and_rejects_unknown() {
-        assert_eq!(StatsRange::parse(""), Ok(StatsRange::Month));
-        assert_eq!(StatsRange::parse("30d"), Ok(StatsRange::Month));
-        assert_eq!(StatsRange::parse("month"), Ok(StatsRange::Month));
-        assert_eq!(StatsRange::parse("7d"), Ok(StatsRange::Week));
-        assert_eq!(StatsRange::parse(" week "), Ok(StatsRange::Week));
-        assert_eq!(StatsRange::parse("all"), Ok(StatsRange::All));
-        assert_eq!(StatsRange::parse("DAY"), Ok(StatsRange::Day));
-        assert_eq!(StatsRange::parse("today"), Ok(StatsRange::Day));
+        let valid_cases = [
+            ("", StatsRange::Month),
+            ("30d", StatsRange::Month),
+            ("month", StatsRange::Month),
+            ("7d", StatsRange::Week),
+            (" week ", StatsRange::Week),
+            ("all", StatsRange::All),
+            ("DAY", StatsRange::Day),
+            ("today", StatsRange::Day),
+            ("1d", StatsRange::Day),
+            ("24h", StatsRange::Day),
+        ];
+
+        for (raw, expected) in valid_cases {
+            assert_eq!(StatsRange::parse(raw), Ok(expected), "raw `{raw}`");
+        }
         assert!(StatsRange::parse("year").is_err());
     }
 
     #[test]
-    fn query_stats_report_returns_default_when_db_missing() {
-        let dir = TempDir::new().expect("tempdir should be created");
-        let missing = dir.path().join("does-not-exist.db");
+    fn resolve_db_path_prefers_context_over_init_path() {
+        let context = Path::new("/tmp/context-state.db");
+        let init = Path::new("/tmp/init-state.db");
 
-        let report = query_stats_report(&missing, StatsRange::Month, 1_700_000_000_000)
-            .expect("missing DB should return default");
-        assert_eq!(report, StatsReport::default());
-    }
-
-    #[test]
-    fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
-        for date in [
-            "1970-01-01",
-            "2024-02-29",
-            "2024-03-01",
-            "2025-12-31",
-            "2026-01-01",
-        ] {
-            let days = parse_ymd_to_days(date).expect("valid date should parse");
-            assert_eq!(format_days_to_ymd(days), date);
-        }
-        assert!(parse_ymd_to_days("not-a-date").is_none());
-    }
-
-    #[test]
-    fn streaks_count_consecutive_days_and_allow_yesterday_anchor() {
-        let today = parse_ymd_to_days("2026-06-10").expect("date should parse");
-        let days = vec![
-            today - 10,
-            today - 9,
-            today - 8,
-            today - 7,
-            today - 2,
-            today - 1,
-        ];
-        assert_eq!(compute_streaks(&days, today), (2, 4));
-
-        let broken = vec![today - 5, today - 4];
-        assert_eq!(compute_streaks(&broken, today), (0, 2));
-        assert_eq!(compute_streaks(&[], today), (0, 0));
-    }
-
-    #[test]
-    fn quantize_intensity_handles_sparse_and_quartile_distributions() {
-        assert_eq!(quantize_intensity(0, &[10, 20, 30, 40]), 0);
-        assert_eq!(quantize_intensity(10, &[10, 20, 30, 40]), 1);
-        assert_eq!(quantize_intensity(20, &[10, 20, 30, 40]), 2);
-        assert_eq!(quantize_intensity(30, &[10, 20, 30, 40]), 3);
-        assert_eq!(quantize_intensity(40, &[10, 20, 30, 40]), 4);
-
-        assert_eq!(quantize_intensity(25, &[25, 100]), 1);
-        assert_eq!(quantize_intensity(100, &[25, 100]), 4);
-    }
-
-    fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
-        let dir = TempDir::new().expect("tempdir should be created");
-        let db_path = dir.path().join("state.db");
-        let store = StateStore::open(&db_path).expect("state store should open");
-
-        store
-            .record_usage(&UsageEvent {
-                ts_ms: now_ms - 1_000,
-                session_id: Some("s1".to_owned()),
-                provider: "test-provider".to_owned(),
-                model: "test-model".to_owned(),
-                input_tokens: 1_000,
-                output_tokens: 500,
-                cache_read_tokens: 3_000,
-                cache_write_tokens: 0,
-                reasoning_tokens: 100,
-                cost_micros: Some(15_000),
-                duration_ms: Some(2_000),
-                ttft_ms: Some(200),
-                is_error: false,
-            })
-            .expect("usage event 1 should record");
-
-        store
-            .record_usage(&UsageEvent {
-                ts_ms: now_ms - MS_PER_DAY,
-                session_id: Some("s2".to_owned()),
-                provider: "test-provider".to_owned(),
-                model: "test-model-alt".to_owned(),
-                input_tokens: 500,
-                output_tokens: 500,
-                cache_read_tokens: 0,
-                cache_write_tokens: 0,
-                reasoning_tokens: 0,
-                cost_micros: None,
-                duration_ms: Some(3_000),
-                ttft_ms: Some(400),
-                is_error: true,
-            })
-            .expect("usage event 2 should record");
-
-        for (offset, name, is_error, duration_ms, output_bytes) in [
-            (500, "read", false, 20, 1_024),
-            (400, "bash", true, 100, 256),
-            (300, "read", false, 40, 2_048),
-        ] {
-            store
-                .record_tool_event(&ToolEvent {
-                    ts_ms: now_ms - offset,
-                    session_id: Some("s1".to_owned()),
-                    tool_name: name.to_owned(),
-                    is_error,
-                    duration_ms: Some(duration_ms),
-                    output_bytes: Some(output_bytes),
-                })
-                .expect("tool event should record");
-        }
-
-        (dir, db_path)
+        assert_eq!(
+            resolve_db_path(Some(context), Some(init)).as_deref(),
+            Some(context)
+        );
+        assert_eq!(resolve_db_path(None, Some(init)).as_deref(), Some(init));
     }
 
     #[test]
@@ -986,5 +892,132 @@ mod tests {
         assert_eq!(report.usage.output_tokens, 10_200);
         assert!((report.usage.output_tps.expect("overall tps") - 100.0).abs() < 1e-6);
         assert!((report.usage.by_model[0].output_tps.expect("model tps") - 100.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn query_stats_report_returns_default_when_db_missing() {
+        let dir = TempDir::new().expect("tempdir should be created");
+        let missing = dir.path().join("does-not-exist.db");
+
+        let report = query_stats_report(&missing, StatsRange::Month, 1_700_000_000_000)
+            .expect("missing DB should return default");
+        assert_eq!(report, StatsReport::default());
+    }
+
+    #[test]
+    fn quantize_intensity_handles_sparse_and_quartile_distributions() {
+        let cases: &[(&str, u64, &[u64], u8)] = &[
+            ("zero", 0, &[10, 20, 30, 40], 0),
+            ("q1", 10, &[10, 20, 30, 40], 1),
+            ("q2", 20, &[10, 20, 30, 40], 2),
+            ("q3", 30, &[10, 20, 30, 40], 3),
+            ("q4", 40, &[10, 20, 30, 40], 4),
+            ("sparse_low", 25, &[25, 100], 1),
+            ("sparse_high", 100, &[25, 100], 4),
+        ];
+
+        for &(name, value, dist, expected) in cases {
+            assert_eq!(quantize_intensity(value, dist), expected, "case `{name}`");
+        }
+    }
+
+    #[test]
+    fn streaks_count_consecutive_days_and_allow_yesterday_anchor() {
+        let today = parse_ymd_to_days("2026-06-10").expect("date should parse");
+        let yesterday_anchored = [
+            today - 10,
+            today - 9,
+            today - 8,
+            today - 7,
+            today - 2,
+            today - 1,
+        ];
+        let broken = [today - 5, today - 4];
+
+        let cases: &[(&str, &[i64], (u64, u64))] = &[
+            ("yesterday_anchored", &yesterday_anchored, (2, 4)),
+            ("broken", &broken, (0, 2)),
+            ("empty", &[], (0, 0)),
+        ];
+
+        for &(name, days, expected) in cases {
+            assert_eq!(compute_streaks(days, today), expected, "case `{name}`");
+        }
+    }
+
+    #[test]
+    fn civil_date_roundtrip_handles_leap_years_and_boundaries() {
+        for date in [
+            "1970-01-01",
+            "2024-02-29",
+            "2024-03-01",
+            "2025-12-31",
+            "2026-01-01",
+        ] {
+            let days = parse_ymd_to_days(date).expect("valid date should parse");
+            assert_eq!(format_days_to_ymd(days), date);
+        }
+        assert!(parse_ymd_to_days("not-a-date").is_none());
+    }
+
+    fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
+        let dir = TempDir::new().expect("tempdir should be created");
+        let db_path = dir.path().join("state.db");
+        let store = StateStore::open(&db_path).expect("state store should open");
+
+        store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - 1_000,
+                session_id: Some("s1".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens: 1_000,
+                output_tokens: 500,
+                cache_read_tokens: 3_000,
+                cache_write_tokens: 0,
+                reasoning_tokens: 100,
+                cost_micros: Some(15_000),
+                duration_ms: Some(2_000),
+                ttft_ms: Some(200),
+                is_error: false,
+            })
+            .expect("usage event 1 should record");
+
+        store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - MS_PER_DAY,
+                session_id: Some("s2".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model-alt".to_owned(),
+                input_tokens: 500,
+                output_tokens: 500,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: None,
+                duration_ms: Some(3_000),
+                ttft_ms: Some(400),
+                is_error: true,
+            })
+            .expect("usage event 2 should record");
+
+        for (offset, name, is_error, duration_ms, output_bytes) in [
+            (500, "read", false, 20, 1_024),
+            (400, "bash", true, 100, 256),
+            (300, "read", false, 40, 2_048),
+        ] {
+            store
+                .record_tool_event(&ToolEvent {
+                    ts_ms: now_ms - offset,
+                    session_id: Some("s1".to_owned()),
+                    tool_name: name.to_owned(),
+                    is_error,
+                    duration_ms: Some(duration_ms),
+                    output_bytes: Some(output_bytes),
+                })
+                .expect("tool event should record");
+        }
+
+        (dir, db_path)
     }
 }

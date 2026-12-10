@@ -312,36 +312,24 @@ mod tests {
 
     #[test]
     fn parse_command_args_handles_ranges_plain_flag_and_errors() {
-        assert_eq!(
-            parse_command_args(""),
-            Ok(ParsedStatsArgs {
-                range: StatsRange::Month,
-                plain: false,
-            })
-        );
-        assert_eq!(
-            parse_command_args("--plain"),
-            Ok(ParsedStatsArgs {
-                range: StatsRange::Month,
-                plain: true,
-            })
-        );
-        assert_eq!(
-            parse_command_args("7d --plain"),
-            Ok(ParsedStatsArgs {
-                range: StatsRange::Week,
-                plain: true,
-            })
-        );
-        assert_eq!(
-            parse_command_args("--plain all"),
-            Ok(ParsedStatsArgs {
-                range: StatsRange::All,
-                plain: true,
-            })
-        );
-        assert!(parse_command_args("7d 30d").is_err());
-        assert!(parse_command_args("century").is_err());
+        let valid_cases = [
+            ("", StatsRange::Month, false),
+            ("--plain", StatsRange::Month, true),
+            ("7d --plain", StatsRange::Week, true),
+            ("--plain all", StatsRange::All, true),
+        ];
+
+        for (raw, range, plain) in valid_cases {
+            assert_eq!(
+                parse_command_args(raw),
+                Ok(ParsedStatsArgs { range, plain }),
+                "raw `{raw}`"
+            );
+        }
+
+        for raw in ["7d 30d", "century"] {
+            assert!(parse_command_args(raw).is_err(), "raw `{raw}` should fail");
+        }
     }
 
     #[tokio::test]
@@ -513,66 +501,62 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn serve_command_invoke_rejects_invalid_range() {
+    async fn serve_rejects_invalid_rpc_requests() {
         let (_dir, db_path) = seed_state_store();
         let mut client = StatsTestClient::spawn();
-
         let init_resp = client.initialize(&db_path).await;
         assert!(init_resp.error.is_none());
 
-        let bad_resp = client
-            .rpc(
+        let cases = [
+            (
+                "invalid_range",
                 2,
                 "command/invoke",
                 json!({ "name": "stats", "args": "century", "context": {} }),
-            )
-            .await;
-        assert_eq!(
-            bad_resp.error.expect("invalid range should error").code,
-            ox_jsonrpc::INVALID_PARAMS
-        );
-
-        client.shutdown(3).await;
-    }
-
-    #[tokio::test]
-    async fn serve_rejects_unknown_method_invalid_invoke_params_and_unknown_command() {
-        let (_dir, db_path) = seed_state_store();
-        let mut client = StatsTestClient::spawn();
-        let init_resp = client.initialize(&db_path).await;
-        assert!(init_resp.error.is_none());
-
-        let unknown_method = client.rpc(2, "unknown/method", json!({})).await;
-        assert_eq!(
-            unknown_method
-                .error
-                .expect("unknown method should error")
-                .code,
-            ox_jsonrpc::METHOD_NOT_FOUND
-        );
-
-        let invalid_params = client
-            .rpc(3, "command/invoke", json!({ "wrong": true }))
-            .await;
-        assert_eq!(
-            invalid_params
-                .error
-                .expect("invalid invoke params should error")
-                .code,
-            ox_jsonrpc::INVALID_PARAMS
-        );
-
-        let unknown_cmd = client
-            .rpc(
+                ox_jsonrpc::INVALID_PARAMS,
+                None,
+            ),
+            (
+                "invalid_invoke_params",
+                3,
+                "command/invoke",
+                json!({ "wrong": true }),
+                ox_jsonrpc::INVALID_PARAMS,
+                None,
+            ),
+            (
+                "unknown_command",
                 4,
                 "command/invoke",
                 json!({ "name": "other", "args": "", "context": {} }),
-            )
-            .await;
-        let unknown_cmd_err = unknown_cmd.error.expect("unknown command should error");
-        assert_eq!(unknown_cmd_err.code, ox_jsonrpc::INVALID_PARAMS);
-        assert!(unknown_cmd_err.message.contains("unknown command"));
+                ox_jsonrpc::INVALID_PARAMS,
+                Some("unknown command"),
+            ),
+            (
+                "unknown_method",
+                5,
+                "unknown/method",
+                json!({}),
+                ox_jsonrpc::METHOD_NOT_FOUND,
+                None,
+            ),
+        ];
 
-        client.shutdown(5).await;
+        for (name, id, method, params, expected_code, expected_msg) in cases {
+            let resp = client.rpc(id, method, params).await;
+            let err = resp
+                .error
+                .unwrap_or_else(|| panic!("case `{name}` should error"));
+            assert_eq!(err.code, expected_code, "case `{name}`");
+            if let Some(needle) = expected_msg {
+                assert!(
+                    err.message.contains(needle),
+                    "case `{name}` expected `{needle}` in `{}`",
+                    err.message
+                );
+            }
+        }
+
+        client.shutdown(6).await;
     }
 }

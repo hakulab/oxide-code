@@ -145,6 +145,8 @@ mod tests {
 
     use indoc::indoc;
     use serde_json::json;
+    use wiremock::matchers::{body_partial_json, header, method};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
 
@@ -168,6 +170,78 @@ mod tests {
                 "unexpected error for header `{name}`: {err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn http_client_handles_sse_session_id_and_http_status() {
+        let server = MockServer::start().await;
+
+        let sse_body = indoc! {r#"
+            event: message
+            data: {"jsonrpc":"2.0","method":"notifications/progress","params":{}}
+
+            event: message
+            data: {"jsonrpc":"2.0","id":1,"result":{"pong":true}}
+        "#};
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "ping"})))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("mcp-session-id", "sid-sse-1")
+                    .set_body_raw(sse_body, "text/event-stream"),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "next"})))
+            .and(header("mcp-session-id", "sid-sse-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "result": {"step": 2}
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(body_partial_json(json!({"method": "fail"})))
+            .and(header("mcp-session-id", "sid-sse-1"))
+            .respond_with(ResponseTemplate::new(503).set_body_string("service unavailable"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let client = HttpMcpClient::new(&HttpServerConfig {
+            url: server.uri(),
+            headers: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+            defer_tools: None,
+        })
+        .expect("create http client");
+
+        let first = client.request("ping", json!({})).await.expect("sse reply");
+        assert_eq!(first["pong"], json!(true));
+
+        let second = client
+            .request("next", json!({}))
+            .await
+            .expect("session id forwarded");
+        assert_eq!(second["step"], json!(2));
+
+        let err = client
+            .request("fail", json!({}))
+            .await
+            .expect_err("non-2xx should error");
+        assert!(matches!(
+            err,
+            McpError::HttpStatus {
+                status: 503,
+                ref body
+            } if body == "service unavailable"
+        ));
     }
 
     #[test]

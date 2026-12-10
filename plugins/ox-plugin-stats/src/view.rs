@@ -1253,6 +1253,61 @@ mod tests {
     }
 
     #[test]
+    fn overview_swaps_fourth_kpi_to_output_tps_when_unpriced() {
+        let mut report = sample_report();
+        report.usage.cost_micros = None;
+
+        let view = build_stats_view(StatsRange::Month, &report, None);
+        let parsed: CorePluginView =
+            serde_json::from_value(serde_json::to_value(&view).expect("serialize"))
+                .expect("deserialize");
+
+        let CoreViewBlock::KpiStrip { items } = &parsed.tabs[0].blocks[0] else {
+            panic!("overview first block should be KpiStrip");
+        };
+        assert_eq!(items[3].label, "Output TPS");
+        assert_eq!(items[3].value, "55.5 tok/s");
+        assert_eq!(items[3].detail.as_deref(), Some("avg 1.50s · TTFT 250ms"));
+    }
+
+    #[test]
+    fn overview_keeps_populated_heatmap_when_timeframe_is_empty() {
+        let report = StatsReport {
+            heatmap: vec![
+                DailyActivity {
+                    date: "2026-06-09".to_owned(),
+                    value: 0,
+                    level: 0,
+                },
+                DailyActivity {
+                    date: "2026-06-10".to_owned(),
+                    value: 25_000,
+                    level: 4,
+                },
+            ],
+            ..StatsReport::default()
+        };
+
+        let view = build_stats_view(StatsRange::Day, &report, None);
+        let parsed: CorePluginView =
+            serde_json::from_value(serde_json::to_value(&view).expect("serialize"))
+                .expect("deserialize");
+
+        assert_eq!(parsed.tabs[0].blocks.len(), 2);
+        assert!(matches!(
+            parsed.tabs[0].blocks[0],
+            CoreViewBlock::Notice { .. }
+        ));
+        assert!(matches!(
+            parsed.tabs[0].blocks[1],
+            CoreViewBlock::Heatmap {
+                subtitle: Some(ref s),
+                ..
+            } if s == "1 active days"
+        ));
+    }
+
+    #[test]
     fn build_stats_view_handles_empty_report_and_missing_context() {
         let view = build_stats_view(StatsRange::Week, &StatsReport::default(), None);
         let raw = serde_json::to_value(&view).expect("view should serialize");
@@ -1271,38 +1326,27 @@ mod tests {
 
     #[test]
     fn context_meter_status_transitions_across_thresholds() {
-        let healthy = build_stats_view(
-            StatsRange::All,
-            &StatsReport::default(),
-            Some(&sample_session_context(50_000, 200_000)),
-        );
-        let caution = build_stats_view(
-            StatsRange::All,
-            &StatsReport::default(),
-            Some(&sample_session_context(140_000, 200_000)),
-        );
+        let cases = [
+            ("59_pct", 59_000, CoreMeterStatus::Healthy),
+            ("60_pct", 60_000, CoreMeterStatus::Caution),
+            ("80_pct", 80_000, CoreMeterStatus::Caution),
+            ("81_pct", 81_000, CoreMeterStatus::NearLimit),
+        ];
 
-        let h_parsed: CorePluginView =
-            serde_json::from_value(serde_json::to_value(&healthy).expect("serialize"))
-                .expect("deserialize");
-        let c_parsed: CorePluginView =
-            serde_json::from_value(serde_json::to_value(&caution).expect("serialize"))
-                .expect("deserialize");
-
-        assert!(matches!(
-            h_parsed.tabs[3].blocks[0],
-            CoreViewBlock::Meter {
-                status: CoreMeterStatus::Healthy,
-                ..
-            }
-        ));
-        assert!(matches!(
-            c_parsed.tabs[3].blocks[0],
-            CoreViewBlock::Meter {
-                status: CoreMeterStatus::Caution,
-                ..
-            }
-        ));
+        for (name, used, expected_status) in cases {
+            let view = build_stats_view(
+                StatsRange::All,
+                &StatsReport::default(),
+                Some(&sample_session_context(used, 100_000)),
+            );
+            let parsed: CorePluginView =
+                serde_json::from_value(serde_json::to_value(&view).expect("serialize"))
+                    .expect("deserialize");
+            let CoreViewBlock::Meter { status, .. } = &parsed.tabs[3].blocks[0] else {
+                panic!("case `{name}` context tab first block should be a Meter");
+            };
+            assert_eq!(*status, expected_status, "case `{name}`");
+        }
     }
 
     #[test]

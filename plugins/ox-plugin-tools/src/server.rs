@@ -314,14 +314,13 @@ mod tests {
         CANCEL_REQUEST_METHOD, INVALID_PARAMS, METHOD_NOT_FOUND, Notification, PARSE_ERROR,
         REQUEST_CANCELLED, Request, Response, read_line, write_message,
     };
-    use rustix::io::Errno;
-    use rustix::process::{Pid, test_kill_process};
     use serde_json::json;
     use tempfile::tempdir;
     use tokio::io::{AsyncWriteExt as _, BufReader};
     use tokio_util::sync::CancellationToken;
 
     use super::serve;
+    use crate::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 
     async fn connect_client() -> (PluginClient, tokio::task::JoinHandle<anyhow::Result<()>>) {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -343,37 +342,8 @@ mod tests {
     }
 
     fn trapped_grandchild_command(pid_file: &Path) -> String {
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/spawn_trapped_grandchild.sh");
+        let fixture = fixture_script("spawn_trapped_grandchild.sh");
         format!("sh '{}' '{}'", fixture.display(), pid_file.display())
-    }
-
-    async fn wait_for_pid_file(path: &Path) -> Pid {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(raw) = fs::read_to_string(path)
-                && let Ok(pid) = raw.trim().parse::<i32>()
-                && let Some(pid) = Pid::from_raw(pid)
-            {
-                return pid;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for pid file {}",
-                path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    async fn assert_process_exits(pid: Pid, context: &str) {
-        for _ in 0..50 {
-            if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("{context}: process {} still alive", pid.as_raw_nonzero());
     }
 
     #[tokio::test]
@@ -529,17 +499,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wire_protocol_returns_request_cancelled_and_standard_rpc_errors() {
+    async fn wire_protocol_returns_standard_rpc_errors() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (client_read, mut client_write) = tokio::io::split(client_io);
         let (server_read, server_write) = tokio::io::split(server_io);
         let mut client_lines = BufReader::new(client_read);
 
         let server_task = tokio::spawn(serve(server_read, server_write));
-
-        let dir = tempdir().expect("tempdir");
-        let pid_file = dir.path().join("wire.pid");
-        let script = trapped_grandchild_command(&pid_file);
 
         client_write
             .write_all(b"not-json\n")
@@ -554,23 +520,54 @@ mod tests {
         .expect("parse resp");
         assert_eq!(parse_err.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
 
-        write_message(
-            &mut client_write,
-            &Request::new("req-unknown", "unknown/method", json!({})),
-        )
-        .await
-        .expect("write unknown");
-        let unknown_resp: Response = serde_json::from_str(
-            &read_line(&mut client_lines)
+        let cases = [
+            (
+                "unknown_method",
+                Request::new("req-unknown", "unknown/method", json!({})),
+                METHOD_NOT_FOUND,
+            ),
+            (
+                "invalid_tool_call_params",
+                Request::new("req-bad-params", "tool/call", json!({ "wrong": true })),
+                INVALID_PARAMS,
+            ),
+        ];
+
+        for (name, req, expected_code) in cases {
+            write_message(&mut client_write, &req)
                 .await
-                .expect("read")
-                .expect("line"),
-        )
-        .expect("parse resp");
-        assert_eq!(
-            unknown_resp.error.as_ref().map(|e| e.code),
-            Some(METHOD_NOT_FOUND)
-        );
+                .expect("write request");
+            let resp: Response = serde_json::from_str(
+                &read_line(&mut client_lines)
+                    .await
+                    .expect("read")
+                    .expect("line"),
+            )
+            .expect("parse resp");
+            assert_eq!(
+                resp.error.as_ref().map(|e| e.code),
+                Some(expected_code),
+                "case `{name}`"
+            );
+        }
+
+        drop(client_lines);
+        drop(client_write);
+        server_task.await.expect("join").expect("server eof ok");
+    }
+
+    #[tokio::test]
+    async fn wire_protocol_cancel_request_reaps_sigterm_trapping_grandchild() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let mut client_lines = BufReader::new(client_read);
+
+        let server_task = tokio::spawn(serve(server_read, server_write));
+
+        let dir = tempdir().expect("tempdir");
+        let pid_file = dir.path().join("wire.pid");
+        let script = trapped_grandchild_command(&pid_file);
 
         write_message(
             &mut client_write,

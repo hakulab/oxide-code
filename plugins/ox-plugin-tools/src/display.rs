@@ -413,65 +413,85 @@ mod tests {
 
     #[test]
     fn sanitize_single_line_collapses_controls_whitespace_and_clamps_unicode() {
-        assert_eq!(sanitize_single_line(""), None);
-        assert_eq!(sanitize_single_line("   \t\r\n\x1b\x00  "), None);
-        assert_eq!(
-            sanitize_single_line("  cargo\ttest\r\n--all\x07\u{009B}targets  "),
-            Some("cargo test --all targets".into())
-        );
-
         let exact = "a".repeat(MAX_SUMMARY_CHARS);
-        assert_eq!(sanitize_single_line(&exact), Some(exact.clone()));
-        assert_eq!(sanitize_single_line(&format!("{exact}   ")), Some(exact));
-
+        let exact_trailing = format!("{exact}   ");
         let multibyte = "🦀".repeat(MAX_SUMMARY_CHARS + 5);
-        let clamped = sanitize_single_line(&multibyte).expect("non-empty");
-        assert_eq!(clamped.chars().count(), MAX_SUMMARY_CHARS);
-        assert!(clamped.ends_with("..."));
-        assert!(clamped.starts_with(&"🦀".repeat(MAX_SUMMARY_CHARS - 3)));
+        let expected_clamped = format!("{}...", "🦀".repeat(MAX_SUMMARY_CHARS - 3));
+
+        let cases: &[(&str, &str, Option<&str>)] = &[
+            ("empty", "", None),
+            ("controls_and_whitespace", "   \t\r\n\x1b\x00  ", None),
+            (
+                "collapse_mixed",
+                "  cargo\ttest\r\n--all\x07\u{009B}targets  ",
+                Some("cargo test --all targets"),
+            ),
+            ("exact_limit", &exact, Some(&exact)),
+            ("exact_with_trailing_ws", &exact_trailing, Some(&exact)),
+            ("multibyte_clamp", &multibyte, Some(&expected_clamped)),
+        ];
+
+        for &(name, input, expected) in cases {
+            assert_eq!(
+                sanitize_single_line(input).as_deref(),
+                expected,
+                "case `{name}`"
+            );
+        }
     }
 
     #[test]
     fn truncate_display_text_handles_crlf_line_limit_byte_limit_and_utf8_boundaries() {
-        assert_eq!(
-            truncate_display_text("", 10, 100),
-            (String::new(), false, None)
-        );
-        assert_eq!(
-            truncate_display_text("a\r\nb\r\n", 10, 100),
-            ("a\nb".into(), false, None)
-        );
-        assert_eq!(
-            truncate_display_text("one\r\ntwo\r\nthree", 2, 100),
-            ("one\ntwo".into(), true, Some(1))
-        );
-        assert_eq!(
-            truncate_display_text(
-                indoc! {"
-                    first
-                    second
-                    third"
-                },
+        let multiline = indoc! {"
+            first
+            second
+            third"
+        };
+        let cases = [
+            ("empty", "", 10, 100, "", false, None),
+            (
+                "crlf_normalized",
+                "a\r\nb\r\n",
                 10,
-                10
+                100,
+                "a\nb",
+                false,
+                None,
             ),
-            ("first".into(), true, Some(2))
-        );
+            (
+                "line_limit",
+                "one\r\ntwo\r\nthree",
+                2,
+                100,
+                "one\ntwo",
+                true,
+                Some(1),
+            ),
+            ("byte_limit", multiline, 10, 10, "first", true, Some(2)),
+            ("utf8_boundary", "🦀🦀🦀", 10, 10, "🦀🦀", true, None),
+        ];
 
-        let emojis = "🦀🦀🦀";
-        let (sliced, truncated, omitted_lines) = truncate_display_text(emojis, 10, 10);
-        assert!(truncated);
-        assert_eq!(sliced, "🦀🦀");
-        assert!(sliced.len() <= 10);
-        assert_eq!(omitted_lines, None);
+        for (name, input, max_lines, max_bytes, expected, truncated, omitted) in cases {
+            assert_eq!(
+                truncate_display_text(input, max_lines, max_bytes),
+                (expected.to_owned(), truncated, omitted),
+                "case `{name}`"
+            );
+        }
     }
 
     #[test]
     fn lang_from_path_extracts_lowercase_extension() {
-        assert_eq!(lang_from_path("src/main.rs"), Some("rs".into()));
-        assert_eq!(lang_from_path("README.MD"), Some("md".into()));
-        assert_eq!(lang_from_path("Makefile"), None);
-        assert_eq!(lang_from_path(".gitignore"), None);
+        let cases = [
+            ("src/main.rs", Some("rs")),
+            ("README.MD", Some("md")),
+            ("Makefile", None),
+            (".gitignore", None),
+        ];
+
+        for (path, expected) in cases {
+            assert_eq!(lang_from_path(path).as_deref(), expected, "path `{path}`");
+        }
     }
 
     #[test]

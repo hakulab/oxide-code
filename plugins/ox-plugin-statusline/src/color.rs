@@ -333,35 +333,64 @@ mod tests {
 
     #[test]
     fn parse_color_supports_hex_and_named_ansi_colors() {
-        assert_eq!(parse_color("#b4befe"), Some(Color::Rgb(0xb4, 0xbe, 0xfe)));
-        assert_eq!(
-            parse_color("  #1E1E2E "),
-            Some(Color::Rgb(0x1e, 0x1e, 0x2e))
-        );
-        assert_eq!(parse_color("yellow"), Some(Color::Yellow));
-        assert_eq!(parse_color("dark-gray"), Some(Color::DarkGray));
-        assert_eq!(parse_color("light_blue"), Some(Color::LightBlue));
-        assert_eq!(parse_color("reset"), Some(Color::Reset));
-        assert_eq!(parse_color("#12345"), None);
-        assert_eq!(parse_color("chartreuse"), None);
+        let cases = [
+            ("#b4befe", Some(Color::Rgb(0xb4, 0xbe, 0xfe))),
+            ("  #1E1E2E ", Some(Color::Rgb(0x1e, 0x1e, 0x2e))),
+            ("yellow", Some(Color::Yellow)),
+            ("dark-gray", Some(Color::DarkGray)),
+            ("light_blue", Some(Color::LightBlue)),
+            ("reset", Some(Color::Reset)),
+            ("#12345", None),
+            ("chartreuse", None),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(parse_color(raw), expected, "raw `{raw}`");
+        }
     }
 
     #[test]
     fn contrast_fg_for_picks_dark_on_light_and_light_on_dark() {
-        assert_eq!(
-            contrast_fg_for(Color::Rgb(0xf9, 0xe2, 0xaf), None),
-            DARK_CONTRAST_FG
-        );
-        assert_eq!(
-            contrast_fg_for(Color::Rgb(0x1e, 0x1e, 0x2e), None),
-            LIGHT_CONTRAST_FG
-        );
         let preferred_dark = Color::Rgb(0x11, 0x11, 0x1b);
-        assert_eq!(
-            contrast_fg_for(Color::Rgb(0xb4, 0xbe, 0xfe), Some(preferred_dark)),
-            preferred_dark
-        );
-        assert_eq!(contrast_fg_for(Color::Blue, None), Color::White);
-        assert_eq!(contrast_fg_for(Color::Yellow, None), Color::Black);
+        let preferred_light = Color::Rgb(0xf5, 0xf5, 0xf5);
+
+        let cases = [
+            (
+                "light_rgb",
+                Color::Rgb(0xf9, 0xe2, 0xaf),
+                None,
+                DARK_CONTRAST_FG,
+            ),
+            (
+                "dark_rgb",
+                Color::Rgb(0x1e, 0x1e, 0x2e),
+                None,
+                LIGHT_CONTRAST_FG,
+            ),
+            (
+                "matching_preferred_dark",
+                Color::Rgb(0xb4, 0xbe, 0xfe),
+                Some(preferred_dark),
+                preferred_dark,
+            ),
+            (
+                "wrong_polarity_light_preferred_on_light_bg",
+                Color::Rgb(0xb4, 0xbe, 0xfe),
+                Some(preferred_light),
+                DARK_CONTRAST_FG,
+            ),
+            (
+                "wrong_polarity_dark_preferred_on_dark_bg",
+                Color::Rgb(0x1e, 0x1e, 0x2e),
+                Some(preferred_dark),
+                LIGHT_CONTRAST_FG,
+            ),
+            ("ansi_dark", Color::Blue, None, Color::White),
+            ("ansi_light", Color::Yellow, None, Color::Black),
+        ];
+
+        for (name, bg, preferred, expected) in cases {
+            assert_eq!(contrast_fg_for(bg, preferred), expected, "case `{name}`");
+        }
     }
 }

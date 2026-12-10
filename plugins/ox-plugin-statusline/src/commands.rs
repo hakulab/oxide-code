@@ -49,7 +49,8 @@ impl CommandCache {
     }
 
     /// Creates a cache with custom TTL and execution timeout durations.
-    pub fn with_ttl_and_timeout(ttl: Duration, timeout: Duration) -> Self {
+    #[cfg(test)]
+    pub(crate) fn with_ttl_and_timeout(ttl: Duration, timeout: Duration) -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
             ttl,
@@ -197,7 +198,7 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let cwd = dir.path().to_string_lossy().into_owned();
         let cache =
-            CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_millis(1000));
+            CommandCache::with_ttl_and_timeout(Duration::from_secs(2), Duration::from_millis(100));
 
         let slow = vec![
             "sh".to_owned(),

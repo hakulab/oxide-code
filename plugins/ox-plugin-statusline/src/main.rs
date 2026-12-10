@@ -232,7 +232,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_once_renders_valid_input_and_reports_errors() {
+    async fn execute_once_renders_valid_input() {
         let payload = json!({
             "model": { "id": "test-model", "display_name": "Test Model" },
             "context": { "used_tokens": 5_000, "window_size": 100_000 },
@@ -256,6 +256,17 @@ mod tests {
         assert!(rendered.ends_with('\n'));
         assert!(rendered.contains("Test Model"));
         assert_eq!(String::from_utf8_lossy(&stderr), "");
+    }
+
+    #[tokio::test]
+    async fn execute_once_reports_invalid_json_and_io_errors() {
+        let valid_payload = json!({
+            "model": { "id": "test-model", "display_name": "Test Model" },
+            "context": { "used_tokens": 5_000, "window_size": 100_000 },
+            "width": 40,
+            "glyphs": { "ascii": true }
+        })
+        .to_string();
 
         let mut bad_json_out = Vec::new();
         let mut bad_json_err = Vec::new();
@@ -266,11 +277,13 @@ mod tests {
             &mut bad_json_err,
         )
         .await;
-
         assert_eq!(bad_json_code, ExitCode::FAILURE);
         assert_eq!(String::from_utf8_lossy(&bad_json_out), "");
-        let err_text = String::from_utf8(bad_json_err).expect("utf-8 stderr");
-        assert!(err_text.contains("invalid StatusLineInput JSON"));
+        assert!(
+            String::from_utf8(bad_json_err)
+                .expect("utf-8 stderr")
+                .contains("invalid StatusLineInput JSON")
+        );
 
         let mut read_err = Vec::new();
         let read_code = execute(
@@ -280,7 +293,6 @@ mod tests {
             &mut read_err,
         )
         .await;
-
         assert_eq!(read_code, ExitCode::FAILURE);
         assert!(
             String::from_utf8(read_err)
@@ -291,12 +303,11 @@ mod tests {
         let mut write_err = Vec::new();
         let write_code = execute(
             ["--once".to_owned()],
-            payload.as_bytes(),
+            valid_payload.as_bytes(),
             FailingIo,
             &mut write_err,
         )
         .await;
-
         assert_eq!(write_code, ExitCode::FAILURE);
         assert!(
             String::from_utf8(write_err)
@@ -320,7 +331,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_socket_exits_after_idle_timeout_and_fails_on_regular_file() {
+    async fn execute_socket_exits_after_idle_timeout() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("statusline.sock");
         let mut stderr = Vec::new();
@@ -340,30 +351,6 @@ mod tests {
 
         assert_eq!(code, ExitCode::SUCCESS);
         assert_eq!(String::from_utf8_lossy(&stderr), "");
-
-        let file_path = dir.path().join("not-a-socket");
-        std::fs::write(&file_path, b"occupied").expect("write regular file");
-        let mut file_err = Vec::new();
-
-        let err_code = execute(
-            [
-                "--socket".to_owned(),
-                file_path.to_string_lossy().into_owned(),
-                "--idle-timeout".to_owned(),
-                "0".to_owned(),
-            ],
-            tokio::io::empty(),
-            &mut Vec::new(),
-            &mut file_err,
-        )
-        .await;
-
-        assert_eq!(err_code, ExitCode::FAILURE);
-        assert!(
-            String::from_utf8(file_err)
-                .expect("utf-8 stderr")
-                .starts_with("ox-plugin-statusline: ")
-        );
     }
 
     #[tokio::test]

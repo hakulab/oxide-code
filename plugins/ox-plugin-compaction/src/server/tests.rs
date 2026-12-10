@@ -156,41 +156,30 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
     shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
 }
 
+fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> CompactionRpcParams {
+    CompactionRpcParams {
+        messages,
+        previous_summary: None,
+        focus: None,
+        hook_guidance: None,
+        trigger: trigger.to_owned(),
+        model: "test-model".to_owned(),
+        cwd: None,
+        prompt_file: None,
+        prompt_override: None,
+        active_skills: None,
+    }
+}
+
 #[tokio::test]
-async fn serve_handles_initial_and_incremental_compaction() {
+async fn serve_handles_initial_incremental_and_empty_compaction() {
     let cases = [
         CompactionServeCase {
             name: "initial",
             max_tokens: Some(2048),
             req_id: 2,
             params: CompactionRpcParams {
-                messages: vec![
-                    Message::user("Implement stats plugin"),
-                    Message {
-                        role: Role::Assistant,
-                        content: vec![
-                            ContentBlock::Text {
-                                text: "Created ox-plugin-stats.".to_owned(),
-                            },
-                            ContentBlock::ToolCall {
-                                id: "c1".to_owned(),
-                                name: "write".to_owned(),
-                                arguments: json!({
-                                    "path": "plugins/ox-plugin-stats/src/lib.rs"
-                                }),
-                                thought_signature: None,
-                            },
-                        ],
-                    },
-                ],
-                previous_summary: None,
                 focus: Some("Keep file paths".to_owned()),
-                hook_guidance: None,
-                trigger: "manual".to_owned(),
-                model: "test-model".to_owned(),
-                cwd: None,
-                prompt_file: None,
-                prompt_override: None,
                 active_skills: Some(
                     indoc! {r#"
                         <active-skills>
@@ -201,6 +190,28 @@ async fn serve_handles_initial_and_incremental_compaction() {
                     }
                     .to_owned(),
                 ),
+                ..sample_compaction_params(
+                    vec![
+                        Message::user("Implement stats plugin"),
+                        Message {
+                            role: Role::Assistant,
+                            content: vec![
+                                ContentBlock::Text {
+                                    text: "Created ox-plugin-stats.".to_owned(),
+                                },
+                                ContentBlock::ToolCall {
+                                    id: "c1".to_owned(),
+                                    name: "write".to_owned(),
+                                    arguments: json!({
+                                        "path": "plugins/ox-plugin-stats/src/lib.rs"
+                                    }),
+                                    thought_signature: None,
+                                },
+                            ],
+                        },
+                    ],
+                    "manual",
+                )
             },
             sys_needle: "compacting an ongoing coding agent conversation",
             prompt_needles: &["Implement stats plugin", "Keep file paths"],
@@ -227,16 +238,9 @@ async fn serve_handles_initial_and_incremental_compaction() {
             max_tokens: None,
             req_id: 3,
             params: CompactionRpcParams {
-                messages: vec![Message::user("Add tests")],
                 previous_summary: Some("## Goal\nImplement stats plugin.".to_owned()),
-                focus: None,
                 hook_guidance: Some("Preserve test names".to_owned()),
-                trigger: "auto".to_owned(),
-                model: "test-model".to_owned(),
-                cwd: None,
-                prompt_file: None,
-                prompt_override: None,
-                active_skills: None,
+                ..sample_compaction_params(vec![Message::user("Add tests")], "auto")
             },
             sys_needle: "updating an existing compaction summary",
             prompt_needles: &["Preserve test names"],
@@ -247,6 +251,16 @@ async fn serve_handles_initial_and_incremental_compaction() {
                 Updated summary.
                 </compaction-summary>"
             },
+        },
+        CompactionServeCase {
+            name: "empty_reply",
+            max_tokens: None,
+            req_id: 4,
+            params: sample_compaction_params(vec![Message::user("Compact this")], "manual"),
+            sys_needle: "compacting an ongoing coding agent conversation",
+            prompt_needles: &["Compact this"],
+            model_reply: "   \n  ",
+            expected_summary: "",
         },
     ];
 
@@ -299,7 +313,7 @@ async fn serve_propagates_host_complete_error() {
 }
 
 #[tokio::test]
-async fn initialize_rejects_malformed_non_null_params() {
+async fn serve_rejects_invalid_rpc_requests() {
     let (client_io, server_io) = duplex(4 * 1024);
     let (server_rx, server_tx) = tokio::io::split(server_io);
     let (client_rx, mut client_tx) = tokio::io::split(client_io);
@@ -307,106 +321,85 @@ async fn initialize_rejects_malformed_non_null_params() {
 
     let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
 
-    write_message(
-        &mut client_tx,
-        &Request::new(
+    let cases = [
+        (
+            "malformed_initialize",
             1,
             "initialize",
             json!({ "config": { "max_tokens": "bad" } }),
+            ox_jsonrpc::INVALID_PARAMS,
         ),
-    )
-    .await
-    .expect("write initialize should succeed");
-    let err_resp: Response = read_json(&mut client_rx).await;
-    assert_eq!(
-        err_resp
+        (
+            "invalid_compaction_params",
+            2,
+            "compaction/compact",
+            json!({ "messages": "not-a-list" }),
+            ox_jsonrpc::INVALID_PARAMS,
+        ),
+        (
+            "unknown_method",
+            3,
+            "unknown/method",
+            json!({}),
+            ox_jsonrpc::METHOD_NOT_FOUND,
+        ),
+    ];
+
+    for (name, id, method, params, expected_code) in cases {
+        write_message(&mut client_tx, &Request::new(id, method, params))
+            .await
+            .expect("write request should succeed");
+        let resp: Response = read_json(&mut client_rx).await;
+        let err = resp
             .error
-            .expect("malformed initialize should error")
-            .code,
-        ox_jsonrpc::INVALID_PARAMS
-    );
+            .unwrap_or_else(|| panic!("case `{name}` should return error"));
+        assert_eq!(err.code, expected_code, "case `{name}`");
+    }
 
     shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
 }
 
 #[tokio::test]
-async fn serve_rejects_unknown_method_and_invalid_compaction_params() {
-    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(None).await;
-
-    write_message(
-        &mut client_tx,
-        &Request::new(2, "unknown/method", json!({})),
-    )
-    .await
-    .expect("write unknown method should succeed");
-    let unknown_resp: Response = read_json(&mut client_rx).await;
-    assert_eq!(
-        unknown_resp
-            .error
-            .expect("unknown method should error")
-            .code,
-        ox_jsonrpc::METHOD_NOT_FOUND
-    );
-
-    write_message(
-        &mut client_tx,
-        &Request::new(3, "compaction/compact", json!({ "messages": "not-a-list" })),
-    )
-    .await
-    .expect("write invalid compaction params should succeed");
-    let invalid_resp: Response = read_json(&mut client_rx).await;
-    assert_eq!(
-        invalid_resp
-            .error
-            .expect("invalid compaction params should error")
-            .code,
-        ox_jsonrpc::INVALID_PARAMS
-    );
-
-    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
-}
-
-#[tokio::test]
-async fn request_host_complete_handles_eof_malformed_and_missing_result() {
+async fn request_host_complete_errors_on_eof_missing_and_malformed_result() {
     let sample_params = || WireHostCompleteParams {
         prompt: "summarize".to_owned(),
         system: None,
         max_tokens: None,
     };
 
-    let mut eof_lines = BufReader::new(&b""[..]);
-    let mut sink = Vec::new();
-    let eof_err = request_host_complete(&mut eof_lines, &mut sink, 1, sample_params())
-        .await
-        .expect_err("EOF should return internal error");
-    assert_eq!(eof_err.code, ox_jsonrpc::INTERNAL_ERROR);
-    assert!(eof_err.message.contains("host closed connection"));
+    let cases = [
+        ("eof", 1, "", "host closed connection"),
+        (
+            "missing_result_after_noise",
+            2,
+            indoc! {r#"
+                not valid json
+                {"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}
+                {"jsonrpc":"2.0","id":"compaction-2"}
+            "#},
+            "missing result payload",
+        ),
+        (
+            "malformed_result",
+            3,
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":"compaction-3","result":{"wrong":1}}
+            "#},
+            "invalid host/complete result",
+        ),
+    ];
 
-    let missing_input = indoc! {r#"
-        not valid json
-        {"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}
-        {"jsonrpc":"2.0","id":"compaction-2"}
-    "#};
-    let mut missing_lines = BufReader::new(missing_input.as_bytes());
-    let mut sink = Vec::new();
-    let missing_err = request_host_complete(&mut missing_lines, &mut sink, 2, sample_params())
-        .await
-        .expect_err("missing result payload should error");
-    assert_eq!(missing_err.code, ox_jsonrpc::INTERNAL_ERROR);
-    assert!(missing_err.message.contains("missing result payload"));
-
-    let malformed_input = indoc! {r#"
-        {"jsonrpc":"2.0","id":"compaction-3","result":{"wrong":1}}
-    "#};
-    let mut malformed_lines = BufReader::new(malformed_input.as_bytes());
-    let mut sink = Vec::new();
-    let malformed_err = request_host_complete(&mut malformed_lines, &mut sink, 3, sample_params())
-        .await
-        .expect_err("malformed result should error");
-    assert_eq!(malformed_err.code, ox_jsonrpc::INTERNAL_ERROR);
-    assert!(
-        malformed_err
-            .message
-            .contains("invalid host/complete result")
-    );
+    for (name, callback_id, wire_input, expected_needle) in cases {
+        let mut lines = BufReader::new(wire_input.as_bytes());
+        let mut sink = Vec::new();
+        let err = request_host_complete(&mut lines, &mut sink, callback_id, sample_params())
+            .await
+            .expect_err("case should return internal error");
+        assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR, "case `{name}`");
+        assert!(
+            err.message.contains(expected_needle),
+            "case `{name}` expected `{expected_needle}` in `{}`",
+            err.message
+        );
+    }
 }

@@ -265,7 +265,8 @@ mod tests {
 
     use super::{
         ExtractedFiles, MAX_COMPACTION_TOOL_OUTPUTS_CHARS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
-        extract_files, format_transcript, wrap_summary,
+        allocate_fair_budgets, extract_files, format_transcript, truncate_chars_with_marker,
+        wrap_summary,
     };
     use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
@@ -322,6 +323,43 @@ mod tests {
         assert!(rendered.contains("[Attachment: shot.png (image/png)]"));
         assert!(rendered.contains("[Attachment: unnamed (application/pdf)]"));
         assert!(rendered.chars().count() < MAX_COMPACTION_TOOL_OUTPUTS_CHARS + 512);
+    }
+
+    #[test]
+    fn allocate_fair_budgets_distributes_surplus_and_remainder() {
+        let cases: &[(&str, &[usize], usize, &[usize])] = &[
+            ("empty", &[], 10, &[]),
+            ("all_fit", &[3, 4], 10, &[3, 4]),
+            ("even_remainder", &[10, 10, 10], 10, &[4, 3, 3]),
+            ("small_plus_remainder", &[2, 10, 10], 11, &[2, 5, 4]),
+            ("zero_budget", &[5, 5], 0, &[0, 0]),
+        ];
+
+        for &(name, lengths, total_budget, expected) in cases {
+            assert_eq!(
+                allocate_fair_budgets(lengths, total_budget),
+                expected,
+                "case `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_chars_with_marker_respects_utf8_boundaries() {
+        let cases = [
+            ("fits_exact", "é🚀漢", 3, "...", "é🚀漢"),
+            ("multibyte_cut", "é🚀漢字ab", 5, "...", "é🚀..."),
+            ("tiny_budget", "é🚀漢字", 2, "...", ".."),
+            ("zero_budget", "é🚀漢字", 0, "...", ""),
+        ];
+
+        for (name, text, max_chars, marker, expected) in cases {
+            assert_eq!(
+                truncate_chars_with_marker(text, max_chars, marker),
+                expected,
+                "case `{name}`"
+            );
+        }
     }
 
     #[test]

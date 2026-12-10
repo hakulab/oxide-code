@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use insta::assert_snapshot;
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
@@ -15,7 +16,7 @@ pub(super) fn sample_input() -> StatusLineInput {
         cwd: String::new(),
         model: ModelInput {
             id: "test-model".to_owned(),
-            display_name: Some("Sonnet 5.5".to_owned()),
+            display_name: Some("Test Model".to_owned()),
         },
         context: ContextInput {
             used_tokens: 42_000,
@@ -62,7 +63,7 @@ fn three_layer_color_overrides_and_wcag_contrast_fg() {
     let spans_layer2 = parse_ansi_spans(&line_layer2);
     let model_span = spans_layer2
         .iter()
-        .find(|s| s.text == "Sonnet 5.5")
+        .find(|s| s.text == "Test Model")
         .expect("model span");
     assert_eq!(model_span.style.bg, Some(Color::Rgb(0x11, 0x11, 0x1b)));
     assert_eq!(model_span.style.fg, Some(Color::Rgb(0xef, 0xf1, 0xf5)));
@@ -80,7 +81,7 @@ fn three_layer_color_overrides_and_wcag_contrast_fg() {
     let spans_layer3 = parse_ansi_spans(&line_layer3);
     let model_span3 = spans_layer3
         .iter()
-        .find(|s| s.text == "Sonnet 5.5")
+        .find(|s| s.text == "Test Model")
         .expect("model span");
     assert_eq!(model_span3.style.bg, Some(Color::Rgb(0xf9, 0xe2, 0xaf)));
     assert_eq!(model_span3.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
@@ -106,57 +107,31 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
     .with_style(StatusLineStyle::Plain);
 
     let mut input = sample_input();
-    input.model.display_name = Some("Test Model".to_owned());
     input.status = "tool:bash".to_owned();
 
-    let render_at = |width: u16| -> String {
-        let mut framed = input.clone();
-        framed.width = width;
-        let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-        assert_eq!(plain.width(), usize::from(width));
-        plain
-    };
+    let matrix = [47_u16, 46, 36, 29, 18, 10]
+        .into_iter()
+        .map(|width| {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            format!("{width:2}: |{plain}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    // All 5 segments fit: " Test Model · bash · Ctx: 21% · main  expanded " = 47 cols.
-    let full = render_at(47);
-    assert!(full.contains("Test Model"));
-    assert!(full.contains("bash"));
-    assert!(full.contains("Ctx: 21%"));
-    assert!(full.contains("main"));
-    assert!(full.contains("expanded"));
-
-    // Expanded (10) hides first.
-    let no_expanded = render_at(46);
-    assert!(!no_expanded.contains("expanded"));
-    assert!(no_expanded.contains("main"));
-    assert!(no_expanded.contains("Ctx: 21%"));
-    assert!(no_expanded.contains("bash"));
-    assert!(no_expanded.contains("Test Model"));
-
-    // Command (40) hides next (" Test Model · bash · Ctx: 21% · main " = 37 cols).
-    let no_command = render_at(36);
-    assert!(!no_command.contains("main"));
-    assert!(no_command.contains("Ctx: 21%"));
-    assert!(no_command.contains("bash"));
-    assert!(no_command.contains("Test Model"));
-
-    // Context (50) hides next (" Test Model · bash · Ctx: 21% " = 30 cols).
-    let no_context = render_at(29);
-    assert!(!no_context.contains("Ctx: 21%"));
-    assert!(no_context.contains("bash"));
-    assert!(no_context.contains("Test Model"));
-
-    // Status (60) hides next (" Test Model · bash " = 19 cols).
-    let model_only = render_at(18);
-    assert!(!model_only.contains("bash"));
-    assert!(model_only.contains("Test Model"));
-    assert!(!model_only.contains('…'));
-
-    // Last remaining segment (Model, 100) truncates when it alone overflows
-    // (" Test Model " = 12 cols).
-    let truncated = render_at(10);
-    assert!(truncated.contains('…'));
-    assert!(truncated.trim().starts_with("Test M"));
+    assert_snapshot!(
+        matrix,
+        @"
+    47: | Test Model · bash · Ctx: 21% · main  expanded |
+    46: | Test Model · bash · Ctx: 21% · main          |
+    36: | Test Model · bash · Ctx: 21%       |
+    29: | Test Model · bash           |
+    18: | Test Model       |
+    10: | Test Mo… |
+    "
+    );
 }
 
 #[test]
@@ -177,38 +152,27 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     let mut input = sample_input();
     input.model.display_name = Some("ModelA".to_owned());
 
-    let render_at = |width: u16| -> String {
-        let mut framed = input.clone();
-        framed.width = width;
-        let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-        assert_eq!(plain.width(), usize::from(width));
-        plain
-    };
+    let matrix = [36_u16, 35, 24, 17]
+        .into_iter()
+        .map(|width| {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            format!("{width:2}: |{plain}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    // Full: " ModelA · Ctx: 21%  feat · expanded " = 36 cols.
-    let full = render_at(36);
-    assert!(full.contains("ModelA"));
-    assert!(full.contains("Ctx: 21%"));
-    assert!(full.contains("feat"));
-    assert!(full.contains("expanded"));
-
-    // Context (50, left) hides before right-side Command (80) and Expanded (120).
-    let no_context = render_at(35);
-    assert!(!no_context.contains("Ctx: 21%"));
-    assert!(no_context.contains("ModelA"));
-    assert!(no_context.contains("feat"));
-    assert!(no_context.contains("expanded"));
-
-    // Command (80, right) hides next (" ModelA  feat · expanded " = 25 cols).
-    let model_and_expanded = render_at(24);
-    assert!(!model_and_expanded.contains("feat"));
-    assert!(model_and_expanded.contains("ModelA"));
-    assert!(model_and_expanded.contains("expanded"));
-
-    // Model (100, left) hides before Expanded (120, right) (" ModelA  expanded " = 18 cols).
-    let expanded_only = render_at(17);
-    assert!(!expanded_only.contains("ModelA"));
-    assert!(expanded_only.contains("expanded"));
+    assert_snapshot!(
+        matrix,
+        @"
+    36: | ModelA · Ctx: 21%  feat · expanded |
+    35: | ModelA            feat · expanded |
+    24: | ModelA        expanded |
+    17: |        expanded |
+    "
+    );
 }
 
 #[test]
@@ -236,33 +200,27 @@ fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
     .with_style(StatusLineStyle::Plain);
 
     let input = sample_input();
-    let render_at = |width: u16| -> String {
-        let mut framed = input.clone();
-        framed.width = width;
-        let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
-        assert_eq!(plain.width(), usize::from(width));
-        plain
-    };
+    let matrix = [26_u16, 25, 18, 12]
+        .into_iter()
+        .map(|width| {
+            let mut framed = input.clone();
+            framed.width = width;
+            let plain = strip_ansi(&render_statusline_line(&cfg, &framed, &outputs));
+            assert_eq!(plain.width(), usize::from(width));
+            format!("{width:2}: |{plain}|")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
-    // Full: " AAAA · BBBB  CCCC · DDDD " = 26 cols.
-    let full = render_at(26);
-    assert!(full.contains("AAAA") && full.contains("BBBB"));
-    assert!(full.contains("CCCC") && full.contains("DDDD"));
-
-    // Rightmost on right (DDDD) hides first.
-    let drop_d = render_at(25);
-    assert!(drop_d.contains("AAAA") && drop_d.contains("BBBB") && drop_d.contains("CCCC"));
-    assert!(!drop_d.contains("DDDD"));
-
-    // Remaining on right (CCCC) hides second (" AAAA · BBBB  CCCC " = 19 cols).
-    let drop_c = render_at(18);
-    assert!(drop_c.contains("AAAA") && drop_c.contains("BBBB"));
-    assert!(!drop_c.contains("CCCC"));
-
-    // Rightmost on left (BBBB) hides third (" AAAA · BBBB " = 13 cols).
-    let drop_b = render_at(12);
-    assert!(drop_b.contains("AAAA"));
-    assert!(!drop_b.contains("BBBB"));
+    assert_snapshot!(
+        matrix,
+        @"
+    26: | AAAA · BBBB  CCCC · DDDD |
+    25: | AAAA · BBBB        CCCC |
+    18: | AAAA · BBBB      |
+    12: | AAAA       |
+    "
+    );
 }
 
 #[test]

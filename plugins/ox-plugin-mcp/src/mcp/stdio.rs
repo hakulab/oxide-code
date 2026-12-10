@@ -156,17 +156,28 @@ mod tests {
 
     #[test]
     fn map_stdin_write_err_maps_closed_pipe_errors() {
-        let broken_pipe = std::io::Error::new(std::io::ErrorKind::BrokenPipe, "pipe closed");
-        assert!(matches!(map_stdin_write_err(broken_pipe), McpError::Closed));
+        let cases = [
+            ("broken_pipe", std::io::ErrorKind::BrokenPipe, true),
+            ("unexpected_eof", std::io::ErrorKind::UnexpectedEof, true),
+            (
+                "permission_denied",
+                std::io::ErrorKind::PermissionDenied,
+                false,
+            ),
+        ];
 
-        let unexpected_eof =
-            std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "unexpected eof");
-        assert!(matches!(
-            map_stdin_write_err(unexpected_eof),
-            McpError::Closed
-        ));
-
-        let other = std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied");
-        assert!(matches!(map_stdin_write_err(other), McpError::Io(_)));
+        for (name, kind, expect_closed) in cases {
+            let mapped = map_stdin_write_err(std::io::Error::new(kind, name));
+            assert_eq!(
+                matches!(mapped, McpError::Closed),
+                expect_closed,
+                "case `{name}` mapped to `{mapped:?}`"
+            );
+            assert_eq!(
+                matches!(mapped, McpError::Io(_)),
+                !expect_closed,
+                "case `{name}` mapped to `{mapped:?}`"
+            );
+        }
     }
 }

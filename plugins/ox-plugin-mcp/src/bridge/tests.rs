@@ -16,7 +16,7 @@ use crate::protocol::{PluginManifest, RpcRequest};
 use crate::test_support::MockMcpServerBuilder;
 
 #[tokio::test]
-async fn initialize_respects_defer_tools_and_omits_prompt_section_when_all_eager() {
+async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers() {
     let server = MockServer::start().await;
     MockMcpServerBuilder::new()
         .path("/ping")
@@ -73,9 +73,28 @@ async fn initialize_respects_defer_tools_and_omits_prompt_section_when_all_eager
     assert!(!section.content.contains("### eager_srv"));
     assert!(!section.content.contains("eager_srv__ping"));
     bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
+    let server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/ping")
+        .tool("ping", "Tool ping")
+        .mount(&server)
+        .await;
 
     let mut eager_servers = BTreeMap::new();
-    eager_servers.insert("alpha".to_owned(), make_server("/ping", None));
+    eager_servers.insert(
+        "alpha".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}/ping", server.uri()),
+            headers: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+            defer_tools: None,
+        }),
+    );
+
     let mut eager_bridge = McpBridge::new(McpConfig {
         defer_tools: false,
         servers: eager_servers,
@@ -98,6 +117,105 @@ async fn initialize_respects_defer_tools_and_omits_prompt_section_when_all_eager
         json!([])
     );
     eager_bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_merges_inline_params_config_servers() {
+    let server = MockServer::start().await;
+    MockMcpServerBuilder::new()
+        .path("/file")
+        .tool("from_file", "File tool")
+        .mount(&server)
+        .await;
+    MockMcpServerBuilder::new()
+        .path("/inline")
+        .tool("from_inline", "Inline tool")
+        .mount(&server)
+        .await;
+
+    let mut base_servers = BTreeMap::new();
+    base_servers.insert(
+        "file_srv".to_owned(),
+        McpServerConfig::Http(HttpServerConfig {
+            url: format!("{}/file", server.uri()),
+            headers: BTreeMap::new(),
+            timeout_ms: Some(5_000),
+            defer_tools: None,
+        }),
+    );
+
+    let mut bridge = McpBridge::new(McpConfig {
+        defer_tools: false,
+        servers: base_servers,
+    });
+
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": {
+                    "servers": {
+                        "inline_srv": {
+                            "url": format!("{}/inline", server.uri()),
+                            "timeout_ms": 5000
+                        }
+                    }
+                }
+            }),
+        ))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    let tool_names: Vec<&str> = manifest
+        .tools
+        .iter()
+        .map(|tool| tool.name.as_str())
+        .collect();
+    assert_eq!(
+        tool_names,
+        vec!["file_srv__from_file", "inline_srv__from_inline"]
+    );
+    assert!(manifest.tools.iter().all(|tool| !tool.deferred));
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_rejects_invalid_inline_config() {
+    let mut bridge = McpBridge::new(McpConfig::default());
+
+    let cases = [
+        ("non_object", json!({ "config": "bad" }), "expected object"),
+        (
+            "invalid_server_url",
+            json!({
+                "config": {
+                    "servers": {
+                        "bad_srv": { "url": "ftp://invalid.example.com" }
+                    }
+                }
+            }),
+            "http://",
+        ),
+    ];
+
+    for (idx, (name, params, expected_needle)) in cases.into_iter().enumerate() {
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new((idx + 1) as u64, "initialize", params))
+            .await;
+        let err = resp
+            .expect("response")
+            .error
+            .unwrap_or_else(|| panic!("case `{name}` should error"));
+        assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS, "case `{name}`");
+        assert!(
+            err.message.contains(expected_needle),
+            "case `{name}` expected `{expected_needle}` in `{}`",
+            err.message
+        );
+    }
 }
 
 #[tokio::test]
@@ -306,59 +424,6 @@ async fn serve_reports_parse_error_and_invalid_tool_name() {
 }
 
 #[tokio::test]
-async fn serve_with_socket_refuses_to_overwrite_non_socket_file() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let regular_file = dir.path().join("not-a-socket");
-    std::fs::write(&regular_file, b"keep").expect("write regular file");
-
-    let (stdio_server, _stdio_client) = tokio::io::duplex(64);
-    let err = serve(
-        stdio_server,
-        tokio::io::sink(),
-        McpConfig::default(),
-        Some(regular_file.clone()),
-    )
-    .await
-    .expect_err("non-socket path should be rejected");
-    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
-    assert!(regular_file.exists());
-}
-
-#[tokio::test]
-async fn serve_with_socket_rejects_second_listener_on_live_socket() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let sock_path = dir.path().join("mcp.sock");
-    let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
-
-    let (second_stdio, _second_client) = tokio::io::duplex(64);
-    let err = serve(
-        second_stdio,
-        tokio::io::sink(),
-        McpConfig::default(),
-        Some(sock_path),
-    )
-    .await
-    .expect_err("second listener on live socket must fail");
-    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
-
-    stdio_client
-        .write_all(
-            indoc! {r#"
-                {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}
-            "#}
-            .as_bytes(),
-        )
-        .await
-        .expect("write stdio shutdown");
-    drop(stdio_client);
-
-    server_task
-        .await
-        .expect("server task")
-        .expect("serve_with_ready succeeds");
-}
-
-#[tokio::test]
 async fn serve_with_socket_sets_0600_permissions_and_removes_socket_on_shutdown() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sock_path = dir.path().join("mcp.sock");
@@ -451,92 +516,56 @@ async fn serve_with_socket_rejects_shutdown_on_socket_and_stays_alive() {
 }
 
 #[tokio::test]
-async fn initialize_merges_inline_params_config_servers() {
-    let server = MockServer::start().await;
-    MockMcpServerBuilder::new()
-        .path("/file")
-        .tool("from_file", "File tool")
-        .mount(&server)
-        .await;
-    MockMcpServerBuilder::new()
-        .path("/inline")
-        .tool("from_inline", "Inline tool")
-        .mount(&server)
-        .await;
+async fn serve_with_socket_refuses_to_overwrite_non_socket_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let regular_file = dir.path().join("not-a-socket");
+    std::fs::write(&regular_file, b"keep").expect("write regular file");
 
-    let mut base_servers = BTreeMap::new();
-    base_servers.insert(
-        "file_srv".to_owned(),
-        McpServerConfig::Http(HttpServerConfig {
-            url: format!("{}/file", server.uri()),
-            headers: BTreeMap::new(),
-            timeout_ms: Some(5_000),
-            defer_tools: None,
-        }),
-    );
+    let (stdio_server, _stdio_client) = tokio::io::duplex(64);
+    let err = serve(
+        stdio_server,
+        tokio::io::sink(),
+        McpConfig::default(),
+        Some(regular_file.clone()),
+    )
+    .await
+    .expect_err("non-socket path should be rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+    assert!(regular_file.exists());
+}
 
-    let mut bridge = McpBridge::new(McpConfig {
-        defer_tools: false,
-        servers: base_servers,
-    });
+#[tokio::test]
+async fn serve_with_socket_rejects_second_listener_on_live_socket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("mcp.sock");
+    let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
 
-    let (non_obj_resp, _) = bridge
-        .handle_request(RpcRequest::new(1, "initialize", json!({ "config": "bad" })))
-        .await;
-    let non_obj_err = non_obj_resp
-        .expect("response")
-        .error
-        .expect("non-object config");
-    assert_eq!(non_obj_err.code, ox_jsonrpc::INVALID_PARAMS);
-    assert!(non_obj_err.message.contains("expected object"));
+    let (second_stdio, _second_client) = tokio::io::duplex(64);
+    let err = serve(
+        second_stdio,
+        tokio::io::sink(),
+        McpConfig::default(),
+        Some(sock_path),
+    )
+    .await
+    .expect_err("second listener on live socket must fail");
+    assert_eq!(err.kind(), std::io::ErrorKind::AddrInUse);
 
-    let (bad_resp, _) = bridge
-        .handle_request(RpcRequest::new(
-            2,
-            "initialize",
-            json!({
-                "config": {
-                    "servers": {
-                        "bad_srv": { "url": "ftp://invalid.example.com" }
-                    }
-                }
-            }),
-        ))
-        .await;
-    let bad_err = bad_resp.expect("response").error.expect("invalid config");
-    assert_eq!(bad_err.code, ox_jsonrpc::INVALID_PARAMS);
+    stdio_client
+        .write_all(
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":1,"method":"shutdown","params":{}}
+            "#}
+            .as_bytes(),
+        )
+        .await
+        .expect("write stdio shutdown");
+    drop(stdio_client);
 
-    let (resp, _) = bridge
-        .handle_request(RpcRequest::new(
-            3,
-            "initialize",
-            json!({
-                "protocol_version": 1,
-                "config": {
-                    "servers": {
-                        "inline_srv": {
-                            "url": format!("{}/inline", server.uri()),
-                            "timeout_ms": 5000
-                        }
-                    }
-                }
-            }),
-        ))
-        .await;
-    let manifest: PluginManifest =
-        serde_json::from_value(resp.expect("response").result.expect("manifest"))
-            .expect("deserialize manifest");
-    let tool_names: Vec<&str> = manifest
-        .tools
-        .iter()
-        .map(|tool| tool.name.as_str())
-        .collect();
-    assert_eq!(
-        tool_names,
-        vec!["file_srv__from_file", "inline_srv__from_inline"]
-    );
-    assert!(manifest.tools.iter().all(|tool| !tool.deferred));
-    bridge.shutdown().await;
+    server_task
+        .await
+        .expect("server task")
+        .expect("serve_with_ready succeeds");
 }
 
 fn mock_mcp_command(mode: &str) -> Vec<String> {

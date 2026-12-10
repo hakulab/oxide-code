@@ -226,7 +226,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn extract_rpc_result_maps_error_and_result() {
+    fn extract_rpc_result_maps_result_error_and_malformed() {
         let ok = extract_rpc_result(json!({"jsonrpc": "2.0", "id": 1, "result": {"a": 1}}))
             .expect("ok result");
         assert_eq!(ok["a"], json!(1));
@@ -237,7 +237,17 @@ mod tests {
             "error": {"code": -32000, "message": "boom"}
         }))
         .expect_err("rpc error");
-        assert!(err.to_string().contains("boom"));
+        assert!(matches!(
+            err,
+            McpError::Rpc {
+                code: -32000,
+                ref message
+            } if message == "boom"
+        ));
+
+        let malformed = extract_rpc_result(json!({"jsonrpc": "2.0", "id": 1}))
+            .expect_err("missing result and error");
+        assert!(matches!(malformed, McpError::MalformedResponse));
     }
 
     #[test]
@@ -246,20 +256,22 @@ mod tests {
             "content": [
                 {"type": "text", "text": "hello"},
                 {"type": "image", "mimeType": "image/png", "data": "abc"},
-                {"type": "resource", "resource": {"uri": "file:///a.txt", "text": "body"}}
+                {"type": "resource", "resource": {"uri": "file:///a.txt", "text": "body"}},
+                {"type": "resource", "resource": {"uri": "file:///bin.dat"}},
+                {"type": "audio", "data": "xyz"}
             ],
             "isError": true
         }))
         .expect("parse result");
         let mapped = parsed.into_tool_call_result();
-        assert_eq!(
-            mapped.content,
-            indoc! {"
-                hello
-                [image: image/png]
-                body"
-            }
-        );
+        let expected = indoc! {"
+            hello
+            [image: image/png]
+            body
+            [resource: file:///bin.dat]
+            [unsupported content]"
+        };
+        assert_eq!(mapped.content, expected);
         assert!(mapped.is_error);
         assert_eq!(
             mapped.display,
@@ -268,12 +280,7 @@ mod tests {
                 preview: Some("error".into()),
                 blocks: vec![DisplayBlock::Text {
                     title: None,
-                    content: indoc! {"
-                        hello
-                        [image: image/png]
-                        body"
-                    }
-                    .into(),
+                    content: expected.into(),
                     is_error: true,
                     truncated: false,
                     omitted_lines: None,
@@ -283,82 +290,87 @@ mod tests {
     }
 
     #[test]
-    fn mcp_call_tool_result_formats_json_code_plain_text_empty_and_truncation() {
-        let json_res: McpCallToolResult = serde_json::from_value(json!({
-            "content": [{"type": "text", "text": "{\"a\":1,\"b\":[2,3]}"}]
-        }))
-        .expect("parse json result");
-        let mapped_json = json_res.into_tool_call_result();
-        assert_eq!(
-            mapped_json.display,
-            Some(ToolDisplay {
-                summary: None,
-                preview: Some("7 lines".into()),
-                blocks: vec![DisplayBlock::Code {
-                    lang: Some("json".into()),
-                    title: None,
-                    start_line: None,
-                    content: indoc! {"
-                        {
-                          \"a\": 1,
-                          \"b\": [
-                            2,
-                            3
-                          ]
-                        }"
-                    }
-                    .into(),
-                    truncated: false,
-                    omitted_lines: None,
-                }],
-            })
-        );
+    fn build_mcp_display_selects_code_text_or_none() {
+        let cases = [
+            (
+                "valid_json",
+                "{\"a\":1,\"b\":[2,3]}",
+                false,
+                Some(ToolDisplay {
+                    summary: None,
+                    preview: Some("7 lines".into()),
+                    blocks: vec![DisplayBlock::Code {
+                        lang: Some("json".into()),
+                        title: None,
+                        start_line: None,
+                        content: indoc! {"
+                            {
+                              \"a\": 1,
+                              \"b\": [
+                                2,
+                                3
+                              ]
+                            }"
+                        }
+                        .into(),
+                        truncated: false,
+                        omitted_lines: None,
+                    }],
+                }),
+            ),
+            (
+                "plain_text",
+                "pong",
+                false,
+                Some(ToolDisplay {
+                    summary: None,
+                    preview: Some("1 line".into()),
+                    blocks: vec![DisplayBlock::Text {
+                        title: None,
+                        content: "pong".into(),
+                        is_error: false,
+                        truncated: false,
+                        omitted_lines: None,
+                    }],
+                }),
+            ),
+            (
+                "invalid_json_falls_back_to_text",
+                "{not valid json",
+                false,
+                Some(ToolDisplay {
+                    summary: None,
+                    preview: Some("1 line".into()),
+                    blocks: vec![DisplayBlock::Text {
+                        title: None,
+                        content: "{not valid json".into(),
+                        is_error: false,
+                        truncated: false,
+                        omitted_lines: None,
+                    }],
+                }),
+            ),
+            ("empty_returns_none", "", false, None),
+        ];
 
-        let plain_res: McpCallToolResult = serde_json::from_value(json!({
-            "content": [{"type": "text", "text": "pong"}]
-        }))
-        .expect("parse plain result");
-        let mapped_plain = plain_res.into_tool_call_result();
-        assert_eq!(
-            mapped_plain.display,
-            Some(ToolDisplay {
-                summary: None,
-                preview: Some("1 line".into()),
-                blocks: vec![DisplayBlock::Text {
-                    title: None,
-                    content: "pong".into(),
-                    is_error: false,
-                    truncated: false,
-                    omitted_lines: None,
-                }],
-            })
-        );
+        for (name, content, is_error, expected) in cases {
+            assert_eq!(
+                build_mcp_display(content, is_error),
+                expected,
+                "case `{name}`"
+            );
+        }
+    }
 
-        let invalid_json_res: McpCallToolResult = serde_json::from_value(json!({
-            "content": [{"type": "text", "text": "{not valid json"}]
-        }))
-        .expect("parse invalid json result");
-        assert!(matches!(
-            invalid_json_res.into_tool_call_result().display,
-            Some(ToolDisplay { blocks, .. }) if matches!(blocks.as_slice(), [DisplayBlock::Text { .. }])
-        ));
-
-        let empty_res: McpCallToolResult = serde_json::from_value(json!({
-            "content": []
-        }))
-        .expect("parse empty result");
-        assert_eq!(empty_res.into_tool_call_result().display, None);
-
+    #[test]
+    fn build_mcp_display_truncates_over_max_display_lines() {
         let long_text = (0..MAX_DISPLAY_LINES + 15)
             .map(|i| format!("row {i}"))
             .collect::<Vec<_>>()
             .join("\n");
-        let truncated_res: McpCallToolResult = serde_json::from_value(json!({
-            "content": [{"type": "text", "text": long_text}]
-        }))
-        .expect("parse truncated result");
-        let mapped_truncated = truncated_res.into_tool_call_result();
-        let display = mapped_truncated.display.expect("truncated display");
+
+        let display = build_mcp_display(&long_text, false).expect("truncated display");
+
         assert_eq!(
             display.preview.as_deref(),
             Some(format!("{} lines", MAX_DISPLAY_LINES + 15).as_str())

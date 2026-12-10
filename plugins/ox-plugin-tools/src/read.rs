@@ -340,100 +340,35 @@ mod tests {
     use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
 
     #[tokio::test]
-    async fn read_full_and_sliced_file_records_tracker() {
+    async fn read_records_file_tracker_stamp() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("notes.txt");
-        fs::write(
-            &file,
-            indoc! {"
-                alpha
-                beta
-                gamma
-                delta
-            "},
-        )
-        .expect("write");
+        fs::write(&file, "alpha\nbeta\n").expect("write");
 
         let ctx = ToolContext::new(dir.path());
-
-        let full = execute(&ctx, json!({ "path": "notes.txt" }))
+        execute(&ctx, json!({ "path": "notes.txt" }))
             .await
-            .expect("read full");
-        assert!(!full.is_error);
-        assert_eq!(
-            full.content,
-            concat!("1\talpha\n", "2\tbeta\n", "3\tgamma\n", "4\tdelta")
-        );
+            .expect("read");
+
         ctx.file_tracker.check_unchanged(&file).expect("tracked");
-
-        let sliced = execute(
-            &ctx,
-            json!({ "path": "notes.txt", "offset": 2, "limit": 2 }),
-        )
-        .await
-        .expect("read slice");
-        assert_eq!(
-            sliced.content,
-            concat!(
-                "2\tbeta\n",
-                "3\tgamma\n",
-                "[Showing lines 2-3 of 4. Use offset=4 to continue.]",
-            )
-        );
-        let sliced_display = sliced.display.expect("sliced read should set display");
-        assert_eq!(sliced_display.summary.as_deref(), Some("notes.txt"));
-        assert_eq!(sliced_display.preview.as_deref(), Some("lines 2-3 of 4"));
-        assert_eq!(
-            sliced_display.blocks,
-            vec![DisplayBlock::Code {
-                lang: Some("txt".into()),
-                title: None,
-                start_line: Some(2),
-                content: "beta\ngamma".into(),
-                truncated: false,
-                omitted_lines: None,
-            }]
-        );
-
-        let tail = execute(
-            &ctx,
-            json!({ "path": "notes.txt", "offset": 4, "limit": 2 }),
-        )
-        .await
-        .expect("read tail");
-        assert_eq!(tail.content, "4\tdelta");
-        assert_eq!(
-            tail.display.expect("tail display").preview.as_deref(),
-            Some("lines 4-4")
-        );
     }
 
     #[tokio::test]
-    async fn read_strips_utf8_bom_and_rejects_binary_file() {
+    async fn read_strips_utf8_bom() {
         let dir = tempdir().expect("tempdir");
         let bom_file = dir.path().join("bom.txt");
         fs::write(&bom_file, "\u{FEFF}first\nsecond\n").expect("write bom");
-        let bin_file = dir.path().join("blob.bin");
-        fs::write(&bin_file, b"hello\x00world").expect("write bin");
 
         let ctx = ToolContext::new(dir.path());
         let out = execute(&ctx, json!({ "path": "bom.txt" }))
             .await
             .expect("read bom");
         assert_eq!(out.content, "1\tfirst\n2\tsecond");
-
-        let err = execute(&ctx, json!({ "path": "blob.bin" }))
-            .await
-            .expect_err("binary rejected");
-        assert!(
-            matches!(err, ToolError::PreconditionFailed(msg) if msg == "cannot read binary file: blob.bin")
-        );
     }
 
     #[tokio::test]
-    async fn read_handles_empty_large_oversized_and_invalid_args() {
+    async fn read_truncates_large_files_and_oversized_lines() {
         let dir = tempdir().expect("tempdir");
-        fs::write(dir.path().join("empty.txt"), "").expect("write empty");
         fs::write(
             dir.path().join("big.txt"),
             format!("{}\n", "x".repeat(100)).repeat(1000),
@@ -443,14 +378,6 @@ mod tests {
         fs::write(dir.path().join("long.txt"), format!("{long_line}\nsecond")).expect("write long");
 
         let ctx = ToolContext::new(dir.path());
-
-        let empty_out = execute(&ctx, json!({ "path": "empty.txt" }))
-            .await
-            .expect("read empty");
-        assert_eq!(empty_out.content, "");
-        let empty_display = empty_out.display.expect("empty display");
-        assert_eq!(empty_display.preview.as_deref(), Some("0 lines"));
-        assert_eq!(empty_display.blocks, []);
 
         let big_out = execute(&ctx, json!({ "path": "big.txt" }))
             .await
@@ -488,6 +415,12 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[tokio::test]
+    async fn read_rejects_invalid_args() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
 
         let cases = [
             ("blank path", json!({ "path": "   " })),

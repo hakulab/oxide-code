@@ -98,50 +98,35 @@ impl Drop for ProcessGroupChild {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-    use std::path::{Path, PathBuf};
     use std::process::Stdio;
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
-    use rustix::io::Errno;
-    use rustix::process::{Pid, test_kill_process};
     use tempfile::tempdir;
     use tokio::process::Command;
 
     use super::{ProcessGroupChild, TERM_GRACE_PERIOD};
+    use crate::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
 
-    fn fixture_script(name: &str) -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures")
-            .join(name)
-    }
+    #[tokio::test]
+    async fn terminate_after_wait_is_fast_noop() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
 
-    async fn wait_for_pid_file(path: &Path) -> Pid {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(raw) = fs::read_to_string(path)
-                && let Ok(pid) = raw.trim().parse::<i32>()
-                && let Some(pid) = Pid::from_raw(pid)
-            {
-                return pid;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for pid file {}",
-                path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
+        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+        let status = child.wait().await.expect("wait child");
+        assert!(status.success());
+        assert_eq!(child.pgid(), None);
 
-    async fn assert_process_exits(pid: Pid, context: &str) {
-        for _ in 0..40 {
-            if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("{context}: process {} still alive", pid.as_raw_nonzero());
+        let started = Instant::now();
+        child.terminate().await;
+        assert!(
+            started.elapsed() < TERM_GRACE_PERIOD,
+            "terminate after wait should not sleep for the grace period"
+        );
     }
 
     #[tokio::test]
@@ -194,27 +179,5 @@ mod tests {
         drop(child);
 
         assert_process_exits(grandchild, "dropping child should SIGKILL process group").await;
-    }
-
-    #[tokio::test]
-    async fn terminate_after_wait_is_fast_noop() {
-        let mut cmd = Command::new("sh");
-        cmd.arg("-c")
-            .arg("exit 0")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-
-        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
-        let status = child.wait().await.expect("wait child");
-        assert!(status.success());
-        assert_eq!(child.pgid(), None);
-
-        let started = Instant::now();
-        child.terminate().await;
-        assert!(
-            started.elapsed() < TERM_GRACE_PERIOD,
-            "terminate after wait should not sleep for the grace period"
-        );
     }
 }
