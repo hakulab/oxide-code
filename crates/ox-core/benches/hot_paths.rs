@@ -20,10 +20,10 @@ const SAMPLE_SKILL_MD: &str = indoc! {r#"
     ---
     # Skill metadata
     name: rust-refactor
-    description: "Safe Rust refactoring with clippy pedantic and zero-copy streaming checks."
+    description: 'Safe Rust refactoring with clippy pedantic and zero-copy streaming checks.'
     activation: on_demand
     on_files:
-      - "**/*.rs"
+      - '**/*.rs'
       - Cargo.toml
     on_tools:
       - edit

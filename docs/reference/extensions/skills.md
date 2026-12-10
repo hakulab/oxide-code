@@ -26,7 +26,7 @@ name: rust-review
 description: Check Rust changes for idioms, error handling, and test coverage.
 activation: on_demand
 on_files:
-  - "*.rs"
+  - '*.rs'
   - Cargo.toml
 on_tools:
   - edit
