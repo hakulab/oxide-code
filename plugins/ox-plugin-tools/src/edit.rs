@@ -6,10 +6,9 @@ use std::fmt::Write as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{
-    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolContext, ToolDisplay, ToolError,
-    ToolOutput, lang_from_path, truncate_display_text,
-};
+use crate::display::build_diff_display;
+use crate::fs::{commit_tracked_write, resolve_non_empty_path};
+use crate::{ToolContext, ToolDisplay, ToolError, ToolOutput};
 
 const DIFF_CONTEXT_LINES: usize = 3;
 
@@ -91,12 +90,9 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     let args: EditArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
-    if args.path.trim().is_empty() {
-        return Err(ToolError::InvalidArgs("path must not be empty".into()));
-    }
+    let resolved = resolve_non_empty_path(ctx, &args.path)?;
     validate_edits(&args.edits)?;
 
-    let resolved = ctx.resolve_path(&args.path);
     ctx.file_tracker.check_unchanged(&resolved)?;
 
     let raw_content = tokio::fs::read_to_string(&resolved).await?;
@@ -138,10 +134,7 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     }
 
     let write_path = tokio::fs::canonicalize(&resolved).await?;
-    tokio::task::spawn_blocking(move || crate::fs::atomic_write(&write_path, updated))
-        .await
-        .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
-    ctx.file_tracker.record_read(&resolved)?;
+    commit_tracked_write(ctx, &resolved, write_path, updated).await?;
 
     Ok(ToolOutput::ok(summary).with_display(display))
 }
@@ -322,25 +315,9 @@ fn build_edit_display(path: &str, body: &str, spans: &[ResolvedSpan<'_>]) -> Too
 
     let additions: usize = changes.iter().map(|c| c.new_lines.len()).sum();
     let deletions: usize = changes.iter().map(|c| c.old_end - c.old_start).sum();
-
     let raw_diff = format_unified_hunks(&lines, &changes);
-    let (content, truncated) =
-        truncate_display_text(&raw_diff, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
 
-    let mut display = ToolDisplay::default()
-        .with_summary(path.to_owned())
-        .with_preview(format!("+{additions} -{deletions}"));
-    if !content.is_empty() {
-        display = display.with_block(DisplayBlock::Diff {
-            path: Some(path.to_owned()),
-            lang: lang_from_path(path),
-            additions: Some(additions),
-            deletions: Some(deletions),
-            content,
-            truncated,
-        });
-    }
-    display
+    build_diff_display(path, additions, deletions, &raw_diff)
 }
 
 fn split_line_spans(body: &str) -> Vec<LineSpan<'_>> {
@@ -533,8 +510,8 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::read;
     use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
+    use crate::{DisplayBlock, read};
 
     #[test]
     fn spec_requires_path_and_edits_only() {

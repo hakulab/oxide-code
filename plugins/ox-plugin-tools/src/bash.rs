@@ -16,11 +16,11 @@ use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
 use tokio::task::{AbortHandle, JoinHandle};
 
+use crate::display::clamped_text_block;
 use crate::process::ProcessGroupChild;
 use crate::{
-    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
-    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
-    truncate_display_text,
+    DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay,
+    ToolError, ToolOutput, sanitize_single_line,
 };
 
 /// Default command timeout in seconds.
@@ -538,25 +538,21 @@ fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
     }
 
     if !stdout.is_empty() {
-        let (snippet, display_truncated) =
-            truncate_display_text(stdout, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-        display = display.with_block(DisplayBlock::Text {
-            title: (!stderr.is_empty()).then(|| "stdout".to_owned()),
-            content: snippet,
-            is_error: false,
-            truncated: stdout_truncated || display_truncated,
-        });
+        display = display.with_block(clamped_text_block(
+            (!stderr.is_empty()).then(|| "stdout".to_owned()),
+            stdout,
+            false,
+            stdout_truncated,
+        ));
     }
 
     if !stderr.is_empty() {
-        let (snippet, display_truncated) =
-            truncate_display_text(stderr, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-        display = display.with_block(DisplayBlock::Text {
-            title: Some("stderr".to_owned()),
-            content: snippet,
-            is_error: true,
-            truncated: stderr_truncated || display_truncated,
-        });
+        display = display.with_block(clamped_text_block(
+            Some("stderr".to_owned()),
+            stderr,
+            true,
+            stderr_truncated,
+        ));
     }
 
     let mut spill_fields = Vec::new();

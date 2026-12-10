@@ -2,9 +2,11 @@
 
 use std::fs;
 use std::io::{self, ErrorKind, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use tempfile::NamedTempFile;
+
+use crate::{ToolContext, ToolError};
 
 /// Writes `contents` to `path` atomically via a temporary file in the same directory and rename.
 pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
@@ -25,6 +27,29 @@ pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     }
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
+/// Validates that `path` is non-empty and resolves it against `ctx.cwd`.
+pub(crate) fn resolve_non_empty_path(ctx: &ToolContext, path: &str) -> Result<PathBuf, ToolError> {
+    if path.trim().is_empty() {
+        return Err(ToolError::InvalidArgs("path must not be empty".into()));
+    }
+    Ok(ctx.resolve_path(path))
+}
+
+/// Atomically writes `content` to `write_path` on a blocking thread and records the updated
+/// metadata stamp for `tracked_path` in `ctx.file_tracker`.
+pub(crate) async fn commit_tracked_write(
+    ctx: &ToolContext,
+    tracked_path: &Path,
+    write_path: PathBuf,
+    content: String,
+) -> Result<(), ToolError> {
+    tokio::task::spawn_blocking(move || atomic_write(&write_path, content))
+        .await
+        .map_err(|err| ToolError::Io(io::Error::other(err)))??;
+    ctx.file_tracker.record_read(tracked_path)?;
     Ok(())
 }
 

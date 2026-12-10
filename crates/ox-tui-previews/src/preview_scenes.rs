@@ -161,6 +161,7 @@ fn build_theme_preview_app(theme: Theme) -> App {
                     start_line: Some(245),
                     content: "pub fn by_name(name: &str) -> Option<Self> { ... }".to_owned(),
                     truncated: false,
+                    omitted_lines: None,
                 }),
         ),
     });

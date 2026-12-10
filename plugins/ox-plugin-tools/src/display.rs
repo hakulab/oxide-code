@@ -85,6 +85,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
     /// Unified diff showing file edits.
     Diff {
@@ -105,6 +108,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
     /// Markdown document or formatted notes.
     Markdown {
@@ -116,6 +122,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
     /// Structured key-value metadata table.
     Fields {
@@ -139,6 +148,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
 }
 
@@ -197,16 +209,23 @@ pub fn sanitize_single_line(input: &str) -> Option<String> {
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
 ///
 /// Strips `\r` from `\r\n` line endings and slices oversized single lines at a UTF-8 character
-/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated)`.
+/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated, omitted_lines)`.
 #[must_use]
-pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
+pub fn truncate_display_text(
+    input: &str,
+    max_lines: usize,
+    max_bytes: usize,
+) -> (String, bool, Option<usize>) {
     let mut out = String::new();
     let mut lines = 0usize;
     let mut truncated = false;
+    let mut dropped = 0usize;
+    let mut iter = input.lines();
 
-    for line in input.lines() {
+    while let Some(line) = iter.next() {
         if lines >= max_lines {
             truncated = true;
+            dropped = 1 + iter.count();
             break;
         }
 
@@ -215,6 +234,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
                 let end = line.floor_char_boundary(max_bytes);
                 out.push_str(&line[..end]);
                 truncated = true;
+                dropped = iter.count();
                 break;
             }
             out.push_str(line);
@@ -224,6 +244,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
 
         if out.len() + 1 + line.len() > max_bytes {
             truncated = true;
+            dropped = 1 + iter.count();
             break;
         }
 
@@ -232,7 +253,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
         lines += 1;
     }
 
-    (out, truncated)
+    (out, truncated, (dropped > 0).then_some(dropped))
 }
 
 /// Returns the lowercase file extension for `path`, if present and valid UTF-8.
@@ -243,6 +264,74 @@ pub fn lang_from_path(path: &str) -> Option<String> {
         return None;
     }
     Some(ext.to_ascii_lowercase())
+}
+
+/// Builds a clamped [`DisplayBlock::Code`] for `path` starting at `start_line`.
+#[must_use]
+pub(crate) fn clamped_code_block(path: &str, start_line: usize, content: &str) -> DisplayBlock {
+    let (snippet, truncated, omitted_lines) =
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    DisplayBlock::Code {
+        lang: lang_from_path(path),
+        title: None,
+        start_line: Some(start_line),
+        content: snippet,
+        truncated,
+        omitted_lines,
+    }
+}
+
+/// Builds a [`ToolDisplay`] for a unified diff with clamped content and `omitted_lines`.
+#[must_use]
+pub(crate) fn build_diff_display(
+    path: &str,
+    additions: usize,
+    deletions: usize,
+    raw_diff: &str,
+) -> ToolDisplay {
+    let (content, truncated, omitted_lines) =
+        truncate_display_text(raw_diff, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    let mut display = ToolDisplay::default()
+        .with_summary(path.to_owned())
+        .with_preview(format!("+{additions} -{deletions}"));
+    if !content.is_empty() {
+        display = display.with_block(DisplayBlock::Diff {
+            path: Some(path.to_owned()),
+            lang: lang_from_path(path),
+            additions: Some(additions),
+            deletions: Some(deletions),
+            content,
+            truncated,
+            omitted_lines,
+        });
+    }
+    display
+}
+
+/// Builds a clamped [`DisplayBlock::Text`] combining stream-level and display-level truncation.
+///
+/// Drops `omitted_lines` when `stream_truncated` is `true`, because the bounded stream buffer does
+/// not know the total line count of the spilled stream.
+#[must_use]
+pub(crate) fn clamped_text_block(
+    title: Option<String>,
+    text: &str,
+    is_error: bool,
+    stream_truncated: bool,
+) -> DisplayBlock {
+    let (content, display_truncated, omitted_lines) =
+        truncate_display_text(text, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    DisplayBlock::Text {
+        title,
+        content,
+        is_error,
+        truncated: stream_truncated || display_truncated,
+        omitted_lines: if stream_truncated {
+            None
+        } else {
+            omitted_lines
+        },
+    }
 }
 
 #[cfg(test)]
@@ -270,6 +359,7 @@ mod tests {
                 start_line: Some(10),
                 content: "fn main() {}".into(),
                 truncated: false,
+                omitted_lines: None,
             })
             .with_block(DisplayBlock::Diff {
                 path: Some("src/lib.rs".into()),
@@ -284,11 +374,13 @@ mod tests {
                 }
                 .into(),
                 truncated: true,
+                omitted_lines: Some(12),
             })
             .with_block(DisplayBlock::Markdown {
                 title: Some("Notes".into()),
                 content: "# Heading".into(),
                 truncated: false,
+                omitted_lines: None,
             })
             .with_block(DisplayBlock::Fields {
                 title: Some("Metadata".into()),
@@ -302,6 +394,7 @@ mod tests {
                 content: "warning".into(),
                 is_error: true,
                 truncated: false,
+                omitted_lines: None,
             });
 
         assert!(!display.is_empty());
@@ -340,25 +433,37 @@ mod tests {
 
     #[test]
     fn truncate_display_text_handles_crlf_line_limit_byte_limit_and_utf8_boundaries() {
-        assert_eq!(truncate_display_text("", 10, 100), (String::new(), false));
+        assert_eq!(
+            truncate_display_text("", 10, 100),
+            (String::new(), false, None)
+        );
         assert_eq!(
             truncate_display_text("a\r\nb\r\n", 10, 100),
-            ("a\nb".into(), false)
+            ("a\nb".into(), false, None)
         );
         assert_eq!(
             truncate_display_text("one\r\ntwo\r\nthree", 2, 100),
-            ("one\ntwo".into(), true)
+            ("one\ntwo".into(), true, Some(1))
         );
         assert_eq!(
-            truncate_display_text("first\nsecond\nthird", 10, 10),
-            ("first".into(), true)
+            truncate_display_text(
+                indoc! {"
+                    first
+                    second
+                    third"
+                },
+                10,
+                10
+            ),
+            ("first".into(), true, Some(2))
         );
 
         let emojis = "🦀🦀🦀";
-        let (sliced, truncated) = truncate_display_text(emojis, 10, 10);
+        let (sliced, truncated, omitted_lines) = truncate_display_text(emojis, 10, 10);
         assert!(truncated);
         assert_eq!(sliced, "🦀🦀");
         assert!(sliced.len() <= 10);
+        assert_eq!(omitted_lines, None);
     }
 
     #[test]
@@ -367,5 +472,30 @@ mod tests {
         assert_eq!(lang_from_path("README.MD"), Some("md".into()));
         assert_eq!(lang_from_path("Makefile"), None);
         assert_eq!(lang_from_path(".gitignore"), None);
+    }
+
+    #[test]
+    fn clamped_text_block_omits_line_count_when_stream_was_truncated() {
+        let many_lines = (0..MAX_DISPLAY_LINES + 10)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(matches!(
+            clamped_text_block(Some("stdout".into()), &many_lines, false, true),
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            clamped_text_block(Some("stdout".into()), &many_lines, false, false),
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: Some(10),
+                ..
+            }
+        ));
     }
 }

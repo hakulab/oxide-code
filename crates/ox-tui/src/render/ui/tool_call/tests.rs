@@ -181,6 +181,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         content: String::new(),
         is_error: false,
         truncated: false,
+        omitted_lines: None,
     });
     let err_status = ToolCallStatus::Error("permission denied".into());
     let mut err_out = Vec::new();
@@ -235,6 +236,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         title: None,
         content: "   \n\t  \n".into(),
         truncated: false,
+        omitted_lines: None,
     });
     let status = ToolCallStatus::Ok("fallback line".into());
     let mut solo_out = Vec::new();
@@ -258,12 +260,14 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
             title: None,
             content: "   \n ".into(),
             truncated: false,
+            omitted_lines: None,
         })
         .with_block(DisplayBlock::Text {
             title: None,
             content: "real body".into(),
             is_error: false,
             truncated: false,
+            omitted_lines: None,
         });
     let mut paired_out = Vec::new();
     render_tool_call(
@@ -345,6 +349,7 @@ fn code_block_line_numbers_align_across_digit_width_transitions() {
         start_line: Some(9),
         content: "let a = 1;\nlet b = 2;".into(),
         truncated: false,
+        omitted_lines: None,
     });
     let status = ToolCallStatus::Ok(String::new());
     let mut out = Vec::new();
@@ -539,6 +544,7 @@ fn expanded_wide_marker_degrades_gracefully_at_tiny_widths() {
             start_line: Some(1),
             content: "let x = 1;".into(),
             truncated: true,
+            omitted_lines: None,
         })
         .with_block(DisplayBlock::Fields {
             title: Some("meta".into()),

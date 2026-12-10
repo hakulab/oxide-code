@@ -313,11 +313,13 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
             content,
             is_error,
             truncated,
+            omitted_lines,
         } => {
             assert_eq!(title.as_deref(), Some("stdout"));
             assert_eq!(content.lines().count(), crate::tools::MAX_DISPLAY_LINES);
             assert!(!*is_error);
             assert!(*truncated);
+            assert_eq!(*omitted_lines, Some(25));
         }
         other => panic!("expected Text block, got {other:?}"),
     }

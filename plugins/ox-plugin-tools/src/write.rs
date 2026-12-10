@@ -3,10 +3,9 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{
-    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolContext, ToolDisplay, ToolError,
-    ToolOutput, lang_from_path, truncate_display_text,
-};
+use crate::display::clamped_code_block;
+use crate::fs::{commit_tracked_write, resolve_non_empty_path};
+use crate::{ToolContext, ToolDisplay, ToolError, ToolOutput};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,11 +44,7 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     let args: WriteArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
-    if args.path.trim().is_empty() {
-        return Err(ToolError::InvalidArgs("path must not be empty".into()));
-    }
-
-    let resolved = ctx.resolve_path(&args.path);
+    let resolved = resolve_non_empty_path(ctx, &args.path)?;
     let existed = tokio::fs::try_exists(&resolved).await?;
     let write_path = if existed {
         ctx.file_tracker.check_unchanged(&resolved)?;
@@ -66,22 +61,10 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
         .with_summary(args.path.clone())
         .with_preview(format!("{verb} {line_count} {line_word} ({content_len} B)"));
     if !args.content.is_empty() {
-        let (snippet, truncated) =
-            truncate_display_text(&args.content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-        display = display.with_block(DisplayBlock::Code {
-            lang: lang_from_path(&args.path),
-            title: None,
-            start_line: Some(1),
-            content: snippet,
-            truncated,
-        });
+        display = display.with_block(clamped_code_block(&args.path, 1, &args.content));
     }
 
-    let content = args.content;
-    tokio::task::spawn_blocking(move || crate::fs::atomic_write(&write_path, content))
-        .await
-        .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
-    ctx.file_tracker.record_read(&resolved)?;
+    commit_tracked_write(ctx, &resolved, write_path, args.content).await?;
 
     Ok(ToolOutput::ok(format!("Wrote {content_len} bytes to {}", args.path)).with_display(display))
 }
@@ -95,6 +78,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+    use crate::DisplayBlock;
     use crate::test_support::{format_snapshot_matrix, format_tool_output};
 
     #[tokio::test]
@@ -126,6 +110,7 @@ mod tests {
                 start_line: Some(1),
                 content: "hello".into(),
                 truncated: false,
+                omitted_lines: None,
             }]
         );
 

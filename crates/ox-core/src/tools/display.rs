@@ -100,6 +100,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
     /// Unified diff showing file edits.
     Diff {
@@ -120,6 +123,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
     /// Markdown document or formatted notes.
     Markdown {
@@ -131,6 +137,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
     /// Structured key-value metadata table.
     Fields {
@@ -154,6 +163,9 @@ pub enum DisplayBlock {
         /// Whether `content` was truncated for display.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         truncated: bool,
+        /// Optional count of lines omitted when `truncated` is `true`.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        omitted_lines: Option<usize>,
     },
 }
 
@@ -222,16 +234,23 @@ pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> 
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
 ///
 /// Strips `\r` from `\r\n` line endings and slices oversized single lines at a UTF-8 character
-/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated)`.
+/// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated, omitted_lines)`.
 #[must_use]
-pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
+pub fn truncate_display_text(
+    input: &str,
+    max_lines: usize,
+    max_bytes: usize,
+) -> (String, bool, Option<usize>) {
     let mut out = String::new();
     let mut lines = 0usize;
     let mut truncated = false;
+    let mut dropped = 0usize;
+    let mut iter = input.lines();
 
-    for line in input.lines() {
+    while let Some(line) = iter.next() {
         if lines >= max_lines {
             truncated = true;
+            dropped = 1 + iter.count();
             break;
         }
 
@@ -240,6 +259,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
                 let end = line.floor_char_boundary(max_bytes);
                 out.push_str(&line[..end]);
                 truncated = true;
+                dropped = iter.count();
                 break;
             }
             out.push_str(line);
@@ -249,6 +269,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
 
         if out.len() + 1 + line.len() > max_bytes {
             truncated = true;
+            dropped = 1 + iter.count();
             break;
         }
 
@@ -257,7 +278,7 @@ pub fn truncate_display_text(input: &str, max_lines: usize, max_bytes: usize) ->
         lines += 1;
     }
 
-    (out, truncated)
+    (out, truncated, (dropped > 0).then_some(dropped))
 }
 
 /// Extracts a concise single-line summary from `arguments` using the optional `display_arg` key.
@@ -303,6 +324,24 @@ pub fn lang_from_path(path: &str) -> Option<String> {
     Some(ext.to_ascii_lowercase())
 }
 
+fn clamp_content(
+    content: &str,
+    truncated: bool,
+    omitted_lines: Option<usize>,
+) -> (String, bool, Option<usize>) {
+    let (content, was_truncated, dropped) =
+        truncate_display_text(content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    let truncated = truncated || was_truncated;
+    let omitted_lines = truncated
+        .then(|| {
+            omitted_lines
+                .unwrap_or(0)
+                .saturating_add(dropped.unwrap_or(0))
+        })
+        .filter(|&n| n > 0);
+    (content, truncated, omitted_lines)
+}
+
 fn clamp_block(block: DisplayBlock) -> DisplayBlock {
     match block {
         DisplayBlock::Code {
@@ -311,15 +350,17 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
             start_line,
             content,
             truncated,
+            omitted_lines,
         } => {
-            let (content, was_truncated) =
-                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            let (content, truncated, omitted_lines) =
+                clamp_content(&content, truncated, omitted_lines);
             DisplayBlock::Code {
                 lang: lang.as_deref().and_then(sanitize_single_line),
                 title: title.as_deref().and_then(sanitize_single_line),
                 start_line,
                 content,
-                truncated: truncated || was_truncated,
+                truncated,
+                omitted_lines,
             }
         }
 
@@ -330,16 +371,18 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
             deletions,
             content,
             truncated,
+            omitted_lines,
         } => {
-            let (content, was_truncated) =
-                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            let (content, truncated, omitted_lines) =
+                clamp_content(&content, truncated, omitted_lines);
             DisplayBlock::Diff {
                 path: path.as_deref().and_then(sanitize_single_line),
                 lang: lang.as_deref().and_then(sanitize_single_line),
                 additions,
                 deletions,
                 content,
-                truncated: truncated || was_truncated,
+                truncated,
+                omitted_lines,
             }
         }
 
@@ -347,13 +390,15 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
             title,
             content,
             truncated,
+            omitted_lines,
         } => {
-            let (content, was_truncated) =
-                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            let (content, truncated, omitted_lines) =
+                clamp_content(&content, truncated, omitted_lines);
             DisplayBlock::Markdown {
                 title: title.as_deref().and_then(sanitize_single_line),
                 content,
-                truncated: truncated || was_truncated,
+                truncated,
+                omitted_lines,
             }
         }
 
@@ -377,14 +422,16 @@ fn clamp_block(block: DisplayBlock) -> DisplayBlock {
             content,
             is_error,
             truncated,
+            omitted_lines,
         } => {
-            let (content, was_truncated) =
-                truncate_display_text(&content, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+            let (content, truncated, omitted_lines) =
+                clamp_content(&content, truncated, omitted_lines);
             DisplayBlock::Text {
                 title: title.as_deref().and_then(sanitize_single_line),
                 content,
                 is_error,
-                truncated: truncated || was_truncated,
+                truncated,
+                omitted_lines,
             }
         }
     }
@@ -412,6 +459,7 @@ mod tests {
                 start_line: Some(10),
                 content: "fn main() {}".into(),
                 truncated: false,
+                omitted_lines: None,
             })
             .with_block(DisplayBlock::Diff {
                 path: Some("src/lib.rs".into()),
@@ -426,11 +474,13 @@ mod tests {
                 }
                 .into(),
                 truncated: true,
+                omitted_lines: Some(42),
             })
             .with_block(DisplayBlock::Markdown {
                 title: Some("Notes".into()),
                 content: "# Heading".into(),
                 truncated: false,
+                omitted_lines: None,
             })
             .with_block(DisplayBlock::Fields {
                 title: Some("Metadata".into()),
@@ -444,6 +494,7 @@ mod tests {
                 content: "warning".into(),
                 is_error: true,
                 truncated: false,
+                omitted_lines: None,
             });
 
         assert!(!display.is_empty());
@@ -452,8 +503,10 @@ mod tests {
         assert_eq!(encoded["blocks"][0]["type"], "code");
         assert!(encoded["blocks"][0].get("title").is_none());
         assert!(encoded["blocks"][0].get("truncated").is_none());
+        assert!(encoded["blocks"][0].get("omitted_lines").is_none());
         assert_eq!(encoded["blocks"][1]["type"], "diff");
         assert_eq!(encoded["blocks"][1]["truncated"], true);
+        assert_eq!(encoded["blocks"][1]["omitted_lines"], 42);
         assert_eq!(encoded["blocks"][2]["type"], "markdown");
         assert_eq!(encoded["blocks"][3]["type"], "fields");
         assert_eq!(encoded["blocks"][4]["type"], "text");
@@ -461,6 +514,55 @@ mod tests {
 
         let decoded: ToolDisplay = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, display);
+    }
+
+    #[test]
+    fn display_block_deserializes_legacy_json_without_omitted_lines() {
+        let legacy = json!({
+            "blocks": [
+                { "type": "code", "content": "let x = 1;" },
+                { "type": "diff", "content": "+x", "truncated": true },
+                { "type": "markdown", "content": "# hi" },
+                { "type": "text", "content": "ok" }
+            ]
+        });
+
+        let decoded: ToolDisplay = serde_json::from_value(legacy).unwrap();
+        assert_eq!(
+            decoded.blocks,
+            vec![
+                DisplayBlock::Code {
+                    lang: None,
+                    title: None,
+                    start_line: None,
+                    content: "let x = 1;".into(),
+                    truncated: false,
+                    omitted_lines: None,
+                },
+                DisplayBlock::Diff {
+                    path: None,
+                    lang: None,
+                    additions: None,
+                    deletions: None,
+                    content: "+x".into(),
+                    truncated: true,
+                    omitted_lines: None,
+                },
+                DisplayBlock::Markdown {
+                    title: None,
+                    content: "# hi".into(),
+                    truncated: false,
+                    omitted_lines: None,
+                },
+                DisplayBlock::Text {
+                    title: None,
+                    content: "ok".into(),
+                    is_error: false,
+                    truncated: false,
+                    omitted_lines: None,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -485,30 +587,42 @@ mod tests {
 
     #[test]
     fn truncate_display_text_handles_crlf_line_limit_byte_limit_and_utf8_boundaries() {
-        assert_eq!(truncate_display_text("", 10, 100), (String::new(), false));
+        assert_eq!(
+            truncate_display_text("", 10, 100),
+            (String::new(), false, None)
+        );
         assert_eq!(
             truncate_display_text("a\r\nb\r\n", 10, 100),
-            ("a\nb".into(), false)
+            ("a\nb".into(), false, None)
         );
         assert_eq!(
             truncate_display_text("\n\nthird\n", 10, 100),
-            ("\n\nthird".into(), false)
+            ("\n\nthird".into(), false, None)
         );
         assert_eq!(
             truncate_display_text("one\r\ntwo\r\nthree", 2, 100),
-            ("one\ntwo".into(), true)
+            ("one\ntwo".into(), true, Some(1))
         );
         assert_eq!(
-            truncate_display_text("first\nsecond\nthird", 10, 10),
-            ("first".into(), true)
+            truncate_display_text(
+                indoc! {"
+                    first
+                    second
+                    third"
+                },
+                10,
+                10
+            ),
+            ("first".into(), true, Some(2))
         );
 
         // Oversized single multibyte line slices cleanly at a UTF-8 char boundary.
         let emojis = "🦀🦀🦀"; // 12 bytes
-        let (sliced, truncated) = truncate_display_text(emojis, 10, 10);
+        let (sliced, truncated, omitted_lines) = truncate_display_text(emojis, 10, 10);
         assert!(truncated);
         assert_eq!(sliced, "🦀🦀");
         assert!(sliced.len() <= 10);
+        assert_eq!(omitted_lines, None);
     }
 
     #[test]
@@ -572,12 +686,14 @@ mod tests {
                 start_line: Some(1),
                 content: huge_lines,
                 truncated: false,
+                omitted_lines: None,
             })
             .with_block(DisplayBlock::Text {
                 title: None,
                 content: huge_bytes,
                 is_error: false,
                 truncated: false,
+                omitted_lines: None,
             })
             .with_block(DisplayBlock::Fields {
                 title: Some("  Info\n".into()),
@@ -603,22 +719,28 @@ mod tests {
                 title,
                 content,
                 truncated,
+                omitted_lines,
                 ..
             } => {
                 assert_eq!(lang.as_deref(), Some("RS"));
                 assert_eq!(title.as_deref(), Some("snippet"));
                 assert_eq!(content.lines().count(), MAX_DISPLAY_LINES);
                 assert!(*truncated);
+                assert_eq!(*omitted_lines, Some(10));
             }
             other => panic!("expected Code block, got {other:?}"),
         }
 
         match &display.blocks[1] {
             DisplayBlock::Text {
-                content, truncated, ..
+                content,
+                truncated,
+                omitted_lines,
+                ..
             } => {
                 assert_eq!(content.len(), MAX_DISPLAY_BYTES);
                 assert!(*truncated);
+                assert_eq!(*omitted_lines, None);
             }
             other => panic!("expected Text block, got {other:?}"),
         }
@@ -636,5 +758,94 @@ mod tests {
             }
             other => panic!("expected Fields block, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn tool_display_clamp_accumulates_and_preserves_omitted_lines() {
+        let extra_lines = (0..MAX_DISPLAY_LINES + 15)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let display = ToolDisplay::default()
+            .with_block(DisplayBlock::Code {
+                lang: None,
+                title: None,
+                start_line: None,
+                content: extra_lines.clone(),
+                truncated: false,
+                omitted_lines: None,
+            })
+            .with_block(DisplayBlock::Diff {
+                path: None,
+                lang: None,
+                additions: None,
+                deletions: None,
+                content: extra_lines,
+                truncated: true,
+                omitted_lines: Some(5),
+            })
+            .with_block(DisplayBlock::Markdown {
+                title: None,
+                content: "short".into(),
+                truncated: true,
+                omitted_lines: Some(7),
+            })
+            .with_block(DisplayBlock::Text {
+                title: None,
+                content: "zero".into(),
+                is_error: false,
+                truncated: true,
+                omitted_lines: Some(0),
+            })
+            .with_block(DisplayBlock::Text {
+                title: None,
+                content: "not truncated".into(),
+                is_error: false,
+                truncated: false,
+                omitted_lines: Some(9),
+            })
+            .clamp();
+
+        assert!(matches!(
+            display.blocks[0],
+            DisplayBlock::Code {
+                truncated: true,
+                omitted_lines: Some(15),
+                ..
+            }
+        ));
+        assert!(matches!(
+            display.blocks[1],
+            DisplayBlock::Diff {
+                truncated: true,
+                omitted_lines: Some(20),
+                ..
+            }
+        ));
+        assert!(matches!(
+            display.blocks[2],
+            DisplayBlock::Markdown {
+                truncated: true,
+                omitted_lines: Some(7),
+                ..
+            }
+        ));
+        assert!(matches!(
+            display.blocks[3],
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: None,
+                ..
+            }
+        ));
+        assert!(matches!(
+            display.blocks[4],
+            DisplayBlock::Text {
+                truncated: false,
+                omitted_lines: None,
+                ..
+            }
+        ));
     }
 }
