@@ -9,19 +9,16 @@ pub mod demo_frames;
 pub mod preview_scenes;
 pub mod statusline_helper;
 
-/// Primary showcase model used across `ox-tui` static previews and hero demo frames.
-pub const SHOWCASE_MODEL_PRIMARY: &str = "claude-opus-5-5";
-/// Secondary Anthropic showcase model used in resume picker and stats previews.
-pub const SHOWCASE_MODEL_SECONDARY: &str = "claude-sonnet-5-5";
-/// `OpenAI` showcase model used in stats top-models previews.
+/// Anthropic showcase model used across `ox-tui` static previews and hero demo frames.
+pub const SHOWCASE_MODEL_ANTHROPIC: &str = "claude-opus-5-5";
+/// OpenAI showcase model used in resume picker and stats previews.
 pub const SHOWCASE_MODEL_OPENAI: &str = "gpt-6.2-sol";
-/// Google showcase model used in stats top-models previews.
+/// Google showcase model used in resume picker and stats previews.
 pub const SHOWCASE_MODEL_GOOGLE: &str = "gemini-4-neon";
 
 /// All built-in catalog model IDs referenced by `ox-tui-previews`.
-pub const SHOWCASE_MODEL_IDS: [&str; 4] = [
-    SHOWCASE_MODEL_PRIMARY,
-    SHOWCASE_MODEL_SECONDARY,
+pub const SHOWCASE_MODEL_IDS: [&str; 3] = [
+    SHOWCASE_MODEL_ANTHROPIC,
     SHOWCASE_MODEL_OPENAI,
     SHOWCASE_MODEL_GOOGLE,
 ];

@@ -1,4 +1,4 @@
-//! `OpenAI` Responses API streaming wire implementation.
+//! OpenAI Responses API streaming wire implementation.
 
 use std::collections::VecDeque;
 
@@ -16,10 +16,10 @@ use crate::client::{
 use crate::config::ProviderConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 
-/// Default base URL for the `OpenAI` API.
+/// Default base URL for the OpenAI API.
 pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 
-/// Streaming client for the `OpenAI` Responses API.
+/// Streaming client for the OpenAI Responses API.
 #[derive(Debug, Clone)]
 pub struct OpenAiWire {
     http: reqwest::Client,
@@ -76,7 +76,7 @@ impl Wire for OpenAiWire {
     }
 }
 
-/// Parses a byte chunk stream of `OpenAI` Responses SSE frames into [`ResponseEvent`] items.
+/// Parses a byte chunk stream of OpenAI Responses SSE frames into [`ResponseEvent`] items.
 pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
 where
     S: Stream<Item = Result<B, E>> + Send + 'static,

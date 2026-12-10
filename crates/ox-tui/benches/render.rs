@@ -6,6 +6,7 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
+use ox_core::test_support::TEST_MODEL;
 use ox_tui::{
     App, MarkdownCache, MarkdownOptions, Theme, TuiConfig, render, render_markdown,
     render_markdown_incremental,
@@ -115,8 +116,8 @@ fn bench_svg_snapshot(c: &mut Criterion) {
 
 fn populated_app() -> App {
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
-    let mut app = App::new("claude-opus-5-5")
-        .with_model_display_name("Claude Opus 5.5")
+    let mut app = App::new(TEST_MODEL)
+        .with_model_display_name("Test Model")
         .with_theme(theme)
         .with_tui_config(TuiConfig::default())
         .with_context_window(200_000)

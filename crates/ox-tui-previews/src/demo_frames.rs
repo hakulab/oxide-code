@@ -18,7 +18,7 @@ use sha2::{Digest as _, Sha256};
 use crate::cursor_backend::CursorTrackingBackend;
 use crate::preview_scenes::mocha_canvas;
 use crate::statusline_helper::StatuslineHelper;
-use crate::{SHOWCASE_MODEL_PRIMARY, showcase_model};
+use crate::{SHOWCASE_MODEL_ANTHROPIC, showcase_model};
 
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
@@ -136,9 +136,9 @@ fn base_app() -> App {
     let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
     tui_config.hints.enabled = false;
     let theme = Theme::by_name("catppuccin-mocha").expect("catppuccin-mocha theme must resolve");
-    let primary = showcase_model(SHOWCASE_MODEL_PRIMARY);
-    let mut app = App::new(&primary.id)
-        .with_model_display_name(primary.display_name())
+    let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC);
+    let mut app = App::new(&anthropic.id)
+        .with_model_display_name(anthropic.display_name())
         .with_theme(theme)
         .with_tui_config(tui_config)
         .with_context_window(200_000)
@@ -432,7 +432,7 @@ fn record_scene_4_summary_and_command(
 
     // Execute `/stats` to render the session usage table.
     app.set_input(String::new());
-    let primary_model = &showcase_model(SHOWCASE_MODEL_PRIMARY).id;
+    let anthropic_model = &showcase_model(SHOWCASE_MODEL_ANTHROPIC).id;
     app.push_markdown_message(formatdoc! {"
         ## Usage Statistics (All time)
 
@@ -448,7 +448,7 @@ fn record_scene_4_summary_and_command(
 
         | Model | Turns | Input | Output | Cache Read | Cache Write |
         | --- | --- | --- | --- | --- | --- |
-        | `{primary_model}` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
+        | `{anthropic_model}` | 4 | 64,000 | 1,420 | 38,200 | 6,400 |
     "});
     recorder.capture(app, 3600);
 }
