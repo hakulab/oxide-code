@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::tools::display::MAX_SUMMARY_CHARS;
+use crate::tools::display::{MAX_SUMMARY_CHARS, sanitize_single_line_with_limit as sanitize_line};
 
 /// Maximum number of tabs retained in a [`PluginView`] after clamping.
 pub const MAX_VIEW_TABS: usize = 8;
@@ -558,53 +558,6 @@ fn clamp_notice(tone: NoticeTone, text: &str) -> ViewBlock {
     }
 }
 
-fn sanitize_line(input: &str, max_chars: usize) -> Option<String> {
-    let mut normalized = String::with_capacity(input.len().min(max_chars + 3));
-    let mut char_count = 0usize;
-    let mut pending_space = false;
-    let mut truncated = false;
-
-    for ch in input.chars() {
-        if ch.is_control() || ch.is_whitespace() {
-            if char_count > 0 {
-                pending_space = true;
-            }
-            continue;
-        }
-
-        if pending_space {
-            if char_count >= max_chars {
-                truncated = true;
-                break;
-            }
-            normalized.push(' ');
-            char_count += 1;
-            pending_space = false;
-        }
-
-        if char_count >= max_chars {
-            truncated = true;
-            break;
-        }
-        normalized.push(ch);
-        char_count += 1;
-    }
-
-    if normalized.is_empty() {
-        return None;
-    }
-
-    if truncated {
-        let keep = max_chars.saturating_sub(3);
-        if let Some((prefix_end, _)) = normalized.char_indices().nth(keep) {
-            normalized.truncate(prefix_end);
-        }
-        normalized.push_str("...");
-    }
-
-    Some(normalized)
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -784,6 +737,34 @@ mod tests {
         }
     }
 
+    fn single_tab_view(title: impl Into<String>, blocks: Vec<ViewBlock>) -> PluginView {
+        PluginView {
+            title: title.into(),
+            filters: Vec::new(),
+            active_filter: None,
+            tabs: vec![ViewTab {
+                id: "main".into(),
+                label: "Main".into(),
+                scope_label: None,
+                filterable: false,
+                blocks,
+            }],
+        }
+    }
+
+    fn test_meter(title: &str, threshold_pct: Option<f64>) -> ViewBlock {
+        ViewBlock::Meter {
+            title: title.into(),
+            subtitle: None,
+            total: 100,
+            used: 50,
+            unit: "tokens".into(),
+            threshold_pct,
+            status: MeterStatus::Healthy,
+            segments: Vec::new(),
+        }
+    }
+
     #[test]
     fn plugin_view_clamp_enforces_heatmap_bar_and_meter_bounds() {
         let days: Vec<HeatmapDay> = (0..MAX_VIEW_HEATMAP_DAYS + 5)
@@ -793,53 +774,36 @@ mod tests {
                 level: 9,
             })
             .collect();
+        let bar = |label: &str, share: f64| BarItem {
+            label: label.into(),
+            value_label: label.into(),
+            share,
+            detail: None,
+        };
 
-        let view = PluginView {
-            title: "Metrics".into(),
-            filters: Vec::new(),
-            active_filter: None,
-            tabs: vec![ViewTab {
-                id: "main".into(),
-                label: "Main".into(),
-                scope_label: None,
-                filterable: false,
-                blocks: vec![
-                    ViewBlock::Heatmap {
-                        title: "Heat".into(),
-                        subtitle: None,
-                        days,
-                        metric_label: "turns".into(),
-                    },
-                    ViewBlock::BarList {
-                        title: "Bars".into(),
-                        items: vec![
-                            BarItem {
-                                label: "high".into(),
-                                value_label: "150%".into(),
-                                share: 1.5,
-                                detail: None,
-                            },
-                            BarItem {
-                                label: "nan".into(),
-                                value_label: "0%".into(),
-                                share: f64::NAN,
-                                detail: None,
-                            },
-                        ],
-                    },
-                    ViewBlock::Meter {
-                        title: "Ctx".into(),
-                        subtitle: None,
-                        total: 100,
-                        used: 50,
-                        unit: "tokens".into(),
-                        threshold_pct: Some(150.0),
-                        status: MeterStatus::NearLimit,
-                        segments: Vec::new(),
-                    },
-                ],
-            }],
-        }
+        let view = single_tab_view(
+            "Metrics",
+            vec![
+                ViewBlock::Heatmap {
+                    title: "Heat".into(),
+                    subtitle: None,
+                    days,
+                    metric_label: "turns".into(),
+                },
+                ViewBlock::BarList {
+                    title: "Bars".into(),
+                    items: vec![
+                        bar("high", 1.5),
+                        bar("neg", -0.5),
+                        bar("inf", f64::INFINITY),
+                        bar("nan", f64::NAN),
+                    ],
+                },
+                test_meter("High", Some(150.0)),
+                test_meter("Nan", Some(f64::NAN)),
+                test_meter("Neg", Some(-5.0)),
+            ],
+        )
         .clamp();
 
         let tab = &view.tabs[0];
@@ -850,19 +814,120 @@ mod tests {
             }
             other => panic!("expected Heatmap, got {other:?}"),
         }
-
         match &tab.blocks[1] {
             ViewBlock::BarList { items, .. } => {
-                assert_eq!(items[0].share, 1.0);
-                assert_eq!(items[1].share, 0.0);
+                let shares: Vec<f64> = items.iter().map(|i| i.share).collect();
+                assert_eq!(shares, vec![1.0, 0.0, 0.0, 0.0]);
             }
             other => panic!("expected BarList, got {other:?}"),
         }
+        let thresholds: Vec<Option<f64>> = tab.blocks[2..]
+            .iter()
+            .map(|b| match b {
+                ViewBlock::Meter { threshold_pct, .. } => *threshold_pct,
+                other => panic!("expected Meter, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(thresholds, vec![Some(100.0), None, Some(0.0)]);
+    }
 
+    #[test]
+    fn plugin_view_clamp_drops_empty_items_and_truncates_multibyte() {
+        let mut view = single_tab_view(
+            "🦀".repeat(MAX_VIEW_LABEL_CHARS + 5),
+            vec![
+                ViewBlock::KpiStrip {
+                    items: vec![
+                        KpiItem {
+                            label: " \t ".into(),
+                            value: "dropped".into(),
+                            detail: None,
+                        },
+                        KpiItem {
+                            label: "Turns".into(),
+                            value: "5".into(),
+                            detail: None,
+                        },
+                    ],
+                },
+                ViewBlock::BarList {
+                    title: "Bars".into(),
+                    items: vec![BarItem {
+                        label: "  ".into(),
+                        value_label: "dropped".into(),
+                        share: 0.5,
+                        detail: None,
+                    }],
+                },
+                ViewBlock::Meter {
+                    title: "Ctx".into(),
+                    subtitle: None,
+                    total: 100,
+                    used: 50,
+                    unit: "tokens".into(),
+                    threshold_pct: None,
+                    status: MeterStatus::Healthy,
+                    segments: vec![
+                        MeterSegment {
+                            label: "   ".into(),
+                            value: 10,
+                            detail: None,
+                            tone: MeterTone::Muted,
+                        },
+                        MeterSegment {
+                            label: "User".into(),
+                            value: 40,
+                            detail: None,
+                            tone: MeterTone::Primary,
+                        },
+                    ],
+                },
+            ],
+        );
+        view.filters = vec![
+            ViewFilter {
+                id: "   ".into(),
+                label: "Dropped".into(),
+                args: "x".into(),
+            },
+            ViewFilter {
+                id: "ok".into(),
+                label: "Ok".into(),
+                args: "ok".into(),
+            },
+        ];
+        view.tabs.insert(
+            0,
+            ViewTab {
+                id: "   ".into(),
+                label: "Dropped Tab".into(),
+                scope_label: None,
+                filterable: false,
+                blocks: Vec::new(),
+            },
+        );
+        let view = view.clamp();
+
+        assert_eq!(view.title.chars().count(), MAX_VIEW_LABEL_CHARS);
+        assert!(view.title.ends_with("..."));
+        assert!(
+            view.title
+                .starts_with(&"🦀".repeat(MAX_VIEW_LABEL_CHARS - 3))
+        );
+        assert_eq!(view.filters.len(), 1);
+        assert_eq!(view.tabs.len(), 1);
+
+        let tab = &view.tabs[0];
+        match &tab.blocks[0] {
+            ViewBlock::KpiStrip { items } => assert_eq!(items.len(), 1),
+            other => panic!("expected KpiStrip, got {other:?}"),
+        }
+        match &tab.blocks[1] {
+            ViewBlock::BarList { items, .. } => assert_eq!(items, &Vec::new()),
+            other => panic!("expected BarList, got {other:?}"),
+        }
         match &tab.blocks[2] {
-            ViewBlock::Meter { threshold_pct, .. } => {
-                assert_eq!(*threshold_pct, Some(100.0));
-            }
+            ViewBlock::Meter { segments, .. } => assert_eq!(segments.len(), 1),
             other => panic!("expected Meter, got {other:?}"),
         }
     }

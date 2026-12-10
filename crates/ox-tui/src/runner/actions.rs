@@ -160,6 +160,8 @@ fn start_agent_turn<F>(
     app.set_active_steering(Some(tx.clone()));
     active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
+    active_turn.tool_starts.clear();
+    active_turn.reset_model_turn();
     active_turn.stream = Some(start_turn(messages, rx, cancel));
 }
 

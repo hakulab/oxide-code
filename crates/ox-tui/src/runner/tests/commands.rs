@@ -228,16 +228,17 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
             ..Usage::default()
         },
         None,
+        None,
+        false,
     );
 
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
     ));
-    let mut app = App::new("gemini-4-hydrogen")
+    let app = App::new("gemini-4-hydrogen")
         .with_provider("google")
         .with_session_id("session-1")
         .with_state_store(Arc::clone(&store));
-    app.set_turn_started_at(Some(std::time::Instant::now()));
     record_turn_usage(
         &app,
         Usage {
@@ -247,7 +248,9 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
             cache_read_tokens: 10,
             cache_write_tokens: 5,
         },
+        Some(250),
         Some(12),
+        false,
     );
 
     let summary = store
@@ -265,8 +268,10 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
 
 #[test]
 fn handle_agent_event_records_tool_event_and_context_snapshot() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let db_path = dir.path().join("state.db");
     let store = Arc::new(Mutex::new(
-        StateStore::open_in_memory().expect("open in-memory state store"),
+        StateStore::open(&db_path).expect("open state store"),
     ));
     let mut app = App::new("claude-sonnet")
         .with_provider("anthropic")
@@ -292,12 +297,24 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
             call_id: "call_1".into(),
             name: "bash".into(),
             content: "Cargo.toml\nsrc".into(),
-            is_error: false,
+            is_error: true,
             display: None,
         }),
         &mut app,
         &mut active_turn,
     );
+
+    let tool_events = store
+        .lock()
+        .expect("lock state store")
+        .list_tool_events(None)
+        .expect("list tool events");
+    assert_eq!(tool_events.len(), 1);
+    assert_eq!(tool_events[0].session_id.as_deref(), Some("session-42"));
+    assert_eq!(tool_events[0].tool_name, "bash");
+    assert!(tool_events[0].is_error);
+    assert!(tool_events[0].duration_ms.is_some());
+    assert_eq!(tool_events[0].output_bytes, Some(14));
 
     let ctx = app.plugin_command_context();
     let snapshot = ctx
@@ -311,6 +328,111 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
     assert_eq!(snapshot.system_tokens, 1_000);
     assert_eq!(snapshot.tool_schema_tokens, 2_000);
     assert_eq!(snapshot.tool_count, 8);
+}
+
+#[test]
+fn handle_agent_event_records_multi_turn_ttft_duration_and_error_usage() {
+    let store = Arc::new(Mutex::new(
+        StateStore::open_in_memory().expect("open in-memory state store"),
+    ));
+    let mut app = App::new("claude-sonnet")
+        .with_provider("anthropic")
+        .with_session_id("session-7")
+        .with_state_store(Arc::clone(&store));
+    let mut active_turn = idle_active_turn();
+    active_turn.reset_model_turn();
+
+    handle_agent_event(
+        Some(AgentEvent::TextDelta(String::new())),
+        &mut app,
+        &mut active_turn,
+    );
+    assert_eq!(active_turn.ttft_ms, None);
+
+    handle_agent_event(
+        Some(AgentEvent::TextDelta("calling tool".into())),
+        &mut app,
+        &mut active_turn,
+    );
+    assert!(active_turn.ttft_ms.is_some());
+
+    handle_agent_event(
+        Some(AgentEvent::TurnUsage(Usage {
+            input_tokens: 100,
+            output_tokens: 25,
+            reasoning_tokens: 10,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        })),
+        &mut app,
+        &mut active_turn,
+    );
+    handle_agent_event(
+        Some(AgentEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+            summary: None,
+        }),
+        &mut app,
+        &mut active_turn,
+    );
+    handle_agent_event(
+        Some(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+            display: None,
+        }),
+        &mut app,
+        &mut active_turn,
+    );
+    assert!(active_turn.model_turn_started_at.is_some());
+    assert_eq!(active_turn.ttft_ms, None);
+
+    handle_agent_event(
+        Some(AgentEvent::ThinkingDelta("thinking".into())),
+        &mut app,
+        &mut active_turn,
+    );
+    handle_agent_event(
+        Some(AgentEvent::TurnUsage(Usage {
+            input_tokens: 150,
+            output_tokens: 40,
+            reasoning_tokens: 15,
+            cache_read_tokens: 50,
+            cache_write_tokens: 0,
+        })),
+        &mut app,
+        &mut active_turn,
+    );
+    handle_agent_event(
+        Some(AgentEvent::Error("rate limit".into())),
+        &mut app,
+        &mut active_turn,
+    );
+
+    let events = store
+        .lock()
+        .expect("lock state store")
+        .list_usage_events(None)
+        .expect("list usage events");
+    assert_eq!(events.len(), 3);
+    assert!(!events[0].is_error);
+    assert!(events[0].ttft_ms.is_some());
+    assert!(events[0].duration_ms.is_some());
+    assert_eq!(events[0].reasoning_tokens, 10);
+
+    assert!(!events[1].is_error);
+    assert!(events[1].ttft_ms.is_some());
+    assert!(events[1].duration_ms.is_some());
+    assert_eq!(events[1].reasoning_tokens, 15);
+
+    assert!(events[2].is_error);
+    assert_eq!(events[2].input_tokens, 0);
+    assert_eq!(events[2].output_tokens, 0);
+    assert!(events[2].duration_ms.is_some());
 }
 
 #[test]

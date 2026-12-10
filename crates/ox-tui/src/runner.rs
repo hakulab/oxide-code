@@ -236,6 +236,7 @@ struct ActiveTurn {
     steering: Option<SteeringSender>,
     cancel: Option<CancellationToken>,
     tool_starts: HashMap<String, Instant>,
+    model_turn_started_at: Option<Instant>,
     ttft_ms: Option<i64>,
 }
 
@@ -246,7 +247,17 @@ impl ActiveTurn {
         }
         self.stream = None;
         self.steering = None;
+        self.clear_telemetry();
+    }
+
+    fn clear_telemetry(&mut self) {
         self.tool_starts.clear();
+        self.model_turn_started_at = None;
+        self.ttft_ms = None;
+    }
+
+    fn reset_model_turn(&mut self) {
+        self.model_turn_started_at = Some(Instant::now());
         self.ttft_ms = None;
     }
 }
@@ -718,8 +729,7 @@ fn handle_agent_event(
         active_turn.stream = None;
         active_turn.steering = None;
         active_turn.cancel = None;
-        active_turn.tool_starts.clear();
-        active_turn.ttft_ms = None;
+        active_turn.clear_telemetry();
         app.set_active_steering(None);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
@@ -731,12 +741,9 @@ fn handle_agent_event(
         AgentEvent::Done { .. } | AgentEvent::Error(_) | AgentEvent::SteeringInjected { .. }
     );
     match &event {
-        AgentEvent::TextDelta(_) | AgentEvent::ThinkingDelta(_) => {
-            if active_turn.ttft_ms.is_none()
-                && let Some(started) = app.turn_started_at()
-            {
-                active_turn.ttft_ms =
-                    Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+        AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) => {
+            if !text.is_empty() && active_turn.ttft_ms.is_none() {
+                active_turn.ttft_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
             }
         }
 
@@ -757,21 +764,48 @@ fn handle_agent_event(
                 .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
             let output_bytes = Some(i64::try_from(content.len()).unwrap_or(i64::MAX));
             record_tool_event(app, name, *is_error, duration_ms, output_bytes);
+            if active_turn.tool_starts.is_empty() {
+                active_turn.reset_model_turn();
+            }
         }
 
         AgentEvent::TurnUsage(usage) => {
-            record_turn_usage(app, *usage, active_turn.ttft_ms.take());
+            let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
+            record_turn_usage(app, *usage, duration_ms, active_turn.ttft_ms.take(), false);
         }
 
-        AgentEvent::Done { .. } | AgentEvent::Error(_) => {
-            active_turn.tool_starts.clear();
-            active_turn.ttft_ms = None;
+        AgentEvent::SteeringInjected { .. } => {
+            active_turn.reset_model_turn();
         }
 
-        AgentEvent::SteeringInjected { .. } | AgentEvent::Compacted { .. } => {}
+        AgentEvent::Error(_) => {
+            let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
+            record_turn_usage(
+                app,
+                Usage::default(),
+                duration_ms,
+                active_turn.ttft_ms.take(),
+                true,
+            );
+            active_turn.clear_telemetry();
+        }
+
+        AgentEvent::Done { .. } => {
+            active_turn.clear_telemetry();
+        }
+
+        AgentEvent::Compacted { .. } => {}
     }
     app.apply_agent_event(event);
     immediate
+}
+
+fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> Option<i64> {
+    if let Some(started) = model_turn_started_at {
+        return Some(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
+    }
+    app.turn_started_at()
+        .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
 }
 
 fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
@@ -803,13 +837,16 @@ fn estimate_tool_spec_tokens(spec: &ToolSpec) -> u64 {
     chars / 4
 }
 
-fn record_turn_usage(app: &App, usage: Usage, ttft_ms: Option<i64>) {
+fn record_turn_usage(
+    app: &App,
+    usage: Usage,
+    duration_ms: Option<i64>,
+    ttft_ms: Option<i64>,
+    is_error: bool,
+) {
     let Some(store) = app.state_store() else {
         return;
     };
-    let duration_ms = app
-        .turn_started_at()
-        .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
     let event = UsageEvent {
         ts_ms: now_millis(),
         session_id: app.session_id().map(str::to_owned),
@@ -823,7 +860,7 @@ fn record_turn_usage(app: &App, usage: Usage, ttft_ms: Option<i64>) {
         cost_micros: None,
         duration_ms,
         ttft_ms,
-        is_error: false,
+        is_error,
     };
     if let Ok(guard) = store.lock() {
         _ = guard.record_usage(&event);

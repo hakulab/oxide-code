@@ -234,6 +234,73 @@ impl StateStore {
         Ok(self.conn.last_insert_rowid())
     }
 
+    /// Lists recorded usage events with `ts_ms >= since_ms` (or all events when `since_ms` is
+    /// `None`) in insertion order.
+    pub fn list_usage_events(&self, since_ms: Option<i64>) -> Result<Vec<UsageEvent>, StateError> {
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT
+                ts_ms, session_id, provider, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error
+            FROM usage_events
+            WHERE (?1 IS NULL OR ts_ms >= ?1)
+            ORDER BY id ASC
+        "})?;
+
+        let rows = stmt.query_map(params![since_ms], |row| {
+            let input_tokens: i64 = row.get(4)?;
+            let output_tokens: i64 = row.get(5)?;
+            let cache_read_tokens: i64 = row.get(6)?;
+            let cache_write_tokens: i64 = row.get(7)?;
+            let reasoning_tokens: i64 = row.get(8)?;
+            let is_error: i64 = row.get(12)?;
+            Ok(UsageEvent {
+                ts_ms: row.get(0)?,
+                session_id: row.get(1)?,
+                provider: row.get(2)?,
+                model: row.get(3)?,
+                input_tokens: u64::try_from(input_tokens).unwrap_or(0),
+                output_tokens: u64::try_from(output_tokens).unwrap_or(0),
+                cache_read_tokens: u64::try_from(cache_read_tokens).unwrap_or(0),
+                cache_write_tokens: u64::try_from(cache_write_tokens).unwrap_or(0),
+                reasoning_tokens: u64::try_from(reasoning_tokens).unwrap_or(0),
+                cost_micros: row.get(9)?,
+                duration_ms: row.get(10)?,
+                ttft_ms: row.get(11)?,
+                is_error: is_error != 0,
+            })
+        })?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StateError::from)
+    }
+
+    /// Lists recorded tool events with `ts_ms >= since_ms` (or all events when `since_ms` is
+    /// `None`) in insertion order.
+    pub fn list_tool_events(&self, since_ms: Option<i64>) -> Result<Vec<ToolEvent>, StateError> {
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
+            FROM tool_events
+            WHERE (?1 IS NULL OR ts_ms >= ?1)
+            ORDER BY id ASC
+        "})?;
+
+        let rows = stmt.query_map(params![since_ms], |row| {
+            let is_error: i64 = row.get(3)?;
+            Ok(ToolEvent {
+                ts_ms: row.get(0)?,
+                session_id: row.get(1)?,
+                tool_name: row.get(2)?,
+                is_error: is_error != 0,
+                duration_ms: row.get(4)?,
+                output_bytes: row.get(5)?,
+            })
+        })?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(StateError::from)
+    }
+
     /// Queries aggregated usage statistics for events with `ts_ms >= since_ms`, or all events when
     /// `since_ms` is `None`.
     pub fn query_usage_since(&self, since_ms: Option<i64>) -> Result<UsageSummary, StateError> {
