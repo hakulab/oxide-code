@@ -5,17 +5,17 @@ description: Repository-specific architecture, boundary, and documentation rules
 
 Shared rules live upstream so they stay consistent across repositories:
 
-| Area                                          | Source                                                      |
-| --------------------------------------------- | ----------------------------------------------------------- |
-| CI, GitHub, Nix, and releases                 | [hakulab/devkit](https://github.com/hakulab/devkit)         |
-| Writing, code design, testing, and delegation | [hakulab/agents.nix](https://github.com/hakulab/agents.nix) |
-| Rust, spelling, and Git workflow skills       | [hakulab/plugins](https://github.com/hakulab/plugins)       |
+| Area                                          | Source                           |
+| --------------------------------------------- | -------------------------------- |
+| CI, GitHub, Nix, and releases                 | [hakulab/devkit][devkit]         |
+| Writing, code design, testing, and delegation | [hakulab/agents.nix][agents-nix] |
+| Rust, spelling, and Git workflow skills       | [hakulab/plugins][plugins]       |
 
 This page records only the rules specific to `oxide-code`.
 
 ## Architecture and Boundaries
 
-- **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview](architecture/overview.md#dependency-boundaries).
+- **Minimal core**: Keep `ox-core` small and free of terminal UI dependencies. Follow the one-way dependency graph in [Architecture Overview][dependency-boundaries].
 - **Out-of-process extensions**: Official plugins under `plugins/` are standalone executables with no Rust crate dependency on `ox-core` internals.
 
 ## Documentation
@@ -23,3 +23,8 @@ This page records only the rules specific to `oxide-code`.
 - **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
 - **Focused pages**: Keep each document under ~300 lines. When a topic outgrows its page, split it into a focused sibling page under `architecture/` or `reference/`.
 - **RFCs in GitHub Issues**: Track design proposals and surveys as GitHub issues (`rfc`, `design` labels).
+
+[agents-nix]: https://github.com/hakulab/agents.nix
+[dependency-boundaries]: architecture/overview.md#dependency-boundaries
+[devkit]: https://github.com/hakulab/devkit
+[plugins]: https://github.com/hakulab/plugins

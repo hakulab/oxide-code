@@ -39,7 +39,7 @@ model = "gemini-4-hydrogen"
 
 For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table.
 
-See the [Configuration Reference](../reference/core/configuration.md) for all supported wires, credential sources, and provider options.
+See the [Configuration Reference][configuration] for all supported wires, credential sources, and provider options.
 
 ## First Run
 
@@ -60,8 +60,16 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 ## Next Steps
 
-- [Configuration Reference](../reference/core/configuration.md): providers, models, profiles, and layered `config.toml`.
-- [CLI Reference](../reference/core/cli.md): subcommands, flags, and session management.
-- [Commands](../reference/tui/commands.md) and [Keybindings](../reference/tui/keybindings.md): interactive slash commands and shortcuts.
-- [TUI](../reference/tui/tui.md) and [Themes](../reference/tui/themes.md): layout presets, statusline styles, and color palettes.
-- [Official Plugins](../reference/plugins/index.md): enabling MCP servers, `/stats`, or custom compaction.
+- [Configuration Reference][configuration]: providers, models, profiles, and layered `config.toml`.
+- [CLI Reference][cli]: subcommands, flags, and session management.
+- [Commands][commands] and [Keybindings][keybindings]: interactive slash commands and shortcuts.
+- [TUI][tui] and [Themes][themes]: layout presets, statusline styles, and color palettes.
+- [Official Plugins][official-plugins]: enabling MCP servers, `/stats`, or custom compaction.
+
+[cli]: ../reference/core/cli.md
+[commands]: ../reference/tui/commands.md
+[configuration]: ../reference/core/configuration.md
+[keybindings]: ../reference/tui/keybindings.md
+[official-plugins]: ../reference/plugins/index.md
+[themes]: ../reference/tui/themes.md
+[tui]: ../reference/tui/tui.md

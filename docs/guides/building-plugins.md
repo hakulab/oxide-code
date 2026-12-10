@@ -5,7 +5,7 @@ description: Guide to writing out-of-process oxide-code plugins over stdio JSON-
 
 `oxide-code` (`ox`) keeps its Rust core (`ox-core`) minimal and exposes every major agent surface to out-of-process plugins. Plugins communicate with the host over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), so you can write them in Rust, Python, TypeScript, Go, or any language that reads stdin and writes stdout.
 
-See [Plugin Protocol](../reference/extensions/plugin-protocol.md) for the full wire specification and JSON schemas, and [Plugin UI](../reference/extensions/plugin-ui.md) for ANSI statusline rendering, fullscreen views, and `ToolDisplay` blocks.
+See [Plugin Protocol][plugin-protocol] for the full wire specification and JSON schemas, and [Plugin UI][plugin-ui] for ANSI statusline rendering, fullscreen views, and `ToolDisplay` blocks.
 
 ## Why Build on `ox`
 
@@ -28,37 +28,37 @@ env = { MY_PLUGIN_MODE = "strict" }
 config = { retries = 3 }
 ```
 
-After spawning the process, `ox` sends [`initialize`](../reference/extensions/plugin-protocol.md#initialize) with `protocol_version`, `config`, and `state_db_path`. Your plugin responds with a `PluginManifest` declaring the capabilities it provides.
+After spawning the process, `ox` sends [`initialize`][proto-initialize] with `protocol_version`, `config`, and `state_db_path`. Your plugin responds with a `PluginManifest` declaring the capabilities it provides.
 
 ## Extension Points
 
 ### Custom Tools
 
-Declare tools with JSON Schema `input_schema` entries in `PluginManifest.tools`. When the model invokes a plugin tool, the host sends [`tool/call`](../reference/extensions/plugin-protocol.md#toolcall) with `name` and `arguments` and returns `{ content, is_error }` to the model.
+Declare tools with JSON Schema `input_schema` entries in `PluginManifest.tools`. When the model invokes a plugin tool, the host sends [`tool/call`][proto-tool-call] with `name` and `arguments` and returns `{ content, is_error }` to the model.
 
 ### Slash Commands and Overriding `/stats`
 
-Declare slash commands in `PluginManifest.commands` (with optional `default_keybinding`) or serve them dynamically via [`command/list`](../reference/extensions/plugin-protocol.md#commandlist).
+Declare slash commands in `PluginManifest.commands` (with optional `default_keybinding`) or serve them dynamically via [`command/list`][proto-command-list].
 
-- Use [`command/invoke`](../reference/extensions/plugin-protocol.md#commandinvoke) to receive the raw argument string alongside runtime `context` (including `context.render` in interactive TUI hosts) and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
-- Return an optional `view` payload containing ANSI SGR lines (either multi-tab `tabs` or the single-tab `{ title?, lines }` shorthand) to open the host's fullscreen interactive shell with tab navigation, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI](../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell).
+- Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` (including `context.render` in interactive TUI hosts) and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
+- Return an optional `view` payload containing ANSI SGR lines (either multi-tab `tabs` or the single-tab `{ title?, lines }` shorthand) to open the host's fullscreen interactive shell with tab navigation, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views].
 - Plugins can override the built-in `/stats` command by advertising a command named `stats`. The host injects `OX_STATE_DB` into the plugin environment and passes `state_db_path` in `initialize` and `command/invoke`, allowing a custom `/stats` plugin to query `$XDG_STATE_HOME/ox/state.db` directly.
 
 ### Custom Compaction
 
-Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction](../reference/core/compaction.md) via [`compaction/compact`](../reference/extensions/plugin-protocol.md#compactioncompact). The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. When no compaction plugin is available or compaction fails, manual `/compact` returns an error, while automatic compaction logs a warning and continues without compacting.
+Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact]. The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. When no compaction plugin is available or compaction fails, manual `/compact` returns an error, while automatic compaction logs a warning and continues without compacting.
 
 ### Lifecycle Hooks
 
-Subscribe to [lifecycle events](../reference/extensions/hooks.md#lifecycle-events) in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`](../reference/extensions/plugin-protocol.md#hookinvoke) with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
+Subscribe to [lifecycle events][lifecycle-events] in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`][proto-hook-invoke] with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
 
 ### System Prompt Sections
 
-Inject domain-specific instructions into the system prompt by returning static `prompt_sections` in `PluginManifest` or implementing [`prompt/sections`](../reference/extensions/plugin-protocol.md#promptsections) to compute sections dynamically for the current working directory (`cwd`).
+Inject domain-specific instructions into the system prompt by returning static `prompt_sections` in `PluginManifest` or implementing [`prompt/sections`][proto-prompt-sections] to compute sections dynamically for the current working directory (`cwd`).
 
 ### Attachment Converters
 
-Advertise supported MIME types or wildcard patterns (such as `"application/pdf"` or `"video/*"`) in `PluginManifest.attachment_converters`. When a model does not accept an attachment's media type or size natively, the host calls [`attachment/convert`](../reference/extensions/plugin-protocol.md#attachmentconvert) with either inline `data_base64` or a local file `path`, and your plugin returns wire-neutral `ContentBlock` items such as extracted text or rendered images.
+Advertise supported MIME types or wildcard patterns (such as `"application/pdf"` or `"video/*"`) in `PluginManifest.attachment_converters`. When a model does not accept an attachment's media type or size natively, the host calls [`attachment/convert`][proto-attachment-convert] with either inline `data_base64` or a local file `path`, and your plugin returns wire-neutral `ContentBlock` items such as extracted text or rendered images.
 
 ### Contextual TUI Hints
 
@@ -71,7 +71,7 @@ Surface lightweight, contextual tips in the TUI hint bar either statically throu
 
 ## Host Callbacks
 
-While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin-to-Host Callbacks](../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks) for parameter and result fields:
+While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin-to-Host Callbacks][proto-callbacks] for parameter and result fields:
 
 | Method                | Purpose                                                                |
 | --------------------- | ---------------------------------------------------------------------- |
@@ -85,14 +85,33 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 The workspace ships official plugins under `plugins/` covering both the `ox-core` plugin protocol and `ox-tui` ANSI rendering:
 
-- [`plugins/ox-plugin-stats/`](https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-stats): Implements `/stats` with a standalone ANSI SGR renderer consuming `context.render` to produce a 4-tab fullscreen view (`Overview`, `Models`, `Tools`, `Context`) and timeframe filters.
-- [`plugins/ox-plugin-statusline/`](https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-statusline): Renders multi-style ANSI SGR statuslines over a shared Unix-socket daemon or stdio.
+- [`plugins/ox-plugin-stats/`][ox-plugin-stats]: Implements `/stats` with a standalone ANSI SGR renderer consuming `context.render` to produce a 4-tab fullscreen view (`Overview`, `Models`, `Tools`, `Context`) and timeframe filters.
+- [`plugins/ox-plugin-statusline/`][ox-plugin-statusline]: Renders multi-style ANSI SGR statuslines over a shared Unix-socket daemon or stdio.
 
-See [Official Plugins](../reference/plugins/index.md) for the full catalog, installation, configuration, and usage.
+See [Official Plugins][official-plugins] for the full catalog, installation, configuration, and usage.
 
 ## Next Steps
 
-- [Plugin Protocol](../reference/extensions/plugin-protocol.md): Complete NDJSON-RPC 2.0 request, response, and callback schemas.
-- [Plugin UI](../reference/extensions/plugin-ui.md): Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
-- [Official Plugins](../reference/plugins/index.md): Shipped plugins under `plugins/` as reference implementations.
-- [Configuration](../reference/core/configuration.md): Layering `[[plugins]]` and distributing plugins via `package_roots`.
+- [Plugin Protocol][plugin-protocol]: Complete NDJSON-RPC 2.0 request, response, and callback schemas.
+- [Plugin UI][plugin-ui]: Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
+- [Official Plugins][official-plugins]: Shipped plugins under `plugins/` as reference implementations.
+- [Configuration][configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
+
+[compaction]: ../reference/core/compaction.md
+[configuration]: ../reference/core/configuration.md
+[lifecycle-events]: ../reference/extensions/hooks.md#lifecycle-events
+[official-plugins]: ../reference/plugins/index.md
+[ox-plugin-stats]: https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-stats
+[ox-plugin-statusline]: https://github.com/hakulab/oxide-code/tree/main/plugins/ox-plugin-statusline
+[plugin-protocol]: ../reference/extensions/plugin-protocol.md
+[plugin-ui]: ../reference/extensions/plugin-ui.md
+[plugin-ui-views]: ../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell
+[proto-attachment-convert]: ../reference/extensions/plugin-protocol.md#attachmentconvert
+[proto-callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
+[proto-command-invoke]: ../reference/extensions/plugin-protocol.md#commandinvoke
+[proto-command-list]: ../reference/extensions/plugin-protocol.md#commandlist
+[proto-compaction-compact]: ../reference/extensions/plugin-protocol.md#compactioncompact
+[proto-hook-invoke]: ../reference/extensions/plugin-protocol.md#hookinvoke
+[proto-initialize]: ../reference/extensions/plugin-protocol.md#initialize
+[proto-prompt-sections]: ../reference/extensions/plugin-protocol.md#promptsections
+[proto-tool-call]: ../reference/extensions/plugin-protocol.md#toolcall

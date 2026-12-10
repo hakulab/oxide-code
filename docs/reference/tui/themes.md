@@ -3,7 +3,7 @@ title: Themes
 description: Built-in color palettes and custom TOML theme files for ox-tui.
 ---
 
-`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`](https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/themes/).
+`ox-tui` supports built-in color palettes and custom TOML theme files loaded with `Theme::from_toml` or `Theme::load_file`. Built-in palettes dogfood the same TOML schema and live in [`crates/ox-tui/themes/`][themes-dir].
 
 ## Selecting a Theme
 
@@ -19,12 +19,12 @@ theme = "catppuccin-mocha"
 
 ## Built-in Palettes
 
-| Name               | Description                                                              | Source                                                                                                                |
-| ------------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- |
-| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette (default)                       | [`catppuccin-mocha.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml) |
-| `catppuccin-latte` | Catppuccin Latte light true-color palette                                | [`catppuccin-latte.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-latte.toml) |
-| `material-dark`    | Google Material 3 Dark true-color palette                                | [`material-dark.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/material-dark.toml)       |
-| `ansi`             | Dark / light-safe 16-color terminal ANSI palette (uses terminal fg / bg) | [`ansi.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/ansi.toml)                         |
+| Name               | Description                                                              | Source                                      |
+| ------------------ | ------------------------------------------------------------------------ | ------------------------------------------- |
+| `catppuccin-mocha` | Catppuccin Mocha dark true-color palette (default)                       | [`catppuccin-mocha.toml`][catppuccin-mocha] |
+| `catppuccin-latte` | Catppuccin Latte light true-color palette                                | [`catppuccin-latte.toml`][catppuccin-latte] |
+| `material-dark`    | Google Material 3 Dark true-color palette                                | [`material-dark.toml`][material-dark]       |
+| `ansi`             | Dark / light-safe 16-color terminal ANSI palette (uses terminal fg / bg) | [`ansi.toml`][ansi]                         |
 
 ### Previews
 
@@ -50,7 +50,7 @@ Start from an optional `inherits` parent theme, which defaults to `catppuccin-mo
 
 `inherits` accepts a built-in theme name or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
-See [TUI](tui.md#precedence) for how theme `[tui]` defaults interact with presets and user overrides.
+See [TUI][tui-precedence] for how theme `[tui]` defaults interact with presets and user overrides.
 
 ```toml
 inherits = "catppuccin-mocha"
@@ -130,8 +130,16 @@ Slots are grouped into 8 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[t
 | `statusline.expanded`      | Optional override for the statusline `expanded` segment         |
 | `statusline.command`       | Optional override for statusline `{ command = [...] }` segments |
 
-See [`catppuccin-mocha.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml) for a complete example setting every semantic slot.
+See [`catppuccin-mocha.toml`][catppuccin-mocha] for a complete example setting every semantic slot.
 
 ## Bundled `[tui]` Defaults
 
-Themes can optionally bundle default `[tui]` overrides. See [TUI](tui.md) for the supported subsections, fields, and `[tui] preset` options.
+Themes can optionally bundle default `[tui]` overrides. See [TUI][tui] for the supported subsections, fields, and `[tui] preset` options.
+
+[ansi]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/ansi.toml
+[catppuccin-latte]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-latte.toml
+[catppuccin-mocha]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/catppuccin-mocha.toml
+[material-dark]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/themes/material-dark.toml
+[themes-dir]: https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/themes/
+[tui]: tui.md
+[tui-precedence]: tui.md#precedence

@@ -5,14 +5,14 @@ sidebar:
   order: 1
 ---
 
-`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`](https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/tui/).
+`ox-tui` supports declarative layout, input box, transcript chrome, and glyph customization under `[tui]` in `config.toml` and in standalone preset files under `tui/<name>.toml`. Built-in presets use the same TOML schema and live in [`crates/ox-tui/tui/`][tui-dir].
 
 ## Precedence
 
 Effective TUI settings resolve across four layers from lowest to highest precedence:
 
-1. Built-in [`tui/default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml)
-2. Active theme `[tui]` defaults (see [Themes](themes.md#bundled-tui-defaults))
+1. Built-in [`tui/default.toml`][preset-default]
+2. Active theme `[tui]` defaults (see [Themes][themes-bundled-tui])
 3. Selected `[tui] preset` (built-in preset, bare `tui/<name>.toml` stem, or custom TOML file path)
 4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
 
@@ -30,17 +30,17 @@ density = "compact"
 
 ### Built-in Presets
 
-| Name      | Description                                                        | Source                                                                                           |
-| --------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------ |
-| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml) |
-| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml)     |
-| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml)       |
+| Name      | Description                                                        | Source                           |
+| --------- | ------------------------------------------------------------------ | -------------------------------- |
+| `default` | Default layout, input box, chrome, and Unicode glyphs              | [`default.toml`][preset-default] |
+| `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`][preset-ascii]     |
+| `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`][preset-nerd]       |
 
 Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, and `[hints]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
 ## Configuration Schema
 
-Defaults below come from [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml). See [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml) and [`nerd.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml) for preset overrides.
+Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][preset-ascii] and [`nerd.toml`][preset-nerd] for preset overrides.
 
 ### `[tui.layout]`
 
@@ -108,7 +108,7 @@ assistant = ""
 system = "· "
 ```
 
-See [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml) and [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml) for the built-in prefix values.
+See [`default.toml`][preset-default] and [`ascii.toml`][preset-ascii] for the built-in prefix values.
 
 | Role        | Theme Slot                 | Description                          |
 | ----------- | -------------------------- | ------------------------------------ |
@@ -119,7 +119,7 @@ See [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-t
 
 ### `[tui.glyphs]`
 
-All glyph fields default to the Unicode values in [`default.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml), with 7-bit ASCII and Nerd Font overrides in [`ascii.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml) and [`nerd.toml`](https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml).
+All glyph fields default to the Unicode values in [`default.toml`][preset-default], with 7-bit ASCII and Nerd Font overrides in [`ascii.toml`][preset-ascii] and [`nerd.toml`][preset-nerd].
 
 | Field              | Type                 | Description                                                                                                             |
 | ------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
@@ -146,7 +146,7 @@ Controls contextual, rate-limited tips shown in the `hints` slot (or a transient
 
 ## Mouse Interaction
 
-While mouse capture is enabled (see [`[tui.input.mouse]`](#tuiinputmouse)), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse](keybindings.md#mouse) for the full interaction table.
+While mouse capture is enabled (see [`[tui.input.mouse]`][tui-input-mouse]), mouse scrolling and clicking work across the transcript, inline overlays, completion popups, and fullscreen modes. See [Mouse][keybindings-mouse] for the full interaction table.
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
 
@@ -158,7 +158,19 @@ Interactive confirmations, pickers, and the command palette render inline betwee
 
 ## Related References
 
-- [Themes](themes.md): color palettes, semantic slots, and theme-bundled `[tui]` defaults.
-- [Statusline](statusline.md): built-in statusline styles, segments, and external ANSI command protocol.
-- [Commands](commands.md): interactive TUI slash commands and input triggers.
-- [Keybindings](keybindings.md): default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
+- [Themes][themes]: color palettes, semantic slots, and theme-bundled `[tui]` defaults.
+- [Statusline][statusline]: built-in statusline styles, segments, and external ANSI command protocol.
+- [Commands][commands]: interactive TUI slash commands and input triggers.
+- [Keybindings][keybindings]: default keyboard shortcuts, fullscreen modes, and `[keybindings]` overrides.
+
+[commands]: commands.md
+[keybindings]: keybindings.md
+[keybindings-mouse]: keybindings.md#mouse
+[preset-ascii]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/ascii.toml
+[preset-default]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/default.toml
+[preset-nerd]: https://github.com/hakulab/oxide-code/blob/main/crates/ox-tui/tui/nerd.toml
+[statusline]: statusline.md
+[themes]: themes.md
+[themes-bundled-tui]: themes.md#bundled-tui-defaults
+[tui-dir]: https://github.com/hakulab/oxide-code/tree/main/crates/ox-tui/tui/
+[tui-input-mouse]: #tuiinputmouse
