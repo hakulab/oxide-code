@@ -433,9 +433,8 @@ async fn handles_stop_sequence_and_unknown_stop_reasons() {
     }
 }
 
-#[test]
-fn serializes_tool_result_and_thinking_replay_request() {
-    let req = Request {
+fn replay_request() -> Request {
+    Request {
         model: "claude-sonnet-5-5".into(),
         system: Some("You are helpful.".into()),
         messages: vec![
@@ -476,55 +475,143 @@ fn serializes_tool_result_and_thinking_replay_request() {
         }],
         max_output_tokens: None,
         reasoning_effort: Some(ReasoningEffort::Max),
-    };
+    }
+}
+
+#[test]
+fn serializes_tool_result_and_thinking_replay_request() {
+    let req = replay_request();
 
     let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
-    assert_eq!(encoded["model"], "claude-sonnet-5-5");
-    assert_eq!(encoded["max_tokens"], DEFAULT_MAX_TOKENS);
-    assert_eq!(encoded["system"], "You are helpful.");
-    assert_eq!(encoded["thinking"]["type"], "adaptive");
-    assert_eq!(encoded["thinking"]["display"], "summarized");
-    assert_eq!(encoded["output_config"]["effort"], "max");
-    assert_eq!(encoded["cache_control"]["type"], "ephemeral");
-    assert_eq!(encoded["stream"], true);
+    insta::assert_json_snapshot!(encoded, @r#"
+    {
+      "cache_control": {
+        "type": "ephemeral"
+      },
+      "max_tokens": 8192,
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "Read Cargo.toml",
+              "type": "text"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "content": [
+            {
+              "signature": "sig-replay",
+              "thinking": "Need to inspect Cargo.toml",
+              "type": "thinking"
+            },
+            {
+              "data": "redacted-replay-blob",
+              "type": "redacted_thinking"
+            },
+            {
+              "id": "tool_use_99",
+              "input": {
+                "path": "Cargo.toml"
+              },
+              "name": "read_file",
+              "type": "tool_use"
+            }
+          ],
+          "role": "assistant"
+        },
+        {
+          "content": [
+            {
+              "content": "[workspace]",
+              "is_error": true,
+              "tool_use_id": "tool_use_99",
+              "type": "tool_result"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "claude-sonnet-5-5",
+      "output_config": {
+        "effort": "max"
+      },
+      "stream": true,
+      "system": "You are helpful.",
+      "thinking": {
+        "display": "summarized",
+        "type": "adaptive"
+      },
+      "tools": [
+        {
+          "description": "Read a file.",
+          "input_schema": {
+            "type": "object"
+          },
+          "name": "read_file"
+        }
+      ]
+    }
+    "#);
+}
 
-    let thinking = &encoded["messages"][1]["content"][0];
-    assert_eq!(thinking["type"], "thinking");
-    assert_eq!(thinking["thinking"], "Need to inspect Cargo.toml");
-    assert_eq!(thinking["signature"], "sig-replay");
+#[test]
+fn maps_reasoning_effort_levels() {
+    let cases = [
+        (ReasoningEffort::Off, json!({ "type": "disabled" }), None),
+        (
+            ReasoningEffort::Minimal,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            Some("low"),
+        ),
+        (
+            ReasoningEffort::Low,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            Some("low"),
+        ),
+        (
+            ReasoningEffort::Medium,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            Some("medium"),
+        ),
+        (
+            ReasoningEffort::High,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            Some("high"),
+        ),
+        (
+            ReasoningEffort::Xhigh,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            Some("xhigh"),
+        ),
+        (
+            ReasoningEffort::Max,
+            json!({ "type": "adaptive", "display": "summarized" }),
+            Some("max"),
+        ),
+    ];
 
-    let redacted = &encoded["messages"][1]["content"][1];
-    assert_eq!(redacted["type"], "redacted_thinking");
-    assert_eq!(redacted["data"], "redacted-replay-blob");
-
-    let tool_use = &encoded["messages"][1]["content"][2];
-    assert_eq!(tool_use["type"], "tool_use");
-    assert_eq!(tool_use["id"], "tool_use_99");
-    assert_eq!(tool_use["name"], "read_file");
-    assert_eq!(tool_use["input"]["path"], "Cargo.toml");
-
-    let tool_result = &encoded["messages"][2]["content"][0];
-    assert_eq!(tool_result["type"], "tool_result");
-    assert_eq!(tool_result["tool_use_id"], "tool_use_99");
-    assert_eq!(tool_result["content"], "[workspace]");
-    assert_eq!(tool_result["is_error"], true);
-
-    assert_eq!(encoded["tools"][0]["name"], "read_file");
-    assert_eq!(encoded["tools"][0]["input_schema"]["type"], "object");
-
-    let mut xhigh_req = req.clone();
-    xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
-    let xhigh_encoded =
-        serde_json::to_value(AnthropicRequest::from_request(&xhigh_req).unwrap()).unwrap();
-    assert_eq!(xhigh_encoded["output_config"]["effort"], "xhigh");
-
-    let mut off_req = req;
-    off_req.reasoning_effort = Some(ReasoningEffort::Off);
-    let off_encoded =
-        serde_json::to_value(AnthropicRequest::from_request(&off_req).unwrap()).unwrap();
-    assert_eq!(off_encoded["thinking"]["type"], "disabled");
-    assert!(off_encoded["thinking"].get("display").is_none());
-    assert!(off_encoded.get("output_config").is_none());
+    for (effort, expected_thinking, expected_effort) in cases {
+        let req = Request {
+            model: "claude-sonnet-5-5".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: Some(effort),
+        };
+        let encoded = serde_json::to_value(AnthropicRequest::from_request(&req).unwrap()).unwrap();
+        assert_eq!(encoded["thinking"], expected_thinking, "effort={effort:?}");
+        assert_eq!(
+            encoded
+                .get("output_config")
+                .and_then(|cfg| cfg.get("effort"))
+                .and_then(serde_json::Value::as_str),
+            expected_effort,
+            "effort={effort:?}"
+        );
+    }
 }
 
 #[test]

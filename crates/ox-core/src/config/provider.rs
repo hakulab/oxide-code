@@ -192,118 +192,125 @@ pub struct ModelConfig {
 mod tests {
     use std::path::Path;
 
-    use rustix::io::Errno;
-    use rustix::process::{Pid, test_kill_process};
     use tempfile::{NamedTempFile, tempdir};
 
     use super::*;
-    use crate::test_support::test_provider_config;
+    use crate::test_support::{assert_process_exits, test_provider_config, wait_for_pid_file};
 
     #[tokio::test]
-    async fn resolve_api_key_handles_inline_whitespace_and_missing_file() {
-        let mut cfg = ProviderConfig {
+    async fn resolve_api_key_precedence_and_trimming() {
+        let key_file = NamedTempFile::new().unwrap();
+        tokio::fs::write(key_file.path(), "  file-key \n")
+            .await
+            .unwrap();
+        let blank_file = NamedTempFile::new().unwrap();
+        tokio::fs::write(blank_file.path(), "  \n ").await.unwrap();
+
+        let auth_cmd = vec!["sh".into(), "-c".into(), "printf ' cmd-token \\n'".into()];
+        let blank_cmd = vec!["sh".into(), "-c".into(), "printf '   \\n'".into()];
+
+        // api_key takes precedence over api_key_file and auth_command.
+        let all_set = ProviderConfig {
             api_key: Some("  inline-key \n".into()),
+            api_key_file: Some(key_file.path().to_path_buf()),
+            auth_command: Some(auth_cmd.clone()),
             ..test_provider_config(ProviderWire::Google)
         };
         assert_eq!(
-            cfg.resolve_api_key().await.unwrap().as_deref(),
+            all_set.resolve_api_key().await.unwrap().as_deref(),
             Some("inline-key")
         );
 
-        cfg.api_key = Some("   \t\n ".into());
-        assert_eq!(cfg.resolve_api_key().await.unwrap(), None);
-
-        let key_file = NamedTempFile::new().unwrap();
-        tokio::fs::write(key_file.path(), "  my-test-key \n")
-            .await
-            .unwrap();
-        cfg.api_key_file = Some(key_file.path().to_path_buf());
+        // Blank api_key falls through to api_key_file.
+        let blank_inline = ProviderConfig {
+            api_key: Some("   \t\n ".into()),
+            ..all_set
+        };
         assert_eq!(
-            cfg.resolve_api_key().await.unwrap().as_deref(),
-            Some("my-test-key")
+            blank_inline.resolve_api_key().await.unwrap().as_deref(),
+            Some("file-key")
         );
 
-        let empty_file = NamedTempFile::new().unwrap();
-        tokio::fs::write(empty_file.path(), "  \n ").await.unwrap();
-        cfg.api_key_file = Some(empty_file.path().to_path_buf());
-        assert_eq!(cfg.resolve_api_key().await.unwrap(), None);
+        // Blank api_key_file falls through to auth_command.
+        let blank_file_cfg = ProviderConfig {
+            api_key_file: Some(blank_file.path().to_path_buf()),
+            ..blank_inline
+        };
+        assert_eq!(
+            blank_file_cfg.resolve_api_key().await.unwrap().as_deref(),
+            Some("cmd-token")
+        );
 
-        cfg.api_key_file = Some(PathBuf::from("/nonexistent/path/to/api.key"));
+        // Blank auth_command resolves to None.
+        let all_blank = ProviderConfig {
+            auth_command: Some(blank_cmd),
+            ..blank_file_cfg
+        };
+        assert_eq!(all_blank.resolve_api_key().await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn resolve_api_key_reports_missing_file() {
+        let cfg = ProviderConfig {
+            api_key_file: Some(PathBuf::from("/nonexistent/path/to/api.key")),
+            ..test_provider_config(ProviderWire::Google)
+        };
         let err = cfg.resolve_api_key().await.unwrap_err();
         assert!(matches!(err, ConfigError::KeyFile { .. }));
     }
 
     #[tokio::test]
-    async fn resolve_api_key_runs_auth_command_and_reports_errors() {
+    async fn resolve_api_key_reports_auth_command_errors() {
+        type ErrorPredicate = fn(&ConfigError) -> bool;
+
         let base = test_provider_config(ProviderWire::Google);
+        let cases: [(&str, Vec<String>, Option<u64>, ErrorPredicate); 5] = [
+            ("empty command", Vec::new(), None, |err| {
+                matches!(err, ConfigError::EmptyAuthCommand)
+            }),
+            (
+                "missing binary",
+                vec!["/nonexistent/ox-auth-binary".into()],
+                None,
+                |err| matches!(err, ConfigError::AuthCommandSpawn { .. }),
+            ),
+            (
+                "non-zero exit",
+                vec!["sh".into(), "-c".into(), "exit 2".into()],
+                None,
+                |err| matches!(err, ConfigError::AuthCommandFailed { .. }),
+            ),
+            (
+                "invalid utf-8",
+                vec!["sh".into(), "-c".into(), "printf '\\377\\376'".into()],
+                None,
+                |err| matches!(err, ConfigError::AuthCommandUtf8 { .. }),
+            ),
+            (
+                "timeout",
+                vec!["sh".into(), "-c".into(), "sleep 5".into()],
+                Some(100),
+                |err| {
+                    matches!(
+                        err,
+                        ConfigError::AuthCommandTimeout {
+                            timeout_ms: 100,
+                            ..
+                        }
+                    )
+                },
+            ),
+        ];
 
-        let ok_cfg = ProviderConfig {
-            auth_command: Some(vec![
-                "sh".into(),
-                "-c".into(),
-                "printf ' cmd-token \\n'".into(),
-            ]),
-            ..base.clone()
-        };
-        assert_eq!(
-            ok_cfg.resolve_api_key().await.unwrap().as_deref(),
-            Some("cmd-token")
-        );
-
-        let blank_cfg = ProviderConfig {
-            auth_command: Some(vec!["sh".into(), "-c".into(), "printf '   \\n'".into()]),
-            ..base.clone()
-        };
-        assert_eq!(blank_cfg.resolve_api_key().await.unwrap(), None);
-
-        let empty_cfg = ProviderConfig {
-            auth_command: Some(Vec::new()),
-            ..base.clone()
-        };
-        assert!(matches!(
-            empty_cfg.resolve_api_key().await.unwrap_err(),
-            ConfigError::EmptyAuthCommand
-        ));
-
-        let spawn_cfg = ProviderConfig {
-            auth_command: Some(vec!["/nonexistent/ox-auth-binary".into()]),
-            ..base.clone()
-        };
-        assert!(matches!(
-            spawn_cfg.resolve_api_key().await.unwrap_err(),
-            ConfigError::AuthCommandSpawn { .. }
-        ));
-
-        let fail_cfg = ProviderConfig {
-            auth_command: Some(vec!["sh".into(), "-c".into(), "exit 2".into()]),
-            ..base.clone()
-        };
-        assert!(matches!(
-            fail_cfg.resolve_api_key().await.unwrap_err(),
-            ConfigError::AuthCommandFailed { .. }
-        ));
-
-        let utf8_cfg = ProviderConfig {
-            auth_command: Some(vec!["sh".into(), "-c".into(), "printf '\\377\\376'".into()]),
-            ..base.clone()
-        };
-        assert!(matches!(
-            utf8_cfg.resolve_api_key().await.unwrap_err(),
-            ConfigError::AuthCommandUtf8 { .. }
-        ));
-
-        let timeout_cfg = ProviderConfig {
-            auth_command: Some(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
-            timeout_ms: Some(100),
-            ..base
-        };
-        assert!(matches!(
-            timeout_cfg.resolve_api_key().await.unwrap_err(),
-            ConfigError::AuthCommandTimeout {
-                timeout_ms: 100,
-                ..
-            }
-        ));
+        for (label, command, timeout_ms, predicate) in cases {
+            let cfg = ProviderConfig {
+                auth_command: Some(command),
+                timeout_ms,
+                ..base.clone()
+            };
+            let err = cfg.resolve_api_key().await.expect_err(label);
+            assert!(predicate(&err), "case `{label}` got unexpected {err:?}");
+        }
     }
 
     #[tokio::test]
@@ -330,25 +337,8 @@ mod tests {
             }
         ));
 
-        let raw_pid: i32 = std::fs::read_to_string(&pid_file)
-            .expect("grandchild pid file written")
-            .trim()
-            .parse()
-            .expect("valid pid");
-        let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
-
-        let mut exited = false;
-        for _ in 0..40 {
-            if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
-                exited = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        assert!(
-            exited,
-            "timed-out auth_command should kill grandchild process {raw_pid}"
-        );
+        let grandchild = wait_for_pid_file(&pid_file).await;
+        assert_process_exits(grandchild, "timed-out auth_command should kill grandchild").await;
     }
 
     #[test]

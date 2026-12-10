@@ -8,10 +8,12 @@ use super::empty_agent;
 use crate::attachments::AttachmentResolver;
 use crate::catalog::{CatalogModel, InputModality};
 use crate::client::Wire;
-use crate::config::{AttachmentsConfig, ProviderWire};
+use crate::config::AttachmentsConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::session::{RewindTarget, SessionError, SessionStore};
-use crate::test_support::{AgentTestBuilder, ScriptedWire, SessionSeed, text_turn};
+use crate::test_support::{
+    AgentTestBuilder, ScriptedWire, SessionSeed, test_catalog_model, text_turn,
+};
 
 #[test]
 fn agent_set_history_and_append_session_message() {
@@ -101,6 +103,15 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
         Message::assistant("reply 1"),
     ]);
 
+    let removed_before = agent
+        .rewind(RewindTarget::BeforeUserTurn(1))
+        .expect("rewind before turn 1 in memory");
+    assert_eq!(removed_before, 2);
+    assert_eq!(
+        agent.history(),
+        &[Message::user("turn 0"), Message::assistant("reply 0")]
+    );
+
     let msg_err = agent
         .rewind(RewindTarget::Message(1))
         .expect_err("detached rewind by message id must fail");
@@ -111,29 +122,20 @@ fn agent_rewind_without_session_store_truncates_in_memory_history() {
             message_id: 1,
         } if session_id.is_empty()
     ));
-    assert_eq!(agent.history().len(), 4);
+    assert_eq!(agent.history().len(), 2);
 
     let oob_err = agent
-        .rewind(RewindTarget::AfterUserTurn(2))
+        .rewind(RewindTarget::AfterUserTurn(1))
         .expect_err("out of bounds in-memory rewind");
     assert!(matches!(
         oob_err,
         SessionError::InvalidRewindTarget {
             session_id,
-            user_turn_index: 2,
-            available_turns: 2,
+            user_turn_index: 1,
+            available_turns: 1,
         } if session_id.is_empty()
     ));
-    assert_eq!(agent.history().len(), 4);
-
-    let removed_before = agent
-        .rewind(RewindTarget::BeforeUserTurn(1))
-        .expect("rewind before turn 1 in memory");
-    assert_eq!(removed_before, 2);
-    assert_eq!(
-        agent.history(),
-        &[Message::user("turn 0"), Message::assistant("reply 0")]
-    );
+    assert_eq!(agent.history().len(), 2);
 
     let removed = agent
         .rewind(RewindTarget::AfterUserTurn(0))
@@ -288,17 +290,17 @@ fn agent_fork_session_handles_full_turn_detached_and_errors() {
         .with_session(Arc::clone(&store), "session-1")
         .with_history(initial_history);
 
-    let err = agent
-        .fork_session(Some(5))
-        .expect_err("out of range turn must fail");
-    assert!(matches!(err, SessionError::InvalidRewindTarget { .. }));
-    assert_eq!(agent.history().len(), 3);
-
     let full_fork = agent
         .fork_session(None)
         .expect("full fork")
         .expect("fork id");
     assert_ne!(full_fork, "session-1");
+    assert_eq!(agent.history().len(), 3);
+
+    let err = agent
+        .fork_session(Some(5))
+        .expect_err("out of range turn must fail");
+    assert!(matches!(err, SessionError::InvalidRewindTarget { .. }));
     assert_eq!(agent.history().len(), 3);
 
     let turn_fork = agent
@@ -318,16 +320,6 @@ fn agent_fork_session_handles_full_turn_detached_and_errors() {
 #[test]
 fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
     let dir = tempdir().unwrap();
-
-    let mut detached = empty_agent(dir.path());
-    assert!(detached.session_store().is_none());
-    let err = detached
-        .switch_session("missing")
-        .expect_err("detached agent cannot switch sessions");
-    assert!(matches!(
-        err,
-        SessionError::NotFound { ref id } if id == "missing"
-    ));
 
     let store = SessionSeed::new("s1")
         .title("First")
@@ -366,6 +358,16 @@ fn agent_session_store_and_switch_session_cover_valid_and_error_paths() {
         SessionError::NotFound { ref id } if id == "no-such-session"
     ));
     assert_eq!(agent.history(), loaded.as_slice());
+
+    let mut detached = empty_agent(dir.path());
+    assert!(detached.session_store().is_none());
+    let err = detached
+        .switch_session("missing")
+        .expect_err("detached agent cannot switch sessions");
+    assert!(matches!(
+        err,
+        SessionError::NotFound { ref id } if id == "missing"
+    ));
 }
 
 #[tokio::test]
@@ -419,14 +421,7 @@ async fn agent_switch_fork_and_rewind_hydrate_persisted_attachment_blobs() {
     ]));
     let model = CatalogModel {
         id: "vision-model".into(),
-        name: None,
-        wire: ProviderWire::OpenAi,
-        context_window: 128_000,
-        max_output_tokens: 4_096,
-        supports_reasoning: false,
-        supported_efforts: Vec::new(),
-        input_modalities: vec![InputModality::Text, InputModality::Image],
-        max_attachment_bytes: None,
+        ..test_catalog_model(vec![InputModality::Text, InputModality::Image], None)
     };
     let resolver = Arc::new(AttachmentResolver::new(AttachmentsConfig::default(), model));
     let mut agent = AgentTestBuilder::new(dir.path())

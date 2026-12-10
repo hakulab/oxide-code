@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex as StdMutex};
 
-use async_trait::async_trait;
 use indoc::{formatdoc, indoc};
 use serde_json::{Value, json};
 use tempfile::tempdir;
@@ -10,16 +9,16 @@ use tempfile::tempdir;
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
     CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
-    attach_archive_pointer, compact_messages, ensure_summary_wrapped, estimate_message_tokens,
-    extract_active_skills_block, find_cut_point, format_active_skills_block_with_budget,
-    parse_compaction_summary, prune_deferred_tools,
+    attach_archive_pointer, compact_messages, estimate_message_tokens, extract_active_skills_block,
+    find_cut_point, format_active_skills_block_with_budget, parse_compaction_summary,
+    prune_deferred_tools,
 };
 use crate::config::CompactionConfig;
-use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::skills::SkillRegistry;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
-use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, StubDeferredTool, test_manifest};
+use crate::tools::ToolRegistry;
 
 #[test]
 fn estimate_message_tokens_counts_chars_and_attachments() {
@@ -237,37 +236,13 @@ fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
 
 #[test]
 fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
-    struct SizedDeferredTool {
-        name: &'static str,
-        description: String,
-    }
-
-    #[async_trait]
-    impl Tool for SizedDeferredTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: self.name.to_owned(),
-                description: self.description.clone(),
-                input_schema: json!({ "type": "object" }),
-                deferred: true,
-                display_arg: None,
-            }
-        }
-
-        async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-            Ok(ToolOutput::ok("ok"))
-        }
-    }
-
     let mut registry = ToolRegistry::new();
-    registry.register(Arc::new(SizedDeferredTool {
-        name: "srv__small",
-        description: "small".to_owned(),
-    }));
-    registry.register(Arc::new(SizedDeferredTool {
-        name: "srv__huge",
-        description: "x".repeat(500),
-    }));
+    registry.register(Arc::new(
+        StubDeferredTool::new("srv__small").with_description("small"),
+    ));
+    registry.register(Arc::new(
+        StubDeferredTool::new("srv__huge").with_description("x".repeat(500)),
+    ));
 
     let mut active = BTreeMap::new();
     active.insert("srv__small".to_owned(), 1);
@@ -283,18 +258,15 @@ fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
 
     // Greedy recency selection: two large schemas competing for a budget that fits only one
     // preserves the more recently used tool instead of evicting both.
-    registry.register(Arc::new(SizedDeferredTool {
-        name: "srv__older",
-        description: "a".repeat(300),
-    }));
-    registry.register(Arc::new(SizedDeferredTool {
-        name: "srv__newer",
-        description: "b".repeat(300),
-    }));
-    registry.register(Arc::new(SizedDeferredTool {
-        name: "srv__alpha",
-        description: "c".repeat(300),
-    }));
+    registry.register(Arc::new(
+        StubDeferredTool::new("srv__older").with_description("a".repeat(300)),
+    ));
+    registry.register(Arc::new(
+        StubDeferredTool::new("srv__newer").with_description("b".repeat(300)),
+    ));
+    registry.register(Arc::new(
+        StubDeferredTool::new("srv__alpha").with_description("c".repeat(300)),
+    ));
 
     let mut recency_active = BTreeMap::new();
     recency_active.insert("srv__older".to_owned(), 1);
@@ -312,10 +284,34 @@ fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
     assert_eq!(kept_tie.get("srv__alpha"), Some(&5));
 }
 
-#[test]
-fn ensure_summary_wrapped_wraps_bare_and_preserves_prewrapped_summary() {
+#[tokio::test]
+async fn compact_messages_wraps_bare_plugin_summary() {
+    let dir = tempdir().expect("create tempdir");
+    let skills = SkillRegistry::new();
+    let (plugins, _) = capturing_compactor_plugin("## Goal\nPlain body").await;
+
+    let cfg = CompactionConfig {
+        keep_recent_tokens: 0,
+        ..CompactionConfig::default()
+    };
+    let req = CompactRequest {
+        model: "mock-model",
+        cwd: dir.path(),
+        config: &cfg,
+        skills: &skills,
+        plugins: Some(&plugins),
+        trigger: CompactionTrigger::Manual,
+        focus: None,
+        hook_guidance: None,
+    };
+
+    let messages = vec![Message::user("first"), Message::user("second")];
+    let (_, outcome) = compact_messages(&req, &messages)
+        .await
+        .expect("compaction with bare summary");
+
     assert_eq!(
-        ensure_summary_wrapped("## Goal\nPlain body"),
+        outcome.summary,
         formatdoc! {"
             {SUMMARY_OPEN_TAG}
             ## Goal
@@ -323,14 +319,6 @@ fn ensure_summary_wrapped_wraps_bare_and_preserves_prewrapped_summary() {
             {SUMMARY_CLOSE_TAG}"
         }
     );
-
-    let prewrapped = formatdoc! {"
-        {SUMMARY_OPEN_TAG}
-        ## Goal
-        Already wrapped
-        {SUMMARY_CLOSE_TAG}"
-    };
-    assert_eq!(ensure_summary_wrapped(&prewrapped), prewrapped);
 }
 
 #[tokio::test]

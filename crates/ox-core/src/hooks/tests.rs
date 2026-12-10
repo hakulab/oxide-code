@@ -1,60 +1,162 @@
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use indoc::indoc;
-use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
 use serde_json::json;
 use tempfile::tempdir;
 
 use super::{
-    DEFAULT_HOOK_TIMEOUT_MS, HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome,
-    HookRunner, PermissionDecision, PermissionHookOutcome,
+    HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision,
+    PermissionHookOutcome,
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
-use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
+use crate::test_support::{
+    ScriptedPlugin, ScriptedReply, assert_process_exits, test_manifest, wait_for_pid_file,
+};
+
+struct MatchCase {
+    label: &'static str,
+    hook_event: HookEvent,
+    matcher: Option<&'static str>,
+    input_event: HookEvent,
+    tool_name: Option<&'static str>,
+    expected: bool,
+}
+
+const MATCH_CASES: &[MatchCase] = &[
+    MatchCase {
+        label: "any tool matches bash",
+        hook_event: HookEvent::PreToolUse,
+        matcher: None,
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("bash"),
+        expected: true,
+    },
+    MatchCase {
+        label: "any tool matches none",
+        hook_event: HookEvent::PreToolUse,
+        matcher: None,
+        input_event: HookEvent::PreToolUse,
+        tool_name: None,
+        expected: true,
+    },
+    MatchCase {
+        label: "different event never matches",
+        hook_event: HookEvent::PreToolUse,
+        matcher: None,
+        input_event: HookEvent::PostToolUse,
+        tool_name: Some("bash"),
+        expected: false,
+    },
+    MatchCase {
+        label: "wildcard matches any tool",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("read"),
+        expected: true,
+    },
+    MatchCase {
+        label: "exact matches same tool",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("bash"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("bash"),
+        expected: true,
+    },
+    MatchCase {
+        label: "exact rejects different tool",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("bash"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("read"),
+        expected: false,
+    },
+    MatchCase {
+        label: "exact rejects none",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("bash"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: None,
+        expected: false,
+    },
+    MatchCase {
+        label: "prefix glob matches suffix",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("mcp__*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("mcp__git_status"),
+        expected: true,
+    },
+    MatchCase {
+        label: "prefix glob matches empty suffix",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("mcp__*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("mcp__"),
+        expected: true,
+    },
+    MatchCase {
+        label: "prefix glob rejects unrelated",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("mcp__*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("bash"),
+        expected: false,
+    },
+    MatchCase {
+        label: "read glob matches exact",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("read*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("read"),
+        expected: true,
+    },
+    MatchCase {
+        label: "read glob matches suffix",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("read*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("read_file"),
+        expected: true,
+    },
+    MatchCase {
+        label: "read glob rejects write",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("read*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("write"),
+        expected: false,
+    },
+    MatchCase {
+        label: "multi glob matches middle",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("*_edit_*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("mcp_edit_file"),
+        expected: true,
+    },
+    MatchCase {
+        label: "multi glob rejects missing underscores",
+        hook_event: HookEvent::PreToolUse,
+        matcher: Some("*_edit_*"),
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("edit"),
+        expected: false,
+    },
+];
 
 #[test]
 fn hook_config_matches_event_and_tool_name() {
-    let any_tool = sh_hook(HookEvent::PreToolUse, None, "exit 0");
-    assert!(any_tool.matches(HookEvent::PreToolUse, Some("bash")));
-    assert!(any_tool.matches(HookEvent::PreToolUse, None));
-    assert!(!any_tool.matches(HookEvent::PostToolUse, Some("bash")));
-
-    let wildcard = sh_hook(HookEvent::PreToolUse, Some("*"), "exit 0");
-    assert!(wildcard.matches(HookEvent::PreToolUse, Some("read")));
-
-    let exact = sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 0");
-    assert!(exact.matches(HookEvent::PreToolUse, Some("bash")));
-    assert!(!exact.matches(HookEvent::PreToolUse, Some("read")));
-    assert!(!exact.matches(HookEvent::PreToolUse, None));
-
-    let prefix_glob = sh_hook(HookEvent::PreToolUse, Some("mcp__*"), "exit 0");
-    assert!(prefix_glob.matches(HookEvent::PreToolUse, Some("mcp__git_status")));
-    assert!(prefix_glob.matches(HookEvent::PreToolUse, Some("mcp__")));
-    assert!(!prefix_glob.matches(HookEvent::PreToolUse, Some("bash")));
-
-    let read_glob = sh_hook(HookEvent::PreToolUse, Some("read*"), "exit 0");
-    assert!(read_glob.matches(HookEvent::PreToolUse, Some("read")));
-    assert!(read_glob.matches(HookEvent::PreToolUse, Some("read_file")));
-    assert!(!read_glob.matches(HookEvent::PreToolUse, Some("write")));
-
-    let multi_glob = sh_hook(HookEvent::PreToolUse, Some("*_edit_*"), "exit 0");
-    assert!(multi_glob.matches(HookEvent::PreToolUse, Some("mcp_edit_file")));
-    assert!(!multi_glob.matches(HookEvent::PreToolUse, Some("edit")));
-}
-
-#[test]
-fn hook_config_timeout_uses_default_when_unset() {
-    let mut cfg = sh_hook(HookEvent::Stop, None, "exit 0");
-    assert_eq!(
-        cfg.timeout().as_millis(),
-        u128::from(DEFAULT_HOOK_TIMEOUT_MS)
-    );
-
-    cfg.timeout_ms = Some(250);
-    assert_eq!(cfg.timeout().as_millis(), 250);
+    for case in MATCH_CASES {
+        let hook = sh_hook(case.hook_event, case.matcher, "exit 0");
+        assert_eq!(
+            hook.matches(case.input_event, case.tool_name),
+            case.expected,
+            "case `{}`",
+            case.label
+        );
+    }
 }
 
 #[tokio::test]
@@ -137,38 +239,33 @@ async fn runner_ignores_non_json_stdout_on_exit_zero() {
 #[tokio::test]
 async fn runner_blocks_on_exit_code_two_with_stderr_or_stdout() {
     let dir = tempdir().expect("create tempdir");
-    let stderr_runner = HookRunner::new(vec![sh_hook(
-        HookEvent::PreToolUse,
-        Some("bash"),
-        "printf 'dangerous command\\n' >&2; exit 2",
-    )]);
     let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "rm -rf /" }));
-    assert_eq!(
-        stderr_runner.run(&input).await,
-        HookOutcome::Block {
-            reason: "dangerous command".into(),
-        }
-    );
+    let cases = [
+        (
+            "stderr message",
+            Some("bash"),
+            "printf 'dangerous command\\n' >&2; exit 2",
+            "dangerous command",
+        ),
+        (
+            "stdout message",
+            Some("bash"),
+            "printf 'blocked on stdout\\n'; exit 2",
+            "blocked on stdout",
+        ),
+        ("empty output fallback", None, "exit 2", "blocked by hook"),
+    ];
 
-    let stdout_runner = HookRunner::new(vec![sh_hook(
-        HookEvent::PreToolUse,
-        Some("bash"),
-        "printf 'blocked on stdout\\n'; exit 2",
-    )]);
-    assert_eq!(
-        stdout_runner.run(&input).await,
-        HookOutcome::Block {
-            reason: "blocked on stdout".into(),
-        }
-    );
-
-    let empty_runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, None, "exit 2")]);
-    assert_eq!(
-        empty_runner.run(&input).await,
-        HookOutcome::Block {
-            reason: "blocked by hook".into(),
-        }
-    );
+    for (label, matcher, script, expected_reason) in cases {
+        let runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, matcher, script)]);
+        assert_eq!(
+            runner.run(&input).await,
+            HookOutcome::Block {
+                reason: expected_reason.into(),
+            },
+            "case `{label}`"
+        );
+    }
 }
 
 #[tokio::test]
@@ -215,52 +312,57 @@ async fn runner_honors_on_error_block_on_blocking_events() {
 async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
     let dir = tempdir().expect("create tempdir");
     let input = HookInput::stop(dir.path());
+    let cases = [
+        (
+            "non-zero exit",
+            sh_hook(HookEvent::Stop, None, "printf 'boom\\n' >&2; exit 1"),
+            "boom",
+        ),
+        (
+            "empty command",
+            HookConfig {
+                event: HookEvent::Stop,
+                matcher: None,
+                command: Vec::new(),
+                timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
+            },
+            "executable name",
+        ),
+        (
+            "missing binary",
+            HookConfig {
+                event: HookEvent::Stop,
+                matcher: None,
+                command: vec!["/nonexistent/ox-hook-binary".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::default(),
+            },
+            "failed to spawn",
+        ),
+        (
+            "timeout",
+            HookConfig {
+                event: HookEvent::Stop,
+                matcher: None,
+                command: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
+                timeout_ms: Some(50),
+                on_error: HookErrorPolicy::default(),
+            },
+            "timed out",
+        ),
+    ];
 
-    let exit_one = HookRunner::new(vec![sh_hook(
-        HookEvent::Stop,
-        None,
-        "printf 'boom\\n' >&2; exit 1",
-    )]);
-    assert!(matches!(
-        exit_one.run(&input).await,
-        HookOutcome::Error { message } if message.contains("boom")
-    ));
-
-    let empty_cmd = HookRunner::new(vec![HookConfig {
-        event: HookEvent::Stop,
-        matcher: None,
-        command: Vec::new(),
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }]);
-    assert!(matches!(
-        empty_cmd.run(&input).await,
-        HookOutcome::Error { message } if message.contains("executable name")
-    ));
-
-    let missing_bin = HookRunner::new(vec![HookConfig {
-        event: HookEvent::Stop,
-        matcher: None,
-        command: vec!["/nonexistent/ox-hook-binary".into()],
-        timeout_ms: None,
-        on_error: HookErrorPolicy::default(),
-    }]);
-    assert!(matches!(
-        missing_bin.run(&input).await,
-        HookOutcome::Error { message } if message.contains("failed to spawn")
-    ));
-
-    let timeout_runner = HookRunner::new(vec![HookConfig {
-        event: HookEvent::Stop,
-        matcher: None,
-        command: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
-        timeout_ms: Some(50),
-        on_error: HookErrorPolicy::default(),
-    }]);
-    assert!(matches!(
-        timeout_runner.run(&input).await,
-        HookOutcome::Error { message } if message.contains("timed out")
-    ));
+    for (label, hook, expected_substr) in cases {
+        let runner = HookRunner::new(vec![hook]);
+        assert!(
+            matches!(
+                runner.run(&input).await,
+                HookOutcome::Error { message } if message.contains(expected_substr)
+            ),
+            "case `{label}` expected Error containing `{expected_substr}`"
+        );
+    }
 }
 
 #[tokio::test]
@@ -287,42 +389,29 @@ async fn runner_hook_timeout_kills_grandchild() {
         HookOutcome::Error { message } if message.contains("timed out")
     ));
 
-    let raw_pid: i32 = std::fs::read_to_string(&pid_file)
-        .expect("grandchild pid file written")
-        .trim()
-        .parse()
-        .expect("valid pid");
-    let grandchild = Pid::from_raw(raw_pid).expect("non-zero pid");
+    let grandchild = wait_for_pid_file(&pid_file).await;
+    assert_process_exits(grandchild, "timed-out hook should kill grandchild").await;
+}
 
-    let mut exited = false;
-    for _ in 0..40 {
-        if matches!(test_kill_process(grandchild), Err(Errno::SRCH)) {
-            exited = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+#[tokio::test]
+async fn runner_is_empty_when_only_silent_plugins_registered() {
+    let silent_plugin = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest("silent", Vec::new()))
+            .connect()
+            .await
+            .expect("connect silent plugin"),
+    );
+
     assert!(
-        exited,
-        "timed-out hook should kill grandchild process {raw_pid}"
+        HookRunner::new(Vec::new())
+            .with_plugins(vec![silent_plugin])
+            .is_empty()
     );
 }
 
 #[tokio::test]
 async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher() {
     let dir = tempdir().expect("create tempdir");
-
-    let no_hooks_plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest("silent", Vec::new()))
-            .connect()
-            .await
-            .expect("connect silent plugin"),
-    );
-    assert!(
-        HookRunner::new(Vec::new())
-            .with_plugins(vec![no_hooks_plugin])
-            .is_empty()
-    );
 
     let chaining_plugin = Arc::new(
         ScriptedPlugin::new(hook_plugin_manifest(

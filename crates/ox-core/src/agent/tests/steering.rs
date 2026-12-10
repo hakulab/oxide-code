@@ -637,8 +637,8 @@ async fn run_with_steering_and_cancel_returns_immediately_when_pre_cancelled() {
     assert_eq!(wire.recorded_requests().len(), 0);
 }
 
-#[tokio::test]
-async fn steering_sender_pop_last_is_atomic_with_drain_and_prevents_duplicate_injection() {
+#[test]
+fn steering_sender_pop_last_and_drain_are_atomic() {
     let (tx, mut rx) = steering_channel();
     assert!(tx.is_empty());
     assert_eq!(tx.len(), 0);
@@ -674,6 +674,11 @@ async fn steering_sender_pop_last_is_atomic_with_drain_and_prevents_duplicate_in
     );
     assert!(tx.is_empty());
     assert_eq!(tx.pop_last(), None);
+}
+
+#[tokio::test]
+async fn steering_channel_async_recv_and_close_semantics() {
+    let (tx, mut rx) = steering_channel();
 
     // Async recv wakes when a message arrives and returns None once all senders drop.
     let tx_clone = tx.clone();

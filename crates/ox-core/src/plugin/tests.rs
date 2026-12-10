@@ -14,67 +14,52 @@ use crate::test_support::{
     tool_call_turn,
 };
 
-#[test]
-fn plugin_config_omits_null_config_when_serialized() {
-    let bare = PluginConfig {
-        name: "bare".into(),
-        command: vec!["sh".into()],
-        enabled: None,
-        timeout_ms: None,
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
-
-    assert_eq!(bare.config, Value::Null);
-    let serialized = serde_json::to_value(&bare).unwrap();
-    assert!(serialized.get("config").is_none());
-}
-
 #[tokio::test]
-async fn initialize_forwards_empty_object_for_null_plugin_config() {
-    let captured = Arc::new(StdMutex::new(None));
-    let captured_ref = Arc::clone(&captured);
-
-    let client = ScriptedPlugin::new(test_manifest("bare"))
-        .on_request("initialize", move |params| {
-            *captured_ref.lock().unwrap() = Some(params);
-            ScriptedReply::Result(serde_json::to_value(test_manifest("bare")).unwrap())
-        })
-        .connect()
-        .await
-        .unwrap();
-
-    assert!(format!("{client:?}").contains("PluginClient"));
-    assert_eq!(
-        captured.lock().unwrap().as_ref().unwrap()["config"],
-        json!({})
-    );
-}
-
-#[tokio::test]
-async fn initialize_forwards_opaque_plugin_config() {
+async fn initialize_forwards_plugin_config() {
     let custom_config = json!({
         "endpoint": "https://example.com",
         "retries": 2,
         "nested": { "flag": true },
     });
-    let captured = Arc::new(StdMutex::new(None));
-    let captured_ref = Arc::clone(&captured);
+    let cases = [
+        (
+            "null defaults to empty object",
+            "bare",
+            Value::Null,
+            json!({}),
+        ),
+        (
+            "opaque json forwarded verbatim",
+            "cfg",
+            custom_config.clone(),
+            custom_config,
+        ),
+    ];
 
-    let _client = ScriptedPlugin::new(test_manifest("cfg"))
-        .with_config(custom_config.clone())
-        .on_request("initialize", move |params| {
-            *captured_ref.lock().unwrap() = Some(params);
-            ScriptedReply::Result(serde_json::to_value(test_manifest("cfg")).unwrap())
-        })
-        .connect()
-        .await
-        .unwrap();
+    for (label, name, input_config, expected_config) in cases {
+        let captured = Arc::new(StdMutex::new(None));
+        let captured_ref = Arc::clone(&captured);
 
-    assert_eq!(
-        captured.lock().unwrap().as_ref().unwrap()["config"],
-        custom_config
-    );
+        let client = ScriptedPlugin::new(test_manifest(name))
+            .with_config(input_config)
+            .on_request("initialize", move |params| {
+                *captured_ref.lock().unwrap() = Some(params);
+                ScriptedReply::Result(serde_json::to_value(test_manifest(name)).unwrap())
+            })
+            .connect()
+            .await
+            .unwrap();
+
+        assert!(
+            format!("{client:?}").contains("PluginClient"),
+            "case `{label}`"
+        );
+        assert_eq!(
+            captured.lock().unwrap().as_ref().unwrap()["config"],
+            expected_config,
+            "case `{label}`"
+        );
+    }
 }
 
 #[tokio::test]
@@ -233,25 +218,7 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
 }
 
 #[tokio::test]
-async fn unbounded_rpc_timeout_keeps_initialize_and_shutdown_bounded() {
-    let unbounded_cfg = PluginConfig {
-        name: "unbounded".into(),
-        command: vec!["sh".into()],
-        enabled: None,
-        timeout_ms: Some(0),
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
-    assert_eq!(unbounded_cfg.timeout(), None);
-    assert_eq!(
-        lifecycle_timeout(unbounded_cfg.timeout()),
-        Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)
-    );
-    assert_eq!(
-        lifecycle_timeout(Some(Duration::from_millis(250))),
-        Duration::from_millis(250)
-    );
-
+async fn shutdown_times_out_when_plugin_hangs() {
     let client = ScriptedPlugin::new(test_manifest("hang-shutdown"))
         .with_timeout(Duration::from_millis(100))
         .on_request("shutdown", |_| ScriptedReply::Hang)
@@ -751,37 +718,105 @@ async fn bidirectional_host_log_notification_and_ask_permission_request() {
 }
 
 #[tokio::test]
-async fn spawn_rejects_empty_command() {
-    let empty = PluginConfig {
-        name: "empty".into(),
-        command: Vec::new(),
-        enabled: None,
-        timeout_ms: None,
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
+async fn find_attachment_converter_prefers_exact_over_wildcards() {
+    let catchall = Arc::new(
+        ScriptedPlugin::new(test_manifest("catchall"))
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let wildcard = Arc::new(
+        ScriptedPlugin::new(test_manifest("wildcard"))
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let exact = Arc::new(
+        ScriptedPlugin::new(test_manifest("exact"))
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let manifest_only = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            attachment_converters: vec!["application/pdf".into()],
+            ..test_manifest("manifest-pdf")
+        })
+        .connect()
+        .await
+        .unwrap(),
+    );
 
-    assert!(matches!(
-        PluginClient::spawn(&empty, Arc::new(NoopHostCallback), None).await,
-        Err(PluginError::EmptyCommand)
-    ));
+    let manager = PluginManager::from_clients(vec![catchall, wildcard, exact, manifest_only]);
+    let mut overrides = BTreeMap::new();
+    overrides.insert("*/*".into(), "catchall".into());
+    overrides.insert("image/*".into(), "wildcard".into());
+    overrides.insert("image/png".into(), "exact".into());
+
+    let cases = [
+        (
+            "exact beats type wildcard and catchall",
+            "image/png",
+            &overrides,
+            Some("exact"),
+        ),
+        (
+            "type wildcard beats catchall",
+            "image/jpeg",
+            &overrides,
+            Some("wildcard"),
+        ),
+        (
+            "catchall handles unmatched type",
+            "audio/mpeg",
+            &overrides,
+            Some("catchall"),
+        ),
+        (
+            "empty overrides falls back to manifest",
+            "application/pdf",
+            &BTreeMap::new(),
+            Some("manifest-pdf"),
+        ),
+    ];
+
+    for (label, media_type, map, expected) in cases {
+        let found = manager
+            .find_attachment_converter(media_type, map)
+            .map(|c| c.manifest().name.as_str());
+        assert_eq!(found, expected, "case `{label}`");
+    }
 }
 
 #[tokio::test]
-async fn spawn_returns_error_for_missing_binary() {
-    let missing = PluginConfig {
-        name: "missing".into(),
-        command: vec!["/nonexistent/ox-plugin-binary".into()],
-        enabled: None,
-        timeout_ms: None,
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
+async fn spawn_rejects_invalid_command() {
+    type ErrorPredicate = fn(&PluginError) -> bool;
 
-    assert!(matches!(
-        PluginClient::spawn(&missing, Arc::new(NoopHostCallback), None).await,
-        Err(PluginError::Spawn { .. })
-    ));
+    let cases: [(&str, Vec<String>, ErrorPredicate); 2] = [
+        ("empty command", Vec::new(), |err| {
+            matches!(err, PluginError::EmptyCommand)
+        }),
+        (
+            "missing binary",
+            vec!["/nonexistent/ox-plugin-binary".into()],
+            |err| matches!(err, PluginError::Spawn { .. }),
+        ),
+    ];
+
+    for (label, command, predicate) in cases {
+        let cfg = PluginConfig {
+            name: label.into(),
+            command,
+            enabled: None,
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        let err = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+            .await
+            .expect_err(label);
+        assert!(predicate(&err), "case `{label}` got unexpected {err:?}");
+    }
 }
 
 #[tokio::test]

@@ -643,7 +643,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn transport_reports_protocol_errors_writer_failure_and_closed_after_shutdown() {
+    async fn transport_reports_protocol_errors_for_malformed_jsonrpc() {
         let protocol_cases = [
             ("missing-id", r#"{"jsonrpc":"2.0","result":{}}"#),
             ("string-id", r#"{"jsonrpc":"2.0","id":"abc","result":{}}"#),
@@ -685,13 +685,17 @@ mod tests {
                 "case `{name}` got unexpected {err:?}"
             );
         }
+    }
 
-        // Shutdown closes transport and causes subsequent requests to fail with Closed.
+    #[tokio::test]
+    async fn transport_rejects_requests_after_shutdown() {
         let (client_io, _peer_io) = tokio::io::duplex(1024);
         let (client_read, client_write) = tokio::io::split(client_io);
         let transport =
             PluginTransport::from_io(client_read, client_write, Arc::new(NoopHostCallback));
+
         transport.shutdown_child().await;
+
         let closed = transport
             .send_request(RpcCall {
                 id: 1,
@@ -703,13 +707,16 @@ mod tests {
             .await
             .expect_err("closed transport should reject request");
         assert!(matches!(closed, PluginError::Closed));
+    }
 
-        // Writer I/O error fails pending requests and closes transport.
+    #[tokio::test]
+    async fn transport_fails_pending_request_on_writer_io_error() {
         let (client_read, _peer_write) = tokio::io::duplex(64);
         let (client_write, peer_read) = tokio::io::duplex(64);
         drop(peer_read);
         let transport =
             PluginTransport::from_io(client_read, client_write, Arc::new(NoopHostCallback));
+
         let io_err = transport
             .send_request(RpcCall {
                 id: 1,

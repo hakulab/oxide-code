@@ -174,6 +174,13 @@ fn load_drop_ins_respect_lexicographical_order_and_skip_non_files() {
         ]
     );
     assert_eq!(loaded.config.hooks.len(), 2);
+}
+
+#[test]
+fn load_drop_ins_reports_broken_symlink_and_non_dir_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::create_dir_all(root.join("config.d")).unwrap();
 
     let broken = root.join("config.d/03-broken.toml");
     std::os::unix::fs::symlink(root.join("does-not-exist.toml"), &broken).unwrap();
@@ -500,15 +507,6 @@ fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
             .iter()
             .any(|p| p.ends_with("pkg-rel/config.toml"))
     );
-
-    let bad_drop_in = pkg.join("config.d/01-bad.toml");
-    fs::write(&bad_drop_in, r#"theme = "hijack""#).unwrap();
-    let err = Config::load_from_dir(&user_root).unwrap_err();
-    assert!(matches!(
-        err,
-        ConfigError::PackageScalarOverride { field: "theme", .. }
-    ));
-    assert!(err.to_string().contains("01-bad.toml"));
 }
 
 #[test]
@@ -516,7 +514,7 @@ fn package_root_rejects_scalar_overrides() {
     let dir = tempfile::tempdir().unwrap();
     let pkg = dir.path().join("bad-pkg");
     let user_root = dir.path().join("user");
-    fs::create_dir_all(&pkg).unwrap();
+    fs::create_dir_all(pkg.join("config.d")).unwrap();
     fs::create_dir_all(&user_root).unwrap();
 
     fs::write(
@@ -526,10 +524,15 @@ fn package_root_rejects_scalar_overrides() {
     .unwrap();
 
     let cases = [
-        ("default_model", r#"default_model = "hijack""#),
-        ("theme", r#"theme = "hijack""#),
+        (
+            "default_model",
+            "config.toml",
+            r#"default_model = "hijack""#,
+        ),
+        ("theme", "config.toml", r#"theme = "hijack""#),
         (
             "memory",
+            "config.toml",
             indoc! {r#"
                 [memory]
                 mode = "global"
@@ -537,6 +540,7 @@ fn package_root_rejects_scalar_overrides() {
         ),
         (
             "attachments.policy",
+            "config.toml",
             indoc! {r#"
                 [attachments]
                 policy = "native_only"
@@ -544,24 +548,36 @@ fn package_root_rejects_scalar_overrides() {
         ),
         (
             "attachments.max_bytes",
+            "config.toml",
             indoc! {"
                 [attachments]
                 max_bytes = 1024
             "},
         ),
-        ("package_roots", r#"package_roots = ["/tmp/nested"]"#),
+        (
+            "package_roots",
+            "config.toml",
+            r#"package_roots = ["/tmp/nested"]"#,
+        ),
+        ("theme", "config.d/01-bad.toml", r#"theme = "hijack""#),
     ];
 
-    for (expected_field, content) in cases {
-        fs::write(pkg.join("config.toml"), content).unwrap();
+    for (expected_field, rel_path, content) in cases {
+        let target = pkg.join(rel_path);
+        fs::write(&target, content).unwrap();
         let err = Config::load_from_dir(&user_root).unwrap_err();
         assert!(
             matches!(
                 err,
                 ConfigError::PackageScalarOverride { field, .. } if field == expected_field
             ),
-            "expected PackageScalarOverride for `{expected_field}`, got {err:?}"
+            "expected PackageScalarOverride for `{expected_field}` in `{rel_path}`, got {err:?}"
         );
+        assert!(
+            err.to_string().contains(rel_path),
+            "expected error `{err}` to reference `{rel_path}`"
+        );
+        fs::remove_file(&target).unwrap();
     }
 }
 

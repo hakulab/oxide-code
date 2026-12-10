@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use futures_util::StreamExt as _;
 use indoc::indoc;
+use serde_json::json;
 use wiremock::matchers::{header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -10,176 +11,87 @@ use crate::config::ProviderWire;
 use crate::message::AttachmentSource;
 use crate::test_support::test_provider_config;
 
-#[test]
-fn tool_result_resolves_originating_tool_name() {
+#[tokio::test]
+async fn streams_reasoning_text_tool_call_and_usage() {
+    let server = MockServer::start().await;
+
+    let sse_body = indoc! {r#"
+        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Thinking...","thought":true,"thoughtSignature":"sig-abc"}]}}]}
+
+        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello ","thoughtSignature":"sig-text"}]}}]}
+
+        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}},"thoughtSignature":"sig-call-42"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
+
+    "#};
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
+        ))
+        .and(query_param("alt", "sse"))
+        .and(header("x-goog-api-key", "test-key"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse_body),
+        )
+        .mount(&server)
+        .await;
+
+    let wire = GoogleWire::new(ProviderConfig {
+        base_url: Some(format!("{}/v1beta", server.uri())),
+        api_key: Some("test-key".into()),
+        no_proxy: true,
+        ..test_provider_config(ProviderWire::Google)
+    })
+    .unwrap();
+
     let req = Request {
         model: "gemini-4-hydrogen".into(),
-        system: None,
-        messages: vec![
-            Message::user("Read Cargo.toml"),
-            Message {
-                role: Role::Assistant,
-                content: vec![
-                    ContentBlock::RedactedReasoning {
-                        data: "ignored-by-google".into(),
-                    },
-                    ContentBlock::ToolCall {
-                        id: "call_99".into(),
-                        name: "read_file".into(),
-                        arguments: serde_json::json!({"path": "Cargo.toml"}),
-                        thought_signature: Some("sig-replay-99".into()),
-                    },
-                ],
-            },
-            Message {
-                role: Role::User,
-                content: vec![ContentBlock::ToolResult {
-                    call_id: "call_99".into(),
-                    content: "[workspace]".into(),
-                    is_error: false,
-                }],
-            },
-        ],
-        tools: Vec::new(),
-        max_output_tokens: None,
-        reasoning_effort: Some(ReasoningEffort::High),
-    };
-
-    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
-    assert_eq!(
-        encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-        "HIGH"
-    );
-    assert_eq!(
-        encoded["generationConfig"]["thinkingConfig"]["includeThoughts"],
-        true
-    );
-    assert_eq!(encoded["contents"][1]["parts"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        encoded["contents"][1]["parts"][0]["thoughtSignature"],
-        "sig-replay-99"
-    );
-    let func_resp = &encoded["contents"][2]["parts"][0]["functionResponse"];
-    assert_eq!(func_resp["id"], "call_99");
-    assert_eq!(func_resp["name"], "read_file");
-    assert_eq!(func_resp["response"]["output"], "[workspace]");
-
-    let mut xhigh_req = req.clone();
-    xhigh_req.reasoning_effort = Some(ReasoningEffort::Xhigh);
-    let xhigh_encoded =
-        serde_json::to_value(GeminiRequest::from_request(&xhigh_req).unwrap()).unwrap();
-    assert_eq!(
-        xhigh_encoded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
-        "XHIGH"
-    );
-
-    let mut off_req = req;
-    off_req.reasoning_effort = Some(ReasoningEffort::Off);
-    let off_encoded = serde_json::to_value(GeminiRequest::from_request(&off_req).unwrap()).unwrap();
-    assert_eq!(
-        off_encoded["generationConfig"]["thinkingConfig"]["thinkingBudget"],
-        0
-    );
-    assert!(
-        off_encoded["generationConfig"]["thinkingConfig"]
-            .get("thinkingLevel")
-            .is_none()
-    );
-}
-
-#[test]
-fn serializes_supported_attachments_and_rejects_invalid_ones() {
-    let req = Request {
-        model: "gemini-4-carbon".into(),
-        system: None,
-        messages: vec![Message {
-            role: Role::User,
-            content: vec![
-                ContentBlock::Attachment {
-                    media_type: "Image/PNG".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "aGVsbG8=".into(),
-                    },
-                },
-                ContentBlock::Attachment {
-                    media_type: "application/pdf; name=spec.pdf".into(),
-                    filename: Some("spec.pdf".into()),
-                    source: AttachmentSource::Base64 {
-                        data: "BBBB".into(),
-                    },
-                },
-                ContentBlock::Attachment {
-                    media_type: "audio/mp3".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "SUQz".into(),
-                    },
-                },
-                ContentBlock::Attachment {
-                    media_type: "video/mp4".into(),
-                    filename: None,
-                    source: AttachmentSource::Base64 {
-                        data: "AAAA".into(),
-                    },
-                },
-            ],
+        system: Some("You are concise.".into()),
+        messages: vec![Message::user("Hi")],
+        tools: vec![ToolSpec {
+            name: "read_file".into(),
+            description: "Read a file.".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            deferred: false,
+            display_arg: None,
         }],
-        tools: Vec::new(),
-        max_output_tokens: None,
-        reasoning_effort: None,
+        max_output_tokens: Some(256),
+        reasoning_effort: Some(ReasoningEffort::Medium),
     };
 
-    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
-    let parts = &encoded["contents"][0]["parts"];
-    assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
-    assert_eq!(parts[0]["inlineData"]["data"], "aGVsbG8=");
-    assert_eq!(parts[1]["inlineData"]["mimeType"], "application/pdf");
-    assert_eq!(parts[1]["inlineData"]["data"], "BBBB");
-    assert_eq!(parts[2]["inlineData"]["mimeType"], "audio/mp3");
-    assert_eq!(parts[2]["inlineData"]["data"], "SUQz");
-    assert_eq!(parts[3]["inlineData"]["mimeType"], "video/mp4");
-    assert_eq!(parts[3]["inlineData"]["data"], "AAAA");
-
-    let invalid_cases = [
-        (
-            "image/png",
-            AttachmentSource::BlobRef {
-                sha256: "abc123".into(),
-                size_bytes: 5,
-            },
-        ),
-        (
-            "application/zip",
-            AttachmentSource::Base64 {
-                data: "UEsDBAo=".into(),
-            },
-        ),
-        (
-            "audio/",
-            AttachmentSource::Base64 {
-                data: "SUQz".into(),
-            },
-        ),
-    ];
-    for (media_type, source) in invalid_cases {
-        let invalid_req = Request {
-            messages: vec![Message {
-                role: Role::User,
-                content: vec![ContentBlock::Attachment {
-                    media_type: media_type.into(),
-                    filename: None,
-                    source,
-                }],
-            }],
-            ..req.clone()
-        };
-        let err = GeminiRequest::from_request(&invalid_req).expect_err(media_type);
-        assert!(
-            matches!(err, ClientError::UnsupportedContent(_)),
-            "media_type={media_type}"
-        );
+    let mut stream = wire.stream(req).await.unwrap();
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.unwrap());
     }
+
+    assert_eq!(
+        events,
+        vec![
+            ResponseEvent::ReasoningDelta {
+                text: "Thinking...".into(),
+                signature: Some("sig-abc".into()),
+            },
+            ResponseEvent::TextDelta("Hello ".into()),
+            ResponseEvent::TextDelta("world!".into()),
+            ResponseEvent::ToolCall {
+                id: "call_42".into(),
+                name: "read_file".into(),
+                arguments: serde_json::json!({"path": "README.md"}),
+                thought_signature: Some("sig-call-42".into()),
+            },
+            ResponseEvent::Usage(Usage {
+                input_tokens: 6,
+                output_tokens: 8,
+                reasoning_tokens: 4,
+                cache_read_tokens: 6,
+                cache_write_tokens: 0,
+            }),
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -284,89 +196,6 @@ async fn extra_headers_auth_takes_precedence_over_api_key() {
 }
 
 #[tokio::test]
-async fn streams_reasoning_text_tool_call_and_usage() {
-    let server = MockServer::start().await;
-
-    let sse_body = indoc! {r#"
-        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Thinking...","thought":true,"thoughtSignature":"sig-abc"}]}}]}
-
-        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Hello ","thoughtSignature":"sig-text"}]}}]}
-
-        data: {"candidates":[{"content":{"role":"model","parts":[{"text":"world!"},{"functionCall":{"id":"call_42","name":"read_file","args":{"path":"README.md"}},"thoughtSignature":"sig-call-42"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":8,"thoughtsTokenCount":4,"cachedContentTokenCount":6}}
-
-    "#};
-
-    Mock::given(method("POST"))
-        .and(path(
-            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent",
-        ))
-        .and(query_param("alt", "sse"))
-        .and(header("x-goog-api-key", "test-key"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "text/event-stream")
-                .set_body_string(sse_body),
-        )
-        .mount(&server)
-        .await;
-
-    let wire = GoogleWire::new(ProviderConfig {
-        base_url: Some(format!("{}/v1beta", server.uri())),
-        api_key: Some("test-key".into()),
-        no_proxy: true,
-        ..test_provider_config(ProviderWire::Google)
-    })
-    .unwrap();
-
-    let req = Request {
-        model: "gemini-4-hydrogen".into(),
-        system: Some("You are concise.".into()),
-        messages: vec![Message::user("Hi")],
-        tools: vec![ToolSpec {
-            name: "read_file".into(),
-            description: "Read a file.".into(),
-            input_schema: serde_json::json!({"type": "object"}),
-            deferred: false,
-            display_arg: None,
-        }],
-        max_output_tokens: Some(256),
-        reasoning_effort: Some(ReasoningEffort::Medium),
-    };
-
-    let mut stream = wire.stream(req).await.unwrap();
-    let mut events = Vec::new();
-    while let Some(item) = stream.next().await {
-        events.push(item.unwrap());
-    }
-
-    assert_eq!(
-        events,
-        vec![
-            ResponseEvent::ReasoningDelta {
-                text: "Thinking...".into(),
-                signature: Some("sig-abc".into()),
-            },
-            ResponseEvent::TextDelta("Hello ".into()),
-            ResponseEvent::TextDelta("world!".into()),
-            ResponseEvent::ToolCall {
-                id: "call_42".into(),
-                name: "read_file".into(),
-                arguments: serde_json::json!({"path": "README.md"}),
-                thought_signature: Some("sig-call-42".into()),
-            },
-            ResponseEvent::Usage(Usage {
-                input_tokens: 6,
-                output_tokens: 8,
-                reasoning_tokens: 4,
-                cache_read_tokens: 6,
-                cache_write_tokens: 0,
-            }),
-            ResponseEvent::Done(StopReason::ToolUse),
-        ]
-    );
-}
-
-#[tokio::test]
 async fn tool_call_and_finish_reason_in_separate_chunks_yields_tool_use() {
     let chunk1 = indoc! {r#"
         data: {"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"id":"call_1","name":"read_file","args":{"path":"a.rs"}}}]}}]}
@@ -429,4 +258,233 @@ async fn standalone_thought_signature_without_text_emits_reasoning_delta() {
             },
         ]
     );
+}
+
+#[test]
+fn tool_result_resolves_originating_tool_name() {
+    let req = Request {
+        model: "gemini-4-hydrogen".into(),
+        system: None,
+        messages: vec![
+            Message::user("Read Cargo.toml"),
+            Message {
+                role: Role::Assistant,
+                content: vec![
+                    ContentBlock::RedactedReasoning {
+                        data: "ignored-by-google".into(),
+                    },
+                    ContentBlock::ToolCall {
+                        id: "call_99".into(),
+                        name: "read_file".into(),
+                        arguments: serde_json::json!({"path": "Cargo.toml"}),
+                        thought_signature: Some("sig-replay-99".into()),
+                    },
+                ],
+            },
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    call_id: "call_99".into(),
+                    content: "[workspace]".into(),
+                    is_error: false,
+                }],
+            },
+        ],
+        tools: Vec::new(),
+        max_output_tokens: None,
+        reasoning_effort: Some(ReasoningEffort::High),
+    };
+
+    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+    insta::assert_json_snapshot!(encoded, @r#"
+    {
+      "contents": [
+        {
+          "parts": [
+            {
+              "text": "Read Cargo.toml"
+            }
+          ],
+          "role": "user"
+        },
+        {
+          "parts": [
+            {
+              "functionCall": {
+                "args": {
+                  "path": "Cargo.toml"
+                },
+                "id": "call_99",
+                "name": "read_file"
+              },
+              "thoughtSignature": "sig-replay-99"
+            }
+          ],
+          "role": "model"
+        },
+        {
+          "parts": [
+            {
+              "functionResponse": {
+                "id": "call_99",
+                "name": "read_file",
+                "response": {
+                  "output": "[workspace]"
+                }
+              }
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "generationConfig": {
+        "thinkingConfig": {
+          "includeThoughts": true,
+          "thinkingLevel": "HIGH"
+        }
+      }
+    }
+    "#);
+}
+
+#[test]
+fn maps_reasoning_effort_levels() {
+    let cases = [
+        (ReasoningEffort::Off, json!({ "thinkingBudget": 0 })),
+        (
+            ReasoningEffort::Minimal,
+            json!({ "thinkingLevel": "MINIMAL", "includeThoughts": true }),
+        ),
+        (
+            ReasoningEffort::Low,
+            json!({ "thinkingLevel": "LOW", "includeThoughts": true }),
+        ),
+        (
+            ReasoningEffort::Medium,
+            json!({ "thinkingLevel": "MEDIUM", "includeThoughts": true }),
+        ),
+        (
+            ReasoningEffort::High,
+            json!({ "thinkingLevel": "HIGH", "includeThoughts": true }),
+        ),
+        (
+            ReasoningEffort::Xhigh,
+            json!({ "thinkingLevel": "XHIGH", "includeThoughts": true }),
+        ),
+        (
+            ReasoningEffort::Max,
+            json!({ "thinkingLevel": "XHIGH", "includeThoughts": true }),
+        ),
+    ];
+
+    for (effort, expected_thinking) in cases {
+        let req = Request {
+            model: "gemini-4-hydrogen".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: Some(effort),
+        };
+        let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+        assert_eq!(
+            encoded["generationConfig"]["thinkingConfig"], expected_thinking,
+            "effort={effort:?}"
+        );
+    }
+}
+
+#[test]
+fn serializes_supported_attachments_and_rejects_invalid_ones() {
+    let req = Request {
+        model: "gemini-4-carbon".into(),
+        system: None,
+        messages: vec![Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Attachment {
+                    media_type: "Image/PNG".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "aGVsbG8=".into(),
+                    },
+                },
+                ContentBlock::Attachment {
+                    media_type: "application/pdf; name=spec.pdf".into(),
+                    filename: Some("spec.pdf".into()),
+                    source: AttachmentSource::Base64 {
+                        data: "BBBB".into(),
+                    },
+                },
+                ContentBlock::Attachment {
+                    media_type: "audio/mp3".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "SUQz".into(),
+                    },
+                },
+                ContentBlock::Attachment {
+                    media_type: "video/mp4".into(),
+                    filename: None,
+                    source: AttachmentSource::Base64 {
+                        data: "AAAA".into(),
+                    },
+                },
+            ],
+        }],
+        tools: Vec::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+    };
+
+    let encoded = serde_json::to_value(GeminiRequest::from_request(&req).unwrap()).unwrap();
+    let parts = &encoded["contents"][0]["parts"];
+    assert_eq!(parts[0]["inlineData"]["mimeType"], "image/png");
+    assert_eq!(parts[0]["inlineData"]["data"], "aGVsbG8=");
+    assert_eq!(parts[1]["inlineData"]["mimeType"], "application/pdf");
+    assert_eq!(parts[1]["inlineData"]["data"], "BBBB");
+    assert_eq!(parts[2]["inlineData"]["mimeType"], "audio/mp3");
+    assert_eq!(parts[2]["inlineData"]["data"], "SUQz");
+    assert_eq!(parts[3]["inlineData"]["mimeType"], "video/mp4");
+    assert_eq!(parts[3]["inlineData"]["data"], "AAAA");
+
+    let invalid_cases = [
+        (
+            "image/png",
+            AttachmentSource::BlobRef {
+                sha256: "abc123".into(),
+                size_bytes: 5,
+            },
+        ),
+        (
+            "application/zip",
+            AttachmentSource::Base64 {
+                data: "UEsDBAo=".into(),
+            },
+        ),
+        (
+            "audio/",
+            AttachmentSource::Base64 {
+                data: "SUQz".into(),
+            },
+        ),
+    ];
+    for (media_type, source) in invalid_cases {
+        let invalid_req = Request {
+            messages: vec![Message {
+                role: Role::User,
+                content: vec![ContentBlock::Attachment {
+                    media_type: media_type.into(),
+                    filename: None,
+                    source,
+                }],
+            }],
+            ..req.clone()
+        };
+        let err = GeminiRequest::from_request(&invalid_req).expect_err(media_type);
+        assert!(
+            matches!(err, ClientError::UnsupportedContent(_)),
+            "media_type={media_type}"
+        );
+    }
 }

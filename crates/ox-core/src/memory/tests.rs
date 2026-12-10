@@ -5,29 +5,40 @@ use super::*;
 
 #[test]
 fn project_key_is_deterministic_and_sanitized() {
-    let first = project_key("/tmp/My Project! 2026");
-    let second = project_key("/tmp/My Project! 2026");
-    let other = project_key("/tmp/other-project");
+    let cases = [
+        (
+            "sanitized slug",
+            "/tmp/My Project! 2026",
+            "my-project-2026-",
+        ),
+        ("root fallback slug", "/", "project-"),
+    ];
 
-    assert_eq!(first, second);
-    assert_ne!(first, other);
-    assert!(first.starts_with("my-project-2026-"));
-    assert!(
-        first
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    for (label, path, expected_prefix) in cases {
+        let first = project_key(path);
+        let second = project_key(path);
+        assert_eq!(first, second, "case `{label}` must be deterministic");
+        assert!(
+            first.starts_with(expected_prefix),
+            "case `{label}` expected prefix `{expected_prefix}`, got `{first}`"
+        );
+        assert!(
+            first
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'),
+            "case `{label}` produced non-ASCII-safe key `{first}`"
+        );
+    }
+
+    assert_ne!(
+        project_key("/tmp/My Project! 2026"),
+        project_key("/tmp/other-project")
     );
 }
 
 #[test]
-fn project_key_uses_fallback_slug_for_root_path() {
-    let key = project_key("/");
-    assert!(key.starts_with("project-"));
-}
-
-#[test]
 fn resolve_honors_explicit_dir_and_local_mode() {
-    let project_root = Path::new("/workspace/oxide-code");
+    let project_root = Path::new("/workspace/app");
 
     let abs = MemoryStore::resolve(
         project_root,
@@ -47,7 +58,7 @@ fn resolve_honors_explicit_dir_and_local_mode() {
         },
     )
     .unwrap();
-    assert_eq!(rel.dir(), Path::new("/workspace/oxide-code/.agents/memory"));
+    assert_eq!(rel.dir(), Path::new("/workspace/app/.agents/memory"));
 
     let local = MemoryStore::resolve(
         project_root,
@@ -57,7 +68,7 @@ fn resolve_honors_explicit_dir_and_local_mode() {
         },
     )
     .unwrap();
-    assert_eq!(local.dir(), Path::new("/workspace/oxide-code/.ox/memory"));
+    assert_eq!(local.dir(), Path::new("/workspace/app/.ox/memory"));
 
     let global = MemoryStore::resolve(project_root, &MemoryConfig::default()).unwrap();
     assert!(global.dir().ends_with(project_key(project_root)));
@@ -90,7 +101,7 @@ fn topic_path_validates_and_normalizes_names() {
 #[test]
 fn read_and_write_index_and_topics() {
     let temp = TempDir::new().unwrap();
-    let store = MemoryStore::for_project_in(temp.path(), "/workspace/oxide-code");
+    let store = MemoryStore::for_project_in(temp.path(), "/workspace/app");
 
     assert_eq!(store.read_index().unwrap(), None);
     assert_eq!(store.read_topic("architecture").unwrap(), None);

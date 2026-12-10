@@ -1,5 +1,6 @@
 use futures_util::StreamExt as _;
 use indoc::indoc;
+use serde_json::json;
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -276,9 +277,8 @@ async fn response_failed_and_error_events_return_stream_parse_error() {
     assert!(matches!(err2, ClientError::StreamParse(ref msg) if msg == "internal error"));
 }
 
-#[test]
-fn tool_result_round_trip_request_serialization() {
-    let req = Request {
+fn replay_request() -> Request {
+    Request {
         model: "gpt-6.2".into(),
         system: Some("Use tools when needed.".into()),
         messages: vec![
@@ -319,45 +319,130 @@ fn tool_result_round_trip_request_serialization() {
         }],
         max_output_tokens: Some(512),
         reasoning_effort: Some(ReasoningEffort::Max),
-    };
+    }
+}
+
+#[test]
+fn tool_result_round_trip_request_serialization() {
+    let req = replay_request();
 
     let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
-    assert_eq!(encoded["model"], "gpt-6.2");
-    assert_eq!(encoded["instructions"], "Use tools when needed.");
-    assert_eq!(encoded["max_output_tokens"], 512);
-    assert_eq!(encoded["reasoning"]["effort"], "max");
-    assert_eq!(encoded["reasoning"]["summary"], "auto");
-    assert_eq!(encoded["include"][0], "reasoning.encrypted_content");
-    assert_eq!(encoded["store"], false);
-    assert_eq!(encoded["stream"], true);
-    assert_eq!(encoded["tools"][0]["type"], "function");
-    assert_eq!(encoded["tools"][0]["name"], "read_file");
+    insta::assert_json_snapshot!(encoded, @r#"
+    {
+      "include": [
+        "reasoning.encrypted_content"
+      ],
+      "input": [
+        {
+          "content": "Read Cargo.toml",
+          "role": "user",
+          "type": "message"
+        },
+        {
+          "encrypted_content": "enc-replay-blob",
+          "summary": [],
+          "type": "reasoning"
+        },
+        {
+          "arguments": "{\"path\":\"Cargo.toml\"}",
+          "call_id": "call_99",
+          "name": "read_file",
+          "status": "completed",
+          "type": "function_call"
+        },
+        {
+          "call_id": "call_99",
+          "output": "[workspace]",
+          "type": "function_call_output"
+        }
+      ],
+      "instructions": "Use tools when needed.",
+      "max_output_tokens": 512,
+      "model": "gpt-6.2",
+      "reasoning": {
+        "effort": "max",
+        "summary": "auto"
+      },
+      "store": false,
+      "stream": true,
+      "tools": [
+        {
+          "description": "Read a file.",
+          "name": "read_file",
+          "parameters": {
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "type": "object"
+          },
+          "type": "function"
+        }
+      ]
+    }
+    "#);
+}
 
-    assert_eq!(encoded["input"][0]["type"], "message");
-    assert_eq!(encoded["input"][0]["role"], "user");
-    assert_eq!(encoded["input"][0]["content"], "Read Cargo.toml");
+#[test]
+fn maps_reasoning_effort_levels() {
+    let cases = [
+        (ReasoningEffort::Off, json!({ "effort": "none" }), None),
+        (
+            ReasoningEffort::Minimal,
+            json!({ "effort": "minimal", "summary": "auto" }),
+            Some(json!(["reasoning.encrypted_content"])),
+        ),
+        (
+            ReasoningEffort::Low,
+            json!({ "effort": "low", "summary": "auto" }),
+            Some(json!(["reasoning.encrypted_content"])),
+        ),
+        (
+            ReasoningEffort::Medium,
+            json!({ "effort": "medium", "summary": "auto" }),
+            Some(json!(["reasoning.encrypted_content"])),
+        ),
+        (
+            ReasoningEffort::High,
+            json!({ "effort": "high", "summary": "auto" }),
+            Some(json!(["reasoning.encrypted_content"])),
+        ),
+        (
+            ReasoningEffort::Xhigh,
+            json!({ "effort": "xhigh", "summary": "auto" }),
+            Some(json!(["reasoning.encrypted_content"])),
+        ),
+        (
+            ReasoningEffort::Max,
+            json!({ "effort": "max", "summary": "auto" }),
+            Some(json!(["reasoning.encrypted_content"])),
+        ),
+    ];
 
-    assert_eq!(encoded["input"][1]["type"], "reasoning");
-    assert_eq!(encoded["input"][1]["summary"], serde_json::json!([]));
-    assert_eq!(encoded["input"][1]["encrypted_content"], "enc-replay-blob");
-
-    assert_eq!(encoded["input"][2]["type"], "function_call");
-    assert_eq!(encoded["input"][2]["call_id"], "call_99");
-    assert_eq!(encoded["input"][2]["name"], "read_file");
-    assert_eq!(encoded["input"][2]["arguments"], r#"{"path":"Cargo.toml"}"#);
-    assert_eq!(encoded["input"][2]["status"], "completed");
-
-    assert_eq!(encoded["input"][3]["type"], "function_call_output");
-    assert_eq!(encoded["input"][3]["call_id"], "call_99");
-    assert_eq!(encoded["input"][3]["output"], "[workspace]");
-
-    let mut off_req = req;
-    off_req.reasoning_effort = Some(ReasoningEffort::Off);
-    let off_encoded =
-        serde_json::to_value(ResponsesRequest::from_request(&off_req).unwrap()).unwrap();
-    assert_eq!(off_encoded["reasoning"]["effort"], "none");
-    assert!(off_encoded["reasoning"].get("summary").is_none());
-    assert!(off_encoded.get("include").is_none());
+    for (effort, expected_reasoning, expected_include) in cases {
+        let req = Request {
+            model: "gpt-6.2".into(),
+            system: None,
+            messages: vec![Message::user("ping")],
+            tools: Vec::new(),
+            max_output_tokens: None,
+            reasoning_effort: Some(effort),
+        };
+        let encoded = serde_json::to_value(ResponsesRequest::from_request(&req).unwrap()).unwrap();
+        assert_eq!(
+            encoded["reasoning"], expected_reasoning,
+            "effort={effort:?}"
+        );
+        assert_eq!(
+            encoded.get("include").cloned(),
+            expected_include,
+            "effort={effort:?}"
+        );
+    }
 }
 
 #[test]

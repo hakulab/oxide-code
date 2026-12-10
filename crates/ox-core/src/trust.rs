@@ -212,16 +212,6 @@ mod tests {
     use super::{TrustDecision, TrustError, TrustStore};
 
     #[test]
-    fn load_returns_empty_store_when_file_is_missing() {
-        let dir = TempDir::new().unwrap();
-        let store_path = dir.path().join("ox").join("trusted.toml");
-
-        let store = TrustStore::load(&store_path).unwrap();
-        assert_eq!(store.path(), store_path.as_path());
-        assert_eq!(store.list(), Vec::<&Path>::new());
-    }
-
-    #[test]
     fn load_parses_existing_toml_file() {
         let dir = TempDir::new().unwrap();
         let store_path = dir.path().join("trusted.toml");
@@ -241,6 +231,16 @@ mod tests {
             store.list(),
             vec![Path::new("/workspace/alpha"), Path::new("/workspace/beta")]
         );
+    }
+
+    #[test]
+    fn load_returns_empty_store_when_file_is_missing() {
+        let dir = TempDir::new().unwrap();
+        let store_path = dir.path().join("ox").join("trusted.toml");
+
+        let store = TrustStore::load(&store_path).unwrap();
+        assert_eq!(store.path(), store_path.as_path());
+        assert_eq!(store.list(), Vec::<&Path>::new());
     }
 
     #[test]
@@ -285,6 +285,21 @@ mod tests {
     }
 
     #[test]
+    fn revoke_removes_already_deleted_directory() {
+        let dir = TempDir::new().unwrap();
+        let project = dir.path().join("ephemeral");
+        fs::create_dir_all(&project).unwrap();
+        let canonical = fs::canonicalize(&project).unwrap();
+
+        let mut store = TrustStore::load(dir.path().join("trusted.toml")).unwrap();
+        store.trust(&project).unwrap();
+        fs::remove_dir(&project).unwrap();
+
+        assert!(store.revoke(&canonical).unwrap());
+        assert_eq!(store.list(), Vec::<&Path>::new());
+    }
+
+    #[test]
     fn is_trusted_and_trust_error_on_nonexistent_path() {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("does-not-exist");
@@ -298,21 +313,6 @@ mod tests {
             store.trust(&missing).unwrap_err(),
             TrustError::Io { .. }
         ));
-    }
-
-    #[test]
-    fn revoke_removes_already_deleted_directory() {
-        let dir = TempDir::new().unwrap();
-        let project = dir.path().join("ephemeral");
-        fs::create_dir_all(&project).unwrap();
-        let canonical = fs::canonicalize(&project).unwrap();
-
-        let mut store = TrustStore::load(dir.path().join("trusted.toml")).unwrap();
-        store.trust(&project).unwrap();
-        fs::remove_dir(&project).unwrap();
-
-        assert!(store.revoke(&canonical).unwrap());
-        assert_eq!(store.list(), Vec::<&Path>::new());
     }
 
     #[test]

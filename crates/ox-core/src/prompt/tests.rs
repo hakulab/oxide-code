@@ -197,22 +197,6 @@ fn apply_overrides_from_dir_with_vars_renders_default_and_extra_vars() {
 }
 
 #[test]
-fn render_skips_blank_sections_and_trims_outer_whitespace() {
-    let builder = SystemPromptBuilder::new()
-        .with_section("identity", "\n  You are ox.  \n")
-        .with_section("empty", "   \n\t  ")
-        .with_section("instructions", "Be concise.\n");
-
-    let expected = indoc! {"
-        You are ox.
-
-        Be concise."
-    };
-
-    assert_eq!(builder.render(), expected);
-}
-
-#[test]
 fn apply_overrides_from_dir_handles_missing_dir_and_read_errors() {
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("does-not-exist");
@@ -233,4 +217,20 @@ fn apply_overrides_from_dir_handles_missing_dir_and_read_errors() {
         .apply_overrides_from_dir(bad_dir.path(), &[])
         .unwrap_err();
     assert!(matches!(err, PromptError::ReadFile { .. }));
+}
+
+#[test]
+fn render_skips_blank_sections_and_trims_outer_whitespace() {
+    let builder = SystemPromptBuilder::new()
+        .with_section("identity", "\n  You are ox.  \n")
+        .with_section("empty", "   \n\t  ")
+        .with_section("instructions", "Be concise.\n");
+
+    let expected = indoc! {"
+        You are ox.
+
+        Be concise."
+    };
+
+    assert_eq!(builder.render(), expected);
 }

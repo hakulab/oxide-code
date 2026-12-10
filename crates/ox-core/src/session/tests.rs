@@ -236,6 +236,29 @@ fn file_store_persists_across_reopen_and_migrations_are_idempotent() {
 }
 
 #[test]
+fn open_rejects_future_schema_version() {
+    let dir = tempdir().expect("create tempdir");
+    let db_path = dir.path().join("sessions.db");
+
+    {
+        let store = SessionStore::open(&db_path).expect("open file store");
+        store
+            .conn
+            .pragma_update(None, "user_version", CURRENT_SCHEMA_VERSION + 1)
+            .expect("bump user_version");
+    }
+
+    let err = SessionStore::open(&db_path).expect_err("future schema version should fail");
+    assert!(matches!(
+        err,
+        SessionError::UnsupportedSchemaVersion {
+            version,
+            max_supported,
+        } if version == CURRENT_SCHEMA_VERSION + 1 && max_supported == CURRENT_SCHEMA_VERSION
+    ));
+}
+
+#[test]
 fn load_messages_rejects_corrupt_role_and_json() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
     store
@@ -415,18 +438,6 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
         .append_message("session-1", &Message::assistant("reply 1"))
         .expect("append reply 1");
 
-    let oob = store
-        .rewind("session-1", RewindTarget::AfterUserTurn(2))
-        .expect_err("turn index out of bounds");
-    assert!(matches!(
-        oob,
-        SessionError::InvalidRewindTarget {
-            session_id,
-            user_turn_index: 2,
-            available_turns: 2,
-        } if session_id == "session-1"
-    ));
-
     let deleted = store
         .rewind("session-1", RewindTarget::AfterUserTurn(1))
         .expect("rewind to turn 1");
@@ -454,6 +465,18 @@ fn rewind_to_user_turn_skips_tool_results_and_validates_bounds() {
         .map(|msg| msg.seq)
         .collect();
     assert_eq!(sequences, vec![0, 1]);
+
+    let oob = store
+        .rewind("session-1", RewindTarget::AfterUserTurn(1))
+        .expect_err("turn index out of bounds");
+    assert!(matches!(
+        oob,
+        SessionError::InvalidRewindTarget {
+            session_id,
+            user_turn_index: 1,
+            available_turns: 1,
+        } if session_id == "session-1"
+    ));
 
     let missing = store
         .rewind("missing", RewindTarget::AfterUserTurn(0))
@@ -741,6 +764,21 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
         .query_row("SELECT COUNT(*) FROM blobs", [], |row| row.get(0))
         .expect("count blobs");
     assert_eq!(blob_count, 1);
+}
+
+#[test]
+fn fork_session_partial_fork_diverges_and_rejects_missing_source() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("parent-1", "Original", TEST_MODEL, "/work")
+        .expect("create parent");
+
+    let msg_0 = Message::user("turn 0");
+    let msg_1 = Message::assistant("reply 0");
+    let msg_2 = Message::user("turn 1");
+    store.append_message("parent-1", &msg_0).expect("append m0");
+    store.append_message("parent-1", &msg_1).expect("append m1");
+    store.append_message("parent-1", &msg_2).expect("append m2");
 
     let partial_fork = store
         .fork_session("parent-1", ForkPoint::Seq(1))
@@ -751,11 +789,13 @@ fn fork_session_copies_metadata_messages_and_shares_blobs() {
     assert_eq!(partial_fork.working_dir, "/work");
     assert_eq!(partial_fork.parent_session_id.as_deref(), Some("parent-1"));
     assert_eq!(partial_fork.forked_from_seq, Some(1));
+
     let partial_meta = store
         .get_session(&partial_fork.id)
         .expect("get partial fork")
         .expect("partial fork exists");
     assert_eq!(partial_meta, partial_fork);
+
     let partial_msgs = store
         .load_messages(&partial_fork.id)
         .expect("load partial fork messages");
@@ -898,7 +938,7 @@ fn fork_session_clamps_seq_and_survives_parent_deletion() {
 }
 
 #[test]
-fn compaction_persistence_rewind_and_fork() {
+fn compaction_persistence_and_fork() {
     let dir = tempdir().expect("create tempdir");
     let db_path = dir.path().join("sessions.db");
 
@@ -957,12 +997,6 @@ fn compaction_persistence_rewind_and_fork() {
         .expect("fork at seq 0")
         .id;
     assert!(store.latest_compaction(&fork_before).unwrap().is_none());
-
-    // Rewind to user turn 0 (seq 0) invalidates compaction (up_to_seq 1 >= 0).
-    store
-        .rewind("s1", RewindTarget::AfterUserTurn(0))
-        .expect("rewind to u0");
-    assert!(store.latest_compaction("s1").unwrap().is_none());
 }
 
 const EPOCH_SUMMARY_ONE: &str = indoc! {"

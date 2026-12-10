@@ -3,11 +3,9 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PluginError, ToolCallOptions};
-use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
+use ox_core::test_support::{assert_process_exits, wait_for_pid_file};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 
@@ -157,38 +155,10 @@ async fn dropping_plugin_client_kills_grandchildren() {
     let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
         .await
         .expect("spawn sh-drop-gc plugin");
-    let grandchild = read_pid_file(&pid_file).await;
+    let grandchild = wait_for_pid_file(&pid_file).await;
 
     drop(client);
     assert_process_exits(grandchild, "dropping PluginClient should kill grandchild").await;
-}
-
-async fn read_pid_file(path: &Path) -> Pid {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(raw) = std::fs::read_to_string(path)
-            && let Ok(pid) = raw.trim().parse::<i32>()
-            && let Some(pid) = Pid::from_raw(pid)
-        {
-            return pid;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for pid file {}",
-            path.display()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-async fn assert_process_exits(pid: Pid, context: &str) {
-    for _ in 0..40 {
-        if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{context}: process {} still alive", pid.as_raw_nonzero());
 }
 
 fn fixture_command(script: &str) -> Vec<String> {
