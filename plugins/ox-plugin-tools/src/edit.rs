@@ -634,7 +634,11 @@ mod tests {
         let file = dir.path().join("win.txt");
         fs::write(
             &file,
-            "\u{FEFF}alpha \u{201C}one\u{201D}   \r\nbeta\r\ngamma\r\n",
+            concat!(
+                "\u{FEFF}alpha \u{201C}one\u{201D}   \r\n",
+                "beta\r\n",
+                "gamma\r\n",
+            ),
         )
         .expect("write");
 
@@ -658,7 +662,7 @@ mod tests {
 
         assert_eq!(
             fs::read_to_string(&file).expect("read"),
-            "\u{FEFF}first\r\nsecond\r\nthird\r\n"
+            concat!("\u{FEFF}first\r\n", "second\r\n", "third\r\n")
         );
     }
 

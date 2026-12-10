@@ -621,7 +621,12 @@ mod tests {
         let parsed = parse(doc).expect("parse block scalars");
         assert_eq!(
             parsed.get("folded_strip"),
-            Some("First line second line.\nSecond paragraph\n  more indented\nback to base.")
+            Some(indoc! {"
+                First line second line.
+                Second paragraph
+                  more indented
+                back to base."
+            })
         );
         assert_eq!(parsed.get("folded_clip"), Some("Clipped text.\n"));
         assert_eq!(parsed.get("folded_keep"), Some("Kept text.\n\n"));

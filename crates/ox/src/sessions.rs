@@ -720,7 +720,11 @@ mod tests {
             .record_compaction(
                 "session-show",
                 1,
-                "<compaction-summary>\nSummary of Alpha\n</compaction-summary>",
+                indoc! {"
+                    <compaction-summary>
+                    Summary of Alpha
+                    </compaction-summary>"
+                },
                 "manual",
             )
             .expect("record compaction");

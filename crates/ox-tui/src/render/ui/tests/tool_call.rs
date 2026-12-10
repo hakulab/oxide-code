@@ -1,3 +1,4 @@
+use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
@@ -34,6 +35,16 @@ fn finish_turn(app: &mut App) {
         messages: Vec::new(),
     });
 }
+
+const ALL_BLOCKS_DIFF: &str = indoc! {"
+    --- a/src/lib.rs
+    +++ b/src/lib.rs
+    @@ -9,3 +9,3 @@
+     fn add(a: i32) -> i32 {
+    -    a + 1
+    +    a + 2
+     }"
+};
 
 #[test]
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
@@ -74,18 +85,16 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         name: "patch".into(),
         content: "patched".into(),
         is_error: false,
-        display: Some(
-            ToolDisplay::default()
-                .with_preview("+1 -1")
-                .with_block(DisplayBlock::Diff {
-                    path: Some("src/lib.rs".into()),
-                    lang: Some("rs".into()),
-                    additions: Some(1),
-                    deletions: Some(1),
-                    content: "--- a/src/lib.rs\n+++ b/src/lib.rs\n@@ -9,3 +9,3 @@\n fn add(a: i32) -> i32 {\n-    a + 1\n+    a + 2\n }".into(),
-                    truncated: false,
-                }),
-        ),
+        display: Some(ToolDisplay::default().with_preview("+1 -1").with_block(
+            DisplayBlock::Diff {
+                path: Some("src/lib.rs".into()),
+                lang: Some("rs".into()),
+                additions: Some(1),
+                deletions: Some(1),
+                content: ALL_BLOCKS_DIFF.into(),
+                truncated: false,
+            },
+        )),
     });
 
     // 3. Markdown + Fields + Text (normal + error) in a single multi-block tool result.
@@ -212,7 +221,12 @@ fn render_tool_display_narrow_and_tiny_widths() {
                     lang: Some("rs".into()),
                     additions: Some(4),
                     deletions: Some(2),
-                    content: "@@ -1,2 +1,2 @@\n-old line that wraps cleanly inside gutter\n+new line that wraps cleanly inside gutter".into(),
+                    content: indoc! {"
+                        @@ -1,2 +1,2 @@
+                        -old line that wraps cleanly inside gutter
+                        +new line that wraps cleanly inside gutter"
+                    }
+                    .into(),
                     truncated: true,
                 }),
         ),
@@ -383,7 +397,15 @@ fn render_tool_display_applies_semantic_cell_colors() {
                     lang: Some("rs".into()),
                     additions: Some(3),
                     deletions: Some(1),
-                    content: "--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,3 +1,3 @@\n context_line\n-removed_line\n+added_line".into(),
+                    content: indoc! {"
+                        --- a/src/main.rs
+                        +++ b/src/main.rs
+                        @@ -1,3 +1,3 @@
+                         context_line
+                        -removed_line
+                        +added_line"
+                    }
+                    .into(),
                     truncated: false,
                 })
                 .with_block(DisplayBlock::Code {

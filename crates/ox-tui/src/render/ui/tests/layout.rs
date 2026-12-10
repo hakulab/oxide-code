@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
+use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{
     AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
@@ -613,9 +614,14 @@ fn render_sizes_statusline_slot_for_multiline_external_command_output() {
     let two_rows = render_snapshot(&app, 60, 12);
 
     // Output exceeding 4 lines caps the statusline slot height at 4 rows.
-    app.set_statusline_lines(parse_ansi_lines(
-        "line-1\nline-2\nline-3\nline-4\nline-5\n\n",
-    ));
+    app.set_statusline_lines(parse_ansi_lines(indoc! {"
+        line-1
+        line-2
+        line-3
+        line-4
+        line-5
+
+    "}));
     let capped_four_rows = render_snapshot(&app, 60, 14);
 
     assert_snapshot!(render_snapshot_matrix([

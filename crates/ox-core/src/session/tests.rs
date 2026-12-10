@@ -962,6 +962,24 @@ fn compaction_persistence_rewind_and_fork() {
     assert!(store.latest_compaction("s1").unwrap().is_none());
 }
 
+const EPOCH_SUMMARY_ONE: &str = indoc! {"
+    <compaction-summary>
+    Summary one
+    </compaction-summary>"
+};
+
+const EPOCH_SUMMARY_TWO: &str = indoc! {"
+    <compaction-summary>
+    Summary two
+    </compaction-summary>"
+};
+
+const EPOCH_SUMMARY_TWO_REVISED: &str = indoc! {"
+    <compaction-summary>
+    Summary two revised
+    </compaction-summary>"
+};
+
 #[test]
 fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
     let store = SessionStore::open_in_memory().expect("open in-memory store");
@@ -996,12 +1014,7 @@ fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
         .append_message("s-epochs", &Message::assistant("second reply"))
         .unwrap();
     store
-        .record_compaction(
-            "s-epochs",
-            1,
-            "<compaction-summary>\nSummary one\n</compaction-summary>",
-            "manual",
-        )
+        .record_compaction("s-epochs", 1, EPOCH_SUMMARY_ONE, "manual")
         .unwrap();
 
     let single = store.list_session_epochs("s-epochs").unwrap();
@@ -1025,12 +1038,7 @@ fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
         .append_message("s-epochs", &Message::user("third task"))
         .unwrap();
     store
-        .record_compaction(
-            "s-epochs",
-            3,
-            "<compaction-summary>\nSummary two\n</compaction-summary>",
-            "auto",
-        )
+        .record_compaction("s-epochs", 3, EPOCH_SUMMARY_TWO, "auto")
         .unwrap();
 
     let multi = store.list_session_epochs("s-epochs").unwrap();
@@ -1054,12 +1062,7 @@ fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {
     assert_eq!(multi[2].first_user_preview.as_deref(), Some("third task"));
 
     store
-        .record_compaction(
-            "s-epochs",
-            3,
-            "<compaction-summary>\nSummary two revised\n</compaction-summary>",
-            "manual",
-        )
+        .record_compaction("s-epochs", 3, EPOCH_SUMMARY_TWO_REVISED, "manual")
         .unwrap();
 
     let deduped = store.list_session_epochs("s-epochs").unwrap();
