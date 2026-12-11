@@ -1,6 +1,6 @@
 # ox-plugin-compaction
 
-`ox-plugin-compaction` is the official conversation compaction plugin for `oxide-code`. It implements `compaction/compact` over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md#compactioncompact) by formatting the compacted conversation prefix, delegating summarization to `host/complete`, and returning a wrapped `<compaction-summary>` payload. See [Compaction](../../docs/reference/core/compaction.md) for `ox-core`'s triggers, cut-point selection, and session persistence.
+`ox-plugin-compaction` is the official conversation compaction plugin for `oxide-code`. It implements `compaction/compact` over the [Plugin Methods](../../docs/reference/extensions/plugin-methods.md#compactioncompact) protocol by formatting the compacted conversation prefix, delegating summarization to `host/complete`, and returning a wrapped `<compaction-summary>` payload. See [Compaction](../../docs/reference/core/compaction.md) for `ox-core`'s triggers, cut-point selection, and session persistence.
 
 ## Building
 

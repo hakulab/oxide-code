@@ -1,6 +1,6 @@
 ---
 title: Plugin Protocol
-description: Stdio NDJSON JSON-RPC 2.0 wire protocol and schemas for out-of-process oxide-code plugins.
+description: Stdio NDJSON JSON-RPC 2.0 wire protocol, lifecycle, callbacks, and cancellation for out-of-process oxide-code plugins.
 ---
 
 `oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr and forwards each line into `tracing::warn!` (written to the log file) so plugin diagnostics never corrupt the TUI, and terminates the child process on exit.
@@ -46,7 +46,7 @@ config = { mode = "strict", retries = 3 }
 | `env`        | `map<string, string>` | None     | Extra environment variables for the child process                                                                                            |
 | `config`     | `any`                 | `{}`     | Opaque plugin configuration forwarded in `initialize`                                                                                        |
 
-## Host-to-Plugin Requests
+## Lifecycle Requests
 
 ### `initialize`
 
@@ -123,320 +123,6 @@ Each entry in `tools` accepts two optional fields:
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
-### `tool/call`
-
-Invokes a tool declared in the plugin manifest. `cwd` is optional (omitted when unset) and carries the active session working directory when the tool is executed through the host tool registry.
-
-Request:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "method": "tool/call",
-  "params": {
-    "name": "example_tool",
-    "arguments": { "key": "value" },
-    "cwd": "/workspace"
-  }
-}
-```
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 2,
-  "result": {
-    "content": "output text",
-    "is_error": false,
-    "display": {
-      "summary": "src/lib.rs",
-      "preview": "1 line",
-      "blocks": [
-        {
-          "type": "code",
-          "lang": "rs",
-          "start_line": 1,
-          "content": "pub fn greet() {}\n"
-        }
-      ]
-    }
-  }
-}
-```
-
-`display` is optional and carries structured presentation metadata (`summary`, `preview`, and tagged `DisplayBlock` items) for UI hosts without altering the model-facing `content` string. See [Plugin UI](plugin-ui.md#tooldisplay-semantic-presentation-blocks) for the `ToolDisplay` block schema and clamping rules.
-
-### `command/list`
-
-Optional request that queries the plugin's current slash commands (for dynamic refresh). If a plugin returns `-32601` (`method not found`), the host falls back to the static `commands` array from `initialize`.
-
-Request:
-
-```json
-{"jsonrpc":"2.0","id":3,"method":"command/list","params":{}}
-```
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 3,
-  "result": {
-    "commands": [
-      {
-        "name": "example:review",
-        "description": "Review a pull request",
-        "arguments": [
-          { "name": "pr", "description": "PR number", "required": true }
-        ]
-      }
-    ]
-  }
-}
-```
-
-### `command/invoke`
-
-Invokes a plugin slash command with a raw argument string and runtime `context` (including optional `session_context` and frontend `render` objects, as documented in [Plugin UI](plugin-ui.md#shared-rendercontext)). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
-
-Request:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 4,
-  "method": "command/invoke",
-  "params": {
-    "name": "stats",
-    "args": "week",
-    "context": {
-      "state_db_path": "/home/user/.local/state/ox/state.db",
-      "session_id": "session-1",
-      "cwd": "/workspace",
-      "model": "claude-sonnet-5-5",
-      "provider": "anthropic",
-      "session_context": {
-        "model": "claude-sonnet-5-5",
-        "provider": "anthropic",
-        "session_id": "session-1",
-        "context_window": 200000,
-        "latest_context_tokens": 42000,
-        "auto_compact_threshold_pct": 85,
-        "system_tokens": 1200,
-        "tool_schema_tokens": 2400,
-        "compaction_summary_tokens": 0,
-        "user_tokens": 800,
-        "assistant_tokens": 1500,
-        "tool_output_tokens": 3000,
-        "reasoning_tokens": 500,
-        "attachment_tokens": 256,
-        "user_turns": 3,
-        "assistant_messages": 4,
-        "tool_count": 10,
-        "deferred_tools_loaded": 2,
-        "tool_result_count": 5,
-        "largest_tool_output": ["bash", 1400]
-      }
-    }
-  }
-}
-```
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 4,
-  "result": {
-    "content": "## Weekly Usage\n...",
-    "description": "Weekly usage summary",
-    "mode": "markdown",
-    "view": {
-      "title": "Stats",
-      "filters": [
-        { "id": "24h", "label": "24h", "args": "24h" },
-        { "id": "7d", "label": "7d", "args": "7d" },
-        { "id": "30d", "label": "30d", "args": "30d" },
-        { "id": "all", "label": "All", "args": "all" }
-      ],
-      "active_filter": "7d",
-      "tabs": [
-        {
-          "id": "overview",
-          "label": "Overview",
-          "scope_label": "Last 7 days",
-          "filterable": true,
-          "lines": [
-            "\u001b[1mSessions\u001b[0m  14    \u001b[1mTokens\u001b[0m  1.2M"
-          ]
-        }
-      ]
-    }
-  }
-}
-```
-
-`mode` is optional and controls how the host handles `content`:
-
-- `"markdown"` (default): Renders a Markdown transcript entry.
-- `"system"`: Appends a plain system notice.
-- `"prompt"`: Submits `content` as a user prompt to the agent.
-
-`view` is optional and carries an opaque ANSI-rendered view payload for interactive UI hosts (headless hosts ignore `view` and fall back to `content` and `mode`). See [Plugin UI](plugin-ui.md#fullscreen-plugin-view-shell) for the multi-tab and single-tab shorthand schemas, shell keybindings, resize refresh, and safety caps.
-
-### `hook/invoke`
-
-Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks.
-
-Request:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 6,
-  "method": "hook/invoke",
-  "params": {
-    "event": "PreToolUse",
-    "cwd": "/workspace",
-    "tool_name": "bash",
-    "tool_input": { "command": "ls" }
-  }
-}
-```
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 6,
-  "result": {
-    "block": false,
-    "systemMessage": "checked",
-    "hookSpecificOutput": {
-      "updatedInput": { "command": "ls -la" }
-    }
-  }
-}
-```
-
-### `prompt/sections`
-
-Optional request that queries dynamic system prompt sections for the current working directory. If a plugin returns `-32601` (`method not found`), the host falls back to the static `prompt_sections` array from `initialize`.
-
-Request:
-
-```json
-{"jsonrpc":"2.0","id":7,"method":"prompt/sections","params":{"cwd":"/workspace"}}
-```
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 7,
-  "result": {
-    "sections": [
-      {
-        "name": "example_guidelines",
-        "content": "Dynamic guidance."
-      }
-    ]
-  }
-}
-```
-
-### `attachment/convert`
-
-Converts a multimodal attachment into one or more wire-neutral `ContentBlock` items (such as extracted text or rendered images) for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns (for example `"application/pdf"`, `"video/*"`) in `PluginManifest.attachment_converters`.
-
-Request:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 8,
-  "method": "attachment/convert",
-  "params": {
-    "media_type": "application/pdf",
-    "filename": "report.pdf",
-    "data_base64": "<base64>",
-    "target_modalities": ["text", "image"]
-  }
-}
-```
-
-Large local files may supply `"path"` instead of `"data_base64"`.
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 8,
-  "result": {
-    "blocks": [
-      { "type": "text", "text": "Extracted document summary..." }
-    ]
-  }
-}
-```
-
-### `compaction/compact`
-
-Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. When no compaction plugin is available, manual `/compact` returns an unavailable error and automatic compaction logs a warning and continues without compacting.
-
-Request:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 9,
-  "method": "compaction/compact",
-  "params": {
-    "messages": [
-      {
-        "role": "user",
-        "content": [
-          { "type": "text", "text": "Fix the failing parser test." }
-        ]
-      }
-    ],
-    "previous_summary": "Optional prior summary for incremental compaction",
-    "focus": "Preserve file paths and error messages",
-    "hook_guidance": "Optional guidance from PreCompact hooks",
-    "trigger": "manual",
-    "model": "claude-sonnet-5-5",
-    "cwd": "/workspace",
-    "prompt_file": "/workspace/prompts/compact.md",
-    "prompt_override": "Optional inline compaction prompt override",
-    "active_skills": "<active-skills>\n<skill name=\"rust\">\n...\n</skill>\n</active-skills>"
-  }
-}
-```
-
-`previous_summary`, `focus`, `hook_guidance`, `cwd`, `prompt_file`, `prompt_override`, and `active_skills` are optional and omitted when unset.
-
-Response:
-
-```json
-{
-  "jsonrpc": "2.0",
-  "id": 9,
-  "result": {
-    "summary": "<compaction-summary>\n## Goal\nFix the failing parser test...\n</compaction-summary>"
-  }
-}
-```
-
-If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it.
-
 ### `shutdown`
 
 Requests graceful plugin termination.
@@ -452,6 +138,20 @@ Response:
 ```json
 {"jsonrpc":"2.0","id":10,"result":{}}
 ```
+
+## Capability Requests
+
+After `initialize`, the host dispatches capability requests according to the plugin's declared manifest. See [Plugin Methods](plugin-methods.md) for full request and response schemas:
+
+| Method                                                      | Purpose                                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------------------ |
+| [`tool/call`](plugin-methods.md#toolcall)                   | Invoke a declared tool with JSON arguments and optional `cwd`      |
+| [`command/list`](plugin-methods.md#commandlist)             | Dynamically refresh the plugin's slash commands                    |
+| [`command/invoke`](plugin-methods.md#commandinvoke)         | Execute a slash command with runtime `context` and optional `view` |
+| [`hook/invoke`](plugin-methods.md#hookinvoke)               | Run a subscribed lifecycle hook with `HookInput`                   |
+| [`prompt/sections`](plugin-methods.md#promptsections)       | Return dynamic system prompt sections for `cwd`                    |
+| [`attachment/convert`](plugin-methods.md#attachmentconvert) | Convert an unsupported attachment into wire-neutral blocks         |
+| [`compaction/compact`](plugin-methods.md#compactioncompact) | Summarize older messages during automatic or manual compaction     |
 
 ## Plugin-to-Host Callbacks
 

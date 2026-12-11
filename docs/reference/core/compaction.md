@@ -71,7 +71,7 @@ Additional customization hooks into the same pipeline:
 
 - **Runtime focus**: `/compact <focus>` forwards user focus instructions in `compaction/compact`.
 - **Hooks**: `PreCompact` command hooks can supply extra compaction guidance. See [Hooks](../extensions/hooks.md).
-- **Custom compaction plugin**: Any plugin advertising `"compaction": true` and handling `compaction/compact` can replace `ox-plugin-compaction`. See [Plugin Protocol](../extensions/plugin-protocol.md#compactioncompact).
+- **Custom compaction plugin**: Any plugin advertising `"compaction": true` and handling `compaction/compact` can replace `ox-plugin-compaction`. See [Plugin Methods](../extensions/plugin-methods.md#compactioncompact).
 
 ## Non-Destructive Session History
 

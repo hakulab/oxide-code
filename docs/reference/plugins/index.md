@@ -23,7 +23,7 @@ Build all official plugins alongside `ox` with Cargo:
 cargo build --release --workspace
 ```
 
-The compiled plugin binaries are written to `target/release/<binary>` for each crate listed in the table above. To build a single plugin crate, pass `-p <binary>` (for example, `cargo build --release -p ox-plugin-stats`).
+The compiled plugin binaries are written to `target/release/<binary>` for each crate listed in the table above. To build a single plugin crate, pass `-p <binary>`.
 
 ### Installing with Nix
 
