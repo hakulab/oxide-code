@@ -196,7 +196,8 @@ fn hook_config_matches_event_and_tool_name() {
 async fn runner_allows_and_delivers_json_stdin() {
     let dir = tempdir().expect("create tempdir");
     let capture = dir.path().join("payload.json");
-    let script = format!("cat > '{}'", capture.display());
+    let capture_path = capture.display();
+    let script = format!("cat > '{capture_path}'");
     let runner = HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, Some("bash"), &script)]);
 
     assert!(!runner.is_empty());
@@ -255,7 +256,7 @@ async fn runner_ignores_non_json_stdout_on_exit_zero() {
     let runner = HookRunner::new(vec![sh_hook(
         HookEvent::PostToolUse,
         None,
-        "printf 'plain text log\\n'",
+        r"printf 'plain text log\n'",
     )]);
 
     let input = HookInput::post_tool_use(dir.path(), "read", json!({}), "contents", false);
@@ -277,13 +278,13 @@ async fn runner_blocks_on_exit_code_two_with_stderr_or_stdout() {
         (
             "stderr message",
             Some("bash"),
-            "printf 'dangerous command\\n' >&2; exit 2",
+            r"printf 'dangerous command\n' >&2; exit 2",
             "dangerous command",
         ),
         (
             "stdout message",
             Some("bash"),
-            "printf 'blocked on stdout\\n'; exit 2",
+            r"printf 'blocked on stdout\n'; exit 2",
             "blocked on stdout",
         ),
         ("empty output fallback", None, "exit 2", "blocked by hook"),
@@ -308,7 +309,7 @@ async fn runner_honors_on_error_block_on_blocking_events() {
     let mut pre_hook = sh_hook(
         HookEvent::PreToolUse,
         Some("bash"),
-        "printf 'guard crashed\\n' >&2; exit 1",
+        r"printf 'guard crashed\n' >&2; exit 1",
     );
     pre_hook.on_error = HookErrorPolicy::Block;
     let pre_runner = HookRunner::new(vec![pre_hook]);
@@ -321,7 +322,7 @@ async fn runner_honors_on_error_block_on_blocking_events() {
     let mut prompt_hook = sh_hook(
         HookEvent::UserPromptSubmit,
         None,
-        "printf 'policy error\\n' >&2; exit 1",
+        r"printf 'policy error\n' >&2; exit 1",
     );
     prompt_hook.on_error = HookErrorPolicy::Block;
     let prompt_runner = HookRunner::new(vec![prompt_hook]);
@@ -334,7 +335,7 @@ async fn runner_honors_on_error_block_on_blocking_events() {
     let mut stop_hook = sh_hook(
         HookEvent::Stop,
         None,
-        "printf 'stop guard failed\\n' >&2; exit 1",
+        r"printf 'stop guard failed\n' >&2; exit 1",
     );
     stop_hook.on_error = HookErrorPolicy::Block;
     let stop_runner = HookRunner::new(vec![stop_hook]);
@@ -362,7 +363,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
     let cases = [
         (
             "non-zero exit",
-            sh_hook(HookEvent::Stop, None, "printf 'boom\\n' >&2; exit 1"),
+            sh_hook(HookEvent::Stop, None, r"printf 'boom\n' >&2; exit 1"),
             "boom",
         ),
         (
@@ -630,7 +631,7 @@ async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
     let exit2_runner = HookRunner::new(vec![sh_hook(
         HookEvent::PermissionRequest,
         Some("mcp__*"),
-        "printf 'blocked by policy\\n' >&2; exit 2",
+        r"printf 'blocked by policy\n' >&2; exit 2",
     )]);
     assert_eq!(
         exit2_runner.evaluate_permission(&input).await,
@@ -901,7 +902,7 @@ async fn prompt_wait_is_non_blocking_even_with_on_error_block() {
     let mut hook = sh_hook(
         HookEvent::PromptWait,
         None,
-        "printf 'failed\\n' >&2; exit 1",
+        r"printf 'failed\n' >&2; exit 1",
     );
     hook.on_error = HookErrorPolicy::Block;
     let runner = HookRunner::new(vec![hook]);

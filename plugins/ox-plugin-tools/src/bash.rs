@@ -770,7 +770,7 @@ mod tests {
 
         let out = execute(
             &ctx,
-            json!({ "command": "awk 'BEGIN { for (i = 0; i < 80000; i++) printf \"a\" }'" }),
+            json!({ "command": r#"awk 'BEGIN { for (i = 0; i < 80000; i++) printf "a" }'"# }),
         )
         .await
         .expect("oversized stdout");
@@ -790,7 +790,7 @@ mod tests {
         let out = execute(
             &ctx,
             json!({
-                "command": "awk 'BEGIN { for (i = 0; i < 80000; i++) printf \"e\" > \"/dev/stderr\"; printf \"TAIL_MARKER\" > \"/dev/stderr\" }'; exit 1"
+                "command": r#"awk 'BEGIN { for (i = 0; i < 80000; i++) printf "e" > "/dev/stderr"; printf "TAIL_MARKER" > "/dev/stderr" }'; exit 1"#
             }),
         )
         .await
@@ -940,19 +940,19 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ctx = ToolContext::new(dir.path());
 
-        let stdout_only = execute(&ctx, json!({ "command": "printf 'hello\\nworld\\n'" }))
+        let stdout_only = execute(&ctx, json!({ "command": r"printf 'hello\nworld\n'" }))
             .await
             .expect("stdout only");
 
         let stdout_stderr_nonzero = execute(
             &ctx,
-            json!({ "command": "printf 'out line\\n'; printf 'err line\\n' >&2; exit 3" }),
+            json!({ "command": r"printf 'out line\n'; printf 'err line\n' >&2; exit 3" }),
         )
         .await
         .expect("stdout stderr nonzero");
 
         let stderr_only_nonzero =
-            execute(&ctx, json!({ "command": "printf 'failed\\n' >&2; exit 2" }))
+            execute(&ctx, json!({ "command": r"printf 'failed\n' >&2; exit 2" }))
                 .await
                 .expect("stderr only nonzero");
 

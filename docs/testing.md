@@ -44,6 +44,8 @@ Organize shared test helpers into three layers:
 2. **Crate-local test helpers**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` and helpers shared across `tests/*.rs` under `tests/common/mod.rs`.
 3. **Internal cross-target crates**: extract an internal workspace crate (`publish = false`) when a generator binary and integration tests share implementation code.
 
+Write multi-line test fixtures and inline shell scripts with `indoc!` or `formatdoc!`, using named captures for interpolated values and raw strings (`r"..."` or `r#"..."#`) when the content would otherwise need escaping. Never assemble them from `\n`-chained literals or `concat!(...)` fragments, and extract longer or reused scripts into `tests/fixtures/*.sh`.
+
 ## Benchmarks
 
 Criterion microbenchmarks measure latency and throughput on core parsing and TUI rendering hot paths. Run `cargo bench -- --list` to inspect the current targets and benchmark groups.

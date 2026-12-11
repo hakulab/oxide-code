@@ -224,8 +224,8 @@ mod tests {
         let blank_file = NamedTempFile::new().unwrap();
         tokio::fs::write(blank_file.path(), "  \n ").await.unwrap();
 
-        let auth_cmd = vec!["sh".into(), "-c".into(), "printf ' cmd-token \\n'".into()];
-        let blank_cmd = vec!["sh".into(), "-c".into(), "printf '   \\n'".into()];
+        let auth_cmd = vec!["sh".into(), "-c".into(), r"printf ' cmd-token \n'".into()];
+        let blank_cmd = vec!["sh".into(), "-c".into(), r"printf '   \n'".into()];
 
         // api_key takes precedence over api_key_file and auth_command.
         let all_set = ProviderConfig {
@@ -300,7 +300,7 @@ mod tests {
             ),
             (
                 "invalid utf-8",
-                vec!["sh".into(), "-c".into(), "printf '\\377\\376'".into()],
+                vec!["sh".into(), "-c".into(), r"printf '\377\376'".into()],
                 None,
                 |err| matches!(err, ConfigError::AuthCommandUtf8 { .. }),
             ),
