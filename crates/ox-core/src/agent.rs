@@ -25,7 +25,7 @@ use self::steering::inject_steering;
 pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
 };
-use self::tools::{execute_tools, inject_always_active_skills};
+use self::tools::{execute_tools, preloaded_skills};
 use self::turn::run_turn;
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
@@ -257,7 +257,7 @@ impl Agent {
         self
     }
 
-    /// Attaches a [`SkillRegistry`] for automatic session-start and matcher-driven skill loading.
+    /// Attaches a [`SkillRegistry`] for matcher-driven skill loading and pre-loaded tracking.
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.runtime.skills = skills;
@@ -348,6 +348,8 @@ impl Agent {
         };
         let config = self.config.clone();
 
+        let loaded_skills = preloaded_skills(&self.runtime.skills);
+
         tokio::spawn(
             LoopState {
                 ctx,
@@ -358,7 +360,7 @@ impl Agent {
                 active_deferred_tools: BTreeMap::new(),
                 turns: 0,
                 stop_block_count: 0,
-                loaded_skills: HashSet::new(),
+                loaded_skills,
                 last_context_fill: 0,
             }
             .run(),
@@ -413,12 +415,6 @@ impl LoopState {
         if is_cancelled(self.external_cancel.as_ref()) {
             return;
         }
-
-        inject_always_active_skills(
-            &self.ctx.runtime.skills,
-            &mut self.config.system,
-            &mut self.loaded_skills,
-        );
 
         if !run_session_start_hooks(&self.ctx, &mut self.config, &mut self.messages).await {
             return;

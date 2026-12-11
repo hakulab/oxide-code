@@ -1,4 +1,4 @@
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use tempfile::TempDir;
 
 use super::*;
@@ -139,12 +139,16 @@ fn add_section_and_extend_sections_compose_with_dir_overrides() {
 }
 
 #[test]
-fn apply_overrides_from_dir_loads_markdown_files_and_skips_unknowns() {
+fn apply_overrides_from_dir_updates_existing_and_registers_unknown_sections() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("identity.md"), "Project identity.\n").unwrap();
     fs::write(dir.path().join("tools.md"), "   \n").unwrap();
-    fs::write(dir.path().join("unknown.md"), "Ignored.").unwrap();
-    fs::write(dir.path().join("unregistered_binary.md"), [0xff, 0xfe]).unwrap();
+    fs::write(
+        dir.path().join("custom.md"),
+        "Custom for {{cwd}} ({{model}}){{default}}.\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("blank_unknown.md"), "  \n\t ").unwrap();
     fs::write(dir.path().join("notes.txt"), "Not markdown.").unwrap();
     fs::create_dir(dir.path().join("nested.md")).unwrap();
 
@@ -153,13 +157,25 @@ fn apply_overrides_from_dir_loads_markdown_files_and_skips_unknowns() {
         .with_section("tools", "Default tools.")
         .with_section("instructions", "Default instructions.");
 
-    let applied = builder.apply_overrides_from_dir(dir.path(), &[]).unwrap();
-    assert_eq!(applied, 2);
+    let applied = builder
+        .apply_overrides_from_dir(dir.path(), &[("cwd", "/repo"), ("model", TEST_MODEL)])
+        .unwrap();
+    assert_eq!(applied, 3);
+    assert_eq!(builder.get_section("blank_unknown"), None);
+    assert_eq!(
+        builder.get_section("custom"),
+        Some(&PromptSection::new(
+            "custom",
+            format!("Custom for /repo ({TEST_MODEL}).\n")
+        ))
+    );
 
-    let expected = indoc! {"
+    let expected = formatdoc! {"
         Project identity.
 
-        Default instructions."
+        Default instructions.
+
+        Custom for /repo ({TEST_MODEL})."
     };
 
     assert_eq!(builder.render(), expected);

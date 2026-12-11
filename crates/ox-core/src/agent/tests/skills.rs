@@ -11,7 +11,7 @@ use crate::message::Message;
 use crate::test_support::{AgentTestBuilder, ScriptedWire, TEST_MODEL, text_turn, tool_call_turn};
 
 #[tokio::test]
-async fn skills_inject_always_on_start_and_matchers_once_per_session() {
+async fn skills_premark_always_active_and_inject_matchers_once_per_session() {
     let dir = tempdir().expect("create tempdir");
     std::fs::write(dir.path().join("lib.rs"), "pub fn demo() {}\n").expect("write lib.rs");
 
@@ -43,10 +43,9 @@ async fn skills_inject_always_on_start_and_matchers_once_per_session() {
 
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 4);
-    let system = requests[0].system.as_deref().expect("system prompt");
-    assert!(system.contains("Base system."));
-    assert!(system.contains(r#"<skill name="always-policy">"#));
-    assert!(system.contains("Always verify outputs."));
+    // Always-active skills flow through SystemPromptBuilder, so Agent leaves config.system
+    // untouched while pre-marking them as loaded.
+    assert_eq!(requests[0].system.as_deref(), Some("Base system."));
 
     let tool_results: Vec<&str> = events
         .iter()

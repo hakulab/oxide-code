@@ -111,10 +111,6 @@ pub struct Skill {
     pub on_files: Vec<String>,
     /// Tool name glob patterns that trigger automatic loading before matching tool calls.
     pub on_tools: Vec<String>,
-    /// Optional model or profile hint for agent roles.
-    pub model: Option<String>,
-    /// Optional tool allowlist for agent roles.
-    pub tools: Option<Vec<String>>,
     /// Whether the skill can be invoked directly by the user as a `/<name>` slash command.
     pub user_invocable: bool,
 }
@@ -256,18 +252,40 @@ impl SkillRegistry {
         self.skills.is_empty()
     }
 
-    /// Renders a compact skill index for system prompt injection without including skill bodies.
+    /// Renders `<skill name="...">...</skill>` blocks for all [`SkillActivation::Always`] skills
+    /// in deterministic name order.
     ///
-    /// Returns `None` when the registry is empty.
+    /// Returns `None` when no always-active skills can be loaded.
+    pub fn always_active_prompt(&self) -> Option<String> {
+        let blocks: Vec<String> = self
+            .always_active()
+            .into_iter()
+            .filter_map(|skill| {
+                let body = self.load_body(&skill.name).ok()?;
+                Some(format_skill_block(&skill.name, body.trim()))
+            })
+            .collect();
+        (!blocks.is_empty()).then(|| blocks.join("\n\n"))
+    }
+
+    /// Renders a compact index of on-demand skills for system prompt injection without including
+    /// skill bodies.
+    ///
+    /// Skills with [`SkillActivation::Always`] are excluded because their full bodies are injected
+    /// at session start via [`SkillRegistry::always_active_prompt`]. Returns `None` when no
+    /// on-demand skills are registered.
     pub fn prompt_index(&self) -> Option<String> {
-        if self.skills.is_empty() {
-            return None;
-        }
+        let mut on_demand = self
+            .skills
+            .values()
+            .filter(|skill| skill.activation == SkillActivation::OnDemand)
+            .peekable();
+        on_demand.peek()?;
 
         let mut out = String::from(
             "Available skills (call `load_skill` with a skill name to read its full instructions):\n",
         );
-        for skill in self.skills.values() {
+        for skill in on_demand {
             out.push_str("- ");
             out.push_str(&skill.name);
             out.push_str(": ");
@@ -452,17 +470,6 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
     let on_files = parse_list_field(&parsed, "on_files");
     let on_tools = parse_list_field(&parsed, "on_tools");
 
-    let model = parsed
-        .get("model")
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(str::to_owned);
-
-    let tools = {
-        let list = parse_list_field(&parsed, "tools");
-        (!list.is_empty()).then_some(list)
-    };
-
     let user_invocable = match parsed.get("user_invocable") {
         None => activation == SkillActivation::OnDemand,
         Some("true") => true,
@@ -483,8 +490,6 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         activation,
         on_files,
         on_tools,
-        model,
-        tools,
         user_invocable,
     };
     Ok((skill, body))

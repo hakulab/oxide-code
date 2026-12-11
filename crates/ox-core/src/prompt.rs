@@ -138,12 +138,14 @@ impl SystemPromptBuilder {
     ///
     /// - Missing directories are ignored and return `Ok(0)`.
     /// - Non-`.md` files and subdirectories are skipped.
-    /// - Files whose trimmed content is empty remove the matching section.
-    /// - Non-empty files replace the matching section body after rendering template placeholders
+    /// - Files whose trimmed content is empty remove the matching registered section, or are
+    ///   skipped when no section with that name exists.
+    /// - Non-empty files replace a matching section body after rendering template placeholders
     ///   with `{{default}}` bound to the existing section content alongside `vars`.
-    /// - Files whose stem does not match a registered section are ignored.
+    /// - Non-empty files whose stem does not match a registered section register a new section
+    ///   with `{{default}}` bound to `""` alongside `vars`.
     ///
-    /// Returns the number of registered sections updated.
+    /// Returns the number of sections updated or registered.
     pub fn apply_overrides_from_dir(
         &mut self,
         dir: impl AsRef<Path>,
@@ -161,22 +163,32 @@ impl SystemPromptBuilder {
             let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            let Some(existing_content) = self.get_section(name).map(|s| s.content.as_str()) else {
-                continue;
-            };
             let content = fs::read_to_string(&path).map_err(|source| PromptError::ReadFile {
                 path: path.clone(),
                 source,
             })?;
-            let section_override = if content.trim().is_empty() {
-                SectionOverride::Remove
-            } else {
+            let is_empty = content.trim().is_empty();
+
+            if let Some(existing_content) = self.get_section(name).map(|s| s.content.as_str()) {
+                let section_override = if is_empty {
+                    SectionOverride::Remove
+                } else {
+                    let mut render_vars = Vec::with_capacity(vars.len() + 1);
+                    render_vars.push(("default", existing_content));
+                    render_vars.extend_from_slice(vars);
+                    SectionOverride::Replace(render_template(&content, &render_vars))
+                };
+                if self.apply_override(name, section_override) {
+                    applied += 1;
+                }
+            } else if !is_empty {
                 let mut render_vars = Vec::with_capacity(vars.len() + 1);
-                render_vars.push(("default", existing_content));
+                render_vars.push(("default", ""));
                 render_vars.extend_from_slice(vars);
-                SectionOverride::Replace(render_template(&content, &render_vars))
-            };
-            if self.apply_override(name, section_override) {
+                self.add_section(PromptSection::new(
+                    name,
+                    render_template(&content, &render_vars),
+                ));
                 applied += 1;
             }
         }

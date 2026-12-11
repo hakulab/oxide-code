@@ -13,7 +13,7 @@ Common section names follow a predictable order:
 | -------------- | ----------------------------------------------------- |
 | `identity`     | Agent role, persona, and core behavioral rules        |
 | `tools`        | Tool usage guidance and environment constraints       |
-| `skills`       | Available skill summaries and activation rules        |
+| `skills`       | Always-active skill bodies and on-demand skill index  |
 | `instructions` | Project-level instructions and repository conventions |
 | `memory`       | Project memory index and recall guidance              |
 
@@ -63,8 +63,8 @@ Directory loading follows five rules:
 
 - Missing directories are ignored and return `Ok(0)`.
 - Only regular `.md` files in `dir` are read, sorted by file name.
-- An empty or whitespace-only `.md` file removes the matching section, and a non-empty file replaces it.
-- Files whose stem does not match a registered section are ignored.
+- An empty or whitespace-only `.md` file removes the matching registered section, and a non-empty file replaces it.
+- Non-empty files whose stem does not match a registered section register a new section in file-name order with `{{default}}` bound to `""`, while empty or whitespace-only unknown files are skipped.
 - Unreadable directories or non-UTF-8 override files log a warning and continue to sibling directories.
 
 ## Template Placeholders
