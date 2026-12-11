@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::path::Path;
 
 use indoc::indoc;
 use tempfile::tempdir;
@@ -7,8 +6,9 @@ use tempfile::tempdir;
 use super::*;
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, StopReason};
-use crate::config::{ModelConfig, ProviderConfig, ProviderWire};
+use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+use crate::skills::SkillRegistry;
 use crate::test_support::{
     ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn, text_turn_with_usage,
     tool_call_turn,
@@ -308,10 +308,24 @@ fn config_model_resolver_handles_model_precedence_raw_ids_and_errors() {
     assert!(Arc::ptr_eq(&raw_profile.wire, &parent_wire));
     assert_eq!(raw_profile.model, "raw-wire-id");
 
+    let prompt_only = resolver
+        .resolve(Some("prompt-only"), None, None)
+        .expect("prompt-only profile inherits parent wire and clamps effort");
+    assert!(Arc::ptr_eq(&prompt_only.wire, &parent_wire));
+    assert_eq!(prompt_only.model, "parent-model");
+    assert_eq!(prompt_only.reasoning_effort, Some(ReasoningEffort::Medium));
+
     let model_precedence = resolver
-        .resolve(Some("missing-profile"), Some("fast"), None)
-        .expect("model takes precedence over profile and falls back to profiles map");
+        .resolve(Some("missing-profile"), Some("cross-provider"), None)
+        .expect("explicit model takes precedence over profile");
     assert_eq!(model_precedence.model, "alt-fast");
+
+    // Passing a profile name in `model` does not fall back to the profiles map.
+    let raw_not_profile = resolver
+        .resolve(None, Some("fast"), None)
+        .expect("model name not in [models] resolves as raw wire model");
+    assert!(Arc::ptr_eq(&raw_not_profile.wire, &parent_wire));
+    assert_eq!(raw_not_profile.model, "fast");
 
     let raw_model = resolver
         .resolve(Some("fast"), Some("ad-hoc-model"), None)
@@ -338,203 +352,11 @@ fn config_model_resolver_handles_model_precedence_raw_ids_and_errors() {
     ));
 }
 
-#[test]
-fn subagent_role_parsing_validates_fields() {
-    let valid_yaml = indoc! {"
-        ---
-        name: explorer
-        description: Fast codebase explorer
-        profile: fast
-        reasoning_effort: low
-        tools:
-          - read
-          - grep
-        max_turns: 8
-        read_only: true
-        extra_ignored: 42
-        ---
-
-        Inspect files carefully.
-    "};
-    let parsed = parse_role_content(Path::new("explorer.md"), valid_yaml).expect("parse role");
-    assert_eq!(parsed.name, "explorer");
-    assert_eq!(parsed.description, "Fast codebase explorer");
-    assert_eq!(parsed.profile.as_deref(), Some("fast"));
-    assert_eq!(parsed.model, None);
-    assert_eq!(parsed.reasoning_effort, Some(ReasoningEffort::Low));
-    assert_eq!(
-        parsed.tools,
-        Some(vec!["read".to_owned(), "grep".to_owned()])
-    );
-    assert_eq!(parsed.max_turns, Some(8));
-    assert!(parsed.read_only);
-    assert_eq!(
-        parsed.system_prompt.as_deref(),
-        Some("Inspect files carefully.")
-    );
-
-    let csv_role = parse_role_content(
-        Path::new("coder.md"),
-        indoc! {"
-            ---
-            name: coder
-            description: Code writer
-            model: smart-model
-            tools: read, edit, bash
-            ---
-        "},
-    )
-    .expect("parse csv role");
-    assert_eq!(csv_role.model.as_deref(), Some("smart-model"));
-    assert_eq!(
-        csv_role.tools,
-        Some(vec![
-            "read".to_owned(),
-            "edit".to_owned(),
-            "bash".to_owned()
-        ])
-    );
-    assert!(!csv_role.read_only);
-    assert_eq!(csv_role.system_prompt, None);
-}
-
-#[test]
-fn subagent_role_parsing_rejects_invalid_frontmatter() {
-    let invalid_cases = [
-        ("missing frontmatter", "just body"),
-        (
-            "missing name",
-            indoc! {"
-                ---
-                description: hi
-                ---
-            "},
-        ),
-        (
-            "missing description",
-            indoc! {"
-                ---
-                name: a
-                ---
-            "},
-        ),
-        (
-            "conflicting model and profile",
-            indoc! {"
-                ---
-                name: a
-                description: b
-                model: m
-                profile: p
-                ---
-            "},
-        ),
-        (
-            "invalid reasoning_effort",
-            indoc! {"
-                ---
-                name: a
-                description: b
-                reasoning_effort: turbo
-                ---
-            "},
-        ),
-        (
-            "zero max_turns",
-            indoc! {"
-                ---
-                name: a
-                description: b
-                max_turns: 0
-                ---
-            "},
-        ),
-        (
-            "invalid read_only",
-            indoc! {"
-                ---
-                name: a
-                description: b
-                read_only: maybe
-                ---
-            "},
-        ),
-    ];
-    for (label, doc) in invalid_cases {
-        assert!(
-            parse_role_content(Path::new("bad.md"), doc).is_err(),
-            "case `{label}`"
-        );
-    }
-}
-
-#[test]
-fn subagent_role_discovery_enforces_precedence_symlinks_and_skips_bad_files() {
-    let dir = tempdir().unwrap();
-    let root_a = dir.path().join("a");
-    let root_b = dir.path().join("b");
-    std::fs::create_dir_all(&root_a).unwrap();
-    std::fs::create_dir_all(&root_b).unwrap();
-
-    std::fs::write(
-        root_a.join("shared.md"),
-        indoc! {"
-            ---
-            name: shared
-            description: from a
-            ---
-            Body A
-        "},
-    )
-    .unwrap();
-    std::fs::write(
-        root_a.join(".hidden.md"),
-        indoc! {"
-            ---
-            name: hidden
-            description: ignored
-            ---
-        "},
-    )
-    .unwrap();
-    std::fs::write(root_a.join("malformed.md"), "no frontmatter").unwrap();
-    std::fs::write(root_a.join("notes.txt"), "not markdown").unwrap();
-
-    std::fs::write(
-        root_b.join("shared.md"),
-        indoc! {"
-            ---
-            name: shared
-            description: from b
-            ---
-            Body B
-        "},
-    )
-    .unwrap();
-    let symlink_target = dir.path().join("linked-target.md");
-    std::fs::write(
-        &symlink_target,
-        indoc! {"
-            ---
-            name: linked
-            description: via symlink
-            ---
-        "},
-    )
-    .unwrap();
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&symlink_target, root_b.join("linked.md")).unwrap();
-
-    let registry = SubagentRoleRegistry::discover(&[dir.path().join("missing"), root_a, root_b]);
-    assert_eq!(registry.get("shared").unwrap().description, "from a");
-    assert!(registry.get("hidden").is_none());
-    #[cfg(unix)]
-    assert_eq!(registry.get("linked").unwrap().description, "via symlink");
-}
-
 #[tokio::test]
-async fn invoke_subagent_tool_applies_roles_read_only_and_tool_intersection() {
+async fn invoke_subagent_tool_applies_profiles_read_only_tool_intersection_and_pinned_skills() {
     let dir = tempdir().unwrap();
+    let skills = test_rust_skill_registry(dir.path());
+
     let parent_wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
         "override reply",
         4,
@@ -545,34 +367,43 @@ async fn invoke_subagent_tool_applies_roles_read_only_and_tool_intersection() {
         6,
         3,
     )]));
-    let tool = explorer_invoke_tool(Arc::clone(&parent_wire), Arc::clone(&fast_wire));
+    let tool = explorer_invoke_tool(Arc::clone(&parent_wire), Arc::clone(&fast_wire), skills);
 
     let spec = tool.spec();
-    assert!(spec.description.contains("Available roles:"));
+    assert!(spec.description.contains("Available profiles:"));
     assert!(spec.description.contains("- explorer: Read-only searcher"));
+    assert!(
+        !spec.description.contains("- silent:"),
+        "profiles without a description should not be advertised"
+    );
 
     let ctx = ToolContext::new(dir.path());
-
     let unknown = tool
-        .execute(&ctx, json!({ "prompt": "hi", "role": "missing" }))
+        .execute(&ctx, json!({ "prompt": "hi", "profile": "missing" }))
         .await
         .unwrap();
     assert!(unknown.is_error);
-    assert!(unknown.content.contains("unknown subagent role `missing`"));
+    assert!(unknown.content.contains("unknown profile `missing`"));
     assert!(unknown.content.contains("explorer"));
 
-    let blank_role = tool
-        .execute(&ctx, json!({ "prompt": "hi", "role": "   " }))
+    let blank_profile = tool
+        .execute(&ctx, json!({ "prompt": "hi", "profile": "   " }))
         .await
         .unwrap_err();
-    assert!(matches!(blank_role, ToolError::InvalidArgs(_)));
+    assert!(matches!(blank_profile, ToolError::InvalidArgs(_)));
+
+    let removed_role = tool
+        .execute(&ctx, json!({ "prompt": "hi", "role": "explorer" }))
+        .await
+        .unwrap_err();
+    assert!(matches!(removed_role, ToolError::InvalidArgs(_)));
 
     let explorer_out = tool
         .execute(
             &ctx,
             json!({
                 "prompt": "find main",
-                "role": "explorer",
+                "profile": "explorer",
                 "allowed_tools": ["read", "write", "bash"]
             }),
         )
@@ -581,28 +412,22 @@ async fn invoke_subagent_tool_applies_roles_read_only_and_tool_intersection() {
     assert!(!explorer_out.is_error);
     assert_eq!(explorer_out.content, "explorer reply");
 
-    let fast_requests = fast_wire.recorded_requests();
-    assert_eq!(fast_requests.len(), 1);
-    assert_eq!(fast_requests[0].model, "fast-wire-model");
-    assert_eq!(fast_requests[0].max_output_tokens, Some(2048));
-    assert_eq!(
-        fast_requests[0].reasoning_effort,
-        Some(ReasoningEffort::Low)
-    );
-    assert_eq!(fast_requests[0].system.as_deref(), Some("Explore only."));
-    let fast_tool_names: Vec<&str> = fast_requests[0]
-        .tools
-        .iter()
-        .map(|t| t.name.as_str())
-        .collect();
-    assert_eq!(fast_tool_names, vec!["read"]);
+    let fast_req = &fast_wire.recorded_requests()[0];
+    assert_eq!(fast_req.model, "fast-wire-model");
+    assert_eq!(fast_req.max_output_tokens, Some(2048));
+    assert_eq!(fast_req.reasoning_effort, Some(ReasoningEffort::Low));
+    let fast_system = fast_req.system.as_deref().expect("explorer system prompt");
+    assert!(fast_system.contains("Explore only."));
+    assert!(fast_system.contains("Always run clippy."));
+    let fast_tools: Vec<&str> = fast_req.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(fast_tools, vec!["read"]);
 
     let override_out = tool
         .execute(
             &ctx,
             json!({
                 "prompt": "override model",
-                "role": "explorer",
+                "profile": "explorer",
                 "model": TEST_MODEL_ALT,
                 "reasoning_effort": "high",
                 "system_prompt": "Custom prompt"
@@ -613,14 +438,12 @@ async fn invoke_subagent_tool_applies_roles_read_only_and_tool_intersection() {
     assert!(!override_out.is_error);
     assert_eq!(override_out.content, "override reply");
 
-    let parent_requests = parent_wire.recorded_requests();
-    assert_eq!(parent_requests.len(), 1);
-    assert_eq!(parent_requests[0].model, TEST_MODEL_ALT);
-    assert_eq!(
-        parent_requests[0].reasoning_effort,
-        Some(ReasoningEffort::High)
-    );
-    assert_eq!(parent_requests[0].system.as_deref(), Some("Custom prompt"));
+    let parent_req = &parent_wire.recorded_requests()[0];
+    assert_eq!(parent_req.model, TEST_MODEL_ALT);
+    assert_eq!(parent_req.reasoning_effort, Some(ReasoningEffort::High));
+    let override_system = parent_req.system.as_deref().expect("override system");
+    assert!(override_system.contains("Custom prompt"));
+    assert!(override_system.contains("Always run clippy."));
 }
 
 #[tokio::test]
@@ -705,7 +528,7 @@ impl ModelResolver for MapResolver {
         reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<ResolvedModelTarget, SpawnError> {
         match (profile, model) {
-            (Some("fast"), None) => Ok(ResolvedModelTarget {
+            (Some("explorer"), None) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.fast_wire),
                 model: "fast-wire-model".to_owned(),
                 max_output_tokens: Some(2048),
@@ -731,26 +554,61 @@ impl ModelResolver for MapResolver {
     }
 }
 
+fn test_rust_skill_registry(root: &std::path::Path) -> Arc<SkillRegistry> {
+    let skill_dir = root.join("skills").join("rust");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: rust
+            description: Rust guidance
+            ---
+            Always run clippy.
+        "},
+    )
+    .unwrap();
+    Arc::new(SkillRegistry::discover(&[root.join("skills")]))
+}
+
+fn model_profile(model: &str) -> AgentProfile {
+    AgentProfile {
+        model: Some(model.to_owned()),
+        ..AgentProfile::default()
+    }
+}
+
 fn explorer_invoke_tool(
     parent_wire: Arc<ScriptedWire>,
     fast_wire: Arc<ScriptedWire>,
+    skills: Arc<SkillRegistry>,
 ) -> InvokeSubagentTool {
-    let mut roles = SubagentRoleRegistry::new();
-    roles.register(SubagentRole {
-        name: "explorer".to_owned(),
-        description: "Read-only searcher".to_owned(),
-        profile: Some("fast".to_owned()),
-        model: None,
-        reasoning_effort: Some(ReasoningEffort::Low),
-        tools: Some(vec![
-            "read".to_owned(),
-            "grep".to_owned(),
-            "bash".to_owned(),
-        ]),
-        max_turns: Some(5),
-        read_only: true,
-        system_prompt: Some("Explore only.".to_owned()),
-    });
+    let profiles = BTreeMap::from([
+        (
+            "explorer".to_owned(),
+            AgentProfile {
+                description: Some("Read-only searcher".to_owned()),
+                model: Some("fast".to_owned()),
+                reasoning_effort: Some(ReasoningEffort::Low),
+                tools: Some(vec![
+                    "read".to_owned(),
+                    "grep".to_owned(),
+                    "bash".to_owned(),
+                ]),
+                read_only: true,
+                max_turns: Some(5),
+                system_prompt: Some("Explore only.".to_owned()),
+                skills: vec!["rust".to_owned(), "missing-skill".to_owned()],
+            },
+        ),
+        (
+            "silent".to_owned(),
+            AgentProfile {
+                model: Some("fast".to_owned()),
+                ..AgentProfile::default()
+            },
+        ),
+    ]);
 
     let tools = Arc::new(stub_registry(&["read", "grep", "write", "edit", "bash"]));
     let resolver: Arc<dyn ModelResolver> = Arc::new(MapResolver {
@@ -759,7 +617,8 @@ fn explorer_invoke_tool(
     });
     let spawner = AgentSpawner::new(parent_wire, tools, TEST_MODEL)
         .with_model_resolver(resolver)
-        .with_roles(Arc::new(roles));
+        .with_profiles(Arc::new(profiles))
+        .with_skills(skills);
     InvokeSubagentTool::new(spawner)
 }
 
@@ -838,10 +697,16 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
             },
         ),
     ]);
+    let prompt_only = AgentProfile {
+        reasoning_effort: Some(ReasoningEffort::High),
+        system_prompt: Some("Just prompt".to_owned()),
+        ..AgentProfile::default()
+    };
     let profiles = BTreeMap::from([
-        ("fast".to_owned(), "cross-provider".to_owned()),
-        ("local".to_owned(), "same-provider".to_owned()),
-        ("raw-prof".to_owned(), "raw-wire-id".to_owned()),
+        ("fast".to_owned(), model_profile("cross-provider")),
+        ("local".to_owned(), model_profile("same-provider")),
+        ("raw-prof".to_owned(), model_profile("raw-wire-id")),
+        ("prompt-only".to_owned(), prompt_only),
     ]);
     let default_target = ResolvedModelTarget {
         wire: Arc::clone(&parent_wire),

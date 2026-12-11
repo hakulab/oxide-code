@@ -2,6 +2,7 @@
 
 mod compaction;
 mod loader;
+mod profile;
 mod provider;
 
 use std::collections::BTreeMap;
@@ -18,6 +19,9 @@ pub use compaction::{
     CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_RESERVE_TOKENS,
 };
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
+pub use profile::{
+    AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
+};
 pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
 
 /// Errors produced while loading or resolving configuration.
@@ -50,6 +54,9 @@ pub enum ConfigError {
         /// Underlying TOML parse error.
         source: toml::de::Error,
     },
+    /// Failed to read or parse a Markdown profile file.
+    #[error(transparent)]
+    Profile(#[from] ProfileError),
     /// A package root attempted to override a top-level scalar setting.
     #[error("package `{package}` cannot set top-level scalar `{field}` in {path}")]
     PackageScalarOverride {
@@ -163,10 +170,9 @@ pub struct Config {
     /// Named model definitions.
     #[serde(default)]
     pub models: BTreeMap<String, ModelConfig>,
-    /// User-defined named profiles (for example `flagship`, `standard`, or `mini`) mapping to a
-    /// model alias or ID.
+    /// Named agent profiles defining optional model, prompt, skills, and tool constraints.
     #[serde(default)]
-    pub profiles: BTreeMap<String, String>,
+    pub profiles: BTreeMap<String, AgentProfile>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
     /// Optional maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks
@@ -290,9 +296,8 @@ impl Config {
         }
     }
 
-    /// Loads a config file with sibling `config.d/*.toml`, per-kind directories (`providers/`,
-    /// `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared
-    /// `package_roots`.
+    /// Loads a config file, `config.d/*.toml`, per-kind directories (`providers/`, `models/`,
+    /// `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared `package_roots`.
     ///
     /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
     /// Manager read-only symlinks work without wrappers.
@@ -308,14 +313,10 @@ impl Config {
         loader::load_from_dir(root)
     }
 
-    /// Resolves a named profile to its configured model alias or ID, falling back to
-    /// [`Config::default_model`] when the profile is not defined.
+    /// Looks up a named agent profile by key.
     #[must_use]
-    pub fn resolve_profile(&self, name: &str) -> Option<&str> {
-        self.profiles
-            .get(name)
-            .map(String::as_str)
-            .or(self.default_model.as_deref())
+    pub fn profile(&self, name: &str) -> Option<&AgentProfile> {
+        self.profiles.get(name)
     }
 }
 
@@ -396,11 +397,20 @@ mod tests {
             cfg.models["fast"].reasoning_effort,
             Some(ReasoningEffort::High)
         );
-        assert_eq!(cfg.resolve_profile("flagship"), Some(TEST_MODEL_ALT));
-        assert_eq!(cfg.resolve_profile("standard"), Some("test-model-standard"));
-        assert_eq!(cfg.resolve_profile("mini"), Some(TEST_MODEL));
-        assert_eq!(cfg.resolve_profile("missing"), Some("fast"));
-        assert_eq!(Config::default().resolve_profile("flagship"), None);
+        assert_eq!(
+            cfg.profile("flagship").and_then(|p| p.model.as_deref()),
+            Some(TEST_MODEL_ALT)
+        );
+        assert_eq!(
+            cfg.profile("standard").and_then(|p| p.model.as_deref()),
+            Some("test-model-standard")
+        );
+        assert_eq!(
+            cfg.profile("mini").and_then(|p| p.model.as_deref()),
+            Some(TEST_MODEL)
+        );
+        assert_eq!(cfg.profile("missing"), None);
+        assert_eq!(Config::default().profile("flagship"), None);
         assert_eq!(cfg.hooks.len(), 1);
         assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);
         assert_eq!(cfg.hooks[0].matchers, vec!["bash"]);

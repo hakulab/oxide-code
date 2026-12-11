@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::{Config, ConfigError, deep_merge_table};
+use super::{AgentProfile, Config, ConfigError, deep_merge_table, parse_profile_file};
 use crate::prompt::AGENTS_FILENAME;
 
 /// Optional `package.toml` manifest inside a package root directory.
@@ -29,8 +29,6 @@ pub struct PackageRoot {
     pub skills_dir: Option<PathBuf>,
     /// Optional `prompts/` directory inside the package root.
     pub prompts_dir: Option<PathBuf>,
-    /// Optional `agents/` directory inside the package root.
-    pub agents_dir: Option<PathBuf>,
     /// Optional `AGENTS.md` instructions file inside the package root.
     pub instructions_file: Option<PathBuf>,
     /// Theme files discovered under `themes/<name>.toml`, keyed by file stem.
@@ -44,7 +42,7 @@ pub struct PackageRoot {
 pub struct LoadedConfig {
     /// Final merged configuration.
     pub config: Config,
-    /// Ordered list of TOML files loaded (lowest to highest precedence).
+    /// Ordered list of loaded configuration and profile files (lowest to highest precedence).
     pub sources: Vec<PathBuf>,
     /// Discovered package roots in precedence order, deduplicated by canonical path.
     pub package_roots: Vec<PackageRoot>,
@@ -58,8 +56,6 @@ pub struct LoadedConfig {
     pub prompts_dir: Option<PathBuf>,
     /// Optional `AGENTS.md` instructions file inside the user configuration root.
     pub instructions_file: Option<PathBuf>,
-    /// Optional `agents/` directory inside the active configuration root.
-    pub user_agents_dir: Option<PathBuf>,
 }
 
 impl LoadedConfig {
@@ -99,15 +95,6 @@ impl LoadedConfig {
         )
     }
 
-    /// Returns all discovered `agents/` directories from package roots in precedence order.
-    #[must_use]
-    pub fn agent_dirs(&self) -> Vec<PathBuf> {
-        self.package_roots
-            .iter()
-            .filter_map(|pkg| pkg.agents_dir.clone())
-            .collect()
-    }
-
     /// Returns all discovered `AGENTS.md` files from package roots and the config root in
     /// lowest-to-highest precedence order, deduplicated by canonical path.
     #[must_use]
@@ -119,11 +106,6 @@ impl LoadedConfig {
                 .chain(self.instructions_file.clone()),
         )
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-struct ProfileFile {
-    model: String,
 }
 
 pub(super) fn load_from_file(path: &Path) -> Result<LoadedConfig, ConfigError> {
@@ -199,7 +181,6 @@ fn load_layered_root(
     let skills_dir = existing_dir(root_dir.join("skills"));
     let prompts_dir = existing_dir(root_dir.join("prompts"));
     let instructions_file = existing_file(root_dir.join(AGENTS_FILENAME));
-    let user_agents_dir = existing_dir(root_dir.join("agents"));
 
     Ok(LoadedConfig {
         config: final_cfg,
@@ -210,7 +191,6 @@ fn load_layered_root(
         skills_dir,
         prompts_dir,
         instructions_file,
-        user_agents_dir,
     })
 }
 
@@ -257,7 +237,6 @@ fn load_package_root(
 
     let skills_dir = existing_dir(root.join("skills"));
     let prompts_dir = existing_dir(root.join("prompts"));
-    let agents_dir = existing_dir(root.join("agents"));
     let instructions_file = existing_file(root.join(AGENTS_FILENAME));
 
     Ok(PackageRoot {
@@ -266,7 +245,6 @@ fn load_package_root(
         canonical_root,
         skills_dir,
         prompts_dir,
-        agents_dir,
         instructions_file,
         themes,
         tui_presets,
@@ -302,9 +280,20 @@ fn load_root_fragments(
         sources.push(path);
     }
 
-    for (stem, path) in list_named_toml_files(&root_dir.join("profiles"))? {
-        let profile: ProfileFile = read_toml_file(&path)?;
-        insert_named_entry(target, "profiles", stem, toml::Value::String(profile.model));
+    let profiles_dir = root_dir.join("profiles");
+    for (stem, path) in list_named_toml_files(&profiles_dir)? {
+        let profile: AgentProfile = read_toml_file(&path)?;
+        let value = toml::Value::try_from(&profile)
+            .expect("AgentProfile serializes cleanly to a TOML value");
+        insert_named_entry(target, "profiles", stem, value);
+        sources.push(path);
+    }
+
+    for path in list_files_with_ext(&profiles_dir, "md")? {
+        let (name, profile) = parse_profile_file(&path)?;
+        let value = toml::Value::try_from(&profile)
+            .expect("AgentProfile serializes cleanly to a TOML value");
+        insert_named_entry(target, "profiles", name, value);
         sources.push(path);
     }
 
@@ -340,7 +329,7 @@ fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
                 }
                 base.insert(key, value);
             }
-            "providers" | "models" => match (base.get_mut(&key), value) {
+            "providers" | "models" | "profiles" => match (base.get_mut(&key), value) {
                 (Some(toml::Value::Table(base_map)), toml::Value::Table(overlay_map)) => {
                     base_map.extend(overlay_map);
                 }
@@ -472,6 +461,10 @@ fn read_toml_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, Conf
 }
 
 fn list_toml_files(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
+    list_files_with_ext(dir, "toml")
+}
+
+fn list_files_with_ext(dir: &Path, expected_ext: &str) -> Result<Vec<PathBuf>, ConfigError> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -493,10 +486,10 @@ fn list_toml_files(dir: &Path) -> Result<Vec<PathBuf>, ConfigError> {
         let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
             continue;
         };
-        let is_toml = path
+        let has_ext = path
             .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
-        if name.starts_with('.') || !is_toml {
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(expected_ext));
+        if name.starts_with('.') || !has_ext {
             continue;
         }
         match fs::metadata(&path) {

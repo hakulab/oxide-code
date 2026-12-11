@@ -6,7 +6,7 @@ use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, RunContext};
+use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
@@ -287,6 +287,34 @@ pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
         .into_iter()
         .map(|skill| skill.name.clone())
         .collect()
+}
+
+pub(super) fn inject_pinned_skills(
+    skills: &SkillRegistry,
+    pinned: &[String],
+    system: &mut Option<String>,
+    loaded_skills: &mut HashSet<String>,
+) {
+    for raw_name in pinned {
+        let name = raw_name.trim();
+        if name.is_empty() || loaded_skills.contains(name) {
+            continue;
+        }
+        match skills.load_body(name) {
+            Ok(body) => {
+                let formatted = format_loaded_skill(name, &body);
+                append_system_context(system, &formatted);
+                loaded_skills.insert(name.to_owned());
+            }
+            Err(err) => {
+                tracing::warn!(
+                    skill = name,
+                    error = %err,
+                    "skipping missing or unreadable pinned skill"
+                );
+            }
+        }
+    }
 }
 
 fn collect_matching_skills(

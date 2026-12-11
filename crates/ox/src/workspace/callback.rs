@@ -222,7 +222,7 @@ impl WorkspaceHostCallback {
                     )
                 } else if let Some(profile) = complete.profile {
                     return Err(RpcError::invalid_params(format!(
-                        "unknown model profile `{profile}`"
+                        "unknown profile `{profile}`"
                     )));
                 } else {
                     (
@@ -1013,6 +1013,10 @@ mod tests {
         assert_eq!(bare_requests[0].max_output_tokens, Some(128));
 
         let resolved_wire = Arc::new(ScriptedWire::from_turns([text_turn("profile-ok")]));
+        let fast_profile = ox_core::config::AgentProfile {
+            model: Some("fast-wire-model".to_owned()),
+            ..Default::default()
+        };
         let resolver = Arc::new(ConfigModelResolver::new(
             Arc::clone(&resolved_wire) as Arc<dyn Wire>,
             None,
@@ -1025,7 +1029,7 @@ mod tests {
             },
             BTreeMap::new(),
             BTreeMap::new(),
-            BTreeMap::from([("fast".to_owned(), "fast-wire-model".to_owned())]),
+            BTreeMap::from([("fast".to_owned(), fast_profile)]),
             ModelCatalog::default(),
         ));
         let with_resolver = WorkspaceHostCallback::new(

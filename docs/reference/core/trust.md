@@ -11,6 +11,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 
 - **Instructions**: Repository-level `AGENTS.md` at the workspace root (see [System Prompt]).
 - **Skills**: `.agents/skills/` and `.ox/skills/` (see [Skills]).
+- **Agent profiles**: Project-local TOML and Markdown profiles under `.ox/profiles/` (see [Configuration] and [Subagents]).
 - **Local memory**: Memory directories resolved inside the working directory, such as `.ox/memory/` under `memory.mode = "local"` or a relative `[memory].dir` within the workspace (see [Memory]).
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
@@ -48,8 +49,10 @@ trusted_roots = [
 - **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, or `ox run` trusts the current workspace for that invocation without modifying `trusted.toml`. See [CLI].
 
 [CLI]: cli.md
+[Configuration]: configuration.md#profiles
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Memory]: ../extensions/memory.md
 [Models]: models.md
 [Skills]: ../extensions/skills.md
+[Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md

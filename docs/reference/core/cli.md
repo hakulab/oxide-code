@@ -17,7 +17,7 @@ Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 | `--base-url <url>`         | Override the provider base URL                                                 |
 | `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
 | `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when no config file is loaded |
-| `--profile <name>`         | Named profile from `[profiles]` in config (falls back to `default_model`)      |
+| `--profile <name>`         | Named agent profile from config or `profiles/` (fails fast when missing)       |
 | `--reasoning-effort <lvl>` | Reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 | `-s`, `--system <text>`    | Optional system instruction                                                    |
 
@@ -30,7 +30,7 @@ Agent-loop commands (`acp`, `chat`, and `run`) accept these flags:
 | Flag                  | Description                                                                                           |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
 | `-C`, `--cwd <path>`  | Working directory for tools and workspace resources (defaults to current)                             |
-| `--max-turns <count>` | Maximum number of model turns per prompt (defaults to `32`)                                           |
+| `--max-turns <count>` | Maximum number of model turns per prompt (`≥ 1`, defaults to profile `max_turns` or `32`)             |
 | `--trust`             | Trust the working directory for this invocation to load project-local resources (see [Project Trust]) |
 
 ### Session Flags

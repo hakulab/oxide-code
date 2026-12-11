@@ -24,7 +24,7 @@ use crate::runtime::{
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
     SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry, discover_skills,
-    discover_subagent_roles, resolve_workspace_trust, shutdown_plugins,
+    resolve_workspace_trust, shutdown_plugins,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -57,7 +57,7 @@ struct AcpSessionFactory {
     plugins: WorkspacePlugins,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
-    max_turns: usize,
+    max_turns: Option<usize>,
     trust_flag: bool,
 }
 
@@ -75,22 +75,18 @@ impl AcpSessionFactory {
             self.ws.runtime.extensions.user_skills_dir.as_deref(),
             &self.ws.runtime.extensions.package_skill_dirs,
         );
-        let roles = discover_subagent_roles(
-            &workdir,
-            trust_decision,
-            self.ws.runtime.subagent.user_agents_dir.as_deref(),
-            &self.ws.runtime.subagent.package_agent_dirs,
-        );
+        let profiles = self.ws.runtime.subagent.profiles_for_workdir(project_root);
         let reasoning_effort = resolve_reasoning_effort(
             project_root,
             &self.ws.runtime.model.wire_model,
             self.cli_reasoning_effort,
             self.ws.runtime.model.reasoning_effort,
         )?;
-        let model_resolver = self
-            .ws
-            .runtime
-            .build_model_resolver(Arc::clone(&self.ws.wire), reasoning_effort);
+        let model_resolver = self.ws.runtime.build_model_resolver_with_profiles(
+            Arc::clone(&self.ws.wire),
+            reasoning_effort,
+            profiles.clone(),
+        );
         let mut agent_cfg = self
             .ws
             .runtime
@@ -99,14 +95,15 @@ impl AcpSessionFactory {
         let (tools, spawner) = build_tool_registry(
             &self.plugins.clients,
             &skills,
+            self.ws.runtime.active_profile.as_ref(),
             SubagentWiring {
                 wire: &self.ws.wire,
                 wire_model: &self.ws.runtime.model.wire_model,
-                max_turns: self.max_turns,
+                max_turns: agent_cfg.max_turns,
                 max_stop_blocks: agent_cfg.max_stop_blocks,
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
-                roles,
+                profiles: Arc::new(profiles),
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
@@ -438,7 +435,7 @@ mod tests {
                 },
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
-                max_turns: DEFAULT_MAX_TURNS,
+                max_turns: Some(DEFAULT_MAX_TURNS),
                 trust_flag,
             };
 
@@ -520,7 +517,7 @@ mod tests {
             },
             explicit_system: None,
             cli_reasoning_effort: None,
-            max_turns: DEFAULT_MAX_TURNS,
+            max_turns: Some(DEFAULT_MAX_TURNS),
             trust_flag: true,
         };
 
@@ -636,7 +633,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: None,
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: Some(DEFAULT_MAX_TURNS),
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -695,7 +692,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(project_dir.path().to_path_buf()),
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: Some(DEFAULT_MAX_TURNS),
                     trust: true,
                 },
                 session: ephemeral_session_args(),
@@ -852,7 +849,7 @@ mod tests {
                             ..ProviderArgs::default()
                         },
                         cwd: None,
-                        max_turns: DEFAULT_MAX_TURNS,
+                        max_turns: Some(DEFAULT_MAX_TURNS),
                         trust: false,
                     },
                     session: ephemeral_session_args(),
@@ -877,7 +874,7 @@ mod tests {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs::default(),
                     cwd: None,
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: Some(DEFAULT_MAX_TURNS),
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -906,7 +903,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(dir.path().to_path_buf()),
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: Some(DEFAULT_MAX_TURNS),
                     trust: false,
                 },
                 session: ephemeral_session_args(),
@@ -947,7 +944,7 @@ mod tests {
                         ..ProviderArgs::default()
                     },
                     cwd: Some(dir.path().to_path_buf()),
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: Some(DEFAULT_MAX_TURNS),
                     trust: false,
                 },
                 session: SessionArgs {
@@ -1053,6 +1050,7 @@ mod tests {
                 reasoning_effort: None,
                 catalog_model: None,
             },
+            active_profile: None,
             extensions: WorkspaceExtensions::default(),
             tui: RawTuiConfig::default(),
             subagent: SubagentRuntimeConfig::default(),

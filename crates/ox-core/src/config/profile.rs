@@ -1,0 +1,707 @@
+//! Unified named agent profile schema, Markdown / TOML parsing, and directory discovery.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::str::FromStr as _;
+
+use serde::de::{self, MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
+use thiserror::Error;
+
+use crate::client::ReasoningEffort;
+use crate::frontmatter::{self, Frontmatter, FrontmatterError};
+
+const ALLOWED_FRONTMATTER_KEYS: &[&str] = &[
+    "name",
+    "description",
+    "model",
+    "reasoning_effort",
+    "tools",
+    "read_only",
+    "max_turns",
+    "skills",
+];
+
+const LIST_FRONTMATTER_KEYS: &[&str] = &["tools", "skills"];
+
+/// Unified named agent profile usable from CLI (`--profile`), subagents (`invoke_subagent`),
+/// and `host/complete`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
+pub struct AgentProfile {
+    /// Optional short description advertised in `invoke_subagent`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional model key in `[models]` or raw wire model identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional default reasoning effort level.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional allowlist of tool names exposed to the agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    /// Strips mutating tools (`write`, `edit`, `bash`) when `true`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// Optional maximum turn cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_turns: Option<usize>,
+    /// Optional system prompt applied to the agent run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    /// Skill names pinned at session start from the skill registry.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentProfileTable {
+    description: Option<String>,
+    model: Option<String>,
+    reasoning_effort: Option<ReasoningEffort>,
+    tools: Option<Vec<String>>,
+    #[serde(default)]
+    read_only: bool,
+    max_turns: Option<usize>,
+    system_prompt: Option<String>,
+    #[serde(default)]
+    skills: Vec<String>,
+}
+
+impl<'de> Deserialize<'de> for AgentProfile {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        struct AgentProfileVisitor;
+
+        impl<'de> Visitor<'de> for AgentProfileVisitor {
+            type Value = AgentProfile;
+
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("a model name string or an agent profile table")
+            }
+
+            fn visit_str<E>(self, value: &str) -> Result<Self::Value, E>
+            where
+                E: de::Error,
+            {
+                let trimmed = value.trim();
+                if trimmed.is_empty() {
+                    return Err(E::custom("profile model must not be empty"));
+                }
+                Ok(AgentProfile {
+                    model: Some(trimmed.to_owned()),
+                    ..AgentProfile::default()
+                })
+            }
+
+            fn visit_map<A>(self, map: A) -> Result<Self::Value, A::Error>
+            where
+                A: MapAccess<'de>,
+            {
+                let table = AgentProfileTable::deserialize(MapAccessDeserializer::new(map))?;
+                if table.max_turns == Some(0) {
+                    return Err(de::Error::custom("max_turns must be at least 1"));
+                }
+
+                Ok(AgentProfile {
+                    description: normalize_optional_string(table.description),
+                    model: normalize_optional_string(table.model),
+                    reasoning_effort: table.reasoning_effort,
+                    tools: table.tools.map(normalize_string_list),
+                    read_only: table.read_only,
+                    max_turns: table.max_turns,
+                    system_prompt: normalize_optional_string(table.system_prompt),
+                    skills: normalize_string_list(table.skills),
+                })
+            }
+        }
+
+        deserializer.deserialize_any(AgentProfileVisitor)
+    }
+}
+
+/// Errors produced while reading or parsing an [`AgentProfile`] file.
+#[derive(Debug, Error)]
+pub enum ProfileError {
+    /// Underlying filesystem I/O error.
+    #[error("failed to read profile file {path}: {source}")]
+    Io {
+        /// Path to the unreadable profile file.
+        path: PathBuf,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+
+    /// Markdown profile file did not begin with a `---` YAML frontmatter block.
+    #[error("missing YAML frontmatter in {path}")]
+    MissingFrontmatter {
+        /// Path to the profile file.
+        path: PathBuf,
+    },
+
+    /// Markdown frontmatter was unclosed, malformed, or contained unknown or invalid keys.
+    #[error("malformed YAML frontmatter in {path}: {reason}")]
+    MalformedFrontmatter {
+        /// Path to the profile file.
+        path: PathBuf,
+        /// Description of the parse or validation failure.
+        reason: String,
+    },
+
+    /// TOML profile file failed to parse or validate.
+    #[error("failed to parse TOML profile file {path}: {source}")]
+    Toml {
+        /// Path to the malformed TOML file.
+        path: PathBuf,
+        /// Underlying TOML parse error.
+        source: toml::de::Error,
+    },
+}
+
+/// Reads and parses a Markdown [`AgentProfile`] from `path`, returning `(name, profile)`.
+pub fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), ProfileError> {
+    let content = std::fs::read_to_string(path).map_err(|source| ProfileError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    parse_profile_content(path, &content)
+}
+
+/// Parses a Markdown [`AgentProfile`] from YAML frontmatter and body `content`.
+///
+/// Uses the trimmed frontmatter `name` as the profile key, or `path.file_stem()` when absent.
+pub fn parse_profile_content(
+    path: &Path,
+    content: &str,
+) -> Result<(String, AgentProfile), ProfileError> {
+    let parsed = frontmatter::parse(content).map_err(|err| match err {
+        FrontmatterError::Missing => ProfileError::MissingFrontmatter {
+            path: path.to_path_buf(),
+        },
+
+        FrontmatterError::Malformed(reason) => ProfileError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason,
+        },
+    })?;
+
+    validate_frontmatter_keys(path, &parsed)?;
+
+    let name = optional_trimmed(&parsed, "name")
+        .or_else(|| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::trim)
+                .filter(|stem| !stem.is_empty())
+                .map(str::to_owned)
+        })
+        .ok_or_else(|| ProfileError::MalformedFrontmatter {
+            path: path.to_path_buf(),
+            reason: "profile name missing from frontmatter and filename".to_owned(),
+        })?;
+
+    let description = optional_trimmed(&parsed, "description");
+    let model = optional_trimmed(&parsed, "model");
+
+    let reasoning_effort = match optional_trimmed(&parsed, "reasoning_effort") {
+        Some(raw) => Some(ReasoningEffort::from_str(&raw).map_err(|reason| {
+            ProfileError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason,
+            }
+        })?),
+        None => None,
+    };
+
+    let tools = parse_optional_list(&parsed, "tools");
+    let skills = parse_optional_list(&parsed, "skills").unwrap_or_default();
+
+    let max_turns = match optional_trimmed(&parsed, "max_turns") {
+        Some(raw) => {
+            let parsed_i64 =
+                raw.parse::<i64>()
+                    .map_err(|_| ProfileError::MalformedFrontmatter {
+                        path: path.to_path_buf(),
+                        reason: format!(
+                            "invalid max_turns `{raw}`: expected an integer in 1..={}",
+                            i64::MAX
+                        ),
+                    })?;
+            let parsed_turns = usize::try_from(parsed_i64)
+                .ok()
+                .filter(|&turns| turns >= 1)
+                .ok_or_else(|| ProfileError::MalformedFrontmatter {
+                    path: path.to_path_buf(),
+                    reason: format!(
+                        "invalid max_turns `{raw}`: expected an integer in 1..={}",
+                        i64::MAX
+                    ),
+                })?;
+            Some(parsed_turns)
+        }
+        None => None,
+    };
+
+    let read_only = match optional_trimmed(&parsed, "read_only").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => {
+            return Err(ProfileError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason: format!("invalid read_only `{other}`: expected `true` or `false`"),
+            });
+        }
+    };
+
+    let body = parsed.body.replace("\r\n", "\n");
+    let trimmed_body = body.trim();
+    let system_prompt = (!trimmed_body.is_empty()).then(|| trimmed_body.to_owned());
+
+    Ok((
+        name,
+        AgentProfile {
+            description,
+            model,
+            reasoning_effort,
+            tools,
+            read_only,
+            max_turns,
+            system_prompt,
+            skills,
+        },
+    ))
+}
+
+/// Discovers non-hidden `*.toml` and `*.md` profile files inside `dir`.
+///
+/// Scans `*.toml` files first and `*.md` files second, each sorted by filename, so Markdown
+/// overrides TOML on key collisions within the same directory. Symlinks to regular files are
+/// followed, and missing directories or malformed files are skipped with warnings.
+#[must_use]
+pub fn discover_profiles_in_dir(dir: &Path) -> BTreeMap<String, AgentProfile> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return BTreeMap::new(),
+        Err(err) => {
+            tracing::warn!(
+                dir = %dir.display(),
+                error = %err,
+                "failed to read profiles directory"
+            );
+            return BTreeMap::new();
+        }
+    };
+
+    let mut toml_files = Vec::new();
+    let mut md_files = Vec::new();
+
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                tracing::warn!(
+                    dir = %dir.display(),
+                    error = %err,
+                    "failed to read profile directory entry"
+                );
+                continue;
+            }
+        };
+        let path = entry.path();
+        let Some(file_name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if file_name.starts_with('.') {
+            continue;
+        }
+        let is_toml = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("toml"));
+        let is_md = path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"));
+        if !is_toml && !is_md {
+            continue;
+        }
+
+        match std::fs::metadata(&path) {
+            Ok(meta) if meta.is_file() => {
+                if is_toml {
+                    toml_files.push(path);
+                } else {
+                    md_files.push(path);
+                }
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "skipping unreadable profile file"
+                );
+            }
+        }
+    }
+
+    toml_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+    md_files.sort_by(|a, b| a.file_name().cmp(&b.file_name()));
+
+    let mut profiles = BTreeMap::new();
+
+    for path in toml_files {
+        let Some(stem) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::trim)
+            .filter(|stem| !stem.is_empty())
+        else {
+            continue;
+        };
+        match parse_toml_profile_file(&path) {
+            Ok(profile) => {
+                profiles.insert(stem.to_owned(), profile);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "skipping invalid TOML profile file"
+                );
+            }
+        }
+    }
+
+    for path in md_files {
+        match parse_profile_file(&path) {
+            Ok((name, profile)) => {
+                profiles.insert(name, profile);
+            }
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "skipping invalid Markdown profile file"
+                );
+            }
+        }
+    }
+
+    profiles
+}
+
+fn parse_toml_profile_file(path: &Path) -> Result<AgentProfile, ProfileError> {
+    let raw = std::fs::read_to_string(path).map_err(|source| ProfileError::Io {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    toml::from_str(&raw).map_err(|source| ProfileError::Toml {
+        path: path.to_path_buf(),
+        source,
+    })
+}
+
+fn validate_frontmatter_keys(path: &Path, parsed: &Frontmatter<'_>) -> Result<(), ProfileError> {
+    for key in parsed.fields.keys().chain(parsed.lists.keys()) {
+        if !ALLOWED_FRONTMATTER_KEYS.contains(&key.as_str()) {
+            return Err(ProfileError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason: format!("unknown frontmatter key `{key}`"),
+            });
+        }
+    }
+
+    for key in parsed.lists.keys() {
+        if !LIST_FRONTMATTER_KEYS.contains(&key.as_str()) {
+            return Err(ProfileError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason: format!("frontmatter key `{key}` must be a scalar value"),
+            });
+        }
+    }
+
+    Ok(())
+}
+
+fn normalize_optional_string(value: Option<String>) -> Option<String> {
+    value.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    })
+}
+
+fn normalize_string_list(items: Vec<String>) -> Vec<String> {
+    items
+        .into_iter()
+        .map(|item| item.trim().to_owned())
+        .filter(|item| !item.is_empty())
+        .collect()
+}
+
+fn optional_trimmed(parsed: &Frontmatter<'_>, key: &str) -> Option<String> {
+    parsed
+        .get(key)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
+}
+
+fn parse_optional_list(parsed: &Frontmatter<'_>, key: &str) -> Option<Vec<String>> {
+    if let Some(items) = parsed.get_list(key) {
+        let list = items
+            .iter()
+            .map(|item| item.trim())
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect();
+        return Some(list);
+    }
+
+    parsed.get(key).map(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .filter(|item| !item.is_empty())
+            .map(str::to_owned)
+            .collect()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use indoc::{formatdoc, indoc};
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::config::Config;
+    use crate::test_support::TEST_MODEL;
+
+    #[test]
+    fn toml_profile_deserializes_string_shorthand_and_full_table() {
+        let raw = formatdoc! {r#"
+            [profiles]
+            fast = "  {TEST_MODEL}  "
+
+            [profiles.reviewer]
+            description = "  Read-only reviewer  "
+            model = "  smart  "
+            reasoning_effort = "high"
+            tools = ["read", " ", "grep"]
+            read_only = true
+            max_turns = 6
+            system_prompt = "  Review carefully.  "
+            skills = ["rust", " ", "security"]
+
+            [profiles.empty_tools]
+            tools = []
+            description = "   "
+            model = " "
+            system_prompt = ""
+        "#};
+
+        let cfg = Config::from_toml(&raw).expect("parse profiles");
+        assert_eq!(
+            cfg.profile("fast"),
+            Some(&AgentProfile {
+                model: Some(TEST_MODEL.to_owned()),
+                ..AgentProfile::default()
+            })
+        );
+        assert_eq!(
+            cfg.profile("reviewer"),
+            Some(&AgentProfile {
+                description: Some("Read-only reviewer".to_owned()),
+                model: Some("smart".to_owned()),
+                reasoning_effort: Some(ReasoningEffort::High),
+                tools: Some(vec!["read".to_owned(), "grep".to_owned()]),
+                read_only: true,
+                max_turns: Some(6),
+                system_prompt: Some("Review carefully.".to_owned()),
+                skills: vec!["rust".to_owned(), "security".to_owned()],
+            })
+        );
+        assert_eq!(
+            cfg.profile("empty_tools"),
+            Some(&AgentProfile {
+                tools: Some(Vec::new()),
+                ..AgentProfile::default()
+            })
+        );
+
+        let serialized =
+            toml::Value::try_from(cfg.profile("reviewer").unwrap()).expect("serialize profile");
+        let round_trip: AgentProfile = serialized.try_into().expect("round-trip profile");
+        assert_eq!(&round_trip, cfg.profile("reviewer").unwrap());
+    }
+
+    #[test]
+    fn toml_profile_rejects_empty_shorthand_zero_max_turns_and_unknown_fields() {
+        let cases = [
+            ("blank string", "[profiles]\nfast = \"   \"\n"),
+            ("zero max_turns", "[profiles.bad]\nmax_turns = 0\n"),
+            ("unknown field", "[profiles.bad]\nunknown_key = true\n"),
+        ];
+
+        for (label, raw) in cases {
+            assert!(Config::from_toml(raw).is_err(), "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn markdown_profile_parses_fields_csv_and_stem_fallback() {
+        let full = indoc! {"
+            ---
+            name: explorer
+            description: Fast codebase explorer
+            model: fast
+            reasoning_effort: low
+            tools:
+              - read
+              - grep
+            read_only: true
+            max_turns: 8
+            skills:
+              - rust
+              - architecture
+            ---
+
+            Inspect files carefully.\r\nKeep notes concise.
+        "};
+        let (name, parsed) =
+            parse_profile_content(Path::new("ignored.md"), full).expect("parse full md profile");
+        assert_eq!(name, "explorer");
+        assert_eq!(
+            parsed.description.as_deref(),
+            Some("Fast codebase explorer")
+        );
+        assert_eq!(parsed.model.as_deref(), Some("fast"));
+        assert_eq!(parsed.reasoning_effort, Some(ReasoningEffort::Low));
+        assert_eq!(
+            parsed.tools,
+            Some(vec!["read".to_owned(), "grep".to_owned()])
+        );
+        assert!(parsed.read_only);
+        assert_eq!(parsed.max_turns, Some(8));
+        assert_eq!(
+            parsed.skills,
+            vec!["rust".to_owned(), "architecture".to_owned()]
+        );
+        assert_eq!(
+            parsed.system_prompt.as_deref(),
+            Some("Inspect files carefully.\nKeep notes concise.")
+        );
+
+        let csv = indoc! {"
+            ---
+            tools: read, edit
+            skills: rust, testing
+            ---
+        "};
+        let (stem_name, parsed_csv) =
+            parse_profile_content(Path::new("coder.md"), csv).expect("parse stem fallback");
+        assert_eq!(stem_name, "coder");
+        assert_eq!(
+            parsed_csv.tools,
+            Some(vec!["read".to_owned(), "edit".to_owned()])
+        );
+        assert_eq!(
+            parsed_csv.skills,
+            vec!["rust".to_owned(), "testing".to_owned()]
+        );
+        assert_eq!(parsed_csv.system_prompt, None);
+    }
+
+    #[test]
+    fn markdown_profile_rejects_unknown_keys_and_invalid_values() {
+        let cases = [
+            ("missing frontmatter", "just body"),
+            ("unknown key", "---\nextra: 1\n---\n"),
+            ("profile key removed", "---\nprofile: fast\n---\n"),
+            ("list on scalar key", "---\nmodel:\n  - a\n---\n"),
+            (
+                "invalid reasoning_effort",
+                "---\nreasoning_effort: turbo\n---\n",
+            ),
+            ("zero max_turns", "---\nmax_turns: 0\n---\n"),
+            (
+                "max_turns exceeds i64::MAX",
+                "---\nmax_turns: 9223372036854775808\n---\n",
+            ),
+            ("invalid read_only", "---\nread_only: maybe\n---\n"),
+        ];
+
+        for (label, doc) in cases {
+            assert!(
+                parse_profile_content(Path::new("bad.md"), doc).is_err(),
+                "case `{label}`"
+            );
+        }
+    }
+
+    #[test]
+    fn discover_profiles_in_dir_orders_md_over_toml_follows_symlinks_and_skips_bad_files() {
+        let dir = tempdir().unwrap();
+        let profiles_dir = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+
+        std::fs::write(
+            profiles_dir.join("shared.toml"),
+            indoc! {r#"
+                model = "from-toml"
+                description = "TOML version"
+            "#},
+        )
+        .unwrap();
+        std::fs::write(
+            profiles_dir.join("shared.md"),
+            indoc! {"
+                ---
+                model: from-md
+                description: Markdown version
+                ---
+                Body from md.
+            "},
+        )
+        .unwrap();
+        std::fs::write(profiles_dir.join("toml-only.toml"), "model = \"only\"\n").unwrap();
+        std::fs::write(profiles_dir.join(".hidden.md"), "---\nmodel: nope\n---\n").unwrap();
+        std::fs::write(profiles_dir.join("broken.md"), "no frontmatter").unwrap();
+        std::fs::write(profiles_dir.join("broken.toml"), "max_turns = 0\n").unwrap();
+        std::fs::write(profiles_dir.join("notes.txt"), "ignored").unwrap();
+
+        let symlink_target = dir.path().join("linked-target.md");
+        std::fs::write(
+            &symlink_target,
+            indoc! {"
+                ---
+                name: linked
+                description: Via symlink
+                ---
+            "},
+        )
+        .unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&symlink_target, profiles_dir.join("linked.md")).unwrap();
+
+        let discovered = discover_profiles_in_dir(&profiles_dir);
+        assert_eq!(discovered["shared"].model.as_deref(), Some("from-md"));
+        assert_eq!(
+            discovered["shared"].description.as_deref(),
+            Some("Markdown version")
+        );
+        assert_eq!(discovered["toml-only"].model.as_deref(), Some("only"));
+        assert!(!discovered.contains_key("hidden"));
+        assert!(!discovered.contains_key("broken"));
+        #[cfg(unix)]
+        assert_eq!(
+            discovered["linked"].description.as_deref(),
+            Some("Via symlink")
+        );
+
+        assert!(discover_profiles_in_dir(&dir.path().join("missing")).is_empty());
+    }
+}

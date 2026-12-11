@@ -26,8 +26,8 @@ use self::plugins::{
     collect_plugin_prompt_sections, resolve_effective_plugins, spawn_plugins_and_hooks,
 };
 pub(crate) use self::plugins::{SubagentWiring, build_tool_registry, shutdown_plugins};
+pub(crate) use self::prompt::discover_skills;
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
-pub(crate) use self::prompt::{discover_skills, discover_subagent_roles};
 use crate::WorkspaceArgs;
 use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
 
@@ -115,18 +115,14 @@ impl WorkspaceRuntime {
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
         let plugins = self.start_plugins(state_db_path, hint_tx).await?;
-        let roles = discover_subagent_roles(
-            &self.workdir,
-            self.trust,
-            self.runtime.subagent.user_agents_dir.as_deref(),
-            &self.runtime.subagent.package_agent_dirs,
-        );
+        let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
             .runtime
             .build_model_resolver(Arc::clone(&self.wire), agent_cfg.reasoning_effort);
         let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             &skills,
+            self.runtime.active_profile.as_ref(),
             SubagentWiring {
                 wire: &self.wire,
                 wire_model: &agent_cfg.model,
@@ -134,7 +130,7 @@ impl WorkspaceRuntime {
                 max_stop_blocks: agent_cfg.max_stop_blocks,
                 hooks: &plugins.hook_runner,
                 model_resolver,
-                roles,
+                profiles,
             },
         );
         plugins.host_callback.set_tools(Arc::clone(&tools));
@@ -233,7 +229,7 @@ fn resolve_workspace_trust_in_store(
 
     _ = write!(
         writer,
-        "Trust workspace {} to load project-local AGENTS.md, skills, MCP configs, and prompt overrides? [y/N] ",
+        "Trust workspace {} to load project-local AGENTS.md, skills, profiles, MCP configs, and prompt overrides? [y/N] ",
         workdir.display()
     );
     _ = writer.flush();
