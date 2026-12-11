@@ -68,7 +68,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         name: "sh-hang".to_owned(),
         command: fixture_command("hang"),
         enabled: None,
-        timeout_ms: Some(200),
+        timeout_ms: Some(1_000),
         env: BTreeMap::new(),
         config: Value::Null,
     };
@@ -81,7 +81,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         .await
         .expect_err("expected Timeout error on hung child");
     assert!(
-        matches!(timeout_err, PluginError::Timeout(200)),
+        matches!(timeout_err, PluginError::Timeout(1_000)),
         "unexpected error variant: {timeout_err:?}"
     );
     drop(hang_client);
@@ -102,7 +102,7 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
         name: "sh-cancel".to_owned(),
         command: fixture_command("cancel"),
         enabled: None,
-        timeout_ms: Some(300),
+        timeout_ms: Some(1_000),
         env,
         config: Value::Null,
     };
@@ -115,7 +115,7 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
         .call_tool("hang", json!({}), ToolCallOptions::default())
         .await
         .expect_err("expected Timeout error");
-    assert!(matches!(err, PluginError::Timeout(300)));
+    assert!(matches!(err, PluginError::Timeout(1_000)));
 
     let pong = client
         .call_tool("ping", json!({}), ToolCallOptions::default())

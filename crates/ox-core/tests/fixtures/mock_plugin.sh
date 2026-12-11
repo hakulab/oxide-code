@@ -6,7 +6,14 @@ set -eu
 mode=$1
 
 extract_id() {
-  printf '%s' "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'
+  id_key='"id":'
+  case "$1" in
+    *"$id_key"*)
+      rest=${1#*"$id_key"}
+      rest=${rest#"${rest%%[![:space:]]*}"}
+      printf '%s' "${rest%%[!0-9]*}"
+      ;;
+  esac
 }
 
 reply() {
