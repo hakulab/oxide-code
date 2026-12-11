@@ -5,7 +5,7 @@ pub use ox_protocol::tui::{
     ThemeStyle,
 };
 
-use crate::color::{Color, Modifiers, Style, resolve_theme_style};
+use crate::color::{Effects, Style, resolve_theme_style, rgb};
 use crate::config::StatusLineConfig;
 
 /// Resolved concrete styles derived from [`ThemeInput`].
@@ -39,18 +39,18 @@ pub struct ResolvedTheme {
 /// defaults for omitted base slots.
 pub fn resolve_theme(theme: &ThemeInput) -> ResolvedTheme {
     let default_status_bar = Style::default()
-        .fg(Color::Rgb(0xcd, 0xd6, 0xf4))
-        .bg(Color::Rgb(0x31, 0x32, 0x44));
-    let default_muted = Style::default().fg(Color::Rgb(0x6c, 0x70, 0x86));
-    let default_border = Style::default().fg(Color::Rgb(0x45, 0x47, 0x5a));
-    let default_border_focused = Style::default().fg(Color::Rgb(0xb4, 0xbe, 0xfe));
+        .fg(rgb(0xcd, 0xd6, 0xf4))
+        .bg(rgb(0x31, 0x32, 0x44));
+    let default_muted = Style::default().fg(rgb(0x6c, 0x70, 0x86));
+    let default_border = Style::default().fg(rgb(0x45, 0x47, 0x5a));
+    let default_border_focused = Style::default().fg(rgb(0xb4, 0xbe, 0xfe));
     let default_selected = Style::default()
-        .fg(Color::Rgb(0x1e, 0x1e, 0x2e))
-        .bg(Color::Rgb(0xb4, 0xbe, 0xfe))
-        .add_modifier(Modifiers::BOLD);
-    let default_tool_ok = Style::default().fg(Color::Rgb(0x89, 0xb4, 0xfa));
-    let default_tool_running = Style::default().fg(Color::Rgb(0xf9, 0xe2, 0xaf));
-    let default_tool_error = Style::default().fg(Color::Rgb(0xf3, 0x8b, 0xa8));
+        .fg(rgb(0x1e, 0x1e, 0x2e))
+        .bg(rgb(0xb4, 0xbe, 0xfe))
+        .add_effect(Effects::BOLD);
+    let default_tool_ok = Style::default().fg(rgb(0x89, 0xb4, 0xfa));
+    let default_tool_running = Style::default().fg(rgb(0xf9, 0xe2, 0xaf));
+    let default_tool_error = Style::default().fg(rgb(0xf3, 0x8b, 0xa8));
 
     ResolvedTheme {
         status_bar: theme

@@ -1,9 +1,8 @@
 //! Statusline layout, segment, and context usage threshold configuration.
 
-use std::fmt;
+use serde::{Deserialize, Serialize};
 
-use serde::de::{self, IntoDeserializer as _, MapAccess, Visitor, value::MapAccessDeserializer};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use crate::protocol::ThemeStyle;
 
 const DEFAULT_CONTEXT_WARN_PCT: u8 = 50;
 const DEFAULT_CONTEXT_ERROR_PCT: u8 = 80;
@@ -49,45 +48,7 @@ pub enum StatusLineStyle {
     Powerline,
 }
 
-/// Optional per-segment foreground, background, and text modifier overrides.
-///
-/// Colors accept `#RRGGBB` hex strings or named ANSI colors.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SegmentStyle {
-    /// Foreground color (`#RRGGBB` hex or ANSI color name).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub fg: Option<String>,
-    /// Background color (`#RRGGBB` hex or ANSI color name).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bg: Option<String>,
-    /// Bold text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub bold: Option<bool>,
-    /// Dim text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub dim: Option<bool>,
-    /// Italic text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub italic: Option<bool>,
-    /// Underlined text modifier.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub underlined: Option<bool>,
-}
-
-impl SegmentStyle {
-    /// Returns `true` when no color or modifier override is configured.
-    pub const fn is_empty(&self) -> bool {
-        self.fg.is_none()
-            && self.bg.is_none()
-            && self.bold.is_none()
-            && self.dim.is_none()
-            && self.italic.is_none()
-            && self.underlined.is_none()
-    }
-}
-
-/// Underlying segment kind carried by [`StatusSegment::Styled`].
+/// Underlying segment kind carried by [`StatusSegment`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StatusSegmentKind {
     /// Active model identifier.
@@ -102,285 +63,100 @@ pub enum StatusSegmentKind {
     Command(Vec<String>),
 }
 
-/// Borrowed view of a [`StatusSegment`] without its optional style or priority overrides.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum StatusSegmentRef<'a> {
-    /// Active model identifier.
-    Model,
-    /// Context token usage with 3-tier color thresholds.
-    Context,
-    /// Tool expansion indicator (shown only when expanded).
-    Expanded,
-    /// Active agent status (shown only when busy).
-    Status,
-    /// Output of an external command rendered as a single segment.
-    Command(&'a [String]),
-}
-
-/// Built-in or command-backed segment rendered in segment mode.
+/// Built-in or command-backed segment rendered in the statusline.
 ///
 /// Deserializes from a built-in segment name string or an object specifying `segment` or `command`
-/// with optional [`SegmentStyle`] fields and a `priority` override.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum StatusSegment {
-    /// Active model identifier.
-    Model,
-    /// Context token usage with 3-tier color thresholds.
-    Context,
-    /// Tool expansion indicator (shown only when expanded).
-    Expanded,
-    /// Active agent status (shown only when busy).
-    Status,
-    /// Output of an external command rendered as a single segment.
-    Command(Vec<String>),
-    /// Built-in or command segment paired with per-segment style or priority overrides.
-    Styled {
-        /// Underlying segment kind.
-        segment: StatusSegmentKind,
-        /// Per-segment foreground, background, and modifier overrides.
-        style: SegmentStyle,
-        /// Optional layout priority override (higher values survive narrower widths longer).
-        priority: Option<i32>,
-    },
+/// with optional [`ThemeStyle`] fields and a `priority` override.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "SegmentRepr", into = "SegmentRepr")]
+pub struct StatusSegment {
+    /// Underlying segment kind.
+    pub kind: StatusSegmentKind,
+    /// Per-segment foreground, background, and modifier overrides.
+    pub style: ThemeStyle,
+    /// Optional layout priority override (higher values survive narrower widths longer).
+    pub priority: Option<i32>,
 }
 
 impl StatusSegment {
-    /// Attaches per-segment style overrides, preserving any priority override and returning the
-    /// bare variant when both `style` and `priority` are unset.
+    /// Creates a segment of `kind` with default style and priority.
+    pub fn new(kind: StatusSegmentKind) -> Self {
+        Self {
+            kind,
+            style: ThemeStyle::default(),
+            priority: None,
+        }
+    }
+
+    /// Creates a built-in `model` segment.
+    pub fn model() -> Self {
+        Self::new(StatusSegmentKind::Model)
+    }
+
+    /// Creates a built-in `context` segment.
+    pub fn context() -> Self {
+        Self::new(StatusSegmentKind::Context)
+    }
+
+    /// Creates a built-in `expanded` segment.
+    pub fn expanded() -> Self {
+        Self::new(StatusSegmentKind::Expanded)
+    }
+
+    /// Creates a built-in `status` segment.
+    pub fn status() -> Self {
+        Self::new(StatusSegmentKind::Status)
+    }
+
+    /// Creates a command-backed segment.
+    pub fn command_segment(argv: Vec<String>) -> Self {
+        Self::new(StatusSegmentKind::Command(argv))
+    }
+
+    /// Attaches per-segment style overrides.
     #[must_use]
-    pub fn with_style(self, style: SegmentStyle) -> Self {
-        let (kind, _, priority) = self.into_parts();
-        if style.is_empty() && priority.is_none() {
-            Self::from_kind(kind)
-        } else {
-            Self::Styled {
-                segment: kind,
-                style,
-                priority,
-            }
-        }
+    pub fn with_style(mut self, style: ThemeStyle) -> Self {
+        self.style = style;
+        self
     }
 
-    /// Attaches an explicit layout priority override, preserving any style overrides.
+    /// Attaches an explicit layout priority override.
     #[must_use]
-    pub fn with_priority(self, priority: i32) -> Self {
-        let (kind, style, _) = self.into_parts();
-        Self::Styled {
-            segment: kind,
-            style,
-            priority: Some(priority),
-        }
-    }
-
-    /// Returns a borrowed view of the underlying segment kind without style or priority overrides.
-    pub fn kind_ref(&self) -> StatusSegmentRef<'_> {
-        match self {
-            Self::Model
-            | Self::Styled {
-                segment: StatusSegmentKind::Model,
-                ..
-            } => StatusSegmentRef::Model,
-            Self::Context
-            | Self::Styled {
-                segment: StatusSegmentKind::Context,
-                ..
-            } => StatusSegmentRef::Context,
-            Self::Expanded
-            | Self::Styled {
-                segment: StatusSegmentKind::Expanded,
-                ..
-            } => StatusSegmentRef::Expanded,
-            Self::Status
-            | Self::Styled {
-                segment: StatusSegmentKind::Status,
-                ..
-            } => StatusSegmentRef::Status,
-            Self::Command(cmd)
-            | Self::Styled {
-                segment: StatusSegmentKind::Command(cmd),
-                ..
-            } => StatusSegmentRef::Command(cmd.as_slice()),
-        }
-    }
-
-    /// Returns the per-segment style overrides, if any.
-    pub const fn style(&self) -> Option<&SegmentStyle> {
-        match self {
-            Self::Styled { style, .. } if !style.is_empty() => Some(style),
-            Self::Model
-            | Self::Context
-            | Self::Expanded
-            | Self::Status
-            | Self::Command(_)
-            | Self::Styled { .. } => None,
-        }
-    }
-
-    /// Returns the explicit layout priority override, if configured.
-    pub const fn priority(&self) -> Option<i32> {
-        match self {
-            Self::Styled { priority, .. } => *priority,
-            Self::Model | Self::Context | Self::Expanded | Self::Status | Self::Command(_) => None,
-        }
+    pub const fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = Some(priority);
+        self
     }
 
     /// Returns the effective layout priority, falling back to the segment kind's default.
     ///
     /// Higher values are kept longer and hidden last when horizontal space is tight.
-    pub fn effective_priority(&self) -> i32 {
-        self.priority().unwrap_or(match self.kind_ref() {
-            StatusSegmentRef::Model => 100,
-            StatusSegmentRef::Status => 60,
-            StatusSegmentRef::Context => 50,
-            StatusSegmentRef::Command(_) => 40,
-            StatusSegmentRef::Expanded => 10,
-        })
+    pub const fn effective_priority(&self) -> i32 {
+        match self.priority {
+            Some(priority) => priority,
+            None => match self.kind {
+                StatusSegmentKind::Model => 100,
+                StatusSegmentKind::Status => 60,
+                StatusSegmentKind::Context => 50,
+                StatusSegmentKind::Command(_) => 40,
+                StatusSegmentKind::Expanded => 10,
+            },
+        }
     }
 
     /// Returns the command argv if this segment is command-backed.
     pub fn command(&self) -> Option<&[String]> {
-        match self.kind_ref() {
-            StatusSegmentRef::Command(cmd) => Some(cmd),
-            StatusSegmentRef::Model
-            | StatusSegmentRef::Context
-            | StatusSegmentRef::Expanded
-            | StatusSegmentRef::Status => None,
+        match &self.kind {
+            StatusSegmentKind::Command(cmd) => Some(cmd.as_slice()),
+            StatusSegmentKind::Model
+            | StatusSegmentKind::Context
+            | StatusSegmentKind::Expanded
+            | StatusSegmentKind::Status => None,
         }
     }
 
-    fn into_parts(self) -> (StatusSegmentKind, SegmentStyle, Option<i32>) {
-        match self {
-            Self::Model => (StatusSegmentKind::Model, SegmentStyle::default(), None),
-            Self::Context => (StatusSegmentKind::Context, SegmentStyle::default(), None),
-            Self::Expanded => (StatusSegmentKind::Expanded, SegmentStyle::default(), None),
-            Self::Status => (StatusSegmentKind::Status, SegmentStyle::default(), None),
-            Self::Command(cmd) => (
-                StatusSegmentKind::Command(cmd),
-                SegmentStyle::default(),
-                None,
-            ),
-            Self::Styled {
-                segment,
-                style,
-                priority,
-            } => (segment, style, priority),
-        }
-    }
-
-    fn from_kind(kind: StatusSegmentKind) -> Self {
-        match kind {
-            StatusSegmentKind::Model => Self::Model,
-            StatusSegmentKind::Context => Self::Context,
-            StatusSegmentKind::Expanded => Self::Expanded,
-            StatusSegmentKind::Status => Self::Status,
-            StatusSegmentKind::Command(cmd) => Self::Command(cmd),
-        }
-    }
-}
-
-impl Serialize for StatusSegment {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Model => serializer.serialize_str("model"),
-            Self::Context => serializer.serialize_str("context"),
-            Self::Expanded => serializer.serialize_str("expanded"),
-            Self::Status => serializer.serialize_str("status"),
-            Self::Command(cmd) => StatusSegmentTable {
-                segment: None,
-                command: Some(cmd.clone()),
-                fg: None,
-                bg: None,
-                bold: None,
-                dim: None,
-                italic: None,
-                underlined: None,
-                priority: None,
-            }
-            .serialize(serializer),
-            Self::Styled {
-                segment,
-                style,
-                priority,
-            } => {
-                if style.is_empty() && priority.is_none() {
-                    return Self::from_kind(segment.clone()).serialize(serializer);
-                }
-                let (builtin, command) = match segment {
-                    StatusSegmentKind::Model => (Some(BuiltinSegmentName::Model), None),
-                    StatusSegmentKind::Context => (Some(BuiltinSegmentName::Context), None),
-                    StatusSegmentKind::Expanded => (Some(BuiltinSegmentName::Expanded), None),
-                    StatusSegmentKind::Status => (Some(BuiltinSegmentName::Status), None),
-                    StatusSegmentKind::Command(cmd) => (None, Some(cmd.clone())),
-                };
-                StatusSegmentTable {
-                    segment: builtin,
-                    command,
-                    fg: style.fg.clone(),
-                    bg: style.bg.clone(),
-                    bold: style.bold,
-                    dim: style.dim,
-                    italic: style.italic,
-                    underlined: style.underlined,
-                    priority: *priority,
-                }
-                .serialize(serializer)
-            }
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for StatusSegment {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct StatusSegmentVisitor;
-
-        impl<'de> Visitor<'de> for StatusSegmentVisitor {
-            type Value = StatusSegment;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(
-                    "a built-in segment name (`model`, `context`, `expanded`, `status`) \
-                     or a segment object with `segment` or `command`",
-                )
-            }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
-                let builtin = BuiltinSegmentName::deserialize(value.into_deserializer())?;
-                Ok(StatusSegment::from_kind(builtin.into_kind()))
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                let table = StatusSegmentTable::deserialize(MapAccessDeserializer::new(map))?;
-                let kind = match (table.segment, table.command) {
-                    (Some(builtin), None) => builtin.into_kind(),
-                    (None, Some(cmd)) => StatusSegmentKind::Command(cmd),
-                    (Some(_), Some(_)) => {
-                        return Err(de::Error::custom(
-                            "statusline segment cannot specify both `segment` and `command`",
-                        ));
-                    }
-                    (None, None) => {
-                        return Err(de::Error::custom(
-                            "statusline segment object must specify either `segment` or `command`",
-                        ));
-                    }
-                };
-                let style = SegmentStyle {
-                    fg: table.fg,
-                    bg: table.bg,
-                    bold: table.bold,
-                    dim: table.dim,
-                    italic: table.italic,
-                    underlined: table.underlined,
-                };
-                let seg = StatusSegment::from_kind(kind).with_style(style);
-                Ok(match table.priority {
-                    Some(priority) => seg.with_priority(priority),
-                    None => seg,
-                })
-            }
-        }
-
-        deserializer.deserialize_any(StatusSegmentVisitor)
+    /// Returns `true` when any per-segment style override is configured.
+    pub fn has_style_override(&self) -> bool {
+        self.style != ThemeStyle::default()
     }
 }
 
@@ -405,34 +181,84 @@ impl BuiltinSegmentName {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StatusSegmentTable {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    segment: Option<BuiltinSegmentName>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    command: Option<Vec<String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fg: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bg: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    bold: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    dim: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    italic: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    underlined: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    priority: Option<i32>,
+#[serde(untagged)]
+enum SegmentRepr {
+    Builtin(BuiltinSegmentName),
+    Object {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        segment: Option<BuiltinSegmentName>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        command: Option<Vec<String>>,
+        #[serde(flatten)]
+        style: ThemeStyle,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        priority: Option<i32>,
+    },
+}
+
+impl From<StatusSegment> for SegmentRepr {
+    fn from(seg: StatusSegment) -> Self {
+        let is_bare = !seg.has_style_override() && seg.priority.is_none();
+        let (segment, command) = match seg.kind {
+            StatusSegmentKind::Model => (Some(BuiltinSegmentName::Model), None),
+            StatusSegmentKind::Context => (Some(BuiltinSegmentName::Context), None),
+            StatusSegmentKind::Expanded => (Some(BuiltinSegmentName::Expanded), None),
+            StatusSegmentKind::Status => (Some(BuiltinSegmentName::Status), None),
+            StatusSegmentKind::Command(cmd) => (None, Some(cmd)),
+        };
+        if let Some(name) = segment
+            && is_bare
+        {
+            return Self::Builtin(name);
+        }
+        Self::Object {
+            segment,
+            command,
+            style: seg.style,
+            priority: seg.priority,
+        }
+    }
+}
+
+impl TryFrom<SegmentRepr> for StatusSegment {
+    type Error = &'static str;
+
+    fn try_from(repr: SegmentRepr) -> Result<Self, Self::Error> {
+        match repr {
+            SegmentRepr::Builtin(name) => Ok(Self::new(name.into_kind())),
+            SegmentRepr::Object {
+                segment,
+                command,
+                style,
+                priority,
+            } => {
+                let kind = match (segment, command) {
+                    (Some(name), None) => name.into_kind(),
+                    (None, Some(cmd)) => StatusSegmentKind::Command(cmd),
+                    (Some(_), Some(_)) => {
+                        return Err(
+                            "statusline segment cannot specify both `segment` and `command`",
+                        );
+                    }
+                    (None, None) => {
+                        return Err(
+                            "statusline segment object must specify either `segment` or `command`",
+                        );
+                    }
+                };
+                Ok(Self {
+                    kind,
+                    style,
+                    priority,
+                })
+            }
+        }
+    }
 }
 
 /// Configuration for the statusline plugin renderer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StatusLineConfig {
-    /// Optional external command replacement field accepted for compatibility with host configs.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub command: Option<Vec<String>>,
     /// Visual layout style (see [`StatusLineStyle`]).
     #[serde(default)]
     pub style: StatusLineStyle,
@@ -450,7 +276,6 @@ pub struct StatusLineConfig {
 impl Default for StatusLineConfig {
     fn default() -> Self {
         Self {
-            command: None,
             style: StatusLineStyle::Pill,
             left: default_left_segments(),
             right: default_right_segments(),
@@ -463,7 +288,6 @@ impl StatusLineConfig {
     /// Creates a configuration with custom left and right segment lists.
     pub const fn with_segments(left: Vec<StatusSegment>, right: Vec<StatusSegment>) -> Self {
         Self {
-            command: None,
             style: StatusLineStyle::Pill,
             left,
             right,
@@ -490,18 +314,19 @@ impl StatusLineConfig {
 }
 
 fn default_left_segments() -> Vec<StatusSegment> {
-    vec![StatusSegment::Model, StatusSegment::Context]
+    vec![StatusSegment::model(), StatusSegment::context()]
 }
 
 fn default_right_segments() -> Vec<StatusSegment> {
-    vec![StatusSegment::Expanded]
+    vec![StatusSegment::expanded()]
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::{SegmentStyle, StatusLineConfig, StatusSegment, StatusSegmentKind};
+    use super::{StatusLineConfig, StatusSegment};
+    use crate::protocol::ThemeStyle;
 
     #[test]
     fn status_segment_roundtrips_styled_builtin_and_command_objects() {
@@ -520,45 +345,38 @@ mod tests {
         assert_eq!(
             cfg.left,
             vec![
-                StatusSegment::Styled {
-                    segment: StatusSegmentKind::Model,
-                    style: SegmentStyle {
-                        fg: Some("#1e1e2e".into()),
-                        bg: Some("#cba6f7".into()),
-                        bold: Some(false),
-                        dim: None,
-                        italic: Some(true),
-                        underlined: None,
-                    },
-                    priority: None,
-                },
-                StatusSegment::Context,
-                StatusSegment::Styled {
-                    segment: StatusSegmentKind::Command(vec![
-                        "git".into(),
-                        "branch".into(),
-                        "--show-current".into(),
-                    ]),
-                    style: SegmentStyle {
-                        fg: Some("#1e1e2e".into()),
-                        bg: Some("#a6e3a1".into()),
-                        bold: None,
-                        dim: Some(true),
-                        italic: None,
-                        underlined: Some(true),
-                    },
-                    priority: None,
-                },
+                StatusSegment::model().with_style(ThemeStyle {
+                    fg: Some("#1e1e2e".into()),
+                    bg: Some("#cba6f7".into()),
+                    bold: Some(false),
+                    dim: None,
+                    italic: Some(true),
+                    underlined: None,
+                }),
+                StatusSegment::context(),
+                StatusSegment::command_segment(vec![
+                    "git".into(),
+                    "branch".into(),
+                    "--show-current".into(),
+                ])
+                .with_style(ThemeStyle {
+                    fg: Some("#1e1e2e".into()),
+                    bg: Some("#a6e3a1".into()),
+                    bold: None,
+                    dim: Some(true),
+                    italic: None,
+                    underlined: Some(true),
+                }),
             ]
         );
         assert_eq!(
             cfg.right,
             vec![
-                StatusSegment::Expanded.with_style(SegmentStyle {
+                StatusSegment::expanded().with_style(ThemeStyle {
                     fg: Some("yellow".into()),
-                    ..SegmentStyle::default()
+                    ..ThemeStyle::default()
                 }),
-                StatusSegment::Status,
+                StatusSegment::status(),
             ]
         );
 
@@ -584,23 +402,23 @@ mod tests {
         });
         let cfg: StatusLineConfig = serde_json::from_value(raw).expect("parse statusline config");
 
-        assert_eq!(cfg.left[0].priority(), Some(120));
+        assert_eq!(cfg.left[0].priority, Some(120));
         assert_eq!(cfg.left[0].effective_priority(), 120);
-        assert_eq!(cfg.left[0].style(), None);
-        assert_eq!(cfg.left[1], StatusSegment::Context);
-        assert_eq!(cfg.left[1].priority(), None);
+        assert!(!cfg.left[0].has_style_override());
+        assert_eq!(cfg.left[1], StatusSegment::context());
+        assert_eq!(cfg.left[1].priority, None);
         assert_eq!(cfg.left[1].effective_priority(), 50);
-        assert_eq!(cfg.left[2].priority(), Some(-5));
+        assert_eq!(cfg.left[2].priority, Some(-5));
         assert_eq!(cfg.left[2].effective_priority(), -5);
-        assert!(cfg.left[2].style().is_some());
-        assert_eq!(cfg.left[3].priority(), None);
+        assert!(cfg.left[2].has_style_override());
+        assert_eq!(cfg.left[3].priority, None);
         assert_eq!(cfg.left[3].effective_priority(), 40);
-        assert_eq!(cfg.right[0].priority(), Some(90));
+        assert_eq!(cfg.right[0].priority, Some(90));
         assert_eq!(cfg.right[0].effective_priority(), 90);
-        assert_eq!(cfg.right[1].priority(), None);
+        assert_eq!(cfg.right[1].priority, None);
         assert_eq!(cfg.right[1].effective_priority(), 60);
-        assert_eq!(StatusSegment::Model.effective_priority(), 100);
-        assert_eq!(StatusSegment::Expanded.effective_priority(), 10);
+        assert_eq!(StatusSegment::model().effective_priority(), 100);
+        assert_eq!(StatusSegment::expanded().effective_priority(), 10);
 
         let serialized = serde_json::to_value(&cfg).expect("serialize statusline config");
         assert_eq!(
@@ -620,16 +438,6 @@ mod tests {
             ])
         );
 
-        let bare_styled = StatusSegment::Styled {
-            segment: StatusSegmentKind::Model,
-            style: SegmentStyle::default(),
-            priority: None,
-        };
-        assert_eq!(
-            serde_json::to_value(&bare_styled).expect("serialize bare styled"),
-            json!("model")
-        );
-
         let reparsed: StatusLineConfig =
             serde_json::from_value(serialized).expect("reparse statusline config");
         assert_eq!(reparsed, cfg);
@@ -642,7 +450,6 @@ mod tests {
             json!({ "left": [{ "segment": "unknown", "fg": "red" }] }),
             json!({ "left": [{ "segment": "model", "command": ["echo", "hi"] }] }),
             json!({ "left": [{ "fg": "#ffffff" }] }),
-            json!({ "left": [{ "segment": "model", "extra": true }] }),
         ] {
             let result = serde_json::from_value::<StatusLineConfig>(raw.clone());
             assert!(result.is_err(), "expected error for {raw}");

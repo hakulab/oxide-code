@@ -5,8 +5,8 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::render_statusline_line;
-use crate::color::{Color, Modifiers, parse_ansi_spans};
-use crate::config::{SegmentStyle, StatusLineConfig, StatusLineStyle, StatusSegment};
+use crate::color::{AnsiColor, Color, Effects, parse_ansi_spans, rgb};
+use crate::config::{StatusLineConfig, StatusLineStyle, StatusSegment};
 use crate::protocol::{
     ContextInput, GlyphsInput, ModelInput, StatusLineInput, ThemeInput, ThemeStyle,
 };
@@ -58,22 +58,22 @@ fn three_layer_color_overrides_and_wcag_contrast_fg() {
         ..ThemeStyle::default()
     });
 
-    let cfg_layer2 = StatusLineConfig::with_segments(vec![StatusSegment::Model], vec![]);
+    let cfg_layer2 = StatusLineConfig::with_segments(vec![StatusSegment::model()], vec![]);
     let line_layer2 = render_statusline_line(&cfg_layer2, &input, &BTreeMap::new());
     let spans_layer2 = parse_ansi_spans(&line_layer2);
     let model_span = spans_layer2
         .iter()
         .find(|s| s.text == "Test Model")
         .expect("model span");
-    assert_eq!(model_span.style.bg, Some(Color::Rgb(0x11, 0x11, 0x1b)));
-    assert_eq!(model_span.style.fg, Some(Color::Rgb(0xef, 0xf1, 0xf5)));
-    assert!(model_span.style.add_modifier.contains(Modifiers::ITALIC));
+    assert_eq!(model_span.style.bg, Some(rgb(0x11, 0x11, 0x1b)));
+    assert_eq!(model_span.style.fg, Some(rgb(0xef, 0xf1, 0xf5)));
+    assert!(model_span.style.add_effects.contains(Effects::ITALIC));
 
     let cfg_layer3 = StatusLineConfig::with_segments(
-        vec![StatusSegment::Model.with_style(SegmentStyle {
+        vec![StatusSegment::model().with_style(ThemeStyle {
             bg: Some("#f9e2af".to_owned()),
             bold: Some(false),
-            ..SegmentStyle::default()
+            ..ThemeStyle::default()
         })],
         vec![],
     );
@@ -83,10 +83,10 @@ fn three_layer_color_overrides_and_wcag_contrast_fg() {
         .iter()
         .find(|s| s.text == "Test Model")
         .expect("model span");
-    assert_eq!(model_span3.style.bg, Some(Color::Rgb(0xf9, 0xe2, 0xaf)));
-    assert_eq!(model_span3.style.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
-    assert!(!model_span3.style.add_modifier.contains(Modifiers::BOLD));
-    assert!(model_span3.style.add_modifier.contains(Modifiers::ITALIC));
+    assert_eq!(model_span3.style.bg, Some(rgb(0xf9, 0xe2, 0xaf)));
+    assert_eq!(model_span3.style.fg, Some(rgb(0x1e, 0x1e, 0x2e)));
+    assert!(!model_span3.style.add_effects.contains(Effects::BOLD));
+    assert!(model_span3.style.add_effects.contains(Effects::ITALIC));
 }
 
 #[test]
@@ -97,12 +97,12 @@ fn narrow_width_hides_whole_segments_in_default_priority_order() {
 
     let cfg = StatusLineConfig::with_segments(
         vec![
-            StatusSegment::Model,
-            StatusSegment::Status,
-            StatusSegment::Context,
-            StatusSegment::Command(cmd),
+            StatusSegment::model(),
+            StatusSegment::status(),
+            StatusSegment::context(),
+            StatusSegment::command_segment(cmd),
         ],
-        vec![StatusSegment::Expanded],
+        vec![StatusSegment::expanded()],
     )
     .with_style(StatusLineStyle::Plain);
 
@@ -141,10 +141,10 @@ fn custom_priority_overrides_defaults_and_crosses_sides() {
     outputs.insert(cmd.clone(), "feat".to_owned());
 
     let cfg = StatusLineConfig::with_segments(
-        vec![StatusSegment::Model, StatusSegment::Context],
+        vec![StatusSegment::model(), StatusSegment::context()],
         vec![
-            StatusSegment::Command(cmd).with_priority(80),
-            StatusSegment::Expanded.with_priority(120),
+            StatusSegment::command_segment(cmd).with_priority(80),
+            StatusSegment::expanded().with_priority(120),
         ],
     )
     .with_style(StatusLineStyle::Plain);
@@ -189,12 +189,12 @@ fn equal_priority_breaks_ties_right_before_left_then_rightmost_first() {
 
     let cfg = StatusLineConfig::with_segments(
         vec![
-            StatusSegment::Command(cmd_a).with_priority(50),
-            StatusSegment::Command(cmd_b).with_priority(50),
+            StatusSegment::command_segment(cmd_a).with_priority(50),
+            StatusSegment::command_segment(cmd_b).with_priority(50),
         ],
         vec![
-            StatusSegment::Command(cmd_c).with_priority(50),
-            StatusSegment::Command(cmd_d).with_priority(50),
+            StatusSegment::command_segment(cmd_c).with_priority(50),
+            StatusSegment::command_segment(cmd_d).with_priority(50),
         ],
     )
     .with_style(StatusLineStyle::Plain);
@@ -268,18 +268,19 @@ fn ansi_command_segment_preserves_embedded_colors_unless_overridden() {
         concat!("\x1b[32m", "main", "\x1b[0m \x1b[33m*1\x1b[0m").to_owned(),
     );
 
-    let cfg = StatusLineConfig::with_segments(vec![StatusSegment::Command(cmd.clone())], vec![]);
+    let cfg =
+        StatusLineConfig::with_segments(vec![StatusSegment::command_segment(cmd.clone())], vec![]);
     let line = render_statusline_line(&cfg, &sample_input(), &outputs);
     let spans = parse_ansi_spans(&line);
     let main_span = spans.iter().find(|s| s.text == "main").expect("main span");
     let dirty_span = spans.iter().find(|s| s.text == "*1").expect("dirty span");
-    assert_eq!(main_span.style.fg, Some(Color::Green));
-    assert_eq!(dirty_span.style.fg, Some(Color::Yellow));
+    assert_eq!(main_span.style.fg, Some(Color::Ansi(AnsiColor::Green)));
+    assert_eq!(dirty_span.style.fg, Some(Color::Ansi(AnsiColor::Yellow)));
 
     let cfg_override = StatusLineConfig::with_segments(
-        vec![StatusSegment::Command(cmd).with_style(SegmentStyle {
+        vec![StatusSegment::command_segment(cmd).with_style(ThemeStyle {
             fg: Some("#ffffff".to_owned()),
-            ..SegmentStyle::default()
+            ..ThemeStyle::default()
         })],
         vec![],
     );
@@ -289,5 +290,5 @@ fn ansi_command_segment_preserves_embedded_colors_unless_overridden() {
         .iter()
         .find(|s| s.text == "main *1")
         .expect("overridden command span");
-    assert_eq!(combined.style.fg, Some(Color::Rgb(0xff, 0xff, 0xff)));
+    assert_eq!(combined.style.fg, Some(rgb(0xff, 0xff, 0xff)));
 }

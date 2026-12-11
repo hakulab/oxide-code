@@ -3,12 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::process::Stdio;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::process::Command;
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
-use tokio::time::timeout;
+use tokio::time::{Instant, timeout};
 
 /// Default cache time-to-live for command segment outputs.
 pub const DEFAULT_COMMAND_CACHE_TTL: Duration = Duration::from_secs(2);
@@ -187,7 +187,9 @@ mod tests {
         let second = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(second.get(&cmd).map(String::as_str), Some("run-1"));
 
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(300)).await;
+        tokio::time::resume();
 
         let third = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(third.get(&cmd).map(String::as_str), Some("run-2"));

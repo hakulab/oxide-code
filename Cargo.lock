@@ -1937,6 +1937,7 @@ dependencies = [
 name = "ox-plugin-statusline"
 version = "0.2.0-alpha.2"
 dependencies = [
+ "anstyle",
  "insta",
  "ox-jsonrpc",
  "ox-protocol",

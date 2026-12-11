@@ -1,12 +1,11 @@
 //! Powerline-style statusline renderer.
 
-use super::plain::{RenderedSegment, SegmentRenderCtx, render_segment};
 use super::{
-    FitBudget, RenderContext, RightAlignOpts, SegmentSlot, append_right_aligned,
-    fit_status_segments, pad_to_width, render_label_spans,
+    BarLayout, RenderContext, RenderedSegment, SegmentSlot, Side, render_bar, render_label_spans,
+    render_text_segment,
 };
 use crate::color::{Style, StyledSpan, contrast_fg_for};
-use crate::config::{StatusLineConfig, StatusSegment};
+use crate::config::StatusLineConfig;
 use crate::protocol::ResolvedTheme;
 
 pub(super) fn render_powerline_bar(
@@ -14,104 +13,78 @@ pub(super) fn render_powerline_bar(
     ctx: &RenderContext<'_>,
     theme: &ResolvedTheme,
 ) -> Vec<StyledSpan> {
-    let seg_ctx = SegmentRenderCtx {
-        thresholds: config.context_thresholds,
-        ctx,
-        theme,
-    };
-    let mut left_slots = collect_powerline_slots(&config.left, &seg_ctx);
-    let mut right_slots = collect_powerline_slots(&config.right, &seg_ctx);
-    fit_status_segments(
-        &mut left_slots,
-        &mut right_slots,
-        FitBudget {
-            available: usize::from(ctx.width),
-            sep_width: 0,
-            min_gap: 1,
-            ascii: ctx.ascii,
-        },
-    );
-
     let (left_chevron, right_chevron) = if !ctx.ascii && ctx.nerd {
         ("\u{e0b0}", "\u{e0b2}")
     } else {
         (">", "<")
     };
-
-    let min_gap = usize::from(!left_slots.is_empty());
-    let mut spans = build_powerline_left(&left_slots, left_chevron, theme);
-    let right_spans = build_powerline_right(&right_slots, right_chevron, theme);
-    append_right_aligned(
-        &mut spans,
-        right_spans,
-        RightAlignOpts {
-            width: ctx.width,
-            trailing_pad: 0,
-            min_gap,
-            gap_style: Some(theme.status_bar),
-        },
-    );
-    pad_to_width(&mut spans, ctx.width, theme.status_bar);
-
-    spans
-}
-
-fn collect_powerline_slots(
-    segments: &[StatusSegment],
-    seg_ctx: &SegmentRenderCtx<'_>,
-) -> Vec<SegmentSlot<RenderedSegment>> {
-    segments
-        .iter()
-        .filter_map(|segment| {
-            let (label, payload) = render_segment(segment, seg_ctx)?;
+    let layout = BarLayout {
+        available: usize::from(ctx.width),
+        sep_width: 0,
+        min_gap: 1,
+        leading_pad: false,
+        trailing_pad: 0,
+        gap_style: theme.status_bar,
+        pad_fill: Some(theme.status_bar),
+    };
+    render_bar(
+        config,
+        ctx,
+        layout,
+        |segment| {
+            let (label, payload) =
+                render_text_segment(segment, config.context_thresholds, ctx, theme)?;
             Some(SegmentSlot {
                 label,
                 overhead: 3,
                 priority: segment.effective_priority(),
                 payload,
             })
-        })
-        .collect()
+        },
+        |slots, side| {
+            let chevron = match side {
+                Side::Left => left_chevron,
+                Side::Right => right_chevron,
+            };
+            build_powerline_side(slots, side, chevron, theme)
+        },
+    )
 }
 
-fn build_powerline_left(
+fn build_powerline_side(
     slots: &[SegmentSlot<RenderedSegment>],
+    side: Side,
     chevron: &'static str,
     theme: &ResolvedTheme,
 ) -> Vec<StyledSpan> {
     let mut out = Vec::new();
     for (idx, slot) in slots.iter().enumerate() {
         let pill = slot_pill_style(idx, slot, theme);
-        let next_bg = if idx + 1 < slots.len() {
-            slot_pill_style(idx + 1, &slots[idx + 1], theme)
-        } else {
-            theme.status_bar
-        };
-        out.push(StyledSpan::styled(" ", pill));
-        out.extend(build_powerline_content(slot, pill, theme));
-        out.push(StyledSpan::styled(" ", pill));
-        out.push(StyledSpan::styled(chevron, chevron_style(pill, next_bg)));
-    }
-    out
-}
+        let neighbor = match side {
+            Side::Left => slots
+                .get(idx + 1)
+                .map(|next| slot_pill_style(idx + 1, next, theme)),
+            Side::Right => idx
+                .checked_sub(1)
+                .map(|prev| slot_pill_style(prev, &slots[prev], theme)),
+        }
+        .unwrap_or(theme.status_bar);
+        let cap = StyledSpan::styled(chevron, chevron_style(pill, neighbor));
 
-fn build_powerline_right(
-    slots: &[SegmentSlot<RenderedSegment>],
-    chevron: &'static str,
-    theme: &ResolvedTheme,
-) -> Vec<StyledSpan> {
-    let mut out = Vec::new();
-    for (idx, slot) in slots.iter().enumerate() {
-        let pill = slot_pill_style(idx, slot, theme);
-        let prev_bg = if idx > 0 {
-            slot_pill_style(idx - 1, &slots[idx - 1], theme)
-        } else {
-            theme.status_bar
-        };
-        out.push(StyledSpan::styled(chevron, chevron_style(pill, prev_bg)));
-        out.push(StyledSpan::styled(" ", pill));
-        out.extend(build_powerline_content(slot, pill, theme));
-        out.push(StyledSpan::styled(" ", pill));
+        match side {
+            Side::Left => {
+                out.push(StyledSpan::styled(" ", pill));
+                out.extend(build_powerline_content(slot, pill, theme));
+                out.push(StyledSpan::styled(" ", pill));
+                out.push(cap);
+            }
+            Side::Right => {
+                out.push(cap);
+                out.push(StyledSpan::styled(" ", pill));
+                out.extend(build_powerline_content(slot, pill, theme));
+                out.push(StyledSpan::styled(" ", pill));
+            }
+        }
     }
     out
 }
@@ -136,6 +109,17 @@ const fn powerline_pill_style(index: usize, theme: &ResolvedTheme) -> Style {
     }
 }
 
+const fn chevron_style(from_style: Style, to_style: Style) -> Style {
+    let mut style = Style::new();
+    if let Some(fg) = from_style.bg {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = to_style.bg {
+        style = style.bg(bg);
+    }
+    style
+}
+
 fn build_powerline_content(
     slot: &SegmentSlot<RenderedSegment>,
     pill_style: Style,
@@ -143,14 +127,11 @@ fn build_powerline_content(
 ) -> Vec<StyledSpan> {
     let payload = &slot.payload;
     let content_style = resolve_powerline_content_style(payload, pill_style, theme);
-    let modifier_override = (!payload.ansi_spans.is_empty())
-        .then_some(payload.override_style)
-        .flatten();
     render_label_spans(
         &slot.label,
         &payload.ansi_spans,
         content_style,
-        modifier_override,
+        payload.override_style,
     )
 }
 
@@ -171,17 +152,6 @@ fn resolve_powerline_content_style(
         } else if pill_style.bg == theme.selected.bg {
             style = style.fg(contrast_fg_for(bg, theme.selected.fg));
         }
-    }
-    style
-}
-
-const fn chevron_style(from_style: Style, to_style: Style) -> Style {
-    let mut style = Style::new();
-    if let Some(fg) = from_style.bg {
-        style = style.fg(fg);
-    }
-    if let Some(bg) = to_style.bg {
-        style = style.bg(bg);
     }
     style
 }
