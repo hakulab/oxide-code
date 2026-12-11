@@ -1,5 +1,6 @@
 //! Wire-neutral conversation messages, content blocks, and tool specifications.
 
+pub use ox_protocol::plugin::ToolDefinition as ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -126,23 +127,6 @@ impl Message {
             content: vec![ContentBlock::Text { text: text.into() }],
         }
     }
-}
-
-/// Wire-neutral declaration of a tool exposed to the model.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ToolSpec {
-    /// Unique tool name.
-    pub name: String,
-    /// Natural-language description of what the tool does.
-    pub description: String,
-    /// JSON Schema describing the tool's input object.
-    pub input_schema: Value,
-    /// When `true`, the full schema is omitted from model requests until explicitly loaded.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub deferred: bool,
-    /// Optional argument key whose value summarizes a tool invocation in UI headers.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub display_arg: Option<String>,
 }
 
 #[cfg(test)]

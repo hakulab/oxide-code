@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
-use ox_core::tools::{DisplayBlock, ToolDisplay};
+use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::{ActiveTrigger, App, TriggerCandidate, render};
 use ox_tui_svg::{SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
@@ -336,7 +336,7 @@ fn record_demo_tool_call(
         name: call.name.to_owned(),
         content: call.content.to_owned(),
         is_error: false,
-        display: Some(call.display),
+        display: serde_json::to_value(call.display).ok(),
     });
     recorder.capture_animated(app, call.result_ms, elapsed_ms);
 }

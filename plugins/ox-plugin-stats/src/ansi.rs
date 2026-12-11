@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 
+use ox_protocol::tui::ThemeStyle;
 use serde::Deserialize;
 use serde_json::Value;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
@@ -407,62 +408,50 @@ impl Default for RenderContext {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct WireThemeStyle {
-    fg: Option<String>,
-    bg: Option<String>,
-    bold: Option<bool>,
-    dim: Option<bool>,
-    italic: Option<bool>,
-    underlined: Option<bool>,
-}
-
-impl WireThemeStyle {
-    fn into_style(self, fallback: Style) -> Style {
-        let fg = self.fg.as_deref().and_then(Color::parse);
-        let bg = self.bg.as_deref().and_then(Color::parse);
-        let has_any = fg.is_some()
-            || bg.is_some()
-            || self.bold.is_some()
-            || self.dim.is_some()
-            || self.italic.is_some()
-            || self.underlined.is_some();
-        if !has_any {
-            return fallback;
-        }
-        let mut modifiers = Modifiers::NONE;
-        if self.bold == Some(true) {
-            modifiers = modifiers.with(Modifiers::BOLD);
-        }
-        if self.dim == Some(true) {
-            modifiers = modifiers.with(Modifiers::DIM);
-        }
-        if self.italic == Some(true) {
-            modifiers = modifiers.with(Modifiers::ITALIC);
-        }
-        if self.underlined == Some(true) {
-            modifiers = modifiers.with(Modifiers::UNDERLINED);
-        }
-        Style { fg, bg, modifiers }
+fn resolve_theme_style(wire: &ThemeStyle, fallback: Style) -> Style {
+    let fg = wire.fg.as_deref().and_then(Color::parse);
+    let bg = wire.bg.as_deref().and_then(Color::parse);
+    let has_any = fg.is_some()
+        || bg.is_some()
+        || wire.bold.is_some()
+        || wire.dim.is_some()
+        || wire.italic.is_some()
+        || wire.underlined.is_some();
+    if !has_any {
+        return fallback;
     }
+    let mut modifiers = Modifiers::NONE;
+    if wire.bold == Some(true) {
+        modifiers = modifiers.with(Modifiers::BOLD);
+    }
+    if wire.dim == Some(true) {
+        modifiers = modifiers.with(Modifiers::DIM);
+    }
+    if wire.italic == Some(true) {
+        modifiers = modifiers.with(Modifiers::ITALIC);
+    }
+    if wire.underlined == Some(true) {
+        modifiers = modifiers.with(Modifiers::UNDERLINED);
+    }
+    Style { fg, bg, modifiers }
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct WireTheme {
-    fg: Option<WireThemeStyle>,
-    muted: Option<WireThemeStyle>,
-    border: Option<WireThemeStyle>,
-    border_focused: Option<WireThemeStyle>,
-    title: Option<WireThemeStyle>,
-    heading: Option<WireThemeStyle>,
-    accent: Option<WireThemeStyle>,
-    link: Option<WireThemeStyle>,
-    table_header: Option<WireThemeStyle>,
-    table_border: Option<WireThemeStyle>,
-    ok: Option<WireThemeStyle>,
-    warn: Option<WireThemeStyle>,
-    error: Option<WireThemeStyle>,
-    info: Option<WireThemeStyle>,
+    fg: Option<ThemeStyle>,
+    muted: Option<ThemeStyle>,
+    border: Option<ThemeStyle>,
+    border_focused: Option<ThemeStyle>,
+    title: Option<ThemeStyle>,
+    heading: Option<ThemeStyle>,
+    accent: Option<ThemeStyle>,
+    link: Option<ThemeStyle>,
+    table_header: Option<ThemeStyle>,
+    table_border: Option<ThemeStyle>,
+    ok: Option<ThemeStyle>,
+    warn: Option<ThemeStyle>,
+    error: Option<ThemeStyle>,
+    info: Option<ThemeStyle>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -488,27 +477,23 @@ impl RenderContext {
         let theme = match wire.theme {
             Some(wt) => {
                 let d = defaults.theme;
+                let slot =
+                    |w: Option<&ThemeStyle>, f: Style| w.map_or(f, |s| resolve_theme_style(s, f));
                 RenderTheme {
-                    fg: wt.fg.map_or(d.fg, |s| s.into_style(d.fg)),
-                    muted: wt.muted.map_or(d.muted, |s| s.into_style(d.muted)),
-                    border: wt.border.map_or(d.border, |s| s.into_style(d.border)),
-                    border_focused: wt
-                        .border_focused
-                        .map_or(d.border_focused, |s| s.into_style(d.border_focused)),
-                    title: wt.title.map_or(d.title, |s| s.into_style(d.title)),
-                    heading: wt.heading.map_or(d.heading, |s| s.into_style(d.heading)),
-                    accent: wt.accent.map_or(d.accent, |s| s.into_style(d.accent)),
-                    link: wt.link.map_or(d.link, |s| s.into_style(d.link)),
-                    table_header: wt
-                        .table_header
-                        .map_or(d.table_header, |s| s.into_style(d.table_header)),
-                    table_border: wt
-                        .table_border
-                        .map_or(d.table_border, |s| s.into_style(d.table_border)),
-                    ok: wt.ok.map_or(d.ok, |s| s.into_style(d.ok)),
-                    warn: wt.warn.map_or(d.warn, |s| s.into_style(d.warn)),
-                    error: wt.error.map_or(d.error, |s| s.into_style(d.error)),
-                    info: wt.info.map_or(d.info, |s| s.into_style(d.info)),
+                    fg: slot(wt.fg.as_ref(), d.fg),
+                    muted: slot(wt.muted.as_ref(), d.muted),
+                    border: slot(wt.border.as_ref(), d.border),
+                    border_focused: slot(wt.border_focused.as_ref(), d.border_focused),
+                    title: slot(wt.title.as_ref(), d.title),
+                    heading: slot(wt.heading.as_ref(), d.heading),
+                    accent: slot(wt.accent.as_ref(), d.accent),
+                    link: slot(wt.link.as_ref(), d.link),
+                    table_header: slot(wt.table_header.as_ref(), d.table_header),
+                    table_border: slot(wt.table_border.as_ref(), d.table_border),
+                    ok: slot(wt.ok.as_ref(), d.ok),
+                    warn: slot(wt.warn.as_ref(), d.warn),
+                    error: slot(wt.error.as_ref(), d.error),
+                    info: slot(wt.info.as_ref(), d.info),
                 }
             }
             None => defaults.theme,

@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+pub use ox_protocol::plugin::PromptSection;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -26,25 +27,6 @@ pub enum PromptError {
         /// Underlying I/O error.
         source: std::io::Error,
     },
-}
-
-/// A single named section within a system prompt.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromptSection {
-    /// Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).
-    pub name: String,
-    /// Markdown or plain-text body rendered for this section.
-    pub content: String,
-}
-
-impl PromptSection {
-    /// Constructs a named prompt section.
-    pub fn new(name: impl Into<String>, content: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            content: content.into(),
-        }
-    }
 }
 
 /// Declarative mutation applied to an existing named [`PromptSection`].

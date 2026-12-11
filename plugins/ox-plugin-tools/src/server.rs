@@ -1,7 +1,6 @@
 //! Concurrent NDJSON-RPC 2.0 server loop with `$/cancelRequest` support.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
@@ -10,6 +9,7 @@ use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, CancelRequestParams, Response, RpcError, parse_optional_params,
     parse_request, read_line, write_message,
 };
+use ox_protocol::plugin::ToolCallParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
@@ -64,18 +64,6 @@ impl Drop for InFlightGuard {
 
 #[derive(Debug, Default, Deserialize)]
 struct InitializeParams {}
-
-#[derive(Debug, Deserialize)]
-struct ToolCallParams {
-    name: String,
-    #[serde(default = "default_arguments")]
-    arguments: Value,
-    cwd: Option<PathBuf>,
-}
-
-fn default_arguments() -> Value {
-    Value::Object(serde_json::Map::new())
-}
 
 /// Serves concurrent NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>

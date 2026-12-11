@@ -566,16 +566,16 @@ async fn load_skill_tool_returns_body_and_handles_errors() {
     assert!(!output.is_error);
     assert_eq!(output.content, "Run cargo test.\n");
     let display = output.display.expect("load_skill should set display");
-    assert_eq!(display.summary.as_deref(), Some("testing"));
-    assert_eq!(display.preview.as_deref(), Some("1 line"));
     assert_eq!(
-        display.blocks,
-        vec![crate::tools::DisplayBlock::Markdown {
-            title: None,
-            content: "Run cargo test.".into(),
-            truncated: false,
-            omitted_lines: None,
-        }]
+        display,
+        json!({
+            "summary": "testing",
+            "preview": "1 line",
+            "blocks": [{
+                "type": "markdown",
+                "content": "Run cargo test.",
+            }],
+        })
     );
 
     let unknown = tool

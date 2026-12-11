@@ -1,8 +1,9 @@
 //! NDJSON-RPC 2.0 wire protocol types for `ox-plugin-compaction`.
 
-use std::path::PathBuf;
-
-use serde::{Deserialize, Serialize};
+pub(crate) use ox_protocol::plugin::{
+    CompactionRpcParams, HOST_METHOD_COMPLETE, HostCompleteParams, HostCompleteResult,
+};
+use serde::Deserialize;
 use serde_json::Value;
 
 #[derive(Debug, Default, Deserialize)]
@@ -54,29 +55,4 @@ pub(crate) struct WireMessage {
     pub(crate) content: Vec<WireContentBlock>,
 }
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct CompactionParams {
-    pub(crate) messages: Vec<WireMessage>,
-    pub(crate) previous_summary: Option<String>,
-    pub(crate) focus: Option<String>,
-    pub(crate) hook_guidance: Option<String>,
-    pub(crate) model: Option<String>,
-    pub(crate) cwd: Option<PathBuf>,
-    pub(crate) prompt_file: Option<PathBuf>,
-    pub(crate) prompt_override: Option<String>,
-    pub(crate) active_skills: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct HostCompleteParams {
-    pub(crate) prompt: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) system: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) max_tokens: Option<u32>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct HostCompleteResult {
-    pub(crate) content: String,
-}
+pub(crate) type CompactionParams = CompactionRpcParams<WireMessage>;

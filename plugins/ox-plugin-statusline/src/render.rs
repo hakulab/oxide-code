@@ -36,8 +36,7 @@ impl StatuslineEngine {
     /// Renders `input` into ANSI SGR lines, resolving any configured command segments via the
     /// shared TTL cache.
     pub async fn render(&self, input: &StatusLineInput) -> Result<StatusLineOutput, String> {
-        let config = input
-            .parse_config()
+        let config = crate::protocol::parse_statusline_config(input)
             .map_err(|err| format!("invalid statusline config: {err}"))?;
 
         let commands: Vec<&[String]> = config
@@ -60,7 +59,7 @@ pub fn render_statusline_line(
     input: &StatusLineInput,
     command_outputs: &BTreeMap<Vec<String>, String>,
 ) -> String {
-    let theme = input.theme.resolve();
+    let theme = crate::protocol::resolve_theme(&input.theme);
     let status = ParsedStatus::parse(&input.status);
     let ctx = RenderContext {
         model_display: input.model_display(),

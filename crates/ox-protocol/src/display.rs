@@ -29,8 +29,13 @@ pub struct ToolDisplay {
 }
 
 impl ToolDisplay {
+    /// Deserializes a raw JSON `display` payload and clamps every field and block to wire limits.
+    pub fn from_value(value: Value) -> Result<Self, serde_json::Error> {
+        let parsed: Self = serde_json::from_value(value)?;
+        Ok(parsed.clamp())
+    }
+
     /// Returns `true` when `summary`, `preview`, and `blocks` are all empty.
-    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.summary.is_none() && self.preview.is_none() && self.blocks.is_empty()
     }
@@ -169,24 +174,23 @@ pub enum DisplayBlock {
     },
 }
 
-/// Normalizes `input` to a single trimmed line capped at [`MAX_SUMMARY_CHARS`] Unicode scalar
-/// values.
+/// Normalizes `input` to one trimmed line capped at [`MAX_SUMMARY_CHARS`] Unicode scalar values.
 ///
 /// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
 /// shortened. Returns `None` if no non-whitespace characters remain.
-#[must_use]
 pub fn sanitize_single_line(input: &str) -> Option<String> {
-    sanitize_single_line_with_limit(input, MAX_SUMMARY_CHARS)
+    sanitize_single_line_checked(input, MAX_SUMMARY_CHARS).0
 }
 
 /// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values,
 /// returning `(sanitized, was_truncated)`.
 ///
 /// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
-/// shortened. Returns `(None, false)` if no non-whitespace characters remain.
-#[must_use]
+/// shortened and `max_chars >= 3`. The returned string never exceeds `max_chars` scalar values.
+/// Returns `(None, false)` if no non-whitespace characters remain, or `(None, true)` when
+/// `max_chars == 0` and non-whitespace characters were present.
 pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<String>, bool) {
-    let mut normalized = String::with_capacity(input.len().min(max_chars + 3));
+    let mut normalized = String::with_capacity(input.len().min(max_chars.saturating_add(3)));
     let mut char_count = 0usize;
     let mut pending_space = false;
     let mut truncated = false;
@@ -200,7 +204,7 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
         }
 
         if pending_space {
-            if char_count >= max_chars {
+            if char_count.saturating_add(1) >= max_chars {
                 truncated = true;
                 break;
             }
@@ -218,11 +222,11 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
     }
 
     if normalized.is_empty() {
-        return (None, false);
+        return (None, truncated);
     }
 
-    if truncated {
-        let keep = max_chars.saturating_sub(3);
+    if truncated && max_chars >= 3 {
+        let keep = max_chars - 3;
         if let Some((prefix_end, _)) = normalized.char_indices().nth(keep) {
             normalized.truncate(prefix_end);
         }
@@ -232,20 +236,10 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
     (Some(normalized), truncated)
 }
 
-/// Normalizes `input` to a single trimmed line capped at `max_chars` Unicode scalar values.
-///
-/// Collapses control characters and runs of whitespace into single spaces, appending `"..."` when
-/// shortened. Returns `None` if no non-whitespace characters remain.
-#[must_use]
-pub(crate) fn sanitize_single_line_with_limit(input: &str, max_chars: usize) -> Option<String> {
-    sanitize_single_line_checked(input, max_chars).0
-}
-
 /// Truncates `input` line by line to at most `max_lines` lines and `max_bytes` UTF-8 bytes.
 ///
 /// Strips `\r` from `\r\n` line endings and slices oversized single lines at a UTF-8 character
 /// boundary via [`str::floor_char_boundary`]. Returns `(text, truncated, omitted_lines)`.
-#[must_use]
 pub fn truncate_display_text(
     input: &str,
     max_lines: usize,
@@ -295,7 +289,6 @@ pub fn truncate_display_text(
 ///
 /// Supports JSON strings, arrays of strings (joined with `", "`), numbers, and booleans. Returns
 /// `None` when `display_arg` is unset, missing, `null`, an object, or empty after sanitization.
-#[must_use]
 pub fn extract_display_summary(display_arg: Option<&str>, arguments: &Value) -> Option<String> {
     let key = display_arg?;
     let value = arguments.get(key)?;
@@ -325,7 +318,6 @@ pub fn extract_display_summary(display_arg: Option<&str>, arguments: &Value) -> 
 }
 
 /// Returns the lowercase file extension for `path`, if present and valid UTF-8.
-#[must_use]
 pub fn lang_from_path(path: &str) -> Option<String> {
     let ext = Path::new(path).extension()?.to_str()?;
     if ext.is_empty() {
@@ -527,6 +519,29 @@ mod tests {
     }
 
     #[test]
+    fn tool_display_from_value_deserializes_and_clamps() {
+        let oversized = (0..MAX_DISPLAY_LINES + 5)
+            .map(|i| format!("line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let parsed = ToolDisplay::from_value(json!({
+            "summary": "  hello\nworld  ",
+            "blocks": [{ "type": "text", "content": oversized }]
+        }))
+        .unwrap();
+        assert_eq!(parsed.summary.as_deref(), Some("hello world"));
+        assert!(matches!(
+            &parsed.blocks[0],
+            DisplayBlock::Text {
+                truncated: true,
+                omitted_lines: Some(5),
+                ..
+            }
+        ));
+        assert!(ToolDisplay::from_value(json!("not-an-object")).is_err());
+    }
+
+    #[test]
     fn display_block_deserializes_legacy_json_without_omitted_lines() {
         let legacy = json!({
             "blocks": [
@@ -596,6 +611,36 @@ mod tests {
     }
 
     #[test]
+    fn sanitize_single_line_checked_respects_small_max_chars() {
+        assert_eq!(sanitize_single_line_checked("abcdef", 0), (None, true));
+        assert_eq!(sanitize_single_line_checked("   ", 0), (None, false));
+        assert_eq!(
+            sanitize_single_line_checked("abcdef", 1),
+            (Some("a".into()), true)
+        );
+        assert_eq!(
+            sanitize_single_line_checked("abcdef", 2),
+            (Some("ab".into()), true)
+        );
+        assert_eq!(
+            sanitize_single_line_checked("abcdef", 3),
+            (Some("...".into()), true)
+        );
+        assert_eq!(
+            sanitize_single_line_checked("abcdef", 4),
+            (Some("a...".into()), true)
+        );
+        assert_eq!(
+            sanitize_single_line_checked("ab", 2),
+            (Some("ab".into()), false)
+        );
+        assert_eq!(
+            sanitize_single_line_checked("a b", 2),
+            (Some("a".into()), true)
+        );
+    }
+
+    #[test]
     fn truncate_display_text_handles_crlf_line_limit_byte_limit_and_utf8_boundaries() {
         assert_eq!(
             truncate_display_text("", 10, 100),
@@ -626,8 +671,7 @@ mod tests {
             ("first".into(), true, Some(2))
         );
 
-        // Oversized single multibyte line slices cleanly at a UTF-8 char boundary.
-        let emojis = "🦀🦀🦀"; // 12 bytes
+        let emojis = "🦀🦀🦀";
         let (sliced, truncated, omitted_lines) = truncate_display_text(emojis, 10, 10);
         assert!(truncated);
         assert_eq!(sliced, "🦀🦀");

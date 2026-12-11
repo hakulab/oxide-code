@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub use ox_protocol::plugin::InputModality;
 use ox_sys::fs::read_optional;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -38,22 +39,6 @@ fn format_toml_error(path: Option<&Path>, source: &toml::de::Error) -> String {
         Some(path) => format!("failed to parse model catalog {}: {source}", path.display()),
         None => format!("failed to parse model catalog: {source}"),
     }
-}
-
-/// Input media modality accepted by a model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum InputModality {
-    /// Plain text input.
-    Text,
-    /// Raster or vector image input.
-    Image,
-    /// PDF document input.
-    Pdf,
-    /// Audio input.
-    Audio,
-    /// Video input.
-    Video,
 }
 
 fn default_input_modalities() -> Vec<InputModality> {

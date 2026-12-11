@@ -4,7 +4,7 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
 use ox_core::test_support::TEST_MODEL;
-use ox_core::tools::{DisplayBlock, ToolDisplay};
+use ox_protocol::display::{DisplayBlock, ToolDisplay};
 
 use super::super::{
     AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
@@ -348,7 +348,7 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         name: "fetch".into(),
         content: "hello".into(),
         is_error: false,
-        display: Some(display.clone()),
+        display: serde_json::to_value(&display).ok(),
     });
 
     // Empty ToolDisplay is normalized to None, preserving start summary.
@@ -363,7 +363,7 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         name: "check".into(),
         content: "ok".into(),
         is_error: false,
-        display: Some(ToolDisplay::default()),
+        display: serde_json::to_value(ToolDisplay::default()).ok(),
     });
 
     // Orphan ToolResult carries non-empty display and None start summary.
@@ -373,7 +373,7 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         name: "inspect".into(),
         content: "failed".into(),
         is_error: true,
-        display: Some(orphan_display.clone()),
+        display: serde_json::to_value(&orphan_display).ok(),
     });
 
     assert_eq!(app.entries().len(), 3);
@@ -425,4 +425,24 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
             duration: None,
         }
     );
+}
+
+#[test]
+fn apply_agent_event_ignores_invalid_tool_display_payload() {
+    let mut app = test_app();
+    app.apply_agent_event(AgentEvent::ToolResult {
+        call_id: "invalid".into(),
+        name: "broken".into(),
+        content: "raw".into(),
+        is_error: false,
+        display: Some(serde_json::json!("not-an-object")),
+    });
+    assert!(matches!(
+        &app.entries()[0],
+        TranscriptEntry::ToolCall {
+            id,
+            display: None,
+            ..
+        } if id == "invalid"
+    ));
 }

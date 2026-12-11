@@ -2,7 +2,7 @@ use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
-use ox_core::tools::{DisplayBlock, DisplayField, ToolDisplay};
+use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::buffer::Buffer;
 use ratatui::style::Modifier;
 
@@ -39,7 +39,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         name: "inspect".into(),
         content: "fn add(a: i32) -> i32 { a + 1 }".into(),
         is_error: false,
-        display: Some(ToolDisplay::default().with_preview("2 lines").with_block(
+        display: serde_json::to_value(ToolDisplay::default().with_preview("2 lines").with_block(
             DisplayBlock::Code {
                 lang: Some("rs".into()),
                 title: Some("snippet".into()),
@@ -48,7 +48,8 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                 truncated: true,
                 omitted_lines: None,
             },
-        )),
+        ))
+        .ok(),
     });
 
     // Diff block with path, +add / -del, hunks, header, + / - / context lines
@@ -63,7 +64,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         name: "patch".into(),
         content: "patched".into(),
         is_error: false,
-        display: Some(ToolDisplay::default().with_preview("+1 -1").with_block(
+        display: serde_json::to_value(ToolDisplay::default().with_preview("+1 -1").with_block(
             DisplayBlock::Diff {
                 path: Some("src/lib.rs".into()),
                 lang: Some("rs".into()),
@@ -73,7 +74,8 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                 truncated: false,
                 omitted_lines: None,
             },
-        )),
+        ))
+        .ok(),
     });
 
     // Markdown + Fields + Text (normal + error) in a single multi-block tool result
@@ -88,7 +90,7 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         name: "analyze".into(),
         content: "analysis complete".into(),
         is_error: false,
-        display: Some(
+        display: serde_json::to_value(
             ToolDisplay::default()
                 .with_preview("3 blocks")
                 .with_block(DisplayBlock::Markdown {
@@ -117,7 +119,8 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
                     truncated: true,
                     omitted_lines: None,
                 }),
-        ),
+        )
+        .ok(),
     });
 
     finish_turn(&mut app);
@@ -194,7 +197,7 @@ fn render_tool_display_narrow_and_tiny_widths() {
         name: "patch".into(),
         content: "ok".into(),
         is_error: false,
-        display: Some(
+        display: serde_json::to_value(
             ToolDisplay::default()
                 .with_preview("+4 -2")
                 .with_block(DisplayBlock::Diff {
@@ -211,7 +214,8 @@ fn render_tool_display_narrow_and_tiny_widths() {
                     truncated: true,
                     omitted_lines: None,
                 }),
-        ),
+        )
+        .ok(),
     });
     finish_turn(&mut app);
 
@@ -246,7 +250,7 @@ fn render_tool_display_ascii_mode_emits_pure_ascii() {
         name: "inspect".into(),
         content: "done".into(),
         is_error: false,
-        display: Some(
+        display: serde_json::to_value(
             ToolDisplay::default()
                 .with_preview("10 lines")
                 .with_block(DisplayBlock::Code {
@@ -263,7 +267,8 @@ fn render_tool_display_ascii_mode_emits_pure_ascii() {
                     truncated: false,
                     omitted_lines: None,
                 }),
-        ),
+        )
+        .ok(),
     });
     finish_turn(&mut app);
 
@@ -299,7 +304,7 @@ fn render_tool_display_applies_semantic_cell_colors() {
         name: "patch".into(),
         content: "ok".into(),
         is_error: false,
-        display: Some(
+        display: serde_json::to_value(
             ToolDisplay::default()
                 .with_block(DisplayBlock::Diff {
                     path: Some("src/main.rs".into()),
@@ -333,7 +338,8 @@ fn render_tool_display_applies_semantic_cell_colors() {
                     truncated: false,
                     omitted_lines: None,
                 }),
-        ),
+        )
+        .ok(),
     });
     finish_turn(&mut app);
 

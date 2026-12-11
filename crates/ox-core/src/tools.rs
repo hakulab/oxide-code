@@ -1,6 +1,4 @@
-//! Core tool trait, execution context, display payload types, and tool registry.
-
-pub mod display;
+//! Core tool trait, execution context, and tool registry.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -11,11 +9,6 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
-pub use self::display::{
-    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
-    ToolDisplay, extract_display_summary, lang_from_path, sanitize_single_line,
-    sanitize_single_line_checked, truncate_display_text,
-};
 use crate::message::ToolSpec;
 
 /// Built-in meta-tool name used by the model to load schemas for deferred tools.
@@ -52,8 +45,8 @@ pub struct ToolOutput {
     pub content: String,
     /// Whether the tool invocation resulted in an error.
     pub is_error: bool,
-    /// Optional structured presentation payload for UI hosts.
-    pub display: Option<ToolDisplay>,
+    /// Optional opaque structured presentation payload for UI hosts.
+    pub display: Option<Value>,
 }
 
 impl ToolOutput {
@@ -75,9 +68,9 @@ impl ToolOutput {
         }
     }
 
-    /// Attaches a structured [`ToolDisplay`] payload to this tool output.
+    /// Attaches an opaque structured presentation payload to this tool output.
     #[must_use]
-    pub fn with_display(mut self, display: ToolDisplay) -> Self {
+    pub fn with_display(mut self, display: Value) -> Self {
         self.display = Some(display);
         self
     }
@@ -262,26 +255,27 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
     let mut message = format!(
         "Loaded tool schemas for: {loaded_summary}. They are now available to call in subsequent turns."
     );
-    let mut fields = vec![DisplayField {
-        key: "loaded".to_owned(),
-        value: loaded_summary.clone(),
-    }];
+    let mut fields = vec![json!({
+        "key": "loaded",
+        "value": loaded_summary,
+    })];
     if !missing.is_empty() {
         let unknown = missing.join(", ");
         _ = write!(message, "\nUnknown tools: {unknown}");
-        fields.push(DisplayField {
-            key: "unknown".to_owned(),
-            value: unknown,
-        });
+        fields.push(json!({
+            "key": "unknown",
+            "value": unknown,
+        }));
     }
 
-    let display = ToolDisplay::default()
-        .with_summary(loaded_summary)
-        .with_preview(format!("{} loaded", loaded.len()))
-        .with_block(DisplayBlock::Fields {
-            title: None,
-            fields,
-        });
+    let display = json!({
+        "summary": loaded_summary,
+        "preview": format!("{} loaded", loaded.len()),
+        "blocks": [{
+            "type": "fields",
+            "fields": fields,
+        }],
+    });
 
     (ToolOutput::ok(message).with_display(display), activated)
 }
@@ -370,23 +364,19 @@ mod tests {
         assert!(out.content.contains("mcp__alpha"));
         assert!(out.content.contains("Unknown tools: missing"));
         let display = out.display.expect("load_tool_schemas should set display");
-        assert_eq!(display.summary.as_deref(), Some("mcp__alpha, eager"));
-        assert_eq!(display.preview.as_deref(), Some("2 loaded"));
         assert_eq!(
-            display.blocks,
-            vec![DisplayBlock::Fields {
-                title: None,
-                fields: vec![
-                    DisplayField {
-                        key: "loaded".into(),
-                        value: "mcp__alpha, eager".into(),
-                    },
-                    DisplayField {
-                        key: "unknown".into(),
-                        value: "missing".into(),
-                    },
-                ],
-            }]
+            display,
+            json!({
+                "summary": "mcp__alpha, eager",
+                "preview": "2 loaded",
+                "blocks": [{
+                    "type": "fields",
+                    "fields": [
+                        { "key": "loaded", "value": "mcp__alpha, eager" },
+                        { "key": "unknown", "value": "missing" },
+                    ],
+                }],
+            })
         );
         assert_eq!(
             load_tool_schemas_spec().display_arg.as_deref(),

@@ -4,7 +4,7 @@ use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
-use ox_core::tools::{
+use ox_protocol::display::{
     DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
     ToolDisplay, sanitize_single_line, sanitize_single_line_checked, truncate_display_text,
 };

@@ -103,7 +103,8 @@ impl McpCallToolResult {
             .map(McpContentBlock::into_text)
             .collect();
         let content = parts.join("\n");
-        let display = build_mcp_display(&content, self.is_error);
+        let display =
+            build_mcp_display(&content, self.is_error).and_then(|d| serde_json::to_value(d).ok());
         ToolCallResult {
             content,
             is_error: self.is_error,
@@ -271,7 +272,7 @@ mod tests {
         assert!(mapped.is_error);
         assert_eq!(
             mapped.display,
-            Some(ToolDisplay {
+            serde_json::to_value(ToolDisplay {
                 summary: None,
                 preview: None,
                 blocks: vec![DisplayBlock::Text {
@@ -282,6 +283,7 @@ mod tests {
                     omitted_lines: None,
                 }],
             })
+            .ok()
         );
     }
 

@@ -9,14 +9,16 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
 
 use crate::prompt::resolve_compaction_prompt;
-use crate::protocol::{CompactionParams, HostCompleteParams, HostCompleteResult, InitializeParams};
+use crate::protocol::{
+    CompactionParams, HOST_METHOD_COMPLETE, HostCompleteParams, HostCompleteResult,
+    InitializeParams,
+};
 use crate::transcript::{extract_files, format_transcript, wrap_summary};
 
 #[cfg(test)]
 mod tests;
 
 const PLUGIN_NAME: &str = "ox-plugin-compaction";
-const HOST_METHOD_COMPLETE: &str = "host/complete";
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
 pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
@@ -84,9 +86,10 @@ where
     })?;
 
     let is_incremental = compact.previous_summary.is_some();
+    let model = (!compact.model.is_empty()).then_some(compact.model.as_str());
     let system = resolve_compaction_prompt(
         compact.cwd.as_deref(),
-        compact.model.as_deref(),
+        model,
         compact.prompt_file.as_deref(),
         compact.prompt_override.as_deref(),
         is_incremental,

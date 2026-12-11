@@ -19,6 +19,7 @@ futures-util.workspace = true
 indoc.workspace = true
 ox-core.workspace = true
 ox-jsonrpc.workspace = true
+ox-protocol.workspace = true
 ox-sys.workspace = true
 pulldown-cmark.workspace = true
 ratatui.workspace = true

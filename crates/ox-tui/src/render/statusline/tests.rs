@@ -2,6 +2,7 @@ use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::client::Usage;
 use ox_core::test_support::TEST_MODEL;
+use ox_protocol::tui::GlyphsInput;
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use ratatui::layout::Rect;
@@ -10,10 +11,11 @@ use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 
 use super::{
-    ContextInput, GlyphsInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig,
-    StatusLineInput, ThemeInput, ThemeStyle, parse_ansi_lines, parse_single_ansi_line,
-    render_statusline, run_statusline_command, statusline_height,
+    ContextInput, MAX_EXTERNAL_STATUSLINE_LINES, ModelInput, StatusLineConfig, StatusLineInput,
+    ThemeInput, parse_ansi_lines, parse_single_ansi_line, render_statusline,
+    run_statusline_command, statusline_height, theme_input_from_theme,
 };
+use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
 use crate::test_support::{line_text, test_app};
@@ -88,7 +90,7 @@ fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
 #[test]
 fn theme_input_formats_ansi_colors_and_modifiers() {
     let ansi = Theme::by_name("ansi").expect("ansi theme");
-    let wire = ThemeInput::from_theme(&ansi);
+    let wire = theme_input_from_theme(&ansi);
     assert_eq!(
         wire.border.as_ref().and_then(|s| s.dim),
         Some(true),
@@ -115,7 +117,7 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
         status: "idle".into(),
         width: 100,
         expanded: true,
-        theme: ThemeInput::from_theme(&Theme::default()),
+        theme: theme_input_from_theme(&Theme::default()),
         glyphs: GlyphsInput {
             ascii: false,
             nerd: true,
@@ -244,7 +246,7 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_all_theme_col
     ];
     for (color, expected) in named_colors {
         let style =
-            ThemeStyle::from_style(Style::default().fg(color).remove_modifier(Modifier::BOLD));
+            theme_style_from_style(Style::default().fg(color).remove_modifier(Modifier::BOLD));
         assert_eq!(style.fg.as_deref(), expected);
         assert_eq!(style.bold, Some(false));
     }

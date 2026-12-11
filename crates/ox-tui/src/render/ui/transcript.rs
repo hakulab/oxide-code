@@ -3,7 +3,7 @@
 use std::borrow::Cow;
 use std::ops::Range;
 
-use ox_core::tools::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
+use ox_protocol::display::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;

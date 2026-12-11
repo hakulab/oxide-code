@@ -1,6 +1,7 @@
 //! Compaction record persistence and chronological epoch projection.
 
 use indoc::indoc;
+use ox_protocol::display::sanitize_single_line_checked;
 use rusqlite::{OptionalExtension as _, Transaction, TransactionBehavior, params};
 
 use super::{
@@ -214,16 +215,5 @@ fn summary_preview(raw_summary: &str) -> Option<String> {
 }
 
 fn compact_preview(text: &str) -> Option<String> {
-    let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return None;
-    }
-
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_PREVIEW_CHARS).collect();
-    if chars.next().is_some() {
-        Some(format!("{prefix}..."))
-    } else {
-        Some(prefix)
-    }
+    sanitize_single_line_checked(text, MAX_PREVIEW_CHARS).0
 }

@@ -23,15 +23,14 @@ use tokio_util::sync::CancellationToken;
 
 pub use self::protocol::{
     AttachmentConvertParams, CANCEL_REQUEST_METHOD, CancelRequestParams, CompactionRpcParams,
-    CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS, DisplayBlock, DisplayField,
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult,
-    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, SessionContextSnapshot,
-    ToolDefinition, ToolDisplay,
+    CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
+    HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG,
+    HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams, HostCompleteResult,
+    HostInvokeToolParams, HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest,
+    OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand, PluginCommandArg, PluginCommandContext,
+    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginError, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
+    REQUEST_CANCELLED, SessionContextSnapshot, ToolCallResult, ToolDefinition,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -226,7 +225,7 @@ impl PluginClient {
         Ok(ToolOutput {
             content: parsed.content,
             is_error: parsed.is_error,
-            display: parsed.display.map(ToolDisplay::clamp),
+            display: parsed.display,
         })
     }
 
@@ -565,14 +564,6 @@ pub fn is_executable_file(path: &Path) -> bool {
 
 fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
     timeout.unwrap_or(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
-}
-
-#[derive(Debug, Deserialize)]
-struct ToolCallResult {
-    content: String,
-    #[serde(default)]
-    is_error: bool,
-    display: Option<ToolDisplay>,
 }
 
 #[derive(Debug, Deserialize)]

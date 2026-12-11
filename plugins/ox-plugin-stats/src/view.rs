@@ -1,6 +1,8 @@
 //! Autonomous 4-tab ANSI fullscreen view renderer for `/stats`.
 
-use serde::{Deserialize, Serialize};
+pub use ox_protocol::plugin::SessionContextSnapshot;
+pub use ox_protocol::tui::{ViewFilter, ViewTab};
+use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
 use crate::ansi::{
@@ -20,65 +22,6 @@ const TABLE_COL_GAP: usize = 2;
 const TABLE_MIN_COL_WIDTH: usize = 4;
 const HEATMAP_GUTTER_WIDTH: usize = 4;
 
-/// Wire-compatible snapshot of the active session's context window passed via `command/invoke`.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Deserialize)]
-pub struct SessionContextSnapshot {
-    /// Active wire model identifier.
-    pub model: String,
-    /// Active provider name, if any.
-    pub provider: Option<String>,
-    /// Active session identifier, if any.
-    pub session_id: Option<String>,
-    /// Configured model context window size in tokens, if known.
-    pub context_window: Option<u64>,
-    /// Latest provider-reported context fill in tokens.
-    #[serde(default)]
-    pub latest_context_tokens: u64,
-    /// Configured auto-compaction threshold percentage (`0..=100`), when enabled.
-    pub auto_compact_threshold_pct: Option<u8>,
-    /// Estimated tokens occupied by the active system prompt.
-    #[serde(default)]
-    pub system_tokens: u64,
-    /// Estimated tokens occupied by active tool JSON schemas.
-    #[serde(default)]
-    pub tool_schema_tokens: u64,
-    /// Estimated tokens occupied by a leading compaction summary message.
-    #[serde(default)]
-    pub compaction_summary_tokens: u64,
-    /// Estimated tokens occupied by user text turns.
-    #[serde(default)]
-    pub user_tokens: u64,
-    /// Estimated tokens occupied by assistant text and tool call arguments.
-    #[serde(default)]
-    pub assistant_tokens: u64,
-    /// Estimated tokens occupied by tool result outputs.
-    #[serde(default)]
-    pub tool_output_tokens: u64,
-    /// Estimated tokens occupied by reasoning and redacted reasoning blocks.
-    #[serde(default)]
-    pub reasoning_tokens: u64,
-    /// Estimated tokens occupied by multimodal attachments.
-    #[serde(default)]
-    pub attachment_tokens: u64,
-    /// Number of human user turns in the active conversation history.
-    #[serde(default)]
-    pub user_turns: u64,
-    /// Number of assistant messages in the active conversation history.
-    #[serde(default)]
-    pub assistant_messages: u64,
-    /// Number of registered tools exposed to the model.
-    #[serde(default)]
-    pub tool_count: u64,
-    /// Number of deferred tool schemas currently loaded in the session.
-    #[serde(default)]
-    pub deferred_tools_loaded: u64,
-    /// Number of tool result blocks in the active conversation history.
-    #[serde(default)]
-    pub tool_result_count: u64,
-    /// Tool name and estimated token size of the largest tool result in the session, if any.
-    pub largest_tool_output: Option<(String, u64)>,
-}
-
 /// Minimal shell view payload serialized into `command/invoke` responses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct StatsView {
@@ -93,35 +36,6 @@ pub struct StatsView {
     /// Ordered ANSI-rendered tabs.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tabs: Vec<ViewTab>,
-}
-
-/// Filter preset in [`StatsView::filters`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ViewFilter {
-    /// Stable filter identifier.
-    pub id: String,
-    /// Short display label.
-    pub label: String,
-    /// Command arguments passed when selected.
-    pub args: String,
-}
-
-/// Single pre-rendered tab in [`StatsView::tabs`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ViewTab {
-    /// Stable tab identifier.
-    pub id: String,
-    /// Short display label.
-    pub label: String,
-    /// Optional secondary scope label.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub scope_label: Option<String>,
-    /// Whether top-level filters apply to this tab.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub filterable: bool,
-    /// ANSI SGR-encoded lines rendered for the host viewport.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,7 +267,7 @@ fn build_overview_tab(
     }
 
     ViewTab {
-        id: "overview".to_owned(),
+        id: Some("overview".to_owned()),
         label: "Overview".to_owned(),
         scope_label: Some(range.label().to_owned()),
         filterable: true,
@@ -398,7 +312,7 @@ fn build_models_tab(
     }
 
     ViewTab {
-        id: "models".to_owned(),
+        id: Some("models".to_owned()),
         label: "Models".to_owned(),
         scope_label: Some(range.label().to_owned()),
         filterable: true,
@@ -485,7 +399,7 @@ fn build_tools_tab(
     }
 
     ViewTab {
-        id: "tools".to_owned(),
+        id: Some("tools".to_owned()),
         label: "Tools".to_owned(),
         scope_label: Some(range.label().to_owned()),
         filterable: true,
@@ -509,7 +423,7 @@ fn build_context_tab(
     };
 
     ViewTab {
-        id: "context".to_owned(),
+        id: Some("context".to_owned()),
         label: "Context".to_owned(),
         scope_label: Some("Current session".to_owned()),
         filterable: false,

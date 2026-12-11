@@ -16,6 +16,7 @@ indoc.workspace = true
 ox-core.workspace = true
 ox-jsonrpc.workspace = true
 ox-plugin-stats.workspace = true
+ox-protocol.workspace = true
 ox-tui.workspace = true
 ox-tui-svg.workspace = true
 ratatui.workspace = true

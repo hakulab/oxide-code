@@ -11,11 +11,11 @@ use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionStore, SessionSummary};
 use ox_core::state::now_millis;
-use ox_core::tools::{DisplayBlock, ToolDisplay};
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
     StatsReport, UsageSummary, build_stats_view,
 };
+use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::{
     ActiveTrigger, App, CachedPluginView, HintContext, Overlay, PendingAttachment,
     StatusLineConfig, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
@@ -150,7 +150,7 @@ fn build_theme_preview_app(theme: Theme) -> App {
         name: "read".to_owned(),
         content: "245: pub fn by_name(name: &str) -> Option<Self> { ... }".to_owned(),
         is_error: false,
-        display: Some(
+        display: serde_json::to_value(
             ToolDisplay::default()
                 .with_summary("crates/ox-tui/src/style/theme.rs")
                 .with_preview("42 lines")
@@ -162,7 +162,8 @@ fn build_theme_preview_app(theme: Theme) -> App {
                     truncated: false,
                     omitted_lines: None,
                 }),
-        ),
+        )
+        .ok(),
     });
 
     let assistant_markdown = indoc! {"

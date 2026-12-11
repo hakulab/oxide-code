@@ -498,7 +498,7 @@ mod tests {
             assert_eq!(plain, expected, "status={status} ascii={ascii}");
 
             if !expected.is_empty() && !ascii {
-                let theme = input.theme.resolve();
+                let theme = crate::protocol::resolve_theme(&input.theme);
                 let expected_bg = if status == "streaming" {
                     theme.tool_ok.fg
                 } else {

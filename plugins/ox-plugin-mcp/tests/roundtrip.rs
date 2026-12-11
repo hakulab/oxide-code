@@ -133,7 +133,7 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     let stdio_line = stdout.next_line().await.expect("read stdio").expect("line");
     let stdio_resp: Value = serde_json::from_str(&stdio_line).expect("json");
     assert_eq!(stdio_resp["result"]["content"], json!("stdio-ok"));
-    assert_eq!(stdio_resp["result"]["is_error"], json!(false));
+    assert!(stdio_resp["result"].get("is_error").is_none());
 
     // 3. tool/call -> HTTP SSE server
     stdin
