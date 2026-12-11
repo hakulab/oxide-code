@@ -72,50 +72,34 @@ async fn serve_socket_with_ready(
     loop {
         while tasks.try_join_next().is_some() {}
 
-        if active_clients.load(Ordering::Acquire) == 0 {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else {
-                        break;
-                    };
-                    if verify_peer_uid(&stream).is_err() {
-                        drop(stream);
+        let is_idle = active_clients.load(Ordering::Acquire) == 0;
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) => {
+                        eprintln!("ox-plugin-statusline: accept error: {err}");
                         continue;
                     }
-                    spawn_client(
-                        &mut tasks,
-                        stream,
-                        Arc::clone(&engine),
-                        Arc::clone(&active_clients),
-                        Arc::clone(&client_done),
-                    );
+                };
+                if verify_peer_uid(&stream).is_err() {
+                    drop(stream);
+                    continue;
                 }
-                () = tokio::time::sleep(idle_timeout) => {
-                    if active_clients.load(Ordering::Acquire) == 0 {
-                        break;
-                    }
+                spawn_client(
+                    &mut tasks,
+                    stream,
+                    Arc::clone(&engine),
+                    Arc::clone(&active_clients),
+                    Arc::clone(&client_done),
+                );
+            }
+            () = tokio::time::sleep(idle_timeout), if is_idle => {
+                if active_clients.load(Ordering::Acquire) == 0 {
+                    break;
                 }
             }
-        } else {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else {
-                        break;
-                    };
-                    if verify_peer_uid(&stream).is_err() {
-                        drop(stream);
-                        continue;
-                    }
-                    spawn_client(
-                        &mut tasks,
-                        stream,
-                        Arc::clone(&engine),
-                        Arc::clone(&active_clients),
-                        Arc::clone(&client_done),
-                    );
-                }
-                () = client_done.notified() => {}
-            }
+            () = client_done.notified(), if !is_idle => {}
         }
     }
 
