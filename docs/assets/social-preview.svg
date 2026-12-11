@@ -95,16 +95,16 @@
     <line class="metrics-divider" x1="246" y1="16" x2="246" y2="120" />
     <line class="metrics-divider" x1="20" y1="68" x2="472" y2="68" />
 
-    <text class="mono metric-val" x="24" y="34" fill="#e6ecff">12.5 MiB</text>
+    <text class="mono metric-val" x="24" y="34" fill="#e6ecff">12.9 MiB</text>
     <text class="body metric-label" x="24" y="54">stripped binary · ~30× smaller</text>
 
-    <text class="mono metric-val" x="270" y="34" fill="#a6e3a1">12.3 MiB</text>
+    <text class="mono metric-val" x="270" y="34" fill="#a6e3a1">13.7 MiB</text>
     <text class="body metric-label" x="270" y="54">idle TUI resident memory</text>
 
-    <text class="mono metric-val" x="24" y="100" fill="#89b4fa">7.0 ms</text>
+    <text class="mono metric-val" x="24" y="100" fill="#89b4fa">5.6 ms</text>
     <text class="body metric-label" x="24" y="120">median CLI startup latency</text>
 
-    <text class="mono metric-val" x="270" y="100" fill="#cba6f7">150 µs</text>
+    <text class="mono metric-val" x="270" y="100" fill="#cba6f7">169 µs</text>
     <text class="body metric-label" x="270" y="120">full 120×40 TUI frame draw</text>
   </g>
 
@@ -123,16 +123,16 @@
 
     <g transform="translate(32, 92)">
       <rect y="2" width="4" height="46" rx="2" fill="#a6e3a1" />
-      <text class="sans item-title" x="20" y="21">Out-of-Process JSON-RPC 2.0 Plugins</text>
-      <text class="body item-desc" x="20" y="46">Tools, hooks, compaction, UI &amp; MCP in any language.</text>
+      <text class="sans item-title" x="20" y="21">Everything-as-a-Plugin</text>
+      <text class="body item-desc" x="20" y="46">Process-isolated JSON-RPC 2.0 plugins for tools, hooks, UI &amp; MCP.</text>
     </g>
 
     <line class="card-rule" x1="32" y1="169.5" x2="556" y2="169.5" />
 
     <g transform="translate(32, 199.5)">
       <rect y="2" width="4" height="46" rx="2" fill="#fab387" />
-      <text class="sans item-title" x="20" y="21">Declarative, Reproducible Config</text>
-      <text class="body item-desc" x="20" y="46">Layered read-only TOML &amp; shareable bundles for Git and Nix.</text>
+      <text class="sans item-title" x="20" y="21">Declarative, Reproducible Control</text>
+      <text class="body item-desc" x="20" y="46">Layered read-only TOML, Nix bundles, trust gates &amp; hooks.</text>
     </g>
 
     <line class="card-rule" x1="32" y1="277" x2="556" y2="277" />
@@ -147,8 +147,8 @@
 
     <g transform="translate(32, 414.5)">
       <rect y="2" width="4" height="46" rx="2" fill="#cba6f7" />
-      <text class="sans item-title" x="20" y="21">TUI, Headless CLI &amp; Native ACP</text>
-      <text class="body item-desc" x="20" y="46">Themeable terminal UI, scriptable runs &amp; editor integration.</text>
+      <text class="sans item-title" x="20" y="21">Themeable TUI, Headless CLI &amp; Native ACP</text>
+      <text class="body item-desc" x="20" y="46">Composable terminal UI, scriptable runs &amp; editor integration.</text>
     </g>
   </g>
 </svg>

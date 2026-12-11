@@ -799,14 +799,14 @@ fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {
                 source_tag: "[file]",
             },
             TriggerCandidate {
-                label: "crates/ox-tui/src/render/composer.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/composer.rs".to_owned(),
+                label: "crates/ox-tui/src/render/ui/input.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/ui/input.rs".to_owned(),
                 description: "Input box, chips, and hints".to_owned(),
                 source_tag: "[file]",
             },
             TriggerCandidate {
-                label: "crates/ox-tui/src/render/overlay.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/overlay.rs".to_owned(),
+                label: "crates/ox-tui/src/render/ui/overlay.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/ui/overlay.rs".to_owned(),
                 description: "Palette and picker overlays".to_owned(),
                 source_tag: "[file]",
             },
