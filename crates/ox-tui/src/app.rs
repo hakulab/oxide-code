@@ -360,6 +360,11 @@ impl App {
         self.session.side_return_stack.pop()
     }
 
+    /// Clears all ancestor session identifiers from the `/side` return stack.
+    pub fn clear_side_return_stack(&mut self) {
+        self.session.side_return_stack.clear();
+    }
+
     /// Returns the `/side` return stack of ancestor session identifiers.
     #[must_use]
     pub fn side_return_stack(&self) -> &[String] {

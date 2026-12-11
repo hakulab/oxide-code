@@ -163,19 +163,6 @@ fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     active_turn.stream = Some(host.start_turn(messages, rx, cancel));
 }
 
-fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
-    match ctx
-        .host
-        .open_editor(ctx.terminal, &ctx.app.expanded_input())?
-    {
-        EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
-        EditorOutcome::Failed(err) => {
-            ctx.app.push_system_message(format!("editor failed: {err}"));
-        }
-    }
-    Ok(())
-}
-
 fn start_btw_question<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     question: &str,
@@ -196,6 +183,19 @@ fn start_btw_question<B: Backend, H: RunnerHost<B>>(
             app.push_system_message(format!("side question failed: {err}"));
         }
     }
+}
+
+fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
+    match ctx
+        .host
+        .open_editor(ctx.terminal, &ctx.app.expanded_input())?
+    {
+        EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
+        EditorOutcome::Failed(err) => {
+            ctx.app.push_system_message(format!("editor failed: {err}"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
@@ -261,6 +261,7 @@ fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Me
             if let Some(messages) = synced_messages {
                 app.replace_messages(messages);
             }
+            app.clear_side_return_stack();
             app.set_session_id(&new_id);
             app.push_system_message(format!("Forked session -> {new_id}"));
         }
@@ -271,58 +272,6 @@ fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Me
 
         Err(err) => {
             app.push_system_message(format!("fork failed: {err}"));
-        }
-    }
-}
-
-pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    match switch_session(session_id) {
-        Ok(messages) => {
-            app.set_session_id(session_id.to_owned());
-            app.replace_messages(messages);
-            app.push_system_message(format!("Resumed session {session_id}"));
-        }
-        Err(err) => {
-            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
-        }
-    }
-}
-
-pub(super) fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    let forked = app
-        .session_store()
-        .cloned()
-        .ok_or_else(|| "no session store configured".to_owned())
-        .and_then(|store| {
-            let guard = store
-                .lock()
-                .map_err(|_| "session store lock poisoned".to_owned())?;
-            guard
-                .fork_session(source_id, ForkPoint::Head)
-                .map(|record| record.id)
-                .map_err(|err| err.to_string())
-        });
-    match forked {
-        Ok(new_id) => match switch_session(&new_id) {
-            Ok(messages) => {
-                app.set_session_id(new_id.clone());
-                app.replace_messages(messages);
-                app.push_system_message(format!("Forked session {source_id} -> {new_id}"));
-            }
-            Err(err) => {
-                app.push_system_message(format!(
-                    "forked session {new_id}, but failed to switch: {err}"
-                ));
-            }
-        },
-        Err(err) => {
-            app.push_system_message(format!("failed to fork session {source_id}: {err}"));
         }
     }
 }
@@ -400,7 +349,7 @@ where
         app.push_system_message("No parent session to return to.");
         return;
     };
-    handle_switch_session(app, &parent_id, switch_session);
+    switch_session_preserving_stack(app, &parent_id, false, switch_session);
 }
 
 fn handle_side_list(app: &mut App) {
@@ -431,6 +380,73 @@ fn handle_side_list(app: &mut App) {
 
         Err(err) => {
             app.push_system_message(format!("failed to list side chats: {err}"));
+        }
+    }
+}
+
+pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    switch_session_preserving_stack(app, session_id, true, switch_session);
+}
+
+fn switch_session_preserving_stack<W>(
+    app: &mut App,
+    session_id: &str,
+    clear_side_stack: bool,
+    switch_session: &mut W,
+) where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    match switch_session(session_id) {
+        Ok(messages) => {
+            if clear_side_stack {
+                app.clear_side_return_stack();
+            }
+            app.set_session_id(session_id.to_owned());
+            app.replace_messages(messages);
+            app.push_system_message(format!("Resumed session {session_id}"));
+        }
+        Err(err) => {
+            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
+        }
+    }
+}
+
+pub(super) fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    let forked = app
+        .session_store()
+        .cloned()
+        .ok_or_else(|| "no session store configured".to_owned())
+        .and_then(|store| {
+            let guard = store
+                .lock()
+                .map_err(|_| "session store lock poisoned".to_owned())?;
+            guard
+                .fork_session(source_id, ForkPoint::Head)
+                .map(|record| record.id)
+                .map_err(|err| err.to_string())
+        });
+    match forked {
+        Ok(new_id) => match switch_session(&new_id) {
+            Ok(messages) => {
+                app.clear_side_return_stack();
+                app.set_session_id(new_id.clone());
+                app.replace_messages(messages);
+                app.push_system_message(format!("Forked session {source_id} -> {new_id}"));
+            }
+            Err(err) => {
+                app.push_system_message(format!(
+                    "forked session {new_id}, but failed to switch: {err}"
+                ));
+            }
+        },
+        Err(err) => {
+            app.push_system_message(format!("failed to fork session {source_id}: {err}"));
         }
     }
 }

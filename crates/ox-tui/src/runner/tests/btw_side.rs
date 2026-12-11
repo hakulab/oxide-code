@@ -251,8 +251,8 @@ async fn btw_completed_stream_stays_open_until_dismissed_and_supports_copy() {
             title,
             body,
             streaming: false,
-            scroll: 0,
-        }) if title == "btw: quick answer" && body == "Hello world!"
+            scroll,
+        }) if title == "btw: quick answer" && body == "Hello world!" && scroll.get() == 0
     ));
     assert_eq!(
         app.handle_key(key('c')),
@@ -395,4 +395,69 @@ async fn side_open_is_idle_guarded_and_back_reports_missing_parent() {
         e,
         TranscriptEntry::System(msg) if msg == "Cannot open a side chat while the agent is busy."
     )));
+}
+
+#[tokio::test]
+async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
+    let backend = TestBackend::new(80, 24);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("root-1")
+            .title("Root task")
+            .messages([Message::user("hello"), Message::assistant("world")]),
+        SessionSeed::new("other-1")
+            .title("Other task")
+            .messages([Message::user("other")]),
+    ]);
+    app.set_session_id("root-1");
+    app.replace_messages(switch_from_store(&store, "root-1").unwrap());
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    type_command(&ev_tx, "/side branch-a");
+    type_command(&ev_tx, "/resume other-1");
+    drop(ev_tx);
+
+    let mut events = unbounded_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let store_switch = Arc::clone(&store);
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut events,
+        &mut signals,
+        TestHost::<TestBackend> {
+            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should succeed");
+
+    assert_eq!(app.session_id(), Some("other-1"));
+    assert_eq!(app.side_return_stack(), [] as [String; 0]);
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    type_command(&ev_tx, "/side branch-b");
+    type_command(&ev_tx, "/fork");
+    drop(ev_tx);
+
+    let mut events = unbounded_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let store_switch = Arc::clone(&store);
+    run_loop(
+        &mut terminal,
+        &mut app,
+        &mut events,
+        &mut signals,
+        TestHost::<TestBackend> {
+            fork_session: Box::new(|_| Ok(Some(("forked-1".into(), None)))),
+            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
+            ..TestHost::default()
+        },
+    )
+    .await
+    .expect("run_loop should succeed");
+
+    assert_eq!(app.session_id(), Some("forked-1"));
+    assert_eq!(app.side_return_stack(), [] as [String; 0]);
 }

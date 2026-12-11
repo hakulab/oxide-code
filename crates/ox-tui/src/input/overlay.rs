@@ -1,5 +1,7 @@
 //! Non-blocking inline overlay primitives rendered between the transcript and input box.
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::input::keymap::CommandId;
@@ -84,8 +86,8 @@ pub enum Overlay {
         body: String,
         /// Whether content is still streaming in.
         streaming: bool,
-        /// Vertical scroll offset in lines from the top (`0` = top).
-        scroll: u16,
+        /// Vertical scroll offset in lines from the top (`0` = top), clamped during render.
+        scroll: Cell<u16>,
     },
 }
 
@@ -107,7 +109,7 @@ pub enum OverlayOutcome {
     PaletteSelected(PaletteTarget),
     /// User requested copying the body of [`Overlay::Info`] to the clipboard.
     Copied(String),
-    /// User dismissed the overlay with `Esc` or `Enter`.
+    /// User dismissed the overlay with `Esc` (or `Enter` on [`Overlay::Info`]).
     Dismissed,
 }
 
@@ -167,7 +169,7 @@ impl Overlay {
             title: title.into(),
             body: body.into(),
             streaming,
-            scroll: 0,
+            scroll: Cell::new(0),
         }
     }
 
@@ -287,15 +289,16 @@ impl Overlay {
     }
 
     /// Scrolls an [`Overlay::Info`] body vertically by `lines`.
-    pub const fn scroll_info(&mut self, lines: u16, up: bool) {
+    pub fn scroll_info(&self, lines: u16, up: bool) {
         let Self::Info { scroll, .. } = self else {
             return;
         };
-        *scroll = if up {
-            scroll.saturating_sub(lines)
+        let next = if up {
+            scroll.get().saturating_sub(lines)
         } else {
-            scroll.saturating_add(lines)
+            scroll.get().saturating_add(lines)
         };
+        scroll.set(next);
     }
 }
 
@@ -481,25 +484,25 @@ fn handle_palette_key(
     }
 }
 
-fn handle_info_key(body: &str, scroll: &mut u16, key: KeyEvent) -> Option<OverlayOutcome> {
+fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
     match (key.code, key.modifiers) {
         (KeyCode::Up, KeyModifiers::NONE) => {
-            *scroll = scroll.saturating_sub(1);
+            scroll.set(scroll.get().saturating_sub(1));
             None
         }
 
         (KeyCode::Down, KeyModifiers::NONE) => {
-            *scroll = scroll.saturating_add(1);
+            scroll.set(scroll.get().saturating_add(1));
             None
         }
 
         (KeyCode::PageUp, KeyModifiers::NONE) => {
-            *scroll = scroll.saturating_sub(INFO_PAGE_SCROLL_STEP);
+            scroll.set(scroll.get().saturating_sub(INFO_PAGE_SCROLL_STEP));
             None
         }
 
         (KeyCode::PageDown, KeyModifiers::NONE) => {
-            *scroll = scroll.saturating_add(INFO_PAGE_SCROLL_STEP);
+            scroll.set(scroll.get().saturating_add(INFO_PAGE_SCROLL_STEP));
             None
         }
 
@@ -807,14 +810,14 @@ mod tests {
         let mut overlay = Overlay::info("btw: test", "line 1\nline 2\nline 3", false);
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
         assert_eq!(overlay.handle_key(key(KeyCode::PageDown)), None);
-        assert!(matches!(overlay, Overlay::Info { scroll: 6, .. }));
+        assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.get() == 6));
 
         assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
         assert_eq!(overlay.handle_key(key(KeyCode::PageUp)), None);
-        assert!(matches!(overlay, Overlay::Info { scroll: 0, .. }));
+        assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.get() == 0));
 
         assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
-        assert!(matches!(overlay, Overlay::Info { scroll: 0, .. }));
+        assert!(matches!(&overlay, Overlay::Info { scroll, .. } if scroll.get() == 0));
 
         assert_eq!(
             overlay.handle_key(key('c')),

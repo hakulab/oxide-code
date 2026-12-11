@@ -275,8 +275,11 @@ pub fn render(app: &App, frame: &mut Frame) {
                     overlay::render_overlay(
                         overlay,
                         ctx,
-                        &config.glyphs.search,
-                        ascii,
+                        overlay::OverlayChrome {
+                            search_icon: &config.glyphs.search,
+                            spinner: config.glyphs.spinner_frame(app.spinner_tick()),
+                            ascii,
+                        },
                         frame,
                         area,
                         &mut hits,

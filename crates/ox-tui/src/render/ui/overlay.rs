@@ -1,5 +1,7 @@
 //! Inline overlay and command palette rendering.
 
+use std::cell::Cell;
+
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::style::Style;
@@ -52,14 +54,22 @@ pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool)
             body, streaming, ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let body_rows =
-                u16::try_from(info_body_lines(body, *streaming, content_width, ctx, ascii).len())
-                    .unwrap_or(MAX_INFO_BODY_LINES)
-                    .clamp(1, MAX_INFO_BODY_LINES);
+            let body_rows = u16::try_from(
+                info_body_lines(body, *streaming, "", content_width, ctx, ascii).len(),
+            )
+            .unwrap_or(MAX_INFO_BODY_LINES)
+            .clamp(1, MAX_INFO_BODY_LINES);
             // Borders (2) + body lines
             body_rows.saturating_add(2)
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct OverlayChrome<'a> {
+    pub(super) search_icon: &'a str,
+    pub(super) spinner: &'a str,
+    pub(super) ascii: bool,
 }
 
 fn searchable_list_height(count: usize) -> u16 {
@@ -73,8 +83,7 @@ fn searchable_list_height(count: usize) -> u16 {
 pub(super) fn render_overlay(
     overlay: &Overlay,
     ctx: RenderCtx<'_>,
-    search_icon: &str,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -94,7 +103,15 @@ pub(super) fn render_overlay(
                 filter,
                 items: &items,
             };
-            render_select_overlay(view, ctx, search_icon, ascii, frame, area, hits);
+            render_select_overlay(
+                view,
+                ctx,
+                chrome.search_icon,
+                chrome.ascii,
+                frame,
+                area,
+                hits,
+            );
         }
 
         Overlay::Confirm {
@@ -107,11 +124,11 @@ pub(super) fn render_overlay(
                 message,
                 selected: *selected,
             };
-            render_confirm_overlay(view, ctx, ascii, frame, area, hits);
+            render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Input { title, value, .. } => {
-            render_input_overlay(title, value, ctx, ascii, frame, area);
+            render_input_overlay(title, value, ctx, chrome.ascii, frame, area);
         }
 
         Overlay::Palette {
@@ -122,7 +139,15 @@ pub(super) fn render_overlay(
         } => {
             let entries = overlay.filtered_palette_entries();
             let view = PaletteView::new(title, *selected, query, &entries);
-            render_palette_overlay(view, ctx, search_icon, ascii, frame, area, hits);
+            render_palette_overlay(
+                view,
+                ctx,
+                chrome.search_icon,
+                chrome.ascii,
+                frame,
+                area,
+                hits,
+            );
         }
 
         Overlay::Info {
@@ -135,9 +160,10 @@ pub(super) fn render_overlay(
                 title,
                 body,
                 streaming: *streaming,
-                scroll: *scroll,
+                scroll,
+                spinner: chrome.spinner,
             };
-            render_info_overlay(view, ctx, ascii, frame, area);
+            render_info_overlay(view, ctx, chrome.ascii, frame, area);
         }
     }
 }
@@ -459,7 +485,8 @@ struct InfoView<'a> {
     title: &'a str,
     body: &'a str,
     streaming: bool,
-    scroll: u16,
+    scroll: &'a Cell<u16>,
+    spinner: &'a str,
 }
 
 fn render_info_overlay(
@@ -469,8 +496,14 @@ fn render_info_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let streaming_hint;
     let hint = if view.streaming {
-        "streaming... Esc cancel"
+        streaming_hint = if view.spinner.is_empty() {
+            "streaming... Esc cancel".to_owned()
+        } else {
+            format!("{} streaming... Esc cancel", view.spinner)
+        };
+        streaming_hint.as_str()
     } else if view.body.is_empty() {
         "Esc close"
     } else if ascii {
@@ -487,10 +520,18 @@ fn render_info_overlay(
     let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
     let inner = block.inner(area);
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let lines = info_body_lines(view.body, view.streaming, content_width, ctx, ascii);
+    let lines = info_body_lines(
+        view.body,
+        view.streaming,
+        view.spinner,
+        content_width,
+        ctx,
+        ascii,
+    );
     let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
     let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped_scroll = view.scroll.min(max_scroll_u16);
+    let clamped_scroll = view.scroll.get().min(max_scroll_u16);
+    view.scroll.set(clamped_scroll);
     let widget = Paragraph::new(lines)
         .scroll((clamped_scroll, 0))
         .block(block);
@@ -500,12 +541,21 @@ fn render_info_overlay(
 fn info_body_lines(
     body: &str,
     streaming: bool,
+    spinner: &str,
     content_width: u16,
     ctx: RenderCtx<'_>,
     ascii: bool,
 ) -> Vec<Line<'static>> {
     if body.is_empty() {
-        let placeholder = if streaming { "Thinking..." } else { "" };
+        let placeholder = if streaming {
+            if spinner.is_empty() {
+                "Thinking...".to_owned()
+            } else {
+                format!("{spinner} Thinking...")
+            }
+        } else {
+            String::new()
+        };
         return vec![Line::from(Span::styled(
             placeholder,
             ctx.theme.chrome.muted,
@@ -663,7 +713,7 @@ mod tests {
     use ratatui::style::Style;
     use unicode_width::UnicodeWidthStr as _;
 
-    use super::{fit_palette_row, overlay_height, render_overlay};
+    use super::{OverlayChrome, fit_palette_row, overlay_height, render_overlay};
     use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
     use crate::render::hit_map::HitMap;
     use crate::style::theme::{RenderCtx, Theme};
@@ -728,13 +778,17 @@ mod tests {
         assert_eq!(h, 3);
         let mut terminal = Terminal::new(TestBackend::new(60, h)).expect("test terminal");
         let mut hits = HitMap::default();
+        let chrome = OverlayChrome {
+            search_icon: "?",
+            spinner: "⠋",
+            ascii: false,
+        };
         terminal
             .draw(|frame| {
                 render_overlay(
                     &streaming,
                     ctx,
-                    "?",
-                    false,
+                    chrome,
                     frame,
                     Rect::new(0, 0, 60, h),
                     &mut hits,
@@ -743,14 +797,14 @@ mod tests {
             .expect("draw streaming info");
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("btw: quick"));
-        assert!(text.contains("streaming..."));
-        assert!(text.contains("Thinking..."));
+        assert!(text.contains("⠋ streaming..."));
+        assert!(text.contains("⠋ Thinking..."));
 
         let body = (1..=15)
             .map(|n| format!("Line {n}"))
             .collect::<Vec<_>>()
             .join("\n\n");
-        let mut loaded = Overlay::info("btw: quick", body, false);
+        let loaded = Overlay::info("btw: quick", body, false);
         loaded.scroll_info(4, false);
         let h = overlay_height(&loaded, ctx, false);
         assert_eq!(h, 14);
@@ -760,8 +814,7 @@ mod tests {
                 render_overlay(
                     &loaded,
                     ctx,
-                    "?",
-                    false,
+                    chrome,
                     frame,
                     Rect::new(0, 0, 60, h),
                     &mut hits,
@@ -772,5 +825,28 @@ mod tests {
         assert!(text.contains("c copy"));
         assert!(!text.contains("Line 1\n"));
         assert!(text.contains("Line 3"));
+
+        // Overshooting past the bottom clamps scroll in-place during render so scrolling back up
+        // takes effect immediately.
+        loaded.scroll_info(500, false);
+        terminal
+            .draw(|frame| {
+                render_overlay(
+                    &loaded,
+                    ctx,
+                    chrome,
+                    frame,
+                    Rect::new(0, 0, 60, h),
+                    &mut hits,
+                );
+            })
+            .expect("draw overshot info");
+        let clamped = match &loaded {
+            Overlay::Info { scroll, .. } => scroll.get(),
+            _ => unreachable!(),
+        };
+        assert!(clamped < 500);
+        loaded.scroll_info(1, true);
+        assert!(matches!(&loaded, Overlay::Info { scroll, .. } if scroll.get() == clamped - 1));
     }
 }
