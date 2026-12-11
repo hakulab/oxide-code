@@ -4,13 +4,7 @@ Follow devkit's [release guide](https://github.com/hakulab/devkit/blob/v6/docs/r
 
 ## Workspace and Release Assets
 
-All workspace crates inherit `[workspace.package].version` from the root `Cargo.toml`. Each release archive (`oxide-code-<target>.tar.gz`) bundles five binaries alongside `LICENSE` and `THIRD-PARTY-NOTICES`:
-
-- `ox` (`crates/ox`)
-- `ox-plugin-compaction` (`plugins/ox-plugin-compaction`)
-- `ox-plugin-mcp` (`plugins/ox-plugin-mcp`)
-- `ox-plugin-stats` (`plugins/ox-plugin-stats`)
-- `ox-plugin-statusline` (`plugins/ox-plugin-statusline`)
+All workspace crates inherit `[workspace.package].version` from the root `Cargo.toml`. Each release archive (`oxide-code-<target>.tar.gz`) bundles `ox` and all official `plugins/ox-plugin-*` binaries (see [Official Plugins](docs/reference/plugins/index.md)) alongside `LICENSE` and `THIRD-PARTY-NOTICES`.
 
 The release workflow builds `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, attaches a `.sha256` sidecar per archive, and signs each archive with a GitHub build provenance attestation.
 
@@ -42,7 +36,7 @@ git push origin vX.Y.Z
 The [Release workflow](.github/workflows/release.yml) runs these stages in order:
 
 1. **Tagged CI gate**: waits for a successful `ci.yml` run on the tagged commit via `hakulab/devkit/.github/actions/tagged-ci@v6`.
-2. **Release builds**: compiles all five binaries for every target, generates `THIRD-PARTY-NOTICES` with `cargo-about` using `about.toml` and `licenses/about.hbs`, and packages the `.tar.gz` archives and `.sha256` sidecars.
+2. **Release builds**: compiles `ox` and all official `plugins/ox-plugin-*` binaries for every target, generates `THIRD-PARTY-NOTICES` with `cargo-about` using `about.toml` and `licenses/about.hbs`, and packages the `.tar.gz` archives and `.sha256` sidecars.
 3. **Nix cache pin**: runs `hakulab/devkit/.github/workflows/nix-cache.yml@v6` to build and pin `packages.default` in the `hakula` Cachix cache on `x86_64-linux` and `aarch64-darwin`.
 4. **GitHub Release**: attests every archive with `actions/attest@v4` and publishes the release and notes from `CHANGELOG.md` via `hakulab/devkit/.github/actions/publish-release@v6`.
 5. **Homebrew tap**: dispatches `update.yml` on `hakulab/homebrew-tap` for the `oxide-code` formula via `hakulab/devkit/.github/workflows/homebrew.yml@v6`.

@@ -3,11 +3,11 @@ title: Plugin UI
 description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
 ---
 
-`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol](plugin-protocol.md) for the core stdio NDJSON-RPC 2.0 transport and method schemas.
+`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol](plugin-protocol.md) for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods](plugin-methods.md) for capability method schemas.
 
 ## Shared `RenderContext`
 
-Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`](plugin-protocol.md#commandinvoke) (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
+Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`](plugin-methods.md#commandinvoke) (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
 
 ```json
 {
@@ -143,7 +143,7 @@ Before caching a `view` payload, `ox-tui` strips embedded `\r` and `\n` characte
 
 ## `ToolDisplay` Semantic Presentation Blocks
 
-A plugin's [`tool/call`](plugin-protocol.md#toolcall) response may include an optional `display` object carrying structured presentation metadata for UI hosts without altering the model-facing `content` string:
+A plugin's [`tool/call`](plugin-methods.md#toolcall) response may include an optional `display` object carrying structured presentation metadata for UI hosts without altering the model-facing `content` string:
 
 ```json
 {

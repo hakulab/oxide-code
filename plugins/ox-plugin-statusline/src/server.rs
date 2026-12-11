@@ -19,6 +19,9 @@ use crate::render::StatuslineEngine;
 /// Default idle timeout before the shared Unix-socket daemon exits with zero active clients.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Backoff delay after a transient `accept()` error to avoid spinning on persistent limits.
+const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+
 /// Runs the private stdio NDJSON JSON-RPC 2.0 server loop until `shutdown` or EOF.
 pub async fn serve_stdio<R, W>(
     reader: R,
@@ -72,55 +75,53 @@ async fn serve_socket_with_ready(
     loop {
         while tasks.try_join_next().is_some() {}
 
-        if active_clients.load(Ordering::Acquire) == 0 {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else {
+        let is_idle = active_clients.load(Ordering::Acquire) == 0;
+        tokio::select! {
+            accepted = listener.accept() => {
+                let (stream, _) = match accepted {
+                    Ok(conn) => conn,
+                    Err(err) if is_fatal_accept_error(&err) => {
+                        eprintln!("ox-plugin-statusline: fatal accept error: {err}");
                         break;
-                    };
-                    if verify_peer_uid(&stream).is_err() {
-                        drop(stream);
+                    }
+                    Err(err) => {
+                        eprintln!("ox-plugin-statusline: accept error: {err}");
+                        tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
                         continue;
                     }
-                    spawn_client(
-                        &mut tasks,
-                        stream,
-                        Arc::clone(&engine),
-                        Arc::clone(&active_clients),
-                        Arc::clone(&client_done),
-                    );
+                };
+                if verify_peer_uid(&stream).is_err() {
+                    drop(stream);
+                    continue;
                 }
-                () = tokio::time::sleep(idle_timeout) => {
-                    if active_clients.load(Ordering::Acquire) == 0 {
-                        break;
-                    }
+                spawn_client(
+                    &mut tasks,
+                    stream,
+                    Arc::clone(&engine),
+                    Arc::clone(&active_clients),
+                    Arc::clone(&client_done),
+                );
+            }
+            () = tokio::time::sleep(idle_timeout), if is_idle => {
+                if active_clients.load(Ordering::Acquire) == 0 {
+                    break;
                 }
             }
-        } else {
-            tokio::select! {
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else {
-                        break;
-                    };
-                    if verify_peer_uid(&stream).is_err() {
-                        drop(stream);
-                        continue;
-                    }
-                    spawn_client(
-                        &mut tasks,
-                        stream,
-                        Arc::clone(&engine),
-                        Arc::clone(&active_clients),
-                        Arc::clone(&client_done),
-                    );
-                }
-                () = client_done.notified() => {}
-            }
+            () = client_done.notified(), if !is_idle => {}
         }
     }
 
     tasks.shutdown().await;
     Ok(())
+}
+
+fn is_fatal_accept_error(err: &io::Error) -> bool {
+    // POSIX bad file descriptor (errno 9 on both Linux and macOS) has no dedicated `io::ErrorKind`.
+    const BAD_FD: i32 = 9;
+    matches!(
+        err.kind(),
+        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
+    ) || err.raw_os_error() == Some(BAD_FD)
 }
 
 fn spawn_client(
@@ -444,6 +445,27 @@ mod tests {
             .expect_err("non-socket path must return an error");
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(regular_file.exists());
+    }
+
+    #[test]
+    fn is_fatal_accept_error_distinguishes_fatal_from_transient_errors() {
+        assert!(is_fatal_accept_error(&io::Error::from(
+            io::ErrorKind::InvalidInput
+        )));
+        assert!(is_fatal_accept_error(&io::Error::from(
+            io::ErrorKind::Unsupported
+        )));
+        assert!(is_fatal_accept_error(&io::Error::from_raw_os_error(9)));
+
+        assert!(!is_fatal_accept_error(&io::Error::from(
+            io::ErrorKind::ConnectionAborted
+        )));
+        assert!(!is_fatal_accept_error(&io::Error::from(
+            io::ErrorKind::Interrupted
+        )));
+        assert!(!is_fatal_accept_error(&io::Error::from(
+            io::ErrorKind::WouldBlock
+        )));
     }
 
     fn sample_render_params(cwd: &str, config: &Value) -> Value {

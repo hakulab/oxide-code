@@ -7,7 +7,7 @@
 
 const SCRIPT_DIR = path self "."
 
-def resolve-render-path []: nothing -> list<string> {
+def resolve-render-path [repo_root: path]: nothing -> list<string> {
   let required = ["resvg" "cwebp" "img2webp"]
   let missing = ($required | where { (which $in | is-empty) })
 
@@ -16,6 +16,7 @@ def resolve-render-path []: nothing -> list<string> {
   } else {
     let tool_bins = (
       ^nix build "nixpkgs#resvg" "nixpkgs#libwebp"
+        --inputs-from $repo_root
         --no-link
         --print-out-paths
       | lines
@@ -145,6 +146,7 @@ def main []: nothing -> nothing {
 
     let maple_out = (
       ^nix build "nixpkgs#maple-mono.NF"
+        --inputs-from $repo_root
         --no-link
         --print-out-paths
       | str trim
@@ -164,7 +166,7 @@ def main []: nothing -> nothing {
       mkdir $dir
     }
 
-    let render_path = (resolve-render-path)
+    let render_path = (resolve-render-path $repo_root)
     with-env {PATH: $render_path} {
       render-with-tools {
         static_svg_dir: $static_svg_dir

@@ -81,37 +81,28 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 | `host/complete`       | Request a one-shot LLM completion from the configured provider         |
 | `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                     |
 
-## Official Plugins
-
-The workspace ships official plugins under `plugins/` covering both the `ox-core` plugin protocol and `ox-tui` ANSI rendering:
-
-- [`plugins/ox-plugin-stats/`][ox-plugin-stats]: Implements `/stats` with a standalone ANSI SGR renderer consuming `context.render` to produce a 4-tab fullscreen view (`Overview`, `Models`, `Tools`, `Context`) and timeframe filters.
-- [`plugins/ox-plugin-statusline/`][ox-plugin-statusline]: Renders multi-style ANSI SGR statuslines over a shared Unix-socket daemon or stdio.
-
-See [Official Plugins] for the full catalog, installation, configuration, and usage.
-
 ## Next Steps
 
-- [Plugin Protocol]: Complete NDJSON-RPC 2.0 request, response, and callback schemas.
+- [Plugin Protocol]: Transport, lifecycle, configuration, callbacks, and cancellation.
+- [Plugin Methods]: Request and response schemas for tools, commands, hooks, prompts, attachments, and compaction.
 - [Plugin UI]: Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
-- [Official Plugins]: Shipped plugins under `plugins/` as reference implementations.
+- [Official Plugins]: Full catalog of shipped plugins under `plugins/`, installation, configuration, and reference implementations.
 - [Configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
 
 [compaction]: ../reference/core/compaction.md
 [Configuration]: ../reference/core/configuration.md
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../reference/plugins/index.md
-[ox-plugin-stats]: ../../plugins/ox-plugin-stats/
-[ox-plugin-statusline]: ../../plugins/ox-plugin-statusline/
+[Plugin Methods]: ../reference/extensions/plugin-methods.md
 [Plugin Protocol]: ../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../reference/extensions/plugin-ui.md
 [Plugin-to-Host Callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
 [plugin-ui-views]: ../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell
-[proto-attachment-convert]: ../reference/extensions/plugin-protocol.md#attachmentconvert
-[proto-command-invoke]: ../reference/extensions/plugin-protocol.md#commandinvoke
-[proto-command-list]: ../reference/extensions/plugin-protocol.md#commandlist
-[proto-compaction-compact]: ../reference/extensions/plugin-protocol.md#compactioncompact
-[proto-hook-invoke]: ../reference/extensions/plugin-protocol.md#hookinvoke
+[proto-attachment-convert]: ../reference/extensions/plugin-methods.md#attachmentconvert
+[proto-command-invoke]: ../reference/extensions/plugin-methods.md#commandinvoke
+[proto-command-list]: ../reference/extensions/plugin-methods.md#commandlist
+[proto-compaction-compact]: ../reference/extensions/plugin-methods.md#compactioncompact
+[proto-hook-invoke]: ../reference/extensions/plugin-methods.md#hookinvoke
 [proto-initialize]: ../reference/extensions/plugin-protocol.md#initialize
-[proto-prompt-sections]: ../reference/extensions/plugin-protocol.md#promptsections
-[proto-tool-call]: ../reference/extensions/plugin-protocol.md#toolcall
+[proto-prompt-sections]: ../reference/extensions/plugin-methods.md#promptsections
+[proto-tool-call]: ../reference/extensions/plugin-methods.md#toolcall

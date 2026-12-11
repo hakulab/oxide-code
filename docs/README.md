@@ -44,7 +44,8 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 | Document          | Topic                                                            |
 | ----------------- | ---------------------------------------------------------------- |
-| [Plugin Protocol] | Stdio NDJSON-RPC 2.0 plugin host protocol and callbacks          |
+| [Plugin Protocol] | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks  |
+| [Plugin Methods]  | Host-to-plugin capability request and response schemas           |
 | [Plugin UI]       | Shared render context, ANSI statusline and views, and tool cards |
 | [Hooks]           | Out-of-process command hooks, lifecycle events, and error policy |
 | [Skills]          | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
@@ -97,6 +98,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md
 [Performance]: reference/core/performance.md
+[Plugin Methods]: reference/extensions/plugin-methods.md
 [Plugin Protocol]: reference/extensions/plugin-protocol.md
 [Plugin UI]: reference/extensions/plugin-ui.md
 [Sessions]: reference/core/sessions.md

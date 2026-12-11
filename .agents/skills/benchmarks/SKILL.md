@@ -6,11 +6,7 @@ description: >-
   headline claims when thresholds shift). Use after performance optimizations affecting binary
   size, startup latency, memory footprint, or hot-path rendering / parsing, or whenever updating
   published benchmarks or social-preview metrics.
-on_files:
-  - docs/reference/core/performance.md
-  - docs/assets/social-preview.svg
-  - scripts/bench-footprint.nu
-  - crates/*/benches/*.rs
+on_files: ['docs/reference/core/performance.md', 'docs/assets/social-preview.svg', 'scripts/bench-footprint.nu', 'crates/*/benches/*.rs']
 ---
 
 # Benchmarks

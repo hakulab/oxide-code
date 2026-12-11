@@ -23,7 +23,7 @@ To hide the bar completely:
 enabled = false
 ```
 
-All other fields under `[statusline]` are forwarded verbatim inside `StatusLineInput.config`. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, layout styles (`pill`, `plain`, `powerline`), built-in and command segments, and narrow-terminal priority options.
+All other fields under `[statusline]` are forwarded verbatim inside `StatusLineInput.config`. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, layout styles, built-in and command segments, and narrow-terminal priority options.
 
 ## One-Shot External Command Mode
 

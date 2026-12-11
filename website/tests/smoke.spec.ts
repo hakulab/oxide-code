@@ -1,14 +1,19 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
+
+function collectPageErrors(page: Page): string[] {
+  const errors: string[] = [];
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      errors.push(msg.text());
+    }
+  });
+  page.on('pageerror', (err) => errors.push(err.message));
+  return errors;
+}
 
 test.describe('oxide-code docs smoke tests', () => {
   test('landing page renders hero demo and toggles theme', async ({ page }) => {
-    const errors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', (err) => errors.push(err.message));
+    const errors = collectPageErrors(page);
 
     await page.goto('/');
     await expect(page).toHaveTitle(/oxide-code/);
@@ -55,13 +60,7 @@ test.describe('oxide-code docs smoke tests', () => {
   test('getting-started and themes pages load with WebP previews, source links, and editUrl', async ({
     page,
   }) => {
-    const errors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', (err) => errors.push(err.message));
+    const errors = collectPageErrors(page);
 
     await page.goto('/guides/getting-started/');
     await expect(page.locator('h1')).toContainText('Getting Started');
@@ -110,13 +109,7 @@ test.describe('oxide-code docs smoke tests', () => {
   test('architecture overview renders Mermaid SVG across dark and light theme toggles', async ({
     page,
   }) => {
-    const errors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', (err) => errors.push(err.message));
+    const errors = collectPageErrors(page);
 
     await page.goto('/architecture/overview/');
     await expect(page.locator('h1')).toContainText('Architecture Overview');
@@ -158,13 +151,7 @@ test.describe('oxide-code docs smoke tests', () => {
   test('official plugins page links directly to all five plugin GitHub READMEs', async ({
     page,
   }) => {
-    const errors: string[] = [];
-    page.on('console', (msg) => {
-      if (msg.type() === 'error') {
-        errors.push(msg.text());
-      }
-    });
-    page.on('pageerror', (err) => errors.push(err.message));
+    const errors = collectPageErrors(page);
 
     await page.goto('/reference/plugins/');
     await expect(page.locator('h1')).toHaveCount(1);

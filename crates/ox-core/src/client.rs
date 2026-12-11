@@ -273,7 +273,7 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
         extra_certs.extend(certs);
     }
     if !extra_certs.is_empty() {
-        builder = builder.tls_certs_only(extra_certs);
+        builder = builder.tls_certs_merge(extra_certs);
     }
 
     if !config.extra_headers.is_empty() {

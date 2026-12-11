@@ -40,6 +40,7 @@
     let
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
       inherit (cargoToml.workspace.package) version;
+      nixLib = import ./nix;
     in
     (devkit.lib.eachSystem devkit.lib.systems (
       system:
@@ -99,7 +100,7 @@
         # ------------------------------------------------------------------------------------------
         # Packages
         # ------------------------------------------------------------------------------------------
-        packages = import ./nix/packages.nix {
+        packages = nixLib.mkPackages {
           inherit
             pkgs
             rustPlatform
@@ -156,7 +157,7 @@
       # --------------------------------------------------------------------------------------------
       homeManagerModules = {
         default = self.homeManagerModules.oxide-code;
-        oxide-code = import ./nix/hm-module.nix self;
+        oxide-code = nixLib.homeManagerModule self;
       };
     };
 }

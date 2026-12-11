@@ -43,11 +43,12 @@ flowchart TB
   ox_tui_previews --> ox_tui_svg
   ox_tui_previews --> ox_core
   ox_tui_previews --> ox_jsonrpc
+  ox_tui_previews --> ox_plugin_stats["plugins/ox-plugin-stats"]
 ```
 
 - `ox` is the only crate that parses CLI flags and bootstraps the runtime.
 - `ox-tui` depends on `ox-core` for domain types, events, and commands, and `ox-jsonrpc` to talk to out-of-process TUI plugins. It does not perform direct network I/O or CLI parsing.
-- `ox-tui-previews` is an internal preview-generator crate depending on `ox-tui`, `ox-tui-svg`, `ox-core`, and `ox-jsonrpc`. Neither `ox` nor `ox-tui` depends on it.
+- `ox-tui-previews` is an internal preview-generator crate depending on `ox-tui`, `ox-tui-svg`, `ox-core`, `ox-jsonrpc`, and `ox-plugin-stats`. Neither `ox` nor `ox-tui` depends on it.
 - `ox-acp` depends on `ox-core` and `ox-jsonrpc` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
 - `ox-core` never depends on `ox-tui`, `ox-acp`, or `ox`.
 - `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox`, `ox-core`, `ox-tui`, `ox-acp`, and the plugins under `plugins/`.
