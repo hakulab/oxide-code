@@ -1,10 +1,9 @@
-//! `edit` tool for targeted text replacement in files with BOM / CRLF preservation, fuzzy fallback,
-//! atomic edit batches, and unified diff display blocks.
-
-use std::fmt::Write as _;
+//! `edit` tool for targeted text replacement in files with BOM / CRLF preservation, atomic edit
+//! batches, and unified diff display blocks.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use similar::{ChangeTag, TextDiff};
 
 use crate::display::build_diff_display;
 use crate::{
@@ -29,15 +28,10 @@ struct EditOp {
     replace_all: bool,
 }
 
-struct NormalizedText {
-    text: String,
-    orig_offsets: Vec<usize>,
-}
-
-struct ResolvedSpan<'a> {
+struct ResolvedSpan {
     start: usize,
     end: usize,
-    new_text: &'a str,
+    new_text: String,
 }
 
 /// Returns the JSON manifest entry for the `edit` tool.
@@ -102,12 +96,11 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
         None => (false, raw_content.as_str()),
     };
     let eol = detect_line_ending(body);
-    let lf_body = normalize_lf(body);
-    let mut fuzzy_body: Option<NormalizedText> = None;
+    let lf_body = body.replace("\r\n", "\n");
 
     let mut spans = Vec::with_capacity(args.edits.len());
     for (idx, op) in args.edits.iter().enumerate() {
-        let matched = match_edit_op(body, &lf_body, &mut fuzzy_body, op, &args.path, idx)?;
+        let matched = match_edit_op(&lf_body, op, &args.path, idx)?;
         spans.extend(matched);
     }
     let count = args.edits.len();
@@ -123,13 +116,18 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
         }
     }
 
-    let display = build_edit_display(&args.path, body, &spans);
-
-    let mut updated = body.to_owned();
+    let mut updated_lf = lf_body.clone();
     for span in spans.iter().rev() {
-        let replacement = apply_line_ending(span.new_text, eol);
-        updated.replace_range(span.start..span.end, &replacement);
+        updated_lf.replace_range(span.start..span.end, &span.new_text);
     }
+
+    let display = build_edit_display(&args.path, &lf_body, &updated_lf);
+
+    let mut updated = if eol == "\r\n" {
+        updated_lf.replace('\n', "\r\n")
+    } else {
+        updated_lf
+    };
     if has_bom {
         updated.insert(0, '\u{FEFF}');
     }
@@ -166,48 +164,17 @@ fn detect_line_ending(body: &str) -> &'static str {
     }
 }
 
-fn normalize_lf(input: &str) -> NormalizedText {
-    let mut text = String::with_capacity(input.len());
-    let mut orig_offsets = Vec::with_capacity(input.len() + 1);
-    let bytes = input.as_bytes();
-    let mut chars = input.char_indices();
-
-    while let Some((idx, ch)) = chars.next() {
-        if ch == '\r' && bytes.get(idx + 1) == Some(&b'\n') {
-            orig_offsets.push(idx);
-            text.push('\n');
-            _ = chars.next();
-        } else {
-            let start = text.len();
-            text.push(ch);
-            for offset in 0..(text.len() - start) {
-                orig_offsets.push(idx + offset);
-            }
-        }
-    }
-    orig_offsets.push(input.len());
-
-    NormalizedText { text, orig_offsets }
-}
-
-fn match_edit_op<'a>(
-    body: &str,
-    lf_body: &NormalizedText,
-    fuzzy_body: &mut Option<NormalizedText>,
-    op: &'a EditOp,
+fn match_edit_op(
+    lf_body: &str,
+    op: &EditOp,
     display_path: &str,
     idx: usize,
-) -> Result<Vec<ResolvedSpan<'a>>, ToolError> {
+) -> Result<Vec<ResolvedSpan>, ToolError> {
     let lf_old = op.old_text.replace("\r\n", "\n");
-    let mut matches = find_spans(lf_body, &lf_old);
-
-    if matches.is_empty() {
-        let fuzzy_old = normalize_fuzzy(&op.old_text).text;
-        if !fuzzy_old.is_empty() {
-            let fuzzy_haystack = fuzzy_body.get_or_insert_with(|| normalize_fuzzy(body));
-            matches = find_spans(fuzzy_haystack, &fuzzy_old);
-        }
-    }
+    let matches: Vec<(usize, usize)> = lf_body
+        .match_indices(&lf_old)
+        .map(|(start, matched)| (start, start + matched.len()))
+        .collect();
 
     let count = matches.len();
     let label = format!("edits[{idx}].old_text");
@@ -223,283 +190,33 @@ fn match_edit_op<'a>(
         )));
     }
 
+    let lf_new = op.new_text.replace("\r\n", "\n");
     Ok(matches
         .into_iter()
         .map(|(start, end)| ResolvedSpan {
             start,
             end,
-            new_text: &op.new_text,
+            new_text: lf_new.clone(),
         })
         .collect())
 }
 
-fn find_spans(haystack: &NormalizedText, needle: &str) -> Vec<(usize, usize)> {
-    haystack
-        .text
-        .match_indices(needle)
-        .map(|(start, matched)| {
-            (
-                haystack.orig_offsets[start],
-                haystack.orig_offsets[start + matched.len()],
-            )
-        })
-        .collect()
-}
-
-fn normalize_fuzzy(input: &str) -> NormalizedText {
-    let mut text = String::with_capacity(input.len());
-    let mut orig_offsets = Vec::with_capacity(input.len() + 1);
-    let mut line_start = 0;
-
-    for raw_line in input.split_inclusive('\n') {
-        let (content_with_ws, has_newline) = match raw_line.strip_suffix('\n') {
-            Some(without_lf) => (without_lf.strip_suffix('\r').unwrap_or(without_lf), true),
-            None => (raw_line, false),
-        };
-        let trimmed = content_with_ws.trim_end_matches(char::is_whitespace);
-
-        for (rel_idx, ch) in trimmed.char_indices() {
-            let orig_idx = line_start + rel_idx;
-            let mapped = normalize_fuzzy_char(ch);
-            let start = text.len();
-            text.push(mapped);
-            orig_offsets.resize(orig_offsets.len() + (text.len() - start), orig_idx);
-        }
-
-        if has_newline {
-            orig_offsets.push(line_start + trimmed.len());
-            text.push('\n');
-        }
-
-        line_start += raw_line.len();
-    }
-
-    orig_offsets.push(input.len());
-
-    NormalizedText { text, orig_offsets }
-}
-
-fn normalize_fuzzy_char(ch: char) -> char {
-    match ch {
-        '\u{2018}' | '\u{2019}' => '\'',
-        '\u{201C}' | '\u{201D}' => '"',
-        '\u{2013}' | '\u{2014}' => '-',
-        '\u{00A0}' => ' ',
-        other => other,
-    }
-}
-
-fn apply_line_ending(text: &str, eol: &str) -> String {
-    let lf = text.replace("\r\n", "\n");
-    if eol == "\r\n" {
-        lf.replace('\n', "\r\n")
-    } else {
-        lf
-    }
-}
-
-struct LineSpan<'a> {
-    byte_start: usize,
-    byte_end: usize,
-    text: &'a str,
-}
-
-struct DiffChange {
-    old_start: usize,
-    old_end: usize,
-    new_lines: Vec<String>,
-}
-
-fn build_edit_display(path: &str, body: &str, spans: &[ResolvedSpan<'_>]) -> ToolDisplay {
-    let lines = split_line_spans(body);
-    let changes = build_diff_changes(body, &lines, spans);
-
-    let additions: usize = changes.iter().map(|c| c.new_lines.len()).sum();
-    let deletions: usize = changes.iter().map(|c| c.old_end - c.old_start).sum();
-    let raw_diff = format_unified_hunks(&lines, &changes);
-
-    build_diff_display(path, additions, deletions, &raw_diff)
-}
-
-fn split_line_spans(body: &str) -> Vec<LineSpan<'_>> {
-    let mut lines = Vec::new();
-    let mut offset = 0usize;
-    for raw in body.split_inclusive('\n') {
-        let end = offset + raw.len();
-        let text = raw.strip_suffix('\n').unwrap_or(raw);
-        let text = text.strip_suffix('\r').unwrap_or(text);
-        lines.push(LineSpan {
-            byte_start: offset,
-            byte_end: end,
-            text,
-        });
-        offset = end;
-    }
-    lines
-}
-
-fn line_index_for_byte(lines: &[LineSpan<'_>], byte_offset: usize) -> usize {
-    let idx = lines.partition_point(|line| line.byte_start <= byte_offset);
-    idx.saturating_sub(1).min(lines.len().saturating_sub(1))
-}
-
-fn build_diff_changes(
-    body: &str,
-    lines: &[LineSpan<'_>],
-    spans: &[ResolvedSpan<'_>],
-) -> Vec<DiffChange> {
-    if lines.is_empty() || spans.is_empty() {
-        return Vec::new();
-    }
-
-    let mut clusters: Vec<(usize, usize, Vec<&ResolvedSpan<'_>>)> = Vec::new();
-    for span in spans {
-        let first_line = line_index_for_byte(lines, span.start);
-        let last_byte = span.end.saturating_sub(1).max(span.start);
-        let mut last_line_excl = line_index_for_byte(lines, last_byte) + 1;
-        if last_line_excl < lines.len()
-            && span.end == lines[last_line_excl - 1].byte_end
-            && body[..span.end].ends_with('\n')
-            && !span.new_text.is_empty()
-            && !span.new_text.ends_with('\n')
-        {
-            last_line_excl += 1;
-        }
-
-        if let Some(prev) = clusters.last_mut()
-            && first_line <= prev.1
-        {
-            prev.1 = prev.1.max(last_line_excl);
-            prev.2.push(span);
-        } else {
-            clusters.push((first_line, last_line_excl, vec![span]));
+fn build_edit_display(path: &str, old_text: &str, new_text: &str) -> ToolDisplay {
+    let diff = TextDiff::from_lines(old_text, new_text);
+    let mut additions = 0usize;
+    let mut deletions = 0usize;
+    for change in diff.iter_all_changes() {
+        match change.tag() {
+            ChangeTag::Insert => additions += 1,
+            ChangeTag::Delete => deletions += 1,
+            ChangeTag::Equal => {}
         }
     }
-
-    let mut changes = Vec::with_capacity(clusters.len());
-    for (start_line, end_line, cluster_spans) in clusters {
-        let base_offset = lines[start_line].byte_start;
-        let end_offset = lines[end_line - 1].byte_end;
-        let mut replaced = body[base_offset..end_offset].to_owned();
-        for span in cluster_spans.iter().rev() {
-            let rel_start = span.start - base_offset;
-            let rel_end = span.end - base_offset;
-            replaced.replace_range(rel_start..rel_end, span.new_text);
-        }
-
-        let old_slice = &lines[start_line..end_line];
-        let new_lines: Vec<String> = replaced.lines().map(str::to_owned).collect();
-
-        let prefix = old_slice
-            .iter()
-            .zip(new_lines.iter())
-            .take_while(|(old, new)| old.text == new.as_str())
-            .count();
-        let old_rem = old_slice.len() - prefix;
-        let new_rem = new_lines.len() - prefix;
-        let suffix = old_slice[prefix..]
-            .iter()
-            .rev()
-            .zip(new_lines[prefix..].iter().rev())
-            .take(old_rem.min(new_rem))
-            .take_while(|(old, new)| old.text == new.as_str())
-            .count();
-
-        let trimmed_old_start = start_line + prefix;
-        let trimmed_old_end = end_line - suffix;
-        let trimmed_new = new_lines[prefix..(new_lines.len() - suffix)].to_vec();
-
-        if trimmed_old_start == trimmed_old_end && trimmed_new.is_empty() {
-            continue;
-        }
-        changes.push(DiffChange {
-            old_start: trimmed_old_start,
-            old_end: trimmed_old_end,
-            new_lines: trimmed_new,
-        });
-    }
-
-    changes
-}
-
-fn format_unified_hunks(lines: &[LineSpan<'_>], changes: &[DiffChange]) -> String {
-    if changes.is_empty() {
-        return String::new();
-    }
-
-    let mut hunks: Vec<(usize, usize, Vec<&DiffChange>)> = Vec::new();
-    for change in changes {
-        let ctx_start = change.old_start.saturating_sub(DIFF_CONTEXT_LINES);
-        let ctx_end = (change.old_end + DIFF_CONTEXT_LINES).min(lines.len());
-        if let Some(prev) = hunks.last_mut()
-            && ctx_start <= prev.1
-        {
-            prev.1 = prev.1.max(ctx_end);
-            prev.2.push(change);
-        } else {
-            hunks.push((ctx_start, ctx_end, vec![change]));
-        }
-    }
-
-    let mut out = String::new();
-    let mut line_delta: isize = 0;
-
-    for (ctx_start, ctx_end, hunk_changes) in hunks {
-        let old_count = ctx_end - ctx_start;
-        let hunk_deletions: usize = hunk_changes.iter().map(|c| c.old_end - c.old_start).sum();
-        let hunk_additions: usize = hunk_changes.iter().map(|c| c.new_lines.len()).sum();
-        let new_count = old_count - hunk_deletions + hunk_additions;
-
-        let old_start_1 = if old_count == 0 {
-            ctx_start
-        } else {
-            ctx_start + 1
-        };
-        let new_start_0 = ctx_start.saturating_add_signed(line_delta);
-        let new_start_1 = if new_count == 0 {
-            new_start_0
-        } else {
-            new_start_0 + 1
-        };
-
-        if !out.is_empty() {
-            out.push('\n');
-        }
-        _ = write!(
-            out,
-            "@@ -{old_start_1},{old_count} +{new_start_1},{new_count} @@"
-        );
-
-        let mut cursor = ctx_start;
-        for change in hunk_changes {
-            for line in &lines[cursor..change.old_start] {
-                out.push('\n');
-                out.push(' ');
-                out.push_str(line.text);
-            }
-            for line in &lines[change.old_start..change.old_end] {
-                out.push('\n');
-                out.push('-');
-                out.push_str(line.text);
-            }
-            for line in &change.new_lines {
-                out.push('\n');
-                out.push('+');
-                out.push_str(line);
-            }
-            cursor = change.old_end;
-        }
-        for line in &lines[cursor..ctx_end] {
-            out.push('\n');
-            out.push(' ');
-            out.push_str(line.text);
-        }
-
-        line_delta += isize::try_from(hunk_additions).unwrap_or(isize::MAX)
-            - isize::try_from(hunk_deletions).unwrap_or(isize::MAX);
-    }
-
-    out
+    let raw_diff = diff
+        .unified_diff()
+        .context_radius(DIFF_CONTEXT_LINES)
+        .to_string();
+    build_diff_display(path, additions, deletions, raw_diff.trim_end_matches('\n'))
 }
 
 #[cfg(test)]
@@ -515,18 +232,10 @@ mod tests {
     use crate::test_support::{format_snapshot_matrix, format_tool_error, format_tool_output};
 
     #[tokio::test]
-    async fn edit_preserves_bom_crlf_fuzzy_and_batch_mode() {
+    async fn edit_preserves_bom_crlf_and_batch_mode() {
         let dir = tempdir().expect("tempdir");
         let file = dir.path().join("win.txt");
-        fs::write(
-            &file,
-            concat!(
-                "\u{FEFF}alpha \u{201C}one\u{201D}   \r\n",
-                "beta\r\n",
-                "gamma\r\n",
-            ),
-        )
-        .expect("write");
+        fs::write(&file, "\u{FEFF}alpha \"one\"\r\nbeta\r\ngamma\r\n").expect("write");
 
         let ctx = ToolContext::new(dir.path());
         read::execute(&ctx, json!({ "path": "win.txt" }))

@@ -10,6 +10,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader
 use crate::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE,
     ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path, resolve_non_empty_path,
+    truncate_display_text,
 };
 
 /// Default maximum number of lines returned when `limit` is omitted.
@@ -88,12 +89,11 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
 
 struct ReadSlice {
     output: String,
+    raw_text: String,
     collected: usize,
     total_lines: usize,
     stopped_early: bool,
-    display_content: String,
-    display_lines: usize,
-    display_truncated: bool,
+    single_line_truncated: bool,
 }
 
 async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
@@ -103,9 +103,7 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
 ) -> Result<ReadSlice, std::io::Error> {
     let mut raw_line = String::new();
     let mut output = String::new();
-    let mut display_content = String::new();
-    let mut display_lines = 0usize;
-    let mut display_truncated = false;
+    let mut raw_text = String::new();
     let mut line_idx = 0usize;
     let mut collected = 0usize;
     let mut total_lines = 0usize;
@@ -150,13 +148,8 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
         if output.is_empty() && formatted.len() > MAX_OUTPUT_BYTES {
             let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES);
             output.push_str(&formatted[..end]);
-            append_display_line(
-                &mut display_content,
-                &mut display_lines,
-                &mut display_truncated,
-                line,
-            );
-            display_truncated = true;
+            let raw_end = line.floor_char_boundary(MAX_OUTPUT_BYTES);
+            raw_text.push_str(&line[..raw_end]);
             line_idx += 1;
             collected += 1;
             total_lines = line_idx + count_remaining_lines(&mut reader).await?;
@@ -167,14 +160,10 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
 
         if !output.is_empty() {
             output.push('\n');
+            raw_text.push('\n');
         }
         output.push_str(&formatted);
-        append_display_line(
-            &mut display_content,
-            &mut display_lines,
-            &mut display_truncated,
-            line,
-        );
+        raw_text.push_str(line);
         line_idx += 1;
         collected += 1;
     }
@@ -200,12 +189,11 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
 
     Ok(ReadSlice {
         output,
+        raw_text,
         collected,
         total_lines,
         stopped_early,
-        display_content,
-        display_lines,
-        display_truncated,
+        single_line_truncated,
     })
 }
 
@@ -228,48 +216,21 @@ fn build_read_display(path: &str, start_idx: usize, read: &ReadSlice) -> ToolDis
         .with_summary(path.to_owned())
         .with_preview(preview);
     if read.collected > 0 {
-        let omitted = read
-            .total_lines
-            .saturating_sub(start_idx + read.display_lines);
+        let (content, display_truncated, dropped) =
+            truncate_display_text(&read.raw_text, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+        let truncated = display_truncated || read.single_line_truncated;
+        let shown_lines = read.collected.saturating_sub(dropped.unwrap_or(0));
+        let omitted = read.total_lines.saturating_sub(start_idx + shown_lines);
         display = display.with_block(DisplayBlock::Code {
             lang: lang_from_path(path),
             title: None,
             start_line: Some(start_line),
-            content: read.display_content.clone(),
-            truncated: read.display_truncated,
-            omitted_lines: (read.display_truncated && omitted > 0).then_some(omitted),
+            content,
+            truncated,
+            omitted_lines: (truncated && omitted > 0).then_some(omitted),
         });
     }
     display
-}
-
-fn append_display_line(buf: &mut String, line_count: &mut usize, truncated: &mut bool, line: &str) {
-    if *truncated {
-        return;
-    }
-    if *line_count >= MAX_DISPLAY_LINES {
-        *truncated = true;
-        return;
-    }
-    if *line_count == 0 {
-        if line.len() > MAX_DISPLAY_BYTES {
-            let end = line.floor_char_boundary(MAX_DISPLAY_BYTES);
-            buf.push_str(&line[..end]);
-            *line_count = 1;
-            *truncated = true;
-            return;
-        }
-        buf.push_str(line);
-        *line_count = 1;
-        return;
-    }
-    if buf.len() + 1 + line.len() > MAX_DISPLAY_BYTES {
-        *truncated = true;
-        return;
-    }
-    buf.push('\n');
-    buf.push_str(line);
-    *line_count += 1;
 }
 
 async fn sniff_binary_prefix(
