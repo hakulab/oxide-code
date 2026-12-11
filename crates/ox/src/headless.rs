@@ -1,27 +1,28 @@
 //! Headless agent execution, single-turn completion, and stream rendering.
 
-use std::io::Write as _;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentEvent, AgentStopReason, RunOptions};
+use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, RunOptions};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::SessionStore;
+use ox_core::skills::SkillRegistry;
 
 use crate::RunArgs;
+use crate::runtime::resolve_default_config_path;
 use crate::sessions::{
     SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
 };
-use crate::workspace::{
-    AssembleAgentParams, WorkspaceResolveOptions, WorkspaceRuntime, assemble_agent,
-    discover_skills, shutdown_plugins,
-};
+use crate::workspace::{WorkspaceRuntime, discover_skills, shutdown_plugins};
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(&args.workspace, WorkspaceResolveOptions::default()).await?;
+    let ws =
+        WorkspaceRuntime::resolve(&args.workspace, resolve_default_config_path(), false, false)
+            .await?;
     let session_mode = args.session.to_mode();
     let store = session_mode
         .as_ref()
@@ -37,74 +38,66 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let agent_cfg = ws
         .runtime
         .agent_config(args.workspace.provider.system, args.workspace.max_turns);
-    run_agent(AgentRunParams {
-        agent: AssembleAgentParams {
-            wire: ws.wire,
-            workdir: ws.workdir,
-            agent_cfg,
-            hooks: ws.runtime.extensions.hooks,
-            plugins: ws.runtime.extensions.plugins,
-            skills,
-            memory_cfg: ws.runtime.extensions.memory,
-            trust: ws.trust,
-            attachments_cfg: ws.runtime.extensions.attachments,
-            catalog_model: ws.runtime.model.catalog_model,
-            state_db_path: ox_core::state::default_state_db_path(),
-            hint_tx: None,
-        },
-        prompt: args.prompt,
-        attachments,
-        store,
-        session_mode: session_mode.as_ref(),
-    })
+    let state_db_path = ox_core::state::default_state_db_path();
+    let session = store.as_ref().zip(session_mode.as_ref());
+    run_agent_with_io(
+        &ws,
+        agent_cfg,
+        skills,
+        state_db_path.as_deref(),
+        (args.prompt, attachments, session),
+        std::io::stdout(),
+        std::io::stderr(),
+    )
     .await
 }
 
 pub(crate) async fn run_complete(wire: &dyn Wire, req: Request) -> Result<()> {
+    run_complete_to(wire, req, std::io::stdout()).await
+}
+
+async fn run_complete_to(
+    wire: &dyn Wire,
+    req: Request,
+    mut out: impl std::io::Write,
+) -> Result<()> {
     let mut stream = wire.stream(req).await?;
+    let mut wrote_text = false;
+    let mut ends_with_newline = false;
     while let Some(event) = stream.next().await {
-        if let ResponseEvent::TextDelta(text) = event? {
-            let mut stdout = std::io::stdout().lock();
-            write!(stdout, "{text}")?;
-            stdout.flush()?;
+        if let ResponseEvent::TextDelta(text) = event?
+            && !text.is_empty()
+        {
+            write!(out, "{text}")?;
+            out.flush()?;
+            wrote_text = true;
+            ends_with_newline = text.ends_with('\n');
         }
     }
-    writeln!(std::io::stdout().lock())?;
+    if wrote_text && !ends_with_newline {
+        writeln!(out)?;
+    }
     Ok(())
 }
 
-struct AgentRunParams<'a> {
-    agent: AssembleAgentParams,
-    prompt: String,
-    attachments: Vec<ContentBlock>,
-    store: Option<Arc<Mutex<SessionStore>>>,
-    session_mode: Option<&'a SessionMode>,
-}
-
-async fn run_agent(params: AgentRunParams<'_>) -> Result<()> {
-    run_agent_with_io(params, std::io::stdout(), std::io::stderr()).await
-}
+type SessionArg<'a> = Option<(&'a Arc<Mutex<SessionStore>>, &'a SessionMode)>;
 
 async fn run_agent_with_io(
-    params: AgentRunParams<'_>,
+    ws: &WorkspaceRuntime,
+    agent_cfg: AgentConfig,
+    skills: Arc<SkillRegistry>,
+    state_db_path: Option<&Path>,
+    (prompt, attachments, session): (String, Vec<ContentBlock>, SessionArg<'_>),
     stdout: impl std::io::Write,
     mut stderr: impl std::io::Write,
 ) -> Result<()> {
-    let AgentRunParams {
-        agent,
-        prompt,
-        attachments,
-        store,
-        session_mode,
-    } = params;
-
     let session_ctx = SessionContext {
-        model: &agent.agent_cfg.model,
-        workdir: &agent.workdir,
+        model: &agent_cfg.model,
+        workdir: &ws.workdir,
         prompt: &prompt,
     };
     let (mut messages, prior_count, session_id) =
-        prepare_headless_session(store.as_ref(), session_mode, &session_ctx, &mut stderr)?;
+        prepare_headless_session(session, &session_ctx, &mut stderr)?;
     let mut user_content = Vec::with_capacity(1 + attachments.len());
     user_content.push(ContentBlock::Text { text: prompt });
     user_content.extend(attachments);
@@ -113,8 +106,10 @@ async fn run_agent_with_io(
         content: user_content,
     });
 
-    let (mut agent, plugin_clients) = assemble_agent(agent).await?;
-    if let (Some(store), Some(id)) = (&store, &session_id) {
+    let (mut agent, plugin_clients) = ws
+        .assemble_agent(agent_cfg, skills, state_db_path, None)
+        .await?;
+    if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
     let stream = agent.run(messages, RunOptions::default());
@@ -122,7 +117,7 @@ async fn run_agent_with_io(
     shutdown_plugins(&plugin_clients).await;
     let (final_messages, compacted) = run_result?;
 
-    if let (Some(store), Some(id)) = (&store, session_id) {
+    if let (Some((store, _)), Some(id)) = (session, session_id) {
         persist_run_messages(store, &id, &final_messages, prior_count, compacted)?;
     }
 
@@ -130,12 +125,11 @@ async fn run_agent_with_io(
 }
 
 fn prepare_headless_session(
-    store: Option<&Arc<Mutex<SessionStore>>>,
-    session_mode: Option<&SessionMode>,
+    session: SessionArg<'_>,
     ctx: &SessionContext<'_>,
     stderr: &mut impl std::io::Write,
 ) -> Result<(Vec<Message>, usize, Option<String>)> {
-    let (Some(store), Some(session_mode)) = (store, session_mode) else {
+    let Some((store, session_mode)) = session else {
         return Ok((Vec::new(), 0, None));
     };
     let guard = store
@@ -297,11 +291,10 @@ mod tests {
 
     use futures_util::stream;
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
-    use ox_core::client::{StopReason, Usage, Wire};
+    use ox_core::client::{Request, StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
-    use ox_core::config::AttachmentsConfig;
+    use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
-    use ox_core::memory::MemoryConfig;
     use ox_core::message::{ContentBlock, Message};
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
@@ -310,9 +303,41 @@ mod tests {
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
-    use super::{AgentRunParams, persist_run_messages, render_agent_stream, run_agent_with_io};
+    use super::{
+        SessionArg, persist_run_messages, render_agent_stream, run_agent_with_io, run_complete_to,
+    };
+    use crate::runtime::{ModelRuntime, RawTuiConfig, ResolvedRuntime, WorkspaceExtensions};
     use crate::sessions::SessionMode;
-    use crate::workspace::AssembleAgentParams;
+    use crate::test_support::mock_plugin_command;
+    use crate::workspace::WorkspaceRuntime;
+
+    #[tokio::test]
+    async fn run_complete_to_appends_single_trailing_newline() {
+        for (label, reply, expected) in [
+            ("without newline", "hello", "hello\n"),
+            ("already has newline", "hello\n", "hello\n"),
+            ("empty reply", "", ""),
+        ] {
+            let wire = ScriptedWire::from_turns([text_turn(reply)]);
+            let req = Request {
+                model: TEST_MODEL.to_owned(),
+                system: None,
+                messages: vec![Message::user("hi")],
+                tools: Vec::new(),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            };
+            let mut out = Vec::new();
+            run_complete_to(&wire, req, &mut out)
+                .await
+                .expect("run_complete_to should succeed");
+            assert_eq!(
+                String::from_utf8(out).expect("utf8"),
+                expected,
+                "case: {label}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn run_agent_with_io_persists_and_resumes_session() {
@@ -401,16 +426,9 @@ mod tests {
             ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("Looks like a PNG")]));
 
-        let mut params = test_run_params(
-            &wire,
-            dir.path(),
-            AgentConfig::new(TEST_MODEL),
-            "describe this image",
-            None,
-            None,
-        );
-        params.attachments = vec![attachment.clone()];
-        let (stdout, _stderr) = run_with_captured_io(params).await;
+        let ws = test_workspace(&wire, dir.path());
+        let (stdout, _stderr) =
+            run_with_captured_io(&ws, "describe this image", vec![attachment.clone()], None).await;
 
         assert_eq!(stdout, "Looks like a PNG\n");
         let requests = wire.recorded_requests();
@@ -457,17 +475,10 @@ mod tests {
             text_turn("Plugin done"),
         ]));
 
-        let mut params = test_run_params(
-            &wire,
-            dir.path(),
-            AgentConfig::new(TEST_MODEL),
-            "run plugin",
-            None,
-            None,
-        );
-        params.agent.hooks = hooks;
-        params.agent.plugins = plugins;
-        let (stdout, stderr) = run_with_captured_io(params).await;
+        let mut ws = test_workspace(&wire, dir.path());
+        ws.runtime.extensions.hooks = hooks;
+        ws.runtime.extensions.plugins = plugins;
+        let (stdout, stderr) = run_with_captured_io(&ws, "run plugin", Vec::new(), None).await;
 
         assert_eq!(stdout, "Plugin done\n");
         assert_eq!(stderr, "[tool] echo_plugin\n");
@@ -502,16 +513,9 @@ mod tests {
             text_turn("All wired"),
         ]));
 
-        let mut params = test_run_params(
-            &wire,
-            dir.path(),
-            AgentConfig::new(TEST_MODEL),
-            "use plugin",
-            None,
-            None,
-        );
-        params.agent.plugins = plugins;
-        let (stdout, _stderr) = run_with_captured_io(params).await;
+        let mut ws = test_workspace(&wire, dir.path());
+        ws.runtime.extensions.plugins = plugins;
+        let (stdout, _stderr) = run_with_captured_io(&ws, "use plugin", Vec::new(), None).await;
 
         assert_eq!(stdout, "All wired\n");
         let requests = wire.recorded_requests();
@@ -708,61 +712,70 @@ mod tests {
 
     async fn run_text_turn(
         wire: &Arc<ScriptedWire>,
-        workdir: &std::path::Path,
+        workdir: &Path,
         prompt: &str,
         store: Option<Arc<Mutex<SessionStore>>>,
         session_mode: Option<&SessionMode>,
     ) -> (String, String) {
-        run_with_captured_io(test_run_params(
-            wire,
-            workdir,
-            AgentConfig::new(TEST_MODEL),
-            prompt,
-            store,
-            session_mode,
-        ))
-        .await
+        let ws = test_workspace(wire, workdir);
+        run_with_captured_io(&ws, prompt, Vec::new(), store.as_ref().zip(session_mode)).await
     }
 
-    async fn run_with_captured_io(params: AgentRunParams<'_>) -> (String, String) {
+    async fn run_with_captured_io(
+        ws: &WorkspaceRuntime,
+        prompt: &str,
+        attachments: Vec<ContentBlock>,
+        session: SessionArg<'_>,
+    ) -> (String, String) {
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
-        run_agent_with_io(params, &mut stdout, &mut stderr)
-            .await
-            .expect("agent run should succeed");
+        run_agent_with_io(
+            ws,
+            AgentConfig::new(TEST_MODEL),
+            Arc::new(SkillRegistry::new()),
+            None,
+            (prompt.into(), attachments, session),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect("agent run should succeed");
         (
             String::from_utf8(stdout).expect("utf8 stdout"),
             String::from_utf8(stderr).expect("utf8 stderr"),
         )
     }
 
-    fn test_run_params<'a>(
-        wire: &Arc<ScriptedWire>,
-        workdir: &std::path::Path,
-        agent_cfg: AgentConfig,
-        prompt: &str,
-        store: Option<Arc<Mutex<SessionStore>>>,
-        session_mode: Option<&'a SessionMode>,
-    ) -> AgentRunParams<'a> {
-        AgentRunParams {
-            agent: AssembleAgentParams {
-                wire: Arc::clone(wire) as Arc<dyn Wire>,
-                workdir: workdir.to_path_buf(),
-                agent_cfg,
-                hooks: Vec::new(),
-                plugins: Vec::new(),
-                skills: Arc::new(SkillRegistry::new()),
-                memory_cfg: MemoryConfig::default(),
-                trust: TrustDecision::Untrusted,
-                attachments_cfg: AttachmentsConfig::default(),
-                catalog_model: None,
-                state_db_path: None,
-                hint_tx: None,
+    fn test_workspace(wire: &Arc<ScriptedWire>, workdir: &Path) -> WorkspaceRuntime {
+        WorkspaceRuntime {
+            workdir: workdir.to_path_buf(),
+            trust: TrustDecision::Untrusted,
+            runtime: ResolvedRuntime {
+                model: ModelRuntime {
+                    provider: ProviderConfig {
+                        wire: ProviderWire::OpenAi,
+                        base_url: None,
+                        api_key: Some("test-key".to_owned()),
+                        api_key_file: None,
+                        auth_command: None,
+                        extra_headers: BTreeMap::new(),
+                        extra_ca_certs: Vec::new(),
+                        no_proxy: false,
+                        timeout_ms: None,
+                        max_retries: None,
+                        retry_base_delay_ms: None,
+                    },
+                    wire_model: TEST_MODEL.to_owned(),
+                    display_name: None,
+                    max_output_tokens: None,
+                    context_window: None,
+                    reasoning_effort: None,
+                    catalog_model: None,
+                },
+                extensions: WorkspaceExtensions::default(),
+                tui: RawTuiConfig::default(),
             },
-            prompt: prompt.into(),
-            attachments: Vec::new(),
-            store,
-            session_mode,
+            wire: Arc::clone(wire) as Arc<dyn Wire>,
         }
     }
 
@@ -778,16 +791,5 @@ mod tests {
             String::from_utf8(stdout).expect("utf8 stdout"),
             String::from_utf8(stderr).expect("utf8 stderr"),
         )
-    }
-
-    fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
-        let mut command = vec![
-            "sh".to_owned(),
-            script.to_string_lossy().into_owned(),
-            mode.to_owned(),
-        ];
-        command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
-        command
     }
 }

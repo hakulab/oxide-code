@@ -1,7 +1,6 @@
-//! Configuration, provider, model catalog, theme, and working directory resolution.
+//! Configuration, provider, model catalog, and working directory resolution.
 
 use std::collections::BTreeMap;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,10 +17,6 @@ use ox_core::config::{
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
-use ox_tui::{
-    KeybindingsConfig, StatusLineConfig, Theme, load_builtin_tui_preset, load_tui_preset_file,
-    parse_keybindings_table, resolve_tui_config,
-};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
@@ -48,19 +43,20 @@ pub(crate) struct WorkspaceExtensions {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct TuiRuntime {
+pub(crate) struct RawTuiConfig {
+    pub(crate) source_path: Option<PathBuf>,
     pub(crate) theme: Option<String>,
     pub(crate) preset: Option<String>,
-    pub(crate) statusline: StatusLineConfig,
-    pub(crate) keybindings: KeybindingsConfig,
-    pub(crate) config: toml::Table,
+    pub(crate) tui: toml::Table,
+    pub(crate) statusline: toml::Table,
+    pub(crate) keybindings: toml::Table,
 }
 
 #[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
     pub(crate) extensions: WorkspaceExtensions,
-    pub(crate) tui: TuiRuntime,
+    pub(crate) tui: RawTuiConfig,
 }
 
 impl ResolvedRuntime {
@@ -98,36 +94,6 @@ pub(crate) fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> 
     Ok(wire)
 }
 
-pub(crate) fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
-    match theme {
-        Some(spec) => {
-            if let Some(builtin) = Theme::by_name(spec) {
-                Ok(builtin)
-            } else {
-                Theme::load_file(spec).with_context(|| format!("failed to load theme `{spec}`"))
-            }
-        }
-
-        None => Ok(Theme::default()),
-    }
-}
-
-pub(crate) fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {
-    match preset {
-        Some(spec) => {
-            if let Some(builtin) = load_builtin_tui_preset(spec) {
-                Ok(Some(builtin))
-            } else {
-                load_tui_preset_file(spec)
-                    .map(Some)
-                    .with_context(|| format!("failed to load TUI preset `{spec}`"))
-            }
-        }
-
-        None => Ok(None),
-    }
-}
-
 pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
     let workdir = match cwd {
         Some(dir) => dir,
@@ -159,18 +125,7 @@ pub(crate) fn resolve_reasoning_effort(
 }
 
 pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
-    resolve_default_config_path_from(
-        std::env::var_os("XDG_CONFIG_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
-}
-
-fn resolve_default_config_path_from(
-    xdg_config_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Option<PathBuf> {
-    ox_sys::xdg::config_home_from(xdg_config_home, home)
-        .map(|dir| dir.join(CONFIG_DIR_NAME).join(CONFIG_FILENAME))
+    ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(CONFIG_FILENAME))
 }
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
@@ -232,7 +187,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             catalog_model: catalog_entry.cloned(),
         },
         extensions: WorkspaceExtensions::default(),
-        tui: TuiRuntime::default(),
+        tui: RawTuiConfig::default(),
     })
 }
 
@@ -248,26 +203,19 @@ fn resolve_runtime_from_config(
             .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
     });
     let mut tui_config = std::mem::take(&mut loaded.config.tui);
-    let resolved_tui_preset = match tui_config.remove("preset") {
-        Some(toml::Value::String(preset)) => {
-            let trimmed = preset.trim();
-            (!trimmed.is_empty()).then(|| {
-                loaded
-                    .resolve_tui_preset(trimmed)
-                    .map_or_else(|| trimmed.to_owned(), |p| p.display().to_string())
-            })
-        }
-        Some(other) => {
-            bail!(
-                "invalid `[tui]` configuration in {}: `preset` must be a string, got {}",
-                path.display(),
-                other.type_str()
-            );
-        }
-        None => None,
+    let resolved_tui_preset = if matches!(tui_config.get("preset"), Some(toml::Value::String(_))) {
+        let Some(toml::Value::String(preset)) = tui_config.remove("preset") else {
+            unreachable!();
+        };
+        let trimmed = preset.trim();
+        (!trimmed.is_empty()).then(|| {
+            loaded
+                .resolve_tui_preset(trimmed)
+                .map_or_else(|| trimmed.to_owned(), |p| p.display().to_string())
+        })
+    } else {
+        None
     };
-    _ = resolve_tui_config(None, None, &tui_config)
-        .with_context(|| format!("invalid `[tui]` configuration in {}", path.display()))?;
     let cfg = loaded.config;
 
     let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
@@ -298,15 +246,6 @@ fn resolve_runtime_from_config(
         lookup.reasoning_effort_arg.or(model_cfg.reasoning_effort),
     );
 
-    let statusline = StatusLineConfig::from_toml_table(cfg.statusline)
-        .with_context(|| format!("invalid `[statusline]` configuration in {}", path.display()))?;
-    let keybindings = parse_keybindings_table(cfg.keybindings).with_context(|| {
-        format!(
-            "invalid `[keybindings]` configuration in {}",
-            path.display()
-        )
-    })?;
-
     Ok(ResolvedRuntime {
         model: ModelRuntime {
             provider: provider_cfg,
@@ -324,12 +263,13 @@ fn resolve_runtime_from_config(
             attachments: cfg.attachments,
             compaction: cfg.compaction,
         },
-        tui: TuiRuntime {
+        tui: RawTuiConfig {
+            source_path: Some(path.to_path_buf()),
             theme: resolved_theme,
             preset: resolved_tui_preset,
-            statusline,
-            keybindings,
-            config: tui_config,
+            tui: tui_config,
+            statusline: cfg.statusline,
+            keybindings: cfg.keybindings,
         },
     })
 }
@@ -432,7 +372,6 @@ fn project_catalog_path(project_root: Option<&Path>) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::ffi::OsStr;
     use std::path::PathBuf;
 
     use indoc::{formatdoc, indoc};
@@ -440,13 +379,11 @@ mod tests {
     use ox_core::client::ReasoningEffort;
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
-    use ox_tui::Theme;
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, build_wire,
-        resolve_default_config_path_from, resolve_provider, resolve_reasoning_effort,
-        resolve_theme, resolve_tui_preset, resolve_workdir,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, build_wire, resolve_provider,
+        resolve_reasoning_effort, resolve_workdir,
     };
 
     #[test]
@@ -458,79 +395,6 @@ mod tests {
         ] {
             let cfg = empty_provider_config(wire);
             build_wire(cfg).expect("wire should construct");
-        }
-    }
-
-    #[test]
-    fn resolve_theme_loads_builtin_file_and_rejects_invalid() {
-        assert_eq!(
-            resolve_theme(None).expect("default theme"),
-            Theme::default()
-        );
-        assert_eq!(
-            resolve_theme(Some("catppuccin-mocha")).expect("builtin theme"),
-            Theme::by_name("catppuccin-mocha").expect("builtin catppuccin-mocha")
-        );
-
-        let file = NamedTempFile::new().expect("create temp theme file");
-        std::fs::write(
-            file.path(),
-            indoc! {r#"
-                inherits = "catppuccin-latte"
-
-                [chrome.border]
-                fg = "cyan"
-            "#},
-        )
-        .expect("write theme file");
-        let loaded =
-            resolve_theme(Some(file.path().to_str().expect("utf8 path"))).expect("file theme");
-        assert_ne!(loaded, Theme::default());
-
-        let err = resolve_theme(Some("/nonexistent/ox-theme.toml"))
-            .expect_err("missing theme file must fail");
-        assert!(err.to_string().contains("failed to load theme"));
-    }
-
-    #[test]
-    fn resolve_tui_preset_loads_builtin_file_and_rejects_invalid() {
-        assert_eq!(resolve_tui_preset(None).expect("none preset"), None);
-
-        for name in ["default", "ascii", "nerd"] {
-            let table = resolve_tui_preset(Some(name))
-                .expect("built-in preset")
-                .expect("built-in preset table");
-            assert!(!table.is_empty(), "built-in preset `{name}`");
-        }
-
-        let file = NamedTempFile::new().expect("create temp preset file");
-        std::fs::write(
-            file.path(),
-            indoc! {r#"
-                inherits = "ascii"
-
-                [input]
-                prompt = "$ "
-            "#},
-        )
-        .expect("write preset file");
-        let file_preset = resolve_tui_preset(Some(file.path().to_str().expect("utf8 path")))
-            .expect("file preset")
-            .expect("file preset table");
-        assert_eq!(
-            file_preset
-                .get("input")
-                .and_then(|v| v.get("prompt"))
-                .and_then(toml::Value::as_str),
-            Some("$ ")
-        );
-
-        for invalid in ["nonexistent-preset", "/nonexistent/ox-tui.toml"] {
-            let err = resolve_tui_preset(Some(invalid)).expect_err("invalid preset must fail");
-            assert!(
-                err.to_string().contains("failed to load TUI preset"),
-                "invalid `{invalid}`: {err:#}"
-            );
         }
     }
 
@@ -588,40 +452,6 @@ mod tests {
             .expect("cli effort overrides runtime"),
             Some(ReasoningEffort::Low)
         );
-    }
-
-    #[test]
-    fn resolve_default_config_path_from_follows_xdg_precedence() {
-        let cases = [
-            (
-                "xdg set",
-                Some("/xdg/config"),
-                Some("/home/user"),
-                Some("/xdg/config/ox/config.toml"),
-            ),
-            (
-                "empty xdg falls back to home",
-                Some(""),
-                Some("/home/user"),
-                Some("/home/user/.config/ox/config.toml"),
-            ),
-            (
-                "unset xdg falls back to home",
-                None,
-                Some("/home/user"),
-                Some("/home/user/.config/ox/config.toml"),
-            ),
-            ("empty home returns none", None, Some(""), None),
-            ("both unset returns none", None, None, None),
-        ];
-
-        for (label, xdg, home, expected) in cases {
-            assert_eq!(
-                resolve_default_config_path_from(xdg.map(OsStr::new), home.map(OsStr::new)),
-                expected.map(PathBuf::from),
-                "case: {label}"
-            );
-        }
     }
 
     #[tokio::test]
@@ -860,16 +690,6 @@ mod tests {
             runtime.tui.preset.as_deref(),
             Some(root.join("tui/custom.toml").to_string_lossy().as_ref())
         );
-        let discovered_preset = resolve_tui_preset(runtime.tui.preset.as_deref())
-            .expect("discovered preset")
-            .expect("discovered preset table");
-        assert_eq!(
-            discovered_preset
-                .get("glyphs")
-                .and_then(|v| v.get("tool_ok"))
-                .and_then(toml::Value::as_str),
-            Some("DONE")
-        );
     }
 
     #[tokio::test]
@@ -1064,8 +884,16 @@ mod tests {
         assert!(by_profile.model.context_window.is_some());
         assert!(by_profile.model.max_output_tokens.is_some());
         assert_eq!(
-            by_profile.tui.statusline.command,
-            Some(vec!["echo".into(), "custom-status".into()])
+            by_profile
+                .tui
+                .statusline
+                .get("command")
+                .and_then(toml::Value::as_array)
+                .map(|arr| arr
+                    .iter()
+                    .filter_map(toml::Value::as_str)
+                    .collect::<Vec<_>>()),
+            Some(vec!["echo", "custom-status"])
         );
 
         let by_model_alias = resolve_provider_from_toml(
@@ -1117,7 +945,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_provider_validates_tui_tables_and_ignores_blank_preset() {
+    async fn resolve_provider_defers_tui_table_validation_and_ignores_blank_preset() {
         let base = formatdoc! {r#"
             default_model = "fast"
 
@@ -1140,40 +968,26 @@ mod tests {
             .expect("blank tui preset should be ignored");
         assert_eq!(runtime.tui.preset, None);
 
-        let invalid_tables = [
-            (
-                "invalid `[tui]` configuration",
-                indoc! {"
-                    [tui]
-                    unknown_field = true
-                "},
-            ),
-            (
-                "invalid `[statusline]` configuration",
-                indoc! {r#"
-                    [statusline]
-                    enabled = "yes"
-                "#},
-            ),
-            (
-                "invalid `[keybindings]` configuration",
-                indoc! {"
-                    [keybindings]
-                    quit = 123
-                "},
-            ),
-        ];
+        let with_invalid_tui_tables = formatdoc! {r#"
+            {base}
+            [tui]
+            preset = 123
+            unknown_field = true
 
-        for (expected_msg, section) in invalid_tables {
-            let raw_toml = format!("{base}\n{section}");
-            let err = resolve_provider_from_toml(&raw_toml, ProviderLookup::default())
+            [statusline]
+            enabled = "yes"
+
+            [keybindings]
+            quit = 123
+        "#};
+        let runtime =
+            resolve_provider_from_toml(&with_invalid_tui_tables, ProviderLookup::default())
                 .await
-                .expect_err(expected_msg);
-            assert!(
-                err.to_string().contains(expected_msg),
-                "expected `{expected_msg}`, got `{err:#}`"
-            );
-        }
+                .expect("invalid TUI sections must not fail provider resolution");
+        assert_eq!(runtime.model.wire_model, TEST_MODEL);
+        assert!(runtime.tui.tui.contains_key("preset"));
+        assert!(runtime.tui.statusline.contains_key("enabled"));
+        assert!(runtime.tui.keybindings.contains_key("quit"));
     }
 
     #[tokio::test]

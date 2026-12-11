@@ -56,6 +56,7 @@ clap = { version = "4", features = ["derive", "env"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 etcetera = "0.11"
+file-rotate = "0.9"
 futures-util = "0.3"
 globset = "0.4"
 indoc = "2"

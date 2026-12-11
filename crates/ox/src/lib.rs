@@ -6,6 +6,24 @@ mod logging;
 mod mcp;
 mod runtime;
 mod sessions;
+#[cfg(test)]
+pub(crate) mod test_support {
+    use std::path::{Path, PathBuf};
+
+    pub(crate) fn mock_plugin_script() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh")
+    }
+
+    pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
+        let mut command = vec![
+            "sh".to_owned(),
+            mock_plugin_script().to_string_lossy().into_owned(),
+            mode.to_owned(),
+        ];
+        command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
+        command
+    }
+}
 mod workspace;
 
 use std::path::{Path, PathBuf};

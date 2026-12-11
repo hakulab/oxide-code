@@ -28,6 +28,17 @@ pub enum ProviderWire {
     Anthropic,
 }
 
+impl ProviderWire {
+    /// Returns the lowercase wire protocol identifier matching configuration syntax.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Google => "google",
+            Self::OpenAi => "openai",
+            Self::Anthropic => "anthropic",
+        }
+    }
+}
+
 /// Connection, authentication, and TLS settings for a single provider.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderConfig {
@@ -196,6 +207,13 @@ mod tests {
     use crate::test_support::{
         assert_process_exits, fixture_script, test_provider_config, wait_for_pid_file,
     };
+
+    #[test]
+    fn provider_wire_as_str_matches_config_names() {
+        assert_eq!(ProviderWire::Google.as_str(), "google");
+        assert_eq!(ProviderWire::OpenAi.as_str(), "openai");
+        assert_eq!(ProviderWire::Anthropic.as_str(), "anthropic");
+    }
 
     #[tokio::test]
     async fn resolve_api_key_precedence_and_trimming() {
