@@ -217,7 +217,7 @@ fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
 mod tests {
     use std::sync::Arc;
 
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use ox_core::memory::{MemoryConfig, MemoryMode};
     use ox_core::skills::SkillRegistry;
     use ox_core::test_support::TEST_MODEL;
@@ -338,7 +338,13 @@ mod tests {
             std::fs::create_dir_all(&skill_dir).expect("create skill dir");
             std::fs::write(
                 skill_dir.join("SKILL.md"),
-                format!("---\nname: {name}\ndescription: {desc}\n---\nBody for {desc}.\n"),
+                formatdoc! {"
+                    ---
+                    name: {name}
+                    description: {desc}
+                    ---
+                    Body for {desc}.
+                "},
             )
             .expect("write SKILL.md");
         };
@@ -420,7 +426,13 @@ mod tests {
             std::fs::create_dir_all(&skill_dir).expect("create skill dir");
             std::fs::write(
                 skill_dir.join("SKILL.md"),
-                format!("---\nname: {name}\ndescription: {desc}\n---\nBody.\n"),
+                formatdoc! {"
+                    ---
+                    name: {name}
+                    description: {desc}
+                    ---
+                    Body.
+                "},
             )
             .expect("write SKILL.md");
         };
@@ -564,7 +576,11 @@ mod tests {
         std::fs::write(root.join("AGENTS.md"), agents_body).expect("write AGENTS.md");
         std::fs::write(
             prompts_dir.join("instructions.md"),
-            format!("{{{{default}}}}\n\n{override_tag}"),
+            formatdoc! {"
+                {{{{default}}}}
+
+                {override_tag}"
+            },
         )
         .expect("write instructions.md");
     }
@@ -677,7 +693,12 @@ mod tests {
     fn write_role(dir: &std::path::Path, name: &str, description: &str) {
         std::fs::write(
             dir.join(format!("{name}.md")),
-            format!("---\nname: {name}\ndescription: {description}\n---\n"),
+            formatdoc! {"
+                ---
+                name: {name}
+                description: {description}
+                ---
+            "},
         )
         .expect("write role file");
     }

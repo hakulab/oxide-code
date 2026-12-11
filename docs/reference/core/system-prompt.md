@@ -59,7 +59,7 @@ Prompt override directories apply from lowest to highest precedence, deduplicate
 2. `<config_root>/prompts/` in the user configuration directory.
 3. `<workdir>/.ox/prompts/` in the active workspace (requires workspace trust via `--trust` or `trusted.toml`, see [Project Trust]).
 
-Directory loading follows five rules:
+Directory loading follows these rules:
 
 - Missing directories are ignored and return `Ok(0)`.
 - Only regular `.md` files in `dir` are read, sorted by file name.

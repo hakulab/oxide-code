@@ -339,7 +339,7 @@ fn config_model_resolver_handles_model_precedence_raw_ids_and_errors() {
 }
 
 #[test]
-fn subagent_role_parsing_validates_fields_and_rejects_invalid_frontmatter() {
+fn subagent_role_parsing_validates_fields() {
     let valid_yaml = indoc! {"
         ---
         name: explorer
@@ -396,26 +396,68 @@ fn subagent_role_parsing_validates_fields_and_rejects_invalid_frontmatter() {
     );
     assert!(!csv_role.read_only);
     assert_eq!(csv_role.system_prompt, None);
+}
 
+#[test]
+fn subagent_role_parsing_rejects_invalid_frontmatter() {
     let invalid_cases = [
         ("missing frontmatter", "just body"),
-        ("missing name", "---\ndescription: hi\n---\n"),
-        ("missing description", "---\nname: a\n---\n"),
+        (
+            "missing name",
+            indoc! {"
+                ---
+                description: hi
+                ---
+            "},
+        ),
+        (
+            "missing description",
+            indoc! {"
+                ---
+                name: a
+                ---
+            "},
+        ),
         (
             "conflicting model and profile",
-            "---\nname: a\ndescription: b\nmodel: m\nprofile: p\n---\n",
+            indoc! {"
+                ---
+                name: a
+                description: b
+                model: m
+                profile: p
+                ---
+            "},
         ),
         (
             "invalid reasoning_effort",
-            "---\nname: a\ndescription: b\nreasoning_effort: turbo\n---\n",
+            indoc! {"
+                ---
+                name: a
+                description: b
+                reasoning_effort: turbo
+                ---
+            "},
         ),
         (
             "zero max_turns",
-            "---\nname: a\ndescription: b\nmax_turns: 0\n---\n",
+            indoc! {"
+                ---
+                name: a
+                description: b
+                max_turns: 0
+                ---
+            "},
         ),
         (
             "invalid read_only",
-            "---\nname: a\ndescription: b\nread_only: maybe\n---\n",
+            indoc! {"
+                ---
+                name: a
+                description: b
+                read_only: maybe
+                ---
+            "},
         ),
     ];
     for (label, doc) in invalid_cases {
@@ -436,12 +478,23 @@ fn subagent_role_discovery_enforces_precedence_symlinks_and_skips_bad_files() {
 
     std::fs::write(
         root_a.join("shared.md"),
-        "---\nname: shared\ndescription: from a\n---\nBody A\n",
+        indoc! {"
+            ---
+            name: shared
+            description: from a
+            ---
+            Body A
+        "},
     )
     .unwrap();
     std::fs::write(
         root_a.join(".hidden.md"),
-        "---\nname: hidden\ndescription: ignored\n---\n",
+        indoc! {"
+            ---
+            name: hidden
+            description: ignored
+            ---
+        "},
     )
     .unwrap();
     std::fs::write(root_a.join("malformed.md"), "no frontmatter").unwrap();
@@ -449,13 +502,24 @@ fn subagent_role_discovery_enforces_precedence_symlinks_and_skips_bad_files() {
 
     std::fs::write(
         root_b.join("shared.md"),
-        "---\nname: shared\ndescription: from b\n---\nBody B\n",
+        indoc! {"
+            ---
+            name: shared
+            description: from b
+            ---
+            Body B
+        "},
     )
     .unwrap();
     let symlink_target = dir.path().join("linked-target.md");
     std::fs::write(
         &symlink_target,
-        "---\nname: linked\ndescription: via symlink\n---\n",
+        indoc! {"
+            ---
+            name: linked
+            description: via symlink
+            ---
+        "},
     )
     .unwrap();
     #[cfg(unix)]

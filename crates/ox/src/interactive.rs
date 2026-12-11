@@ -389,7 +389,11 @@ mod tests {
         std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
         std::fs::write(
             prompts_dir.join("instructions.md"),
-            "{{default}}\n\nTRUSTED_ACP_OVERRIDE",
+            indoc! {"
+                {{default}}
+
+                TRUSTED_ACP_OVERRIDE"
+            },
         )
         .expect("write prompt override");
         std::fs::write(session_dir.path().join("AGENTS.md"), "PROJECT_ACP_AGENTS")
