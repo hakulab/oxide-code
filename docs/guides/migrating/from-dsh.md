@@ -11,14 +11,14 @@ This guide covers switching from DeepSeek Harness (`deepseek-ai/deepseek-harness
 
 - **Native Rust TUI with no Electron / V8 heap ceiling**: `ox` ships an official terminal UI inside a `12.92 MiB` stripped Rust binary (`5.62 ms` startup, `13.72 MiB` idle PTY RSS on 2026-12-11), avoiding DSH's 4 GB V8 / Electron OOM crashes (`dsh#7414`, `#14006`), missing official TUI (`dsh#5496`), and leaked `ELECTRON_RUN_AS_NODE` environment variables (`dsh#9599`).
 - **Process-isolated plugins**: In DSH, a single throwing in-process Cordis plugin can force the entire Host into a crash-restart loop (`dsh#14959`). In `ox`, every plugin runs in its own child process over stdio newline-delimited JSON-RPC 2.0 (`NDJSON`), and plugin stderr goes to `$XDG_STATE_HOME/ox/logs/ox.log` without crashing the host or corrupting the terminal.
-- **No unauthenticated loopback HTTP control port**: `ox` communicates with plugins strictly over private stdio pipes and uses a local Unix socket only when explicitly configured (`ox-plugin-mcp --listen` or `ox-plugin-statusline`), avoiding loopback HTTP auth-bypass exposures such as `GHSA-8m2g-8cgm-3vcp` (`CVE-2026-82533`).
+- **No unauthenticated loopback HTTP control port**: `ox-core` plugins communicate over private stdio pipes, `ox-tui` launches `ox-plugin-statusline` over a shared user-only Unix socket (`0o700` directory, `0o600` socket) by default, and `ox-plugin-mcp --listen` is opt-in, avoiding DSH's loopback HTTP auth-bypass exposure (`GHSA-8m2g-8cgm-3vcp` / `CVE-2026-82533`).
 - **Compact skill discovery without per-turn catalog duplication**: `ox` injects a concise on-demand `- <name>: <description>` index and loads full `SKILL.md` bodies via `load_skill` or deterministic `on_files` / `on_tools` matchers, avoiding DSH's 110 KB per-turn skill catalog duplication (`dsh#14006`).
 - **Open issue tracking and MIT license**: `oxide-code` is MIT-licensed with public GitHub Issues and PRs.
 
 ## Honest Tradeoffs
 
 - **Terminal-first workflow**: DSH offers a desktop GUI, a per-request trace viewer, hot-reloadable in-process plugins, and domestic IM / intranet integrations. `ox` focuses on the terminal UI, headless `ox run`, and `ox acp` for editor clients.
-- **CJK token estimation in compaction**: `ox` currently estimates message size at `chars / 4` tokens during compaction cut-point selection (see [Compaction]). For dense CJK conversations, lower `auto_compact_pct` or raise `reserve_tokens` under `[compaction]` until CJK-aware estimation lands.
+- **CJK token estimation in compaction**: `ox` estimates message size at `chars / 4` tokens during compaction cut-point selection (see [Compaction]). For dense CJK conversations, lower `auto_compact_pct` or raise `reserve_tokens` under `[compaction]`. CJK-aware token estimation is tracked in [#1491][Issue 1491].
 - **Plugin restart on upgrade**: Because plugins run as standalone executables, updating a plugin binary requires restarting the `ox` session to spawn the new process.
 
 ## File and Concept Mapping
@@ -67,13 +67,14 @@ DSH's in-process Cordis architecture exposes hundreds of internal monorepo packa
 `ox` isolates plugins behind [`ox-protocol`][Plugin Protocol]:
 
 - **Narrow wire contract**: Plugins depend only on JSON-RPC 2.0 messages over stdio, with zero coupling to `ox-core` crates or monorepo build tooling.
-- **Self-hosted official plugins**: Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`, `ox-plugin-statusline`) are built on the exact same external wire protocol as third-party plugins.
+- **Self-hosted official plugins**: Official `ox-core` plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`) implement the exact same `ox-protocol` v1 wire protocol as third-party plugins, while `ox-plugin-statusline` speaks the `ox-tui` `[statusline]` JSON-RPC / stdin contract without an `initialize` handshake.
 - **Explicit diagnostics and lifecycle**: Host logs capture plugin stderr, `timeout_ms` bounds hung calls, and `$/cancelRequest` plus `shutdown` provide clean teardown (see [Building Plugins]).
 
 [Building Plugins]: ../building-plugins.md
 [Compaction]: ../../reference/core/compaction.md
 [Configuration]: ../../reference/core/configuration.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
+[Issue 1491]: https://github.com/hakulab/oxide-code/issues/1491
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Skills]: ../../reference/extensions/skills.md

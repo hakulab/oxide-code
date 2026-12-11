@@ -17,8 +17,8 @@ This guide covers switching from Codex CLI (`openai/codex`) to `oxide-code` (`ox
 
 ## Honest Tradeoffs
 
-- **OS sandboxing is still tracked**: Codex ships Linux `bwrap` and macOS Seatbelt sandboxes today. OS-level sandboxing in `ox` is tracked in [#133][Issue 133].
-- **Structured output flag**: `codex exec --output-schema` enforces a JSON schema on final output. `ox run` streams text output and does not yet ship an `--output-schema` flag.
+- **OS sandboxing**: Codex ships Linux `bwrap` and macOS Seatbelt sandboxes. OS-level sandboxing in `ox` is tracked in [#133][Issue 133].
+- **Structured output flag**: `codex exec --output-schema` enforces a JSON schema on final output. `ox run` streams text output without an `--output-schema` flag.
 - **No ChatGPT OAuth subscription flow**: `ox` authenticates with explicit API keys, key files, or `auth_command` scripts.
 
 ## File and Concept Mapping

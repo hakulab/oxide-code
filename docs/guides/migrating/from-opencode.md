@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-This guide covers switching from OpenCode (`anomalyco/opencode`) and orchestration packs such as Oh-My-OpenAgent (`code-yeongyu/oh-my-openagent`, `OMO`) to `oxide-code` (`ox`).
+This guide covers switching from OpenCode (`anomalyco/opencode`) and Oh-My-OpenAgent (`code-yeongyu/oh-my-openagent`, `OMO`) to `oxide-code` (`ox`).
 
 ## Why Switch
 
@@ -13,7 +13,7 @@ This guide covers switching from OpenCode (`anomalyco/opencode`) and orchestrati
 - **XDG-clean, read-only TOML configuration**: `ox` reads layered TOML files under `$XDG_CONFIG_HOME/ox/` without installing `node_modules` inside `~/.config` (`opencode#27786`) or requiring runtime `npm` installs that fail behind corporate proxies (`opencode#21098`).
 - **Predictable prompt sections and deferred MCP**: `SystemPromptBuilder` assembles deterministic named sections without per-turn re-globbing or live-date prompt invalidation (`HN#48978112`). `ox-plugin-mcp` sets `defer_tools = true` by default so unused MCP tool schemas do not bloat every request.
 - **Explicit trust and permission gating**: Project-local instructions, skills, profiles, guard rules, and MCP configs require explicit workspace trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]).
-- **Controlled subagent delegation for OMO users**: Teams hitting runaway orchestration token burn and upgrade breakage with OMO can define explicit `AgentProfile` roles with `read_only`, `tools` allowlists, `max_turns`, and `max_depth` caps (see [Subagents]).
+- **Controlled subagent delegation for OMO users**: Teams hitting runaway orchestration token burn and upgrade breakage with OMO can define explicit `AgentProfile` roles with `read_only`, `tools` allowlists, and `max_turns` caps under `AgentSpawner`'s `max_depth` limit (see [Subagents]).
 
 ## Honest Tradeoffs
 

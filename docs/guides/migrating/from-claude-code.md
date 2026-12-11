@@ -20,7 +20,7 @@ This guide covers switching from Claude Code (`anthropics/claude-code`) to `oxid
 
 - **No compatibility shim in `ox-core`**: Claude Code plugins, marketplaces, and `.claude/settings.json` hooks do not load directly in `ox-core`. An optional out-of-process compatibility bridge plugin is tracked in [#1459][Issue 1459].
 - **No Anthropic subscription OAuth**: `ox` uses explicit API keys (`api_key`, `api_key_file`, or `auth_command`) across Anthropic, OpenAI, and Google wires.
-- **Roadmap features still in progress**: OS-level sandboxing ([#133][Issue 133]), an auto-mode permission classifier ([#999][Issue 999]), and `/btw` ephemeral side questions plus agent teams ([#1474][Issue 1474]) are planned work.
+- **Planned roadmap features**: OS-level sandboxing ([#133][Issue 133]), an auto-mode permission classifier ([#999][Issue 999]), and `/btw` ephemeral side questions plus agent teams ([#1474][Issue 1474]) are tracked on the roadmap.
 
 ## File and Concept Mapping
 

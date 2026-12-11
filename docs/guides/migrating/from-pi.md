@@ -18,7 +18,7 @@ This guide covers switching from Pi (`earendil-works/pi`) or Oh-My-Pi (`can1357/
 
 - **No TypeScript extension runtime in `ox-core`**: Existing Pi / OMP TypeScript extensions do not run inside `ox-core`. An optional out-of-process compatibility bridge plugin is tracked in [#1460][Issue 1460].
 - **No in-process host monkey-patching**: Pi and OMP allow extensions to patch internal host state directly in TypeScript. `ox` restricts plugins to the documented [`ox-protocol`][Plugin Protocol] requests and `host/*` callbacks.
-- **Session branching UI**: `ox` supports SQLite `/fork`, `/rewind`, and non-destructive `/compact` epochs, while Pi's interactive `/tree` branch navigator offers a visual tree switcher that `ox` does not ship yet.
+- **Session branching UI**: `ox` supports SQLite `/fork`, `/rewind`, and non-destructive `/compact` epochs, while Pi's interactive `/tree` branch navigator provides a visual tree switcher that `ox` does not include.
 
 ## File and Concept Mapping
 
