@@ -1984,6 +1984,7 @@ dependencies = [
  "ox-core",
  "ox-jsonrpc",
  "ox-protocol",
+ "ox-sys",
  "reqwest",
  "rmcp",
  "serde",
