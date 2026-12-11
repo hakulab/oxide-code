@@ -25,17 +25,10 @@ Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` [YAML 1.2](h
 name: rust-review
 description: Check Rust changes for idioms, error handling, and test coverage.
 activation: on_demand
-on_files:
-  - '*.rs'
-  - Cargo.toml
-on_tools:
-  - edit
-  - write
+on_files: ['*.rs', 'Cargo.toml']
+on_tools: ['edit', 'write']
 model: claude-sonnet-5-5
-tools:
-  - read
-  - grep
-  - glob
+tools: ['read', 'grep', 'glob']
 ---
 
 # Rust Review
@@ -54,7 +47,7 @@ Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 | `tools`          | `list` / `string` | None                                 | Optional YAML list or comma-separated tool allowlist for agent roles                   |
 | `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command                         |
 
-List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user_invocable` values fail parsing.
+List fields accept YAML sequences or comma-separated strings (inline flow sequences such as `['*.rs', 'Cargo.toml']` are recommended for short lists). Unknown frontmatter keys are ignored. Invalid `activation` or `user_invocable` values fail parsing.
 
 ## Progressive Disclosure and Auto-Loading
 
