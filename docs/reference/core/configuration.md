@@ -34,7 +34,7 @@ Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deter
 2. `config.toml`
 3. `config.d/*.toml` (lexicographical filename order)
 4. Per-kind directories listed above
-5. CLI flags (see [Provider Flags](cli.md#provider-flags))
+5. CLI flags (see [Provider Flags])
 
 Merge behavior depends on value kind:
 
@@ -124,11 +124,11 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field           | Type     | Default | Description                                                                                                                                           |
-| --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                                                 |
-| `theme`         | `string` | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes](../tui/themes.md). |
-| `package_roots` | `path[]` | `[]`    | Declarative package root directories loaded in list order before user configuration                                                                   |
+| Field           | Type     | Default | Description                                                                                                                         |
+| --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
+| `theme`         | `string` | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes]. |
+| `package_roots` | `path[]` | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 
 ## Models and Providers
 
@@ -173,13 +173,13 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 ### `[profiles]`
 
-An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models](models.md) reference for catalog and profile details.
+An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models] reference for catalog and profile details.
 
 ## Agent Behavior
 
 ### `[memory]`
 
-Optional per-project memory directory settings. See [Project Memory](../extensions/memory.md#configuration) for the field schema, storage layout, and prompt injection behavior.
+Optional per-project memory directory settings. See [Project Memory] for the field schema, storage layout, and prompt injection behavior.
 
 ### `[attachments]`
 
@@ -198,7 +198,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 
 ### `[compaction]`
 
-Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction](compaction.md) for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
+Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction] for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
 
 | Field                | Type      | Default | Description                                                                                             |
 | -------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------- |
@@ -213,7 +213,7 @@ Optional conversation compaction settings controlling automatic context window c
 
 ### `[[hooks]]`
 
-Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks](../extensions/hooks.md#configuration) for the full field schema, supported events, matcher rules, and error policies.
+Each `[[hooks]]` entry defines an out-of-process command hook that runs on an agent lifecycle event. See [Command Hooks] for the full field schema, supported events, matcher rules, and error policies.
 
 ### `[[plugins]]`
 
@@ -226,20 +226,33 @@ Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 pl
 
 Related references:
 
-- [Plugin Protocol](../extensions/plugin-protocol.md#configuration): full field schema and wire protocol.
-- [Official Plugins](../plugins/index.md): shipped plugins and auto-enable rules.
-- [MCP Plugin](../../../plugins/ox-plugin-mcp/README.md): MCP server configuration.
+- [Plugin Protocol]: full field schema and wire protocol.
+- [Official Plugins]: shipped plugins and auto-enable rules.
+- [MCP Plugin]: MCP server configuration.
 
 ## TUI
 
 ### `[tui]`
 
-Optional declarative TUI settings and preset selection. See [TUI](../tui/tui.md) for the field schema, built-in presets, and precedence order.
+Optional declarative TUI settings and preset selection. See [TUI] for the field schema, built-in presets, and precedence order.
 
 ### `[statusline]`
 
-Optional TUI statusline layout style, segment configuration, context usage thresholds, or external command replacement. See [Statusline](../tui/statusline.md) for the full field schema and JSON payload format.
+Optional TUI statusline layout style, segment configuration, context usage thresholds, or external command replacement. See [Statusline] for the full field schema and JSON payload format.
 
 ### `[keybindings]`
 
-Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings](../tui/keybindings.md#customizing-keybindings) for action names and chord syntax.
+Optional table mapping kebab-case TUI action names to one or more key chord or key sequence strings, or `[]` to unbind an action. Each configured action replaces all default bindings for that action. See [Customizing Keybindings] for action names and chord syntax.
+
+[Command Hooks]: ../extensions/hooks.md#configuration
+[Compaction]: compaction.md
+[Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
+[MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[Models]: models.md
+[Official Plugins]: ../plugins/index.md
+[Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
+[Project Memory]: ../extensions/memory.md#configuration
+[Provider Flags]: cli.md#provider-flags
+[Statusline]: ../tui/statusline.md
+[Themes]: ../tui/themes.md
+[TUI]: ../tui/tui.md

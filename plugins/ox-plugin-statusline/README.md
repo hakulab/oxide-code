@@ -1,6 +1,6 @@
 # ox-plugin-statusline
 
-`ox-plugin-statusline` is the official out-of-process statusline renderer for `ox-tui`. Discovered and launched directly by `ox-tui` under `[statusline]`, it renders ANSI SGR-styled status bars in `pill`, `plain`, or `powerline` layouts via a shared Unix-socket daemon, private stdio RPC, or one-shot `--once` mode. See [Statusline](../../docs/reference/tui/statusline.md) for `ox-tui`'s host configuration, one-shot command protocol, and `StatusLineInput` schema.
+`ox-plugin-statusline` is the official out-of-process statusline renderer for `ox-tui`. Discovered and launched directly by `ox-tui` under `[statusline]`, it renders ANSI SGR-styled status bars in `pill`, `plain`, or `powerline` layouts via a shared Unix-socket daemon, private stdio RPC, or one-shot `--once` mode. See [Statusline] for `ox-tui`'s host configuration, one-shot command protocol, and `StatusLineInput` schema.
 
 ## Building
 
@@ -72,13 +72,13 @@ warn_pct = 50
 error_pct = 80
 ```
 
-To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`](../../docs/reference/tui/tui.md#tuichrome).
+To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`][tui-chrome].
 
 ### Segment Colors and Styling
 
 Segment styles resolve in three layers, from highest to lowest priority:
 
-1. **Per-segment overrides**: inline `fg`, `bg`, `bold`, `dim`, `italic`, and `underlined` fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes](../../docs/reference/tui/themes.md#color-values).
+1. **Per-segment overrides**: inline `fg`, `bg`, `bold`, `dim`, `italic`, and `underlined` fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes].
 2. **Theme `[statusline]` defaults**: optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
 3. **Layout defaults**: derived from the active theme's `overlay.selected`, `chrome.border`, `chrome.muted`, `chrome.status_bar`, and `tool.*` slots.
 
@@ -107,3 +107,7 @@ Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-R
 | ---------- | ------------------------------------------------------------------------------------------------------- |
 | `render`   | Accepts a `StatusLineInput` payload and returns `{ lines }` containing ANSI SGR-styled status bar lines |
 | `shutdown` | Replies `{}` and exits cleanly over stdio, and returns `-32600` (`Invalid Request`) over `--socket`     |
+
+[Statusline]: ../../docs/reference/tui/statusline.md
+[Themes]: ../../docs/reference/tui/themes.md#color-values
+[tui-chrome]: ../../docs/reference/tui/tui.md#tuichrome

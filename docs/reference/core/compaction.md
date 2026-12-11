@@ -26,7 +26,7 @@ Compaction runs either automatically or on demand:
 
 - **Manual**: Run `/compact [focus]` in the TUI at any time. Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
 
-See [Configuration](configuration.md#compaction) for the full `[compaction]` schema and [Commands](../tui/commands.md) for slash command usage.
+See [Configuration] for the full `[compaction]` schema and [Commands] for slash command usage.
 
 ## Safe Cut Point
 
@@ -65,16 +65,23 @@ Before persisting or inserting the returned summary into active history, `ox-cor
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 
-The official [`ox-plugin-compaction`](../../../plugins/ox-plugin-compaction/README.md) plugin is auto-enabled when installed and handles tool-output budgeting, file tracking, incremental merge prompts, and prompt resolution.
+The official [`ox-plugin-compaction`][ox-plugin-compaction] plugin is auto-enabled when installed and handles tool-output budgeting, file tracking, incremental merge prompts, and prompt resolution.
 
 Additional customization hooks into the same pipeline:
 
 - **Runtime focus**: `/compact <focus>` forwards user focus instructions in `compaction/compact`.
-- **Hooks**: `PreCompact` command hooks can supply extra compaction guidance. See [Hooks](../extensions/hooks.md).
-- **Custom compaction plugin**: Any plugin advertising `"compaction": true` and handling `compaction/compact` can replace `ox-plugin-compaction`. See [Plugin Methods](../extensions/plugin-methods.md#compactioncompact).
+- **Hooks**: `PreCompact` command hooks can supply extra compaction guidance. See [Hooks].
+- **Custom compaction plugin**: Any plugin advertising `"compaction": true` and handling `compaction/compact` can replace `ox-plugin-compaction`. See [Plugin Methods].
 
 ## Non-Destructive Session History
 
 Compaction appends a boundary record to the SQLite `compactions` table while leaving all original rows in `messages` intact.
 
-Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions](sessions.md) for the SQLite schema and rewind semantics.
+Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for the SQLite schema and rewind semantics.
+
+[Commands]: ../tui/commands.md
+[Configuration]: configuration.md#compaction
+[Hooks]: ../extensions/hooks.md
+[ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
+[Plugin Methods]: ../extensions/plugin-methods.md#compactioncompact
+[Sessions]: sessions.md

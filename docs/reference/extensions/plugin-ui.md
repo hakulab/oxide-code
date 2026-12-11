@@ -3,11 +3,11 @@ title: Plugin UI
 description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
 ---
 
-`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol](plugin-protocol.md) for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods](plugin-methods.md) for capability method schemas.
+`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
 
 ## Shared `RenderContext`
 
-Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`](plugin-methods.md#commandinvoke) (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
+Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`][command-invoke] (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
 
 ```json
 {
@@ -50,7 +50,7 @@ Each `ThemeStyle` slot carries optional `fg` and `bg` colors (`#RRGGBB` hex or A
 - **RPC daemon / stdio mode (`ox-plugin-statusline`)**: `ox-tui` sends `render` JSON-RPC 2.0 requests with a `StatusLineInput` payload and reads `{ "lines": ["..."] }` from the response.
 - **One-shot command mode (`[statusline].command`)**: `ox-tui` pipes `StatusLineInput` JSON to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
 
-`StatusLineInput` reuses the same `GlyphsInput` and `ThemeStyle` wire types alongside `cwd`, `model`, `context`, `status`, `width`, optional `expanded`, and forwarded `[statusline]` `config`. Width-only terminal resizes are debounced by `60ms`, and every returned line is parsed with an ANSI SGR parser supporting 16-color, 256-color, 24-bit RGB, and text modifiers. See [Statusline](../tui/statusline.md) for the complete `StatusLineInput` schema and `[statusline]` configuration.
+`StatusLineInput` reuses the same `GlyphsInput` and `ThemeStyle` wire types alongside `cwd`, `model`, `context`, `status`, `width`, optional `expanded`, and forwarded `[statusline]` `config`. Width-only terminal resizes are debounced by `60ms`, and every returned line is parsed with an ANSI SGR parser supporting 16-color, 256-color, 24-bit RGB, and text modifiers. See [Statusline] for the complete `StatusLineInput` schema and `[statusline]` configuration.
 
 ## Fullscreen Plugin View Shell
 
@@ -143,7 +143,7 @@ Before caching a `view` payload, `ox-tui` strips embedded `\r` and `\n` characte
 
 ## `ToolDisplay` Semantic Presentation Blocks
 
-A plugin's [`tool/call`](plugin-methods.md#toolcall) response may include an optional `display` object carrying structured presentation metadata for UI hosts without altering the model-facing `content` string:
+A plugin's [`tool/call`][tool-call] response may include an optional `display` object carrying structured presentation metadata for UI hosts without altering the model-facing `content` string:
 
 ```json
 {
@@ -175,3 +175,9 @@ A plugin's [`tool/call`](plugin-methods.md#toolcall) response may include an opt
 | `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
 
 `ToolDisplay::clamp()` sanitizes single-line fields (`summary`, `preview`, titles, langs, paths, and `fields` entries) to at most `120` characters (`MAX_SUMMARY_CHARS`) and clamps every block's `content` to at most `200` lines (`MAX_DISPLAY_LINES`) and `16 KiB` (`16384` UTF-8 bytes, `MAX_DISPLAY_BYTES`), setting `truncated: true` when shortened and accumulating any dropped line count into `omitted_lines`.
+
+[command-invoke]: plugin-methods.md#commandinvoke
+[Plugin Methods]: plugin-methods.md
+[Plugin Protocol]: plugin-protocol.md
+[Statusline]: ../tui/statusline.md
+[tool-call]: plugin-methods.md#toolcall

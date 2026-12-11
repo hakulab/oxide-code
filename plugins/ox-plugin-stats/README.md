@@ -1,6 +1,6 @@
 # ox-plugin-stats
 
-`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) by querying the host SQLite state database in read-only mode, rendering a 4-tab ANSI fullscreen view (`Overview`, `Models`, `Tools`, `Context`) for the [Plugin UI](../../docs/reference/extensions/plugin-ui.md) shell alongside a Markdown fallback, and advertising a static `stats_command` contextual TUI hint.
+`ox-plugin-stats` is the official usage statistics plugin for `oxide-code`. It provides the `/stats` slash command over the [Plugin Protocol] by querying the host SQLite state database in read-only mode, rendering a 4-tab ANSI fullscreen view (`Overview`, `Models`, `Tools`, `Context`) for the [Plugin UI] shell alongside a Markdown fallback, and advertising a static `stats_command` contextual TUI hint.
 
 ![/stats Overview tab rendered in the TUI](../../docs/assets/plugins/stats-command.webp)
 
@@ -45,3 +45,6 @@ To opt out of auto-enablement:
 name = "stats"
 enabled = false
 ```
+
+[Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
+[Plugin UI]: ../../docs/reference/extensions/plugin-ui.md

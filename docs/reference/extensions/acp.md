@@ -12,7 +12,7 @@ ox acp --model gemini-4-neon
 ox acp --config ~/.config/ox/config.toml -C /path/to/repo
 ```
 
-`ox acp` accepts the [Provider](../core/cli.md#provider-flags) and [Workspace](../core/cli.md#workspace-flags) flags.
+`ox acp` accepts the [Provider] and [Workspace] flags.
 
 ## Supported Methods
 
@@ -42,3 +42,6 @@ During `session/prompt`, `ox acp` emits `session/update` notifications:
 - `max_tokens`: model hit the configured output token limit.
 - `max_turn_requests`: agent reached `--max-turns`.
 - `cancelled`: cancelled by `session/cancel` or client EOF.
+
+[Provider]: ../core/cli.md#provider-flags
+[Workspace]: ../core/cli.md#workspace-flags

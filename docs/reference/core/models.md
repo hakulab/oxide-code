@@ -3,7 +3,7 @@ title: Model Catalog and Profiles
 description: Built-in and custom TOML model catalogs, capabilities, and provider profiles.
 ---
 
-`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load_from`, and `ModelCatalog::from_toml`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`](../../../crates/ox-core/catalog/models.toml).
+`ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load_from`, and `ModelCatalog::from_toml`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`][models-catalog].
 
 ## Catalog Schema
 
@@ -43,7 +43,7 @@ input_modalities = ["text", "image"]
 | User     | `~/.config/ox/models.toml`    | User overrides under `$XDG_CONFIG_HOME`                           |
 | Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
 
-Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust](trust.md)). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
+Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
 
 ## Reasoning Effort Clamping
 
@@ -67,3 +67,6 @@ mini = "gemini-4-hydrogen"
 ```
 
 `Config::resolve_profile(name)` returns the model alias or ID configured for `name`, falling back to `default_model` when that profile is not defined.
+
+[models-catalog]: ../../../crates/ox-core/catalog/models.toml
+[Project Trust]: trust.md

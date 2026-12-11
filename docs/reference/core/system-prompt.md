@@ -42,7 +42,7 @@ Use `SystemPromptBuilder::apply_overrides_from_dir(dir, vars)` to load `<section
 └── tools.md         # empty file removes the `tools` section
 ```
 
-Project-local `.ox/` overrides require workspace trust via `--trust` or `trusted.toml` (see [Project Trust](trust.md)), and `<package_root>/prompts/` directories from configured `package_roots` are also loaded (see [Package Roots](configuration.md#package-roots)).
+Project-local `.ox/` overrides require workspace trust via `--trust` or `trusted.toml` (see [Project Trust]), and `<package_root>/prompts/` directories from configured `package_roots` are also loaded (see [Package Roots]).
 
 Directory loading follows four rules:
 
@@ -65,3 +65,6 @@ Declarative prompt overrides and custom compaction prompts are rendered through 
 | `{{default}}` | Existing section content (or the built-in compaction prompt) before override |
 | `{{cwd}}`     | Active workspace directory path                                              |
 | `{{model}}`   | Active model identifier when available                                       |
+
+[Package Roots]: configuration.md#package-roots
+[Project Trust]: trust.md
