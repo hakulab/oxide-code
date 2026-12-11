@@ -245,13 +245,18 @@ impl Overlay {
 
             Self::Confirm { .. } | Self::Input { .. } => return,
         };
-        if len == 0 {
-            *selected = 0;
-        } else if delta < 0 {
-            *selected = selected.saturating_sub(delta.unsigned_abs());
-        } else {
-            *selected = (*selected + delta.unsigned_abs()).min(len - 1);
-        }
+        *selected = clamp_move(*selected, delta, len);
+    }
+}
+
+/// Moves a list selection index by `delta`, clamping to `0..len` (or `0` when empty).
+pub(crate) fn clamp_move(selected: usize, delta: isize, len: usize) -> usize {
+    if len == 0 {
+        0
+    } else if delta < 0 {
+        selected.saturating_sub(delta.unsigned_abs())
+    } else {
+        selected.saturating_add(delta.unsigned_abs()).min(len - 1)
     }
 }
 
@@ -426,7 +431,11 @@ fn handle_palette_key(
     }
 }
 
-fn handle_text_cursor_key(value: &mut String, cursor: &mut usize, key: KeyEvent) -> bool {
+pub(crate) fn handle_text_cursor_key(
+    value: &mut String,
+    cursor: &mut usize,
+    key: KeyEvent,
+) -> bool {
     let before_len = value.len();
     let mut editor = TextCursor::new(value, cursor);
     match (key.code, key.modifiers) {

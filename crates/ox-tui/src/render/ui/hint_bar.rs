@@ -65,9 +65,7 @@ pub(super) fn render_interactive_hint_bar(
     );
     for (item_idx, x_off, width) in item_rects {
         if let Some(target) = items.get(item_idx).and_then(|&(_, target)| target) {
-            let rect =
-                Rect::new(inner.x.saturating_add(x_off), inner.y, width, 1).intersection(inner);
-            hits.push(rect, target);
+            hits.push_row_span(inner, 0, usize::from(x_off), usize::from(width), target);
         }
     }
     frame.render_widget(Paragraph::new(line), inner);

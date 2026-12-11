@@ -246,24 +246,21 @@ fn render_confirm_overlay(
         Span::styled(no_label, no_style),
     ]));
 
-    if button_row_offset < usize::from(inner.height) {
-        let y = inner
-            .y
-            .saturating_add(u16::try_from(button_row_offset).unwrap_or(u16::MAX));
-        let yes_w = u16::try_from(yes_label.width()).unwrap_or(u16::MAX);
-        let gap_w = u16::try_from(gap.width()).unwrap_or(u16::MAX);
-        let no_w = u16::try_from(no_label.width()).unwrap_or(u16::MAX);
-        let yes_rect = Rect::new(inner.x, y, yes_w, 1).intersection(inner);
-        let no_rect = Rect::new(
-            inner.x.saturating_add(yes_w).saturating_add(gap_w),
-            y,
-            no_w,
-            1,
-        )
-        .intersection(inner);
-        hits.push(yes_rect, HitTarget::ConfirmButton(true));
-        hits.push(no_rect, HitTarget::ConfirmButton(false));
-    }
+    let yes_w = yes_label.width();
+    hits.push_row_span(
+        inner,
+        button_row_offset,
+        0,
+        yes_w,
+        HitTarget::ConfirmButton(true),
+    );
+    hits.push_row_span(
+        inner,
+        button_row_offset,
+        yes_w + gap.width(),
+        no_label.width(),
+        HitTarget::ConfirmButton(false),
+    );
 
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
@@ -400,24 +397,13 @@ fn fit_palette_row(
 
     let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
     let shortcut_w = shortcut_text.as_deref().map_or(0, UnicodeWidthStr::width);
-    let full_width = prefix_w + name_col_width + 2 + entry.description.width() + shortcut_w;
     let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
-
-    if full_width <= inner_width {
-        let mut spans = vec![
-            Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
-            Span::styled(format!("  {}", entry.description), detail_style),
-        ];
-        if let Some(shortcut) = shortcut_text {
-            spans.push(Span::styled(shortcut, detail_style));
-        }
-        return Line::from(spans);
-    }
 
     if let Some(desc_budget) = inner_width.checked_sub(prefix_w + name_col_width + 2)
         && desc_budget > 0
     {
-        return Line::from(vec![
+        let fits_shortcut = entry.description.width() + shortcut_w <= desc_budget;
+        let mut spans = vec![
             Span::styled(format!("{prefix}{}{pad}", entry.name), name_style),
             Span::styled(
                 format!(
@@ -426,7 +412,11 @@ fn fit_palette_row(
                 ),
                 detail_style,
             ),
-        ]);
+        ];
+        if fits_shortcut && let Some(shortcut) = shortcut_text {
+            spans.push(Span::styled(shortcut, detail_style));
+        }
+        return Line::from(spans);
     }
 
     let name_budget = inner_width - prefix_w;
@@ -491,16 +481,13 @@ fn render_searchable_list_overlay<T>(
             gutter_width,
         ));
         for offset in 0..visible.len() {
-            let row_offset = header_rows + offset;
-            if row_offset < usize::from(inner.height) {
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX));
-                hits.push(
-                    Rect::new(inner.x, y, inner.width, 1),
-                    hit_target(start + offset),
-                );
-            }
+            hits.push_row_span(
+                inner,
+                header_rows + offset,
+                0,
+                usize::from(inner.width),
+                hit_target(start + offset),
+            );
         }
     }
     let widget = Paragraph::new(lines).block(block);

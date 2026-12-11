@@ -1,40 +1,30 @@
 //! Unified semantic renderer for tool call transcript entries.
 
 use std::borrow::Cow;
-use std::cmp::Ordering;
 use std::time::{Duration, Instant};
 
 use ox_protocol::display::{
-    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
-    ToolDisplay, sanitize_single_line, sanitize_single_line_checked, truncate_display_text,
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS, ToolDisplay,
+    sanitize_single_line, sanitize_single_line_checked, truncate_display_text,
 };
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
+use self::blocks::{is_block_empty, render_display_blocks};
 use crate::app::ToolCallStatus;
-use crate::render::highlight::HighlightState;
-use crate::render::markdown::{MarkdownOptions, render_markdown};
-use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
+use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;
 use crate::style::theme::{RenderCtx, Theme};
+
+mod blocks;
 
 /// Maximum number of JSON object keys inlined in a header argument summary.
 const MAX_INLINE_SUMMARY_KEYS: usize = 3;
 
-/// Maximum number of scalar items inlined as `[a, b]` or `a, b` in a header argument summary.
-const MAX_INLINE_ARRAY_ITEMS: usize = 4;
-
-/// Maximum Unicode scalar count for an inline `[a, b]` array inside a multi-key object summary.
-const MAX_INLINE_ARRAY_CHARS: usize = 32;
-
-/// Minimum display width reserved for a truncated target when sharing space with a badge or
-/// duration.
+/// Minimum display width reserved for a target sharing space with a badge or duration.
 const MIN_TARGET_COLS: usize = 4;
-
-/// Maximum column width for aligned key labels in `Fields` blocks.
-const MAX_FIELD_KEY_COLS: usize = 24;
 
 /// Borrowed view of a [`crate::app::TranscriptEntry::ToolCall`] passed to [`render_tool_call`].
 #[derive(Clone, Copy)]
@@ -226,7 +216,7 @@ pub(super) fn render_tool_call(
 }
 
 /// Returns the vertical rail style for tool and shell body gutters.
-pub(super) const fn rail_style(is_error: bool, theme: &Theme) -> Style {
+const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     if is_error {
         theme.tool.error
     } else {
@@ -235,7 +225,7 @@ pub(super) const fn rail_style(is_error: bool, theme: &Theme) -> Style {
 }
 
 /// Expands horizontal tabs to four spaces so wrapping and highlighting use consistent widths.
-pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
+fn expand_tabs(line: &str) -> Cow<'_, str> {
     if line.contains('\t') {
         Cow::Owned(line.replace('\t', "    "))
     } else {
@@ -245,7 +235,7 @@ pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
 
 /// Strips ANSI CSI / OSC escape sequences, stray `\r`, and C0 / C1 control characters while
 /// preserving tabs for subsequent expansion.
-pub(super) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
+fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     if line.chars().all(|c| !c.is_control() || c == '\t') {
         return Cow::Borrowed(line);
     }
@@ -310,7 +300,7 @@ pub(super) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
 }
 
 /// Formats a duration of at least one second as a compact human-readable label.
-pub(super) fn format_duration(duration: Duration) -> Option<String> {
+fn format_duration(duration: Duration) -> Option<String> {
     let secs = duration.as_secs();
     if secs < 1 {
         return None;
@@ -659,366 +649,89 @@ pub(super) fn build_header_line(
     Line::from(spans)
 }
 
-/// Splits raw tool arguments into a concise header target and an optional overflow block for
-/// information that could not be represented losslessly in the header.
-pub(super) fn summarize_args(arguments: &str) -> (Option<String>, Option<DisplayBlock>) {
+/// Splits raw tool arguments into a concise header target and an optional overflow block.
+fn summarize_args(arguments: &str) -> (Option<String>, Option<DisplayBlock>) {
     let trimmed = arguments.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return (None, None);
     }
 
     let Ok(value) = serde_json::from_str::<Value>(trimmed) else {
-        return summarize_raw_text(trimmed);
+        let (target, truncated) = sanitize_single_line_checked(trimmed, MAX_SUMMARY_CHARS);
+        let multiline = trimmed.contains('\n') || trimmed.contains('\r');
+        let overflow = (truncated || multiline)
+            .then(|| clamped_text_block(Some("args".to_owned()), trimmed, false));
+        return (target, overflow);
     };
 
     match &value {
-        Value::Object(map) => match map.len() {
-            0 => (None, None),
-            1 => {
-                let (k, v) = map.iter().next().expect("single-key map has one entry");
-                summarize_single_key_object(k, v)
+        Value::Object(map) if map.is_empty() => (None, None),
+        Value::Object(map) if map.len() == 1 => {
+            let (k, v) = map.iter().next().expect("single-key map has one entry");
+            if let Value::String(s) = v {
+                let (sanitized, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
+                let multiline = s.contains('\n') || s.contains('\r');
+                let overflow = (truncated || multiline || (!s.is_empty() && sanitized.is_none()))
+                    .then(|| clamped_text_block(Some(k.to_owned()), s, false));
+                let target = sanitized.or_else(|| sanitize_single_line(&format!("{k}=\"\"")));
+                return (target, overflow);
             }
-            _ => summarize_multi_key_object(map),
-        },
-        Value::Array(items) => summarize_array(items, &value),
-        Value::String(s) => summarize_raw_text(s),
-        Value::Number(_) | Value::Bool(_) | Value::Null => (sanitize_single_line(trimmed), None),
-    }
-}
-
-fn summarize_raw_text(text: &str) -> (Option<String>, Option<DisplayBlock>) {
-    if text.trim().is_empty() {
-        return (None, None);
-    }
-    let (sanitized, lossless) = sanitize_lossless_string(text);
-    let overflow = (!lossless).then(|| clamped_text_block(Some("args".to_owned()), text, false));
-    (sanitized, overflow)
-}
-
-fn summarize_single_key_object(k: &str, v: &Value) -> (Option<String>, Option<DisplayBlock>) {
-    match v {
-        Value::String(s) if !s.is_empty() => {
-            let (sanitized, lossless) = sanitize_lossless_string(s);
-            if let Some(clean) = sanitized {
-                let overflow =
-                    (!lossless).then(|| clamped_text_block(Some(k.to_owned()), s, false));
-                (Some(clean), overflow)
-            } else {
-                (
-                    sanitize_single_line(&format!("{k}=\"\"")),
-                    Some(clamped_text_block(Some(k.to_owned()), s, false)),
-                )
-            }
+            summarize_object_pairs(map, &value)
         }
-        Value::Array(items) if !items.is_empty() && items.iter().all(Value::is_string) => {
-            summarize_string_array(items, k)
-        }
-        Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null => {
-            let (inline_val, _) = format_inline_json_value(v);
-            let raw = format!("{k}={inline_val}");
-            let (header, truncated) = sanitize_single_line_checked(&raw, MAX_SUMMARY_CHARS);
-            let overflow = truncated.then(|| DisplayBlock::Fields {
-                title: None,
-                fields: vec![DisplayField {
-                    key: k.to_owned(),
-                    value: format_overflow_field_value(v),
-                }],
-            });
-            (header, overflow)
-        }
-        Value::Array(_) | Value::Object(_) => {
-            let (inline_val, lossless) = format_inline_json_value(v);
-            let raw = format!("{k}={inline_val}");
-            let (header, truncated) = sanitize_single_line_checked(&raw, MAX_SUMMARY_CHARS);
+        Value::Object(map) => summarize_object_pairs(map, &value),
+        _ => {
+            let (target, truncated) = sanitize_single_line_checked(trimmed, MAX_SUMMARY_CHARS);
             let overflow =
-                (!lossless || truncated).then(|| clamped_json_code_block(Some(k.to_owned()), v));
-            (header, overflow)
+                truncated.then(|| clamped_json_code_block(Some("args".to_owned()), &value));
+            (target, overflow)
         }
     }
 }
 
-fn summarize_multi_key_object(
+fn summarize_object_pairs(
     map: &serde_json::Map<String, Value>,
+    raw_value: &Value,
 ) -> (Option<String>, Option<DisplayBlock>) {
-    let total_keys = map.len();
-    let mut inline_parts: Vec<String> = Vec::new();
-    let mut overflow_fields: Vec<DisplayField> = Vec::new();
-    let mut current_chars = 0usize;
-    let mut stop_inlining = false;
+    let mut parts = Vec::with_capacity(map.len().min(MAX_INLINE_SUMMARY_KEYS) + 1);
+    let mut lossy = map.len() > MAX_INLINE_SUMMARY_KEYS;
 
-    for (idx, (k, v)) in map.iter().enumerate() {
-        let mut inlined_lossless = false;
-        if !stop_inlining && inline_parts.len() < MAX_INLINE_SUMMARY_KEYS {
-            let (val_str, lossless) = format_inline_json_value(v);
-            let entry = format!("{k}={val_str}");
-            let entry_chars = entry.chars().count();
-            let sep_chars = usize::from(!inline_parts.is_empty());
-            let remaining_after = total_keys - (idx + 1);
-            let suffix_chars = if remaining_after > 0 {
-                2 + digit_width(remaining_after)
-            } else {
-                0
-            };
-
-            if inline_parts.is_empty() && entry_chars + suffix_chars > MAX_SUMMARY_CHARS {
-                let budget = MAX_SUMMARY_CHARS.saturating_sub(suffix_chars).max(1);
-                let (fitted, _) = sanitize_single_line_checked(&entry, budget);
-                if let Some(part) = fitted {
-                    current_chars = part.chars().count();
-                    inline_parts.push(part);
-                }
-                stop_inlining = true;
-            } else if current_chars + sep_chars + entry_chars + suffix_chars <= MAX_SUMMARY_CHARS {
-                current_chars += sep_chars + entry_chars;
-                inline_parts.push(entry);
-                inlined_lossless = lossless;
-            } else {
-                stop_inlining = true;
-            }
-        }
-
-        if !inlined_lossless {
-            overflow_fields.push(DisplayField {
-                key: k.clone(),
-                value: format_overflow_field_value(v),
-            });
-        }
+    for (k, v) in map.iter().take(MAX_INLINE_SUMMARY_KEYS) {
+        let (val, exact) = format_compact_value(v);
+        lossy |= !exact;
+        parts.push(format!("{k}={val}"));
+    }
+    if map.len() > MAX_INLINE_SUMMARY_KEYS {
+        parts.push(format!("+{}", map.len() - MAX_INLINE_SUMMARY_KEYS));
     }
 
-    let omitted = total_keys.saturating_sub(inline_parts.len());
-    if omitted > 0 {
-        inline_parts.push(format!("+{omitted}"));
-    }
-
-    let target = sanitize_single_line(&inline_parts.join(" "));
-    let overflow = (!overflow_fields.is_empty()).then_some(DisplayBlock::Fields {
-        title: None,
-        fields: overflow_fields,
-    });
+    let joined = parts.join(" ");
+    let (target, truncated) = sanitize_single_line_checked(&joined, MAX_SUMMARY_CHARS);
+    let overflow =
+        (lossy || truncated).then(|| clamped_json_code_block(Some("args".to_owned()), raw_value));
     (target, overflow)
 }
 
-fn summarize_array(items: &[Value], raw_value: &Value) -> (Option<String>, Option<DisplayBlock>) {
-    if items.is_empty() {
-        return (Some("[]".to_owned()), None);
-    }
-    if items.iter().all(Value::is_string) {
-        return summarize_string_array(items, "args");
-    }
-    if items.len() <= MAX_INLINE_ARRAY_ITEMS && items.iter().all(is_json_scalar) {
-        let mut header_parts = Vec::with_capacity(items.len());
-        let mut all_lossless = true;
-
-        for item in items {
-            match item {
-                Value::String(s) if s.is_empty() => header_parts.push("\"\"".to_owned()),
-                Value::String(s) => {
-                    let (sanitized, lossless) = sanitize_lossless_string(s);
-                    all_lossless &= lossless;
-                    header_parts.push(sanitized.unwrap_or_else(|| "\"\"".to_owned()));
-                }
-                other => header_parts.push(
-                    format_scalar(other)
-                        .expect("checked by is_json_scalar")
-                        .into_owned(),
-                ),
-            }
-        }
-
-        let joined = header_parts.join(", ");
-        let (final_header, header_truncated) =
-            sanitize_single_line_checked(&joined, MAX_SUMMARY_CHARS);
-        let overflow = (!all_lossless || header_truncated).then(|| {
-            let raw = items
-                .iter()
-                .filter_map(format_scalar)
-                .collect::<Vec<_>>()
-                .join(", ");
-            clamped_text_block(Some("args".to_owned()), &raw, false)
-        });
-        return (final_header, overflow);
-    }
-
-    let label = if items.len() == 1 {
-        "[1 item]".to_owned()
-    } else {
-        format!("[{} items]", items.len())
-    };
-    (
-        Some(label),
-        Some(clamped_json_code_block(Some("args".to_owned()), raw_value)),
-    )
-}
-
-fn summarize_string_array(
-    items: &[Value],
-    overflow_title: &str,
-) -> (Option<String>, Option<DisplayBlock>) {
-    let mut header_tokens = Vec::with_capacity(items.len());
-    let mut all_lossless = true;
-
-    for item in items {
-        let s = item.as_str().unwrap_or_default();
-        if s.is_empty() {
-            header_tokens.push("\"\"".to_owned());
-            continue;
-        }
-
-        let (sanitized, lossless) = sanitize_lossless_string(s);
-        all_lossless &= lossless;
-        match sanitized {
-            Some(clean) if clean.chars().any(char::is_whitespace) => {
-                header_tokens.push(format!("\"{clean}\""));
-            }
-            Some(clean) => header_tokens.push(clean),
-            None => header_tokens.push("\"\"".to_owned()),
-        }
-    }
-
-    let joined_header = header_tokens.join(" ");
-    let (final_header, header_truncated) =
-        sanitize_single_line_checked(&joined_header, MAX_SUMMARY_CHARS);
-    let overflow = (!all_lossless || header_truncated).then(|| {
-        let raw = items
-            .iter()
-            .map(|item| {
-                let s = item.as_str().unwrap_or_default();
-                if s.is_empty() {
-                    Cow::Borrowed("\"\"")
-                } else if s.chars().any(char::is_whitespace) {
-                    Cow::Owned(format!("\"{s}\""))
-                } else {
-                    Cow::Borrowed(s)
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        clamped_text_block(Some(overflow_title.to_owned()), &raw, false)
-    });
-    (final_header, overflow)
-}
-
-fn format_inline_json_value(value: &Value) -> (String, bool) {
+fn format_compact_value(value: &Value) -> (String, bool) {
     match value {
-        Value::String(s) if s.is_empty() => ("\"\"".to_owned(), true),
         Value::String(s) => {
-            let (sanitized, lossless) = sanitize_lossless_string(s);
-            match sanitized {
-                Some(clean) if clean.chars().any(char::is_whitespace) => {
-                    (format!("\"{clean}\""), lossless)
+            let (clean, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
+            let exact = !truncated && !s.chars().any(char::is_control);
+            match clean {
+                None => ("\"\"".to_owned(), s.is_empty()),
+                Some(text) if text.chars().any(char::is_whitespace) => {
+                    (format!("\"{text}\""), exact)
                 }
-                Some(clean) => (clean, lossless),
-                None => ("\"\"".to_owned(), false),
+                Some(text) => (text, exact),
             }
         }
-        Value::Array(items) => format_inline_json_array(items),
-        Value::Object(map) => {
-            if map.is_empty() {
-                ("{}".to_owned(), true)
-            } else {
-                (format!("{{{}}}", map.len()), false)
-            }
-        }
-        other => (
-            format_scalar(other)
-                .expect("non-compound JSON value is scalar")
-                .into_owned(),
-            true,
-        ),
+        Value::Number(n) => (n.to_string(), true),
+        Value::Bool(b) => (b.to_string(), true),
+        Value::Null => ("null".to_owned(), true),
+        Value::Array(items) if items.is_empty() => ("[]".to_owned(), true),
+        Value::Array(items) => (format!("[{}]", items.len()), false),
+        Value::Object(map) if map.is_empty() => ("{}".to_owned(), true),
+        Value::Object(map) => (format!("{{{}}}", map.len()), false),
     }
-}
-
-fn format_inline_json_array(items: &[Value]) -> (String, bool) {
-    if items.is_empty() {
-        return ("[]".to_owned(), true);
-    }
-    if items.len() <= MAX_INLINE_ARRAY_ITEMS {
-        let mut parts = Vec::with_capacity(items.len());
-        let mut all_scalar = true;
-        for item in items {
-            match item {
-                Value::String(s) => {
-                    let (sanitized, lossless) = sanitize_lossless_string(s);
-                    if lossless
-                        && let Some(clean) = sanitized
-                        && clean == *s
-                    {
-                        parts.push(clean);
-                    } else {
-                        all_scalar = false;
-                        break;
-                    }
-                }
-                other => {
-                    if let Some(text) = format_scalar(other) {
-                        parts.push(text.into_owned());
-                    } else {
-                        all_scalar = false;
-                        break;
-                    }
-                }
-            }
-        }
-        if all_scalar {
-            let formatted = format!("[{}]", parts.join(", "));
-            if formatted.chars().count() <= MAX_INLINE_ARRAY_CHARS {
-                return (formatted, true);
-            }
-        }
-    }
-    (format!("[{}]", items.len()), false)
-}
-
-fn format_overflow_field_value(value: &Value) -> String {
-    let raw = match value {
-        Value::String(s) => Cow::Borrowed(s.as_str()),
-        Value::Array(items) if items.is_empty() => return "[]".to_owned(),
-        Value::Array(items) if items.iter().all(is_json_scalar) => {
-            let joined = items
-                .iter()
-                .map(|item| match item {
-                    Value::String(s) => Cow::Owned(sanitize_single_line(s).unwrap_or_default()),
-                    other => format_scalar(other).expect("checked by is_json_scalar"),
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            Cow::Owned(joined)
-        }
-        Value::Array(_) | Value::Object(_) => Cow::Owned(value.to_string()),
-        other => {
-            return format_scalar(other)
-                .expect("non-compound JSON value is scalar")
-                .into_owned();
-        }
-    };
-    sanitize_single_line_checked(&raw, MAX_DISPLAY_BYTES)
-        .0
-        .unwrap_or_default()
-}
-
-fn format_scalar(value: &Value) -> Option<Cow<'_, str>> {
-    match value {
-        Value::String(s) => Some(Cow::Borrowed(s.as_str())),
-        Value::Number(n) => Some(Cow::Owned(n.to_string())),
-        Value::Bool(true) => Some(Cow::Borrowed("true")),
-        Value::Bool(false) => Some(Cow::Borrowed("false")),
-        Value::Null => Some(Cow::Borrowed("null")),
-        Value::Array(_) | Value::Object(_) => None,
-    }
-}
-
-fn is_json_scalar(value: &Value) -> bool {
-    matches!(
-        value,
-        Value::String(_) | Value::Number(_) | Value::Bool(_) | Value::Null
-    )
-}
-
-fn sanitize_lossless_string(s: &str) -> (Option<String>, bool) {
-    let has_control = s.chars().any(char::is_control);
-    let (sanitized, truncated) = sanitize_single_line_checked(s, MAX_SUMMARY_CHARS);
-    let lossless = sanitized.is_some() && !has_control && !truncated;
-    (sanitized, lossless)
 }
 
 fn clamped_text_block(title: Option<String>, content: &str, is_error: bool) -> DisplayBlock {
@@ -1044,633 +757,6 @@ fn clamped_json_code_block(title: Option<String>, value: &Value) -> DisplayBlock
         content: clamped,
         truncated,
         omitted_lines,
-    }
-}
-
-fn render_display_blocks(
-    out: &mut Vec<Line<'static>>,
-    blocks: &[Cow<'_, DisplayBlock>],
-    tool_target: Option<&str>,
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    let mut emitted_any = false;
-    for block in blocks {
-        if is_block_empty(block.as_ref(), tool_target) {
-            continue;
-        }
-        if emitted_any {
-            out.push(Line::from(gutter_ctx.gutter.clone()));
-        }
-        match block.as_ref() {
-            DisplayBlock::Code {
-                lang,
-                title,
-                start_line,
-                content,
-                truncated,
-                omitted_lines,
-            } => render_code_block(
-                out,
-                lang.as_deref(),
-                title.as_deref(),
-                *start_line,
-                content,
-                *truncated,
-                *omitted_lines,
-                gutter_ctx,
-            ),
-            DisplayBlock::Diff {
-                path,
-                lang,
-                additions,
-                deletions,
-                content,
-                truncated,
-                omitted_lines,
-            } => render_diff_block(
-                out,
-                path.as_deref(),
-                lang.as_deref(),
-                *additions,
-                *deletions,
-                content,
-                *truncated,
-                *omitted_lines,
-                tool_target,
-                gutter_ctx,
-            ),
-            DisplayBlock::Markdown {
-                title,
-                content,
-                truncated,
-                omitted_lines,
-            } => render_markdown_block(
-                out,
-                title.as_deref(),
-                content,
-                *truncated,
-                *omitted_lines,
-                gutter_ctx,
-            ),
-            DisplayBlock::Fields { title, fields } => {
-                render_fields_block(out, title.as_deref(), fields, gutter_ctx);
-            }
-            DisplayBlock::Text {
-                title,
-                content,
-                is_error,
-                truncated,
-                omitted_lines,
-            } => render_text_block(
-                out,
-                title.as_deref(),
-                content,
-                *is_error,
-                *truncated,
-                *omitted_lines,
-                gutter_ctx,
-            ),
-        }
-        emitted_any = true;
-    }
-}
-
-fn is_block_empty(block: &DisplayBlock, tool_target: Option<&str>) -> bool {
-    match block {
-        DisplayBlock::Code {
-            title,
-            content,
-            truncated,
-            ..
-        }
-        | DisplayBlock::Text {
-            title,
-            content,
-            truncated,
-            ..
-        } => !has_non_empty(title.as_deref()) && content.is_empty() && !truncated,
-        DisplayBlock::Diff {
-            path,
-            content,
-            truncated,
-            ..
-        } => {
-            let shows_path = path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .is_some_and(|p| Some(p) != tool_target.map(str::trim));
-            !shows_path && content.is_empty() && !truncated
-        }
-        DisplayBlock::Markdown {
-            title,
-            content,
-            truncated,
-            ..
-        } => !has_non_empty(title.as_deref()) && content.trim().is_empty() && !truncated,
-        DisplayBlock::Fields { title, fields } => {
-            !has_non_empty(title.as_deref()) && fields.is_empty()
-        }
-    }
-}
-
-fn has_non_empty(value: Option<&str>) -> bool {
-    value.is_some_and(|s| !s.trim().is_empty())
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "maps DisplayBlock::Code fields directly with rendering context"
-)]
-fn render_code_block(
-    out: &mut Vec<Line<'static>>,
-    lang: Option<&str>,
-    title: Option<&str>,
-    start_line: Option<usize>,
-    content: &str,
-    truncated: bool,
-    omitted_lines: Option<usize>,
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    let title = title.map(str::trim).filter(|s| !s.is_empty());
-    let lang = lang.map(str::trim).filter(|s| !s.is_empty());
-
-    if let Some(t) = title {
-        let mut header_spans = vec![Span::styled(t.to_owned(), gutter_ctx.theme.chrome.muted)];
-        if let Some(l) = lang {
-            header_spans.push(Span::styled("  ", gutter_ctx.theme.chrome.muted));
-            header_spans.push(Span::styled(
-                l.to_owned(),
-                gutter_ctx.theme.markdown.code_fence,
-            ));
-        }
-        push_gutter_line(out, Line::from(header_spans), gutter_ctx);
-    }
-
-    let mut highlighter = lang.map_or_else(HighlightState::default, HighlightState::for_lang);
-    let raw_lines: Vec<&str> = content.lines().collect();
-
-    if let Some(start) = start_line {
-        let max_line_no = start.saturating_add(raw_lines.len().saturating_sub(1));
-        let num_w = digit_width(max_line_no);
-        let sep = if gutter_ctx.ascii { "| " } else { "│ " };
-        let prefix_w = num_w + 1 + sep.width();
-        let cont_prefix = Span::styled(
-            format!("{} {sep}", " ".repeat(num_w)),
-            gutter_ctx.theme.chrome.muted,
-        );
-        let fits_gutter_and_num = gutter_ctx.body_width > prefix_w;
-
-        for (idx, raw_line) in raw_lines.into_iter().enumerate() {
-            let line_no = start.saturating_add(idx);
-            let num_prefix = Span::styled(
-                format!("{line_no:>num_w$} {sep}"),
-                gutter_ctx.theme.chrome.muted,
-            );
-            let expanded = expand_tabs(raw_line);
-            let code_spans = highlighter.highlight_line(&expanded, gutter_ctx.theme);
-            if fits_gutter_and_num {
-                let options = WrapOptions::new(gutter_ctx.width)
-                    .initial_indent(vec![gutter_ctx.gutter.clone(), num_prefix])
-                    .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont_prefix.clone()]);
-                out.extend(wrap_owned_line(Line::from(code_spans), &options));
-            } else {
-                let mut spans = Vec::with_capacity(code_spans.len() + 1);
-                spans.push(num_prefix);
-                spans.extend(code_spans);
-                push_gutter_line(out, Line::from(spans), gutter_ctx);
-            }
-        }
-    } else {
-        for raw_line in raw_lines {
-            let expanded = expand_tabs(raw_line);
-            let code_spans = highlighter.highlight_line(&expanded, gutter_ctx.theme);
-            push_gutter_line(out, Line::from(code_spans), gutter_ctx);
-        }
-    }
-
-    if truncated {
-        push_truncated_notice(out, omitted_lines, gutter_ctx);
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum DiffLineKind {
-    Added,
-    Removed,
-    Context,
-    Meta,
-}
-
-struct DiffLine<'a> {
-    kind: DiffLineKind,
-    old_no: Option<usize>,
-    new_no: Option<usize>,
-    text: &'a str,
-}
-
-struct DiffHunk<'a> {
-    lines: Vec<DiffLine<'a>>,
-}
-
-fn parse_hunk_header(line: &str) -> Option<(usize, usize)> {
-    let rest = line.strip_prefix("@@ ")?;
-    let end = rest.find(" @@")?;
-    let range_spec = &rest[..end];
-    let mut parts = range_spec.split_whitespace();
-    let old_part = parts.next()?.strip_prefix('-')?;
-    let new_part = parts.next()?.strip_prefix('+')?;
-    let old_start = old_part.split(',').next()?.parse::<usize>().ok()?;
-    let new_start = new_part.split(',').next()?.parse::<usize>().ok()?;
-    Some((old_start, new_start))
-}
-
-fn parse_unified_hunks(content: &str) -> Vec<DiffHunk<'_>> {
-    let mut hunks = Vec::new();
-    let mut current: Option<(DiffHunk<'_>, usize, usize)> = None;
-
-    for line in content.lines() {
-        if let Some((old_start, new_start)) = parse_hunk_header(line) {
-            if let Some((hunk, _, _)) = current.take() {
-                hunks.push(hunk);
-            }
-            current = Some((DiffHunk { lines: Vec::new() }, old_start, new_start));
-            continue;
-        }
-
-        let Some((hunk, old_no, new_no)) = current.as_mut() else {
-            continue;
-        };
-
-        if let Some(added) = line.strip_prefix('+') {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Added,
-                old_no: None,
-                new_no: Some(*new_no),
-                text: added,
-            });
-            *new_no = new_no.saturating_add(1);
-        } else if let Some(removed) = line.strip_prefix('-') {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Removed,
-                old_no: Some(*old_no),
-                new_no: None,
-                text: removed,
-            });
-            *old_no = old_no.saturating_add(1);
-        } else if let Some(ctx) = line.strip_prefix(' ') {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Context,
-                old_no: Some(*old_no),
-                new_no: Some(*new_no),
-                text: ctx,
-            });
-            *old_no = old_no.saturating_add(1);
-            *new_no = new_no.saturating_add(1);
-        } else if line.is_empty() {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Context,
-                old_no: Some(*old_no),
-                new_no: Some(*new_no),
-                text: "",
-            });
-            *old_no = old_no.saturating_add(1);
-            *new_no = new_no.saturating_add(1);
-        } else {
-            hunk.lines.push(DiffLine {
-                kind: DiffLineKind::Meta,
-                old_no: None,
-                new_no: None,
-                text: line,
-            });
-        }
-    }
-
-    if let Some((hunk, _, _)) = current {
-        hunks.push(hunk);
-    }
-
-    hunks
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "maps DisplayBlock::Diff fields directly with rendering context"
-)]
-fn render_diff_block(
-    out: &mut Vec<Line<'static>>,
-    path: Option<&str>,
-    lang: Option<&str>,
-    additions: Option<usize>,
-    deletions: Option<usize>,
-    content: &str,
-    truncated: bool,
-    omitted_lines: Option<usize>,
-    tool_target: Option<&str>,
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    let theme = gutter_ctx.theme;
-    let clean_path = path.map(str::trim).filter(|s| !s.is_empty());
-    let suppress_path = clean_path.is_some() && clean_path == tool_target.map(str::trim);
-
-    if let Some(p) = clean_path
-        && !suppress_path
-    {
-        let mut header_spans = vec![Span::styled(p.to_owned(), theme.chrome.muted)];
-        if let Some(stats) = (additions.is_some() || deletions.is_some()).then_some(DiffStats {
-            additions,
-            deletions,
-        }) {
-            header_spans.push(Span::styled(" ", theme.chrome.muted));
-            stats.push_spans(&mut header_spans, theme);
-        }
-        push_gutter_line(out, Line::from(header_spans), gutter_ctx);
-    }
-
-    let hunks = parse_unified_hunks(content);
-    if hunks.is_empty() {
-        for line in content.lines() {
-            let expanded = expand_tabs(line);
-            let style = diff_fallback_line_style(&expanded, theme);
-            push_gutter_line(
-                out,
-                Line::from(Span::styled(expanded.into_owned(), style)),
-                gutter_ctx,
-            );
-        }
-    } else {
-        render_diff_hunks(out, &hunks, lang, gutter_ctx);
-    }
-
-    if truncated {
-        push_truncated_notice(out, omitted_lines, gutter_ctx);
-    }
-}
-
-fn render_diff_hunks(
-    out: &mut Vec<Line<'static>>,
-    hunks: &[DiffHunk<'_>],
-    lang: Option<&str>,
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    let theme = gutter_ctx.theme;
-    let max_line_no = hunks
-        .iter()
-        .flat_map(|h| h.lines.iter())
-        .filter_map(|l| l.old_no.max(l.new_no))
-        .max()
-        .unwrap_or(1);
-    let num_w = digit_width(max_line_no);
-    let prefix_w = num_w + 3;
-    let fits_line_numbers = gutter_ctx.body_width > prefix_w;
-    let clean_lang = lang.map(str::trim).filter(|s| !s.is_empty());
-
-    for (hunk_idx, hunk) in hunks.iter().enumerate() {
-        if hunk_idx > 0 {
-            let sep = if gutter_ctx.ascii { "..." } else { "⋮" };
-            let sep_text = if fits_line_numbers && !gutter_ctx.ascii {
-                format!("{sep:>num_w$}")
-            } else {
-                sep.to_owned()
-            };
-            push_gutter_line(
-                out,
-                Line::from(Span::styled(sep_text, theme.chrome.muted)),
-                gutter_ctx,
-            );
-        }
-
-        let mut highlighter =
-            clean_lang.map_or_else(HighlightState::default, HighlightState::for_lang);
-
-        for diff_line in &hunk.lines {
-            let expanded = expand_tabs(diff_line.text);
-            let (line_no, sign, gutter_style, code_spans) = match diff_line.kind {
-                DiffLineKind::Added => (
-                    diff_line.new_no,
-                    '+',
-                    theme.diff.added.add_modifier(Modifier::DIM),
-                    highlight_diff_line(&mut highlighter, &expanded, theme.diff.added, theme),
-                ),
-                DiffLineKind::Removed => (
-                    diff_line.old_no,
-                    '-',
-                    theme.diff.removed.add_modifier(Modifier::DIM),
-                    highlight_diff_line(&mut highlighter, &expanded, theme.diff.removed, theme),
-                ),
-                DiffLineKind::Context => (
-                    diff_line.new_no,
-                    ' ',
-                    theme.chrome.muted,
-                    highlight_context_line(&mut highlighter, &expanded, theme),
-                ),
-                DiffLineKind::Meta => (
-                    None,
-                    ' ',
-                    theme.chrome.muted,
-                    vec![Span::styled(expanded.into_owned(), theme.chrome.muted)],
-                ),
-            };
-
-            if fits_line_numbers {
-                let num_str = line_no.map_or_else(|| " ".repeat(num_w), |n| format!("{n:>num_w$}"));
-                let prefix = Span::styled(format!("{num_str} {sign} "), gutter_style);
-                let cont = Span::styled(" ".repeat(prefix_w), gutter_style);
-                let options = WrapOptions::new(gutter_ctx.width)
-                    .initial_indent(vec![gutter_ctx.gutter.clone(), prefix])
-                    .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont]);
-                out.extend(wrap_owned_line(Line::from(code_spans), &options));
-            } else {
-                let mut spans = Vec::with_capacity(code_spans.len() + 1);
-                spans.push(Span::styled(format!("{sign} "), gutter_style));
-                spans.extend(code_spans);
-                push_gutter_line(out, Line::from(spans), gutter_ctx);
-            }
-        }
-    }
-}
-
-fn highlight_diff_line(
-    highlighter: &mut HighlightState,
-    text: &str,
-    diff_style: Style,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    if !highlighter.is_active() {
-        return vec![Span::styled(text.to_owned(), diff_style)];
-    }
-    let mut spans = highlighter.highlight_line(text, theme);
-    if let Some(bg) = diff_style.bg {
-        for span in &mut spans {
-            span.style = span.style.bg(bg);
-        }
-    } else {
-        for span in &mut spans {
-            if span.style == theme.markdown.code_block {
-                span.style = diff_style;
-            }
-        }
-    }
-    spans
-}
-
-fn highlight_context_line(
-    highlighter: &mut HighlightState,
-    text: &str,
-    theme: &Theme,
-) -> Vec<Span<'static>> {
-    if !highlighter.is_active() {
-        return vec![Span::styled(text.to_owned(), theme.tool.body)];
-    }
-    highlighter.highlight_line(text, theme)
-}
-
-fn diff_fallback_line_style(line: &str, theme: &Theme) -> Style {
-    if line.starts_with("@@") {
-        theme.markdown.bullet
-    } else if line.starts_with("+++") || line.starts_with("---") {
-        theme.chrome.muted
-    } else if line.starts_with('+') {
-        theme.diff.added
-    } else if line.starts_with('-') {
-        theme.diff.removed
-    } else {
-        theme.tool.body
-    }
-}
-
-fn render_markdown_block(
-    out: &mut Vec<Line<'static>>,
-    title: Option<&str>,
-    content: &str,
-    truncated: bool,
-    omitted_lines: Option<usize>,
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(t.to_owned(), gutter_ctx.theme.chrome.muted)),
-            gutter_ctx,
-        );
-    }
-
-    if !content.is_empty() {
-        let md_width = u16::try_from(gutter_ctx.body_width).ok().filter(|&w| w > 0);
-        let md_opts = MarkdownOptions::new(gutter_ctx.theme)
-            .base_style(gutter_ctx.theme.tool.body)
-            .width(md_width)
-            .ascii(gutter_ctx.ascii);
-        let md_lines = render_markdown(content, &md_opts);
-        for md_line in md_lines {
-            push_gutter_line(out, md_line, gutter_ctx);
-        }
-    }
-
-    if truncated {
-        push_truncated_notice(out, omitted_lines, gutter_ctx);
-    }
-}
-
-fn render_fields_block(
-    out: &mut Vec<Line<'static>>,
-    title: Option<&str>,
-    fields: &[DisplayField],
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(t.to_owned(), gutter_ctx.theme.chrome.muted)),
-            gutter_ctx,
-        );
-    }
-    if fields.is_empty() {
-        return;
-    }
-
-    let max_key_w = fields.iter().map(|f| f.key.width()).max().unwrap_or(0);
-    let key_col_w = max_key_w
-        .min(MAX_FIELD_KEY_COLS)
-        .min(gutter_ctx.body_width.saturating_sub(4).max(1));
-
-    for field in fields {
-        let formatted_key = format_aligned_key(&field.key, key_col_w, gutter_ctx.ascii);
-        let key_prefix = Span::styled(format!("{formatted_key}: "), gutter_ctx.theme.chrome.muted);
-        let prefix_w = key_prefix.width();
-        if gutter_ctx.body_width > prefix_w {
-            let cont_prefix = Span::styled(" ".repeat(prefix_w), gutter_ctx.theme.chrome.muted);
-            let options = WrapOptions::new(gutter_ctx.width)
-                .initial_indent(vec![gutter_ctx.gutter.clone(), key_prefix])
-                .subsequent_indent(vec![gutter_ctx.gutter.clone(), cont_prefix]);
-            out.extend(wrap_line(
-                &Line::from(Span::styled(
-                    field.value.as_str(),
-                    gutter_ctx.theme.tool.body,
-                )),
-                &options,
-            ));
-        } else {
-            push_gutter_line(
-                out,
-                Line::from(vec![
-                    Span::styled(format!("{}: ", field.key), gutter_ctx.theme.chrome.muted),
-                    Span::styled(field.value.clone(), gutter_ctx.theme.tool.body),
-                ]),
-                gutter_ctx,
-            );
-        }
-    }
-}
-
-fn format_aligned_key(key: &str, col_width: usize, ascii: bool) -> String {
-    let key_w = key.width();
-    match key_w.cmp(&col_width) {
-        Ordering::Greater => truncate_to_width(key, col_width, ascii),
-        Ordering::Less => format!("{key}{}", " ".repeat(col_width - key_w)),
-        Ordering::Equal => key.to_owned(),
-    }
-}
-
-fn render_text_block(
-    out: &mut Vec<Line<'static>>,
-    title: Option<&str>,
-    content: &str,
-    is_error: bool,
-    truncated: bool,
-    omitted_lines: Option<usize>,
-    gutter_ctx: &GutterCtx<'_>,
-) {
-    let title_style = if is_error {
-        gutter_ctx.theme.tool.error
-    } else {
-        gutter_ctx.theme.chrome.muted
-    };
-    let body_style = if is_error {
-        gutter_ctx.theme.tool.error
-    } else {
-        gutter_ctx.theme.tool.body
-    };
-
-    if let Some(t) = title.map(str::trim).filter(|s| !s.is_empty()) {
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(t.to_owned(), title_style)),
-            gutter_ctx,
-        );
-    }
-
-    for line in content.lines() {
-        let clean = sanitize_body_line(line);
-        push_gutter_line(
-            out,
-            Line::from(Span::styled(clean.into_owned(), body_style)),
-            gutter_ctx,
-        );
-    }
-
-    if truncated {
-        push_truncated_notice(out, omitted_lines, gutter_ctx);
     }
 }
 

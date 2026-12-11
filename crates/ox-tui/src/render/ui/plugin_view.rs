@@ -1,12 +1,13 @@
 //! Minimal fullscreen chrome shell for [`crate::render::plugin_view_types::CachedPluginView`].
 
 use ratatui::Frame;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
+use super::{inset_x, render_divider, split_fullscreen_content};
 use crate::app::PluginViewState;
 use crate::render::hit_map::{HitMap, HitTarget, PluginViewFooterAction};
 use crate::render::plugin_render::PLUGIN_VIEW_BODY_PAD_X;
@@ -18,16 +19,13 @@ use crate::style::theme::{RenderCtx, Theme};
 struct ShellRenderCtx<'a> {
     theme: &'a Theme,
     ascii: bool,
-    rule_h: char,
 }
 
 impl<'a> ShellRenderCtx<'a> {
     fn new(theme: &'a Theme, config: &TuiConfig) -> Self {
-        let ascii = config.glyphs.is_ascii();
         Self {
             theme,
-            ascii,
-            rule_h: if ascii { '-' } else { '─' },
+            ascii: config.glyphs.is_ascii(),
         }
     }
 }
@@ -43,29 +41,28 @@ pub(super) fn render_plugin_view(
     hits: &mut HitMap,
 ) {
     let shell_ctx = ShellRenderCtx::new(ctx.theme, config);
-
-    let (header_area, top_divider, body_area, bottom_divider) = if content_area.height >= 4 {
-        let [header, top, body, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .areas(content_area);
-        (header, Some(top), body, Some(bottom))
-    } else {
-        let [header, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content_area);
-        (header, None, body, None)
-    };
+    let (header_area, top_divider, body_area, bottom_divider) =
+        split_fullscreen_content(content_area);
 
     render_header(state, shell_ctx, frame, header_area, hits);
     if let Some(area) = top_divider {
-        render_divider(shell_ctx, frame, area);
+        render_divider(
+            frame,
+            area,
+            shell_ctx.theme.chrome.border,
+            shell_ctx.ascii,
+            None,
+        );
     }
     let scroll_summary = render_body(state, shell_ctx, frame, body_area, hits);
     if let Some(area) = bottom_divider {
-        render_divider(shell_ctx, frame, area);
+        render_divider(
+            frame,
+            area,
+            shell_ctx.theme.chrome.border,
+            shell_ctx.ascii,
+            None,
+        );
     }
     render_footer(state, shell_ctx, scroll_summary, frame, footer_area, hits);
 }
@@ -77,6 +74,8 @@ struct ScrollSummary {
     total_rows: usize,
 }
 
+type HeaderEntry = (usize, String, bool);
+
 fn render_header(
     state: &PluginViewState,
     ctx: ShellRenderCtx<'_>,
@@ -84,113 +83,108 @@ fn render_header(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let total_width = usize::from(area.width);
-    if total_width == 0 || area.height == 0 {
+    let inner = inset_x(area, PLUGIN_VIEW_BODY_PAD_X);
+    let inner_width = usize::from(inner.width);
+    if inner_width == 0 || inner.height == 0 {
         return;
     }
-
-    let pad = usize::from(PLUGIN_VIEW_BODY_PAD_X.min(area.width / 2));
-    let inner_width = total_width.saturating_sub(pad * 2);
-    if inner_width == 0 {
-        return;
-    }
-    let inner_x = area.x.saturating_add(u16::try_from(pad).unwrap_or(0));
 
     let (tab_entries, right_pills, scope_text) = build_header_entries(state);
-    let sep = hint_separator(ctx.ascii);
-
-    let right_width: usize = if right_pills.is_empty() {
+    let right_width = if right_pills.is_empty() {
         scope_text.map_or(0, UnicodeWidthStr::width)
     } else {
-        right_pills
-            .iter()
-            .enumerate()
-            .map(|(i, (_, text, _))| text.width() + usize::from(i > 0))
-            .sum()
+        pill_strip_width(&right_pills, 1)
+    };
+    let tabs_width = pill_strip_width(&tab_entries, 2);
+    let min_left = if state.view.single_tab_shorthand {
+        state.view.title.width().clamp(1, 12)
+    } else {
+        tabs_width.max(1)
     };
 
-    let mut spans: Vec<Span<'static>> = Vec::new();
-    if pad > 0 {
-        spans.push(Span::raw(" ".repeat(pad)));
-    }
-
-    let max_left = if right_width > 0 && right_width + 2 < inner_width {
-        inner_width.saturating_sub(right_width + 2)
+    let (left_area, right_area) = if right_width > 0 && min_left + 2 + right_width <= inner_width {
+        let right_w = u16::try_from(right_width).unwrap_or(inner.width);
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(2),
+            Constraint::Length(right_w),
+        ])
+        .areas(inner);
+        (left, Some(right))
     } else {
-        inner_width
+        (inner, None)
     };
 
-    let mut cursor = 0usize;
-    if state.view.single_tab_shorthand {
-        if !state.view.title.is_empty() {
-            let fitted = truncate_to_width(&state.view.title, max_left, ctx.ascii);
-            cursor += fitted.width();
-            spans.push(Span::styled(fitted, ctx.theme.overlay.title));
-        }
-        if let Some(sub) = state.view.subtitle.as_deref()
-            && !sub.is_empty()
-            && scope_text != Some(sub)
-        {
-            let rem = max_left.saturating_sub(cursor + sep.width());
-            if rem >= 3 {
-                if cursor > 0 {
-                    spans.push(Span::styled(sep, ctx.theme.chrome.muted));
-                    cursor += sep.width();
-                }
-                let fitted = truncate_to_width(sub, rem, ctx.ascii);
-                cursor += fitted.width();
-                spans.push(Span::styled(fitted, ctx.theme.chrome.muted));
-            }
-        }
+    let title_prefix = if state.view.single_tab_shorthand || state.view.title.is_empty() {
+        String::new()
     } else {
-        let tabs_width: usize = tab_entries
-            .iter()
-            .enumerate()
-            .map(|(i, (_, text, _))| text.width() + usize::from(i > 0) * 2)
-            .sum();
+        format!("{}{}", state.view.title, hint_separator(ctx.ascii))
+    };
+    let show_title = !title_prefix.is_empty()
+        && title_prefix.width() + tabs_width + right_width + usize::from(right_width > 0) * 2
+            <= inner_width;
 
-        let title_prefix = if state.view.title.is_empty() {
-            String::new()
-        } else {
-            format!("{}{sep}", state.view.title)
-        };
-        let show_title = !title_prefix.is_empty()
-            && title_prefix.width() + tabs_width + right_width + usize::from(right_width > 0) * 2
-                <= inner_width;
-        if show_title {
-            cursor += title_prefix.width();
-            spans.push(Span::styled(title_prefix, ctx.theme.overlay.title));
-        }
-
-        cursor = push_header_tabs(
-            tab_entries,
-            cursor,
-            max_left,
-            inner_x,
-            area,
-            ctx,
-            &mut spans,
-            hits,
-        );
-    }
-
-    push_header_right(
-        right_pills,
-        right_width,
-        scope_text,
-        cursor,
-        inner_width,
-        inner_x,
-        area,
+    let used_left = render_header_left(
+        state,
+        &HeaderLeft {
+            tabs: &tab_entries,
+            title_prefix: show_title.then_some(title_prefix.as_str()),
+            scope: scope_text,
+        },
         ctx,
-        &mut spans,
+        frame,
+        left_area,
         hits,
     );
 
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
+    if let Some(right) = right_area {
+        if !right_pills.is_empty() {
+            let (spans, _) = render_pill_strip(
+                &right_pills,
+                1,
+                right,
+                ctx,
+                hits,
+                HitTarget::PluginViewFilter,
+            );
+            frame.render_widget(Paragraph::new(Line::from(spans)), right);
+        } else if let Some(scope) = scope_text {
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(scope, ctx.theme.chrome.muted)))
+                    .alignment(Alignment::Right),
+                right,
+            );
+        }
+        return;
+    }
 
-type HeaderEntry = (usize, String, bool);
+    let remaining = inner_width.saturating_sub(used_left);
+    if !right_pills.is_empty()
+        && remaining >= 4
+        && let Some((idx, text, _)) = right_pills.into_iter().find(|(_, _, active)| *active)
+    {
+        let fitted = truncate_to_width(&text, remaining.saturating_sub(1), ctx.ascii);
+        let fitted_w = fitted.width();
+        let col = inner_width.saturating_sub(fitted_w);
+        hits.push_row_span(inner, 0, col, fitted_w, HitTarget::PluginViewFilter(idx));
+        let pill_rect = right_subrect(inner, col, fitted_w);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.overlay.selected))),
+            pill_rect,
+        );
+    } else if let Some(scope) = scope_text
+        && remaining >= 3
+    {
+        let fitted = truncate_to_width(scope, remaining.saturating_sub(2), ctx.ascii);
+        let fitted_w = fitted.width();
+        let col = inner_width.saturating_sub(fitted_w);
+        let scope_rect = right_subrect(inner, col, fitted_w);
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
+            scope_rect,
+        );
+    }
+}
 
 fn build_header_entries(
     state: &PluginViewState,
@@ -249,45 +243,109 @@ fn build_header_entries(
     (tab_entries, right_pills, scope_text)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shares header cursor and hit-map state directly with render_header"
-)]
-fn push_header_tabs(
-    tab_entries: Vec<(usize, String, bool)>,
-    mut cursor: usize,
-    max_left: usize,
-    inner_x: u16,
-    area: Rect,
+fn pill_strip_width(entries: &[HeaderEntry], gap: usize) -> usize {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(i, (_, text, _))| text.width() + usize::from(i > 0) * gap)
+        .sum()
+}
+
+struct HeaderLeft<'a> {
+    tabs: &'a [HeaderEntry],
+    title_prefix: Option<&'a str>,
+    scope: Option<&'a str>,
+}
+
+fn render_header_left(
+    state: &PluginViewState,
+    left: &HeaderLeft<'_>,
     ctx: ShellRenderCtx<'_>,
-    spans: &mut Vec<Span<'static>>,
+    frame: &mut Frame,
+    area: Rect,
     hits: &mut HitMap,
 ) -> usize {
-    for (pos, (idx, text, is_active)) in tab_entries.into_iter().enumerate() {
-        let gap = usize::from(pos > 0) * 2;
-        if cursor + gap >= max_left {
+    let sep = hint_separator(ctx.ascii);
+    let max_left = usize::from(area.width);
+    let mut spans = Vec::new();
+    let mut cursor = 0usize;
+
+    if state.view.single_tab_shorthand {
+        if !state.view.title.is_empty() {
+            let fitted = truncate_to_width(&state.view.title, max_left, ctx.ascii);
+            cursor += fitted.width();
+            spans.push(Span::styled(fitted, ctx.theme.overlay.title));
+        }
+        if let Some(sub) = state.view.subtitle.as_deref()
+            && !sub.is_empty()
+            && left.scope != Some(sub)
+        {
+            let sep_w = if cursor > 0 { sep.width() } else { 0 };
+            let rem = max_left.saturating_sub(cursor + sep_w);
+            if rem >= 3 {
+                if cursor > 0 {
+                    spans.push(Span::styled(sep, ctx.theme.chrome.muted));
+                    cursor += sep_w;
+                }
+                let fitted = truncate_to_width(sub, rem, ctx.ascii);
+                cursor += fitted.width();
+                spans.push(Span::styled(fitted, ctx.theme.chrome.muted));
+            }
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        return cursor;
+    }
+
+    let tabs_area = if let Some(title_prefix) = left.title_prefix {
+        let title_w = title_prefix.width();
+        cursor += title_w;
+        spans.push(Span::styled(
+            title_prefix.to_owned(),
+            ctx.theme.overlay.title,
+        ));
+        let title_u16 = u16::try_from(title_w).unwrap_or(area.width);
+        let [_, rest] =
+            Layout::horizontal([Constraint::Length(title_u16), Constraint::Min(0)]).areas(area);
+        rest
+    } else {
+        area
+    };
+
+    let (tab_spans, tabs_used) =
+        render_pill_strip(left.tabs, 2, tabs_area, ctx, hits, HitTarget::PluginViewTab);
+    spans.extend(tab_spans);
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    cursor + tabs_used
+}
+
+fn render_pill_strip(
+    entries: &[HeaderEntry],
+    gap: usize,
+    area: Rect,
+    ctx: ShellRenderCtx<'_>,
+    hits: &mut HitMap,
+    target: impl Fn(usize) -> HitTarget,
+) -> (Vec<Span<'static>>, usize) {
+    let max_width = usize::from(area.width);
+    let mut spans = Vec::new();
+    let mut cursor = 0usize;
+
+    for (pos, (idx, text, is_active)) in entries.iter().enumerate() {
+        let sep_w = usize::from(pos > 0) * gap;
+        if cursor + sep_w >= max_width {
             break;
         }
-        if gap > 0 {
-            spans.push(Span::raw("  "));
-            cursor += gap;
+        if sep_w > 0 {
+            spans.push(Span::raw(" ".repeat(sep_w)));
+            cursor += sep_w;
         }
-        let remaining = max_left.saturating_sub(cursor);
-        let fitted = truncate_to_width(&text, remaining, ctx.ascii);
+        let fitted = truncate_to_width(text, max_width - cursor, ctx.ascii);
         let fitted_w = fitted.width();
         if fitted_w == 0 {
             break;
         }
-        let tab_rect = Rect::new(
-            inner_x.saturating_add(u16::try_from(cursor).unwrap_or(u16::MAX)),
-            area.y,
-            u16::try_from(fitted_w).unwrap_or(u16::MAX),
-            1,
-        )
-        .intersection(area);
-        hits.push(tab_rect, HitTarget::PluginViewTab(idx));
-
-        let style = if is_active {
+        hits.push_row_span(area, 0, cursor, fitted_w, target(*idx));
+        let style = if *is_active {
             ctx.theme.overlay.selected
         } else {
             ctx.theme.chrome.muted
@@ -295,91 +353,19 @@ fn push_header_tabs(
         spans.push(Span::styled(fitted, style));
         cursor += fitted_w;
     }
-    cursor
+
+    (spans, cursor)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "shares header layout metrics and hit-map directly with render_header"
-)]
-fn push_header_right(
-    right_pills: Vec<(usize, String, bool)>,
-    right_width: usize,
-    scope_text: Option<&str>,
-    cursor: usize,
-    inner_width: usize,
-    inner_x: u16,
-    area: Rect,
-    ctx: ShellRenderCtx<'_>,
-    spans: &mut Vec<Span<'static>>,
-    hits: &mut HitMap,
-) {
-    let remaining_for_right = inner_width.saturating_sub(cursor);
-    if !right_pills.is_empty() && remaining_for_right >= right_width + 2 {
-        let spacer = remaining_for_right - right_width;
-        spans.push(Span::raw(" ".repeat(spacer)));
-        let mut pill_col = cursor + spacer;
-        for (pos, (idx, text, is_active)) in right_pills.into_iter().enumerate() {
-            if pos > 0 {
-                spans.push(Span::raw(" "));
-                pill_col += 1;
-            }
-            let pill_w = text.width();
-            let pill_rect = Rect::new(
-                inner_x.saturating_add(u16::try_from(pill_col).unwrap_or(u16::MAX)),
-                area.y,
-                u16::try_from(pill_w).unwrap_or(u16::MAX),
-                1,
-            )
-            .intersection(area);
-            hits.push(pill_rect, HitTarget::PluginViewFilter(idx));
-
-            let style = if is_active {
-                ctx.theme.overlay.selected
-            } else {
-                ctx.theme.chrome.muted
-            };
-            spans.push(Span::styled(text, style));
-            pill_col += pill_w;
-        }
-    } else if !right_pills.is_empty()
-        && remaining_for_right >= 4
-        && let Some((idx, text, _)) = right_pills.into_iter().find(|(_, _, active)| *active)
-    {
-        let fitted = truncate_to_width(&text, remaining_for_right.saturating_sub(1), ctx.ascii);
-        let fitted_w = fitted.width();
-        let spacer = remaining_for_right.saturating_sub(fitted_w);
-        spans.push(Span::raw(" ".repeat(spacer)));
-        let pill_col = cursor + spacer;
-        let pill_rect = Rect::new(
-            inner_x.saturating_add(u16::try_from(pill_col).unwrap_or(u16::MAX)),
-            area.y,
-            u16::try_from(fitted_w).unwrap_or(u16::MAX),
-            1,
-        )
-        .intersection(area);
-        hits.push(pill_rect, HitTarget::PluginViewFilter(idx));
-        spans.push(Span::styled(fitted, ctx.theme.overlay.selected));
-    } else if let Some(scope) = scope_text
-        && remaining_for_right >= 3
-    {
-        let fitted = truncate_to_width(scope, remaining_for_right.saturating_sub(2), ctx.ascii);
-        let spacer = remaining_for_right.saturating_sub(fitted.width());
-        spans.push(Span::raw(" ".repeat(spacer)));
-        spans.push(Span::styled(fitted, ctx.theme.chrome.muted));
-    }
-}
-
-fn render_divider(ctx: ShellRenderCtx<'_>, frame: &mut Frame, area: Rect) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
-        return;
-    }
-    let rule: String = std::iter::repeat_n(ctx.rule_h, width).collect();
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(rule, ctx.theme.chrome.border))),
-        area,
-    );
+fn right_subrect(area: Rect, col: usize, width: usize) -> Rect {
+    Rect::new(
+        area.x
+            .saturating_add(u16::try_from(col).unwrap_or(u16::MAX)),
+        area.y,
+        u16::try_from(width).unwrap_or(u16::MAX),
+        1,
+    )
+    .intersection(area)
 }
 
 fn render_body(
@@ -397,13 +383,7 @@ fn render_body(
         return None;
     }
 
-    let pad = PLUGIN_VIEW_BODY_PAD_X.min(area.width / 2);
-    let inner = Rect::new(
-        area.x.saturating_add(pad),
-        area.y,
-        area.width.saturating_sub(pad * 2),
-        area.height,
-    );
+    let inner = inset_x(area, PLUGIN_VIEW_BODY_PAD_X);
     if inner.width == 0 {
         state.max_scroll.set(0);
         return None;
@@ -454,13 +434,7 @@ fn render_footer(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    let pad = PLUGIN_VIEW_BODY_PAD_X.min(area.width / 2);
-    let inner = Rect::new(
-        area.x.saturating_add(pad),
-        area.y,
-        area.width.saturating_sub(pad * 2),
-        area.height,
-    );
+    let inner = inset_x(area, PLUGIN_VIEW_BODY_PAD_X);
     if inner.width == 0 || inner.height == 0 {
         return;
     }
@@ -473,8 +447,12 @@ fn render_footer(
         && usize::from(inner.width) > scroll_w + 12
     {
         let sw = u16::try_from(scroll_w).unwrap_or(0);
-        let left = Rect::new(inner.x, inner.y, inner.width.saturating_sub(sw + 2), 1);
-        let right = Rect::new(inner.x + inner.width - sw, inner.y, sw, 1);
+        let [left, _, right] = Layout::horizontal([
+            Constraint::Min(1),
+            Constraint::Length(2),
+            Constraint::Length(sw),
+        ])
+        .areas(inner);
         (left, Some((right, text.as_str())))
     } else {
         (inner, None)

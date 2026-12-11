@@ -92,15 +92,16 @@ pub(crate) fn wrap_raw_line_ranges(raw_line: &str, max_width: usize) -> Vec<(usi
     recover_ranges(raw_line, &wrapped, "", "")
 }
 
-/// Wraps a styled Ratatui [`Line`] into owned visual lines according to `options`.
-pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<'static>> {
-    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(line, options.width);
+enum WrapStrategy {
+    EmptyOrZero,
+    Fits,
+    Slow(usize),
+}
 
+fn classify_wrap(line: &Line<'_>, options: &WrapOptions<'_>) -> WrapStrategy {
+    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(line, options.width);
     if options.width == 0 || is_empty {
-        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
-        push_cloned_spans(&options.initial_indent, &mut row_spans);
-        push_cloned_spans(&line.spans, &mut row_spans);
-        return vec![build_line(row_spans, line)];
+        return WrapStrategy::EmptyOrZero;
     }
 
     let initial_width = spans_width(&options.initial_indent);
@@ -109,17 +110,33 @@ pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<
         && !last_char.is_some_and(char::is_whitespace)
         && initial_width.saturating_add(line_width) <= options.width
     {
-        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
-        push_cloned_spans(&options.initial_indent, &mut row_spans);
-        for span in &line.spans {
-            if !span.content.is_empty() {
-                row_spans.push(Span::styled(span.content.as_ref().to_owned(), span.style));
-            }
-        }
-        return vec![build_line(row_spans, line)];
+        WrapStrategy::Fits
+    } else {
+        WrapStrategy::Slow(initial_width)
     }
+}
 
-    wrap_line_slow(line, options, initial_width)
+/// Wraps a styled Ratatui [`Line`] into owned visual lines according to `options`.
+pub(crate) fn wrap_line(line: &Line<'_>, options: &WrapOptions<'_>) -> Vec<Line<'static>> {
+    match classify_wrap(line, options) {
+        WrapStrategy::EmptyOrZero => {
+            let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+            push_cloned_spans(&options.initial_indent, &mut row_spans);
+            push_cloned_spans(&line.spans, &mut row_spans);
+            vec![build_line(row_spans, line)]
+        }
+        WrapStrategy::Fits => {
+            let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+            push_cloned_spans(&options.initial_indent, &mut row_spans);
+            for span in &line.spans {
+                if !span.content.is_empty() {
+                    row_spans.push(Span::styled(span.content.as_ref().to_owned(), span.style));
+                }
+            }
+            vec![build_line(row_spans, line)]
+        }
+        WrapStrategy::Slow(initial_width) => wrap_line_slow(line, options, initial_width),
+    }
 }
 
 /// Wraps an owned Ratatui [`Line`], moving it directly without cloning spans when it already fits.
@@ -127,41 +144,35 @@ pub(crate) fn wrap_owned_line(
     mut line: Line<'static>,
     options: &WrapOptions<'_>,
 ) -> Vec<Line<'static>> {
-    let (is_empty, can_fast_path, line_width, last_char) = inspect_line(&line, options.width);
-
-    if options.width == 0 || is_empty {
-        if options.initial_indent.is_empty() {
-            return vec![line];
+    match classify_wrap(&line, options) {
+        WrapStrategy::EmptyOrZero => {
+            if !options.initial_indent.is_empty() {
+                let mut row_spans =
+                    Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+                push_cloned_spans(&options.initial_indent, &mut row_spans);
+                row_spans.extend(line.spans);
+                line.spans = row_spans;
+            }
+            vec![line]
         }
-        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
-        push_cloned_spans(&options.initial_indent, &mut row_spans);
-        row_spans.extend(line.spans);
-        line.spans = row_spans;
-        return vec![line];
-    }
-
-    let initial_width = spans_width(&options.initial_indent);
-    // Match `textwrap::wrap` by falling back when trailing whitespace would be trimmed.
-    if can_fast_path
-        && !last_char.is_some_and(char::is_whitespace)
-        && initial_width.saturating_add(line_width) <= options.width
-    {
-        if options.initial_indent.is_empty() {
-            line.spans.retain(|span| !span.content.is_empty());
-            return vec![line];
+        WrapStrategy::Fits => {
+            if options.initial_indent.is_empty() {
+                line.spans.retain(|span| !span.content.is_empty());
+            } else {
+                let mut row_spans =
+                    Vec::with_capacity(options.initial_indent.len() + line.spans.len());
+                push_cloned_spans(&options.initial_indent, &mut row_spans);
+                row_spans.extend(
+                    line.spans
+                        .into_iter()
+                        .filter(|span| !span.content.is_empty()),
+                );
+                line.spans = row_spans;
+            }
+            vec![line]
         }
-        let mut row_spans = Vec::with_capacity(options.initial_indent.len() + line.spans.len());
-        push_cloned_spans(&options.initial_indent, &mut row_spans);
-        row_spans.extend(
-            line.spans
-                .into_iter()
-                .filter(|span| !span.content.is_empty()),
-        );
-        line.spans = row_spans;
-        return vec![line];
+        WrapStrategy::Slow(initial_width) => wrap_line_slow(&line, options, initial_width),
     }
-
-    wrap_line_slow(&line, options, initial_width)
 }
 
 /// Wraps every line in `lines` to `width` display columns.

@@ -15,36 +15,20 @@ const MAX_HIGHLIGHT_LINE_BYTES: usize = 2048;
 
 static SYNTAX_SET: LazyLock<SyntaxSet> = LazyLock::new(two_face::syntax::extra_newlines);
 
-static SCOPES: LazyLock<ScopePrefixes> = LazyLock::new(ScopePrefixes::new);
-
-struct ScopePrefixes {
-    comment: Scope,
-    string: Scope,
-    number: Scope,
-    keyword: Scope,
-    storage_modifier: Scope,
-    storage_type_function: Scope,
-    entity_type: Scope,
-    storage_type: Scope,
-    support_type: Scope,
-}
-
-impl ScopePrefixes {
-    fn new() -> Self {
-        Self {
-            comment: Scope::new("comment").expect("valid TextMate scope"),
-            string: Scope::new("string").expect("valid TextMate scope"),
-            number: Scope::new("constant.numeric").expect("valid TextMate scope"),
-            keyword: Scope::new("keyword").expect("valid TextMate scope"),
-            storage_modifier: Scope::new("storage.modifier").expect("valid TextMate scope"),
-            storage_type_function: Scope::new("storage.type.function")
-                .expect("valid TextMate scope"),
-            entity_type: Scope::new("entity.name.type").expect("valid TextMate scope"),
-            storage_type: Scope::new("storage.type").expect("valid TextMate scope"),
-            support_type: Scope::new("support.type").expect("valid TextMate scope"),
-        }
-    }
-}
+static SCOPE_RULES: LazyLock<[(Scope, HighlightToken); 9]> = LazyLock::new(|| {
+    [
+        ("comment", HighlightToken::Comment),
+        ("string", HighlightToken::String),
+        ("constant.numeric", HighlightToken::Number),
+        ("keyword", HighlightToken::Keyword),
+        ("storage.modifier", HighlightToken::Keyword),
+        ("storage.type.function", HighlightToken::Keyword),
+        ("entity.name.type", HighlightToken::Type),
+        ("storage.type", HighlightToken::Type),
+        ("support.type", HighlightToken::Type),
+    ]
+    .map(|(prefix, token)| (Scope::new(prefix).expect("valid TextMate scope"), token))
+});
 
 /// Semantic token category mapped onto the active [`Theme`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,33 +142,15 @@ fn find_syntax(lang: &str) -> Option<&'static SyntaxReference> {
 
 fn classify_scope(stack: &ScopeStack) -> HighlightToken {
     let scopes = stack.as_slice();
-    let p = &*SCOPES;
-
-    if scopes.iter().any(|s| p.comment.is_prefix_of(*s)) {
-        return HighlightToken::Comment;
-    }
-    if scopes.iter().any(|s| p.string.is_prefix_of(*s)) {
-        return HighlightToken::String;
-    }
-    if scopes.iter().any(|s| p.number.is_prefix_of(*s)) {
-        return HighlightToken::Number;
-    }
-    if scopes.iter().any(|s| {
-        p.keyword.is_prefix_of(*s)
-            || p.storage_modifier.is_prefix_of(*s)
-            || p.storage_type_function.is_prefix_of(*s)
-    }) {
-        return HighlightToken::Keyword;
-    }
-    if scopes.iter().any(|s| {
-        p.entity_type.is_prefix_of(*s)
-            || p.storage_type.is_prefix_of(*s)
-            || p.support_type.is_prefix_of(*s)
-    }) {
-        return HighlightToken::Type;
-    }
-
-    HighlightToken::Plain
+    SCOPE_RULES
+        .iter()
+        .find_map(|&(prefix, token)| {
+            scopes
+                .iter()
+                .any(|scope| prefix.is_prefix_of(*scope))
+                .then_some(token)
+        })
+        .unwrap_or(HighlightToken::Plain)
 }
 
 fn push_span(spans: &mut Vec<Span<'static>>, text: &str, style: Style) {

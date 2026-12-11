@@ -237,25 +237,19 @@ fn record_attachment_chip_hits(
         if row_idx >= usize::from(content_area.height) {
             break;
         }
-        let y = content_area
-            .y
-            .saturating_add(u16::try_from(row_idx).unwrap_or(u16::MAX));
         for (chip_idx, &(chip_start, chip_end)) in chip_ranges.iter().enumerate() {
             let ov_start = chip_start.max(row_start);
             let ov_end = chip_end.min(row_end);
             if ov_start < ov_end {
                 let x_off = full_text[row_start..ov_start].width();
                 let width = full_text[ov_start..ov_end].width();
-                let rect = Rect::new(
-                    content_area
-                        .x
-                        .saturating_add(u16::try_from(x_off).unwrap_or(u16::MAX)),
-                    y,
-                    u16::try_from(width).unwrap_or(u16::MAX),
-                    1,
-                )
-                .intersection(content_area);
-                hits.push(rect, HitTarget::AttachmentChip(chip_idx));
+                hits.push_row_span(
+                    content_area,
+                    row_idx,
+                    x_off,
+                    width,
+                    HitTarget::AttachmentChip(chip_idx),
+                );
             }
         }
     }

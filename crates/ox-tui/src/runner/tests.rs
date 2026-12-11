@@ -10,7 +10,7 @@ use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
 
-use super::{CompactFuture, EditorOutcome, LoopHandlers, SyncOutputBackend};
+use super::{CompactFuture, EditorOutcome, RunnerHost, SyncOutputBackend};
 use crate::app::App;
 use crate::test_support::{buffer_text, ctrl};
 
@@ -75,38 +75,88 @@ const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 type BoxedStartTurn<'a> =
     Box<dyn FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream + 'a>;
-type NoopRewind = fn(usize) -> Result<(), String>;
-type NoopEditor<B> = fn(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>;
+type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
+type BoxedEditor<'a, B> =
+    Box<dyn FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome> + 'a>;
 type BoxedFork<'a> =
     Box<dyn FnMut(Option<usize>) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> + 'a>;
-type NoopSwitch = fn(&str) -> anyhow::Result<Vec<Message>>;
-type NoopCompact = fn(Option<String>, Vec<Message>) -> CompactFuture<'static>;
+type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
+type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
-type NoopLoopHandlers<'a, B> = LoopHandlers<
-    BoxedStartTurn<'a>,
-    NoopRewind,
-    NoopEditor<B>,
-    BoxedFork<'a>,
-    NoopSwitch,
-    NoopCompact,
-    BoxedTerminalHook<'a, B>,
-    BoxedTerminalHook<'a, B>,
->;
 
-fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> NoopLoopHandlers<'a, B> {
-    LoopHandlers {
-        start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
-        on_rewind: |_| Ok(()),
-        open_editor: |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
-        fork_session: Box::new(|_| Ok(None)),
-        switch_session: |_| anyhow::bail!("no session store configured"),
-        on_compact: |_, _| Box::pin(async { Err(CompactionError::NothingToCompact) }),
-        on_suspend: Box::new(|_| Ok(())),
-        on_resume: Box::new(|_| Ok(())),
+struct TestHost<'a, B: Backend> {
+    start_turn: BoxedStartTurn<'a>,
+    on_rewind: BoxedRewind<'a>,
+    open_editor: BoxedEditor<'a, B>,
+    fork_session: BoxedFork<'a>,
+    switch_session: BoxedSwitch<'a>,
+    on_compact: BoxedCompact<'a>,
+    on_suspend: BoxedTerminalHook<'a, B>,
+    on_resume: BoxedTerminalHook<'a, B>,
+}
+
+impl<B: Backend> Default for TestHost<'_, B> {
+    fn default() -> Self {
+        Self {
+            start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
+            on_rewind: Box::new(|_| Ok(())),
+            open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
+            fork_session: Box::new(|_| Ok(None)),
+            switch_session: Box::new(|_| anyhow::bail!("no session store configured")),
+            on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
+            on_suspend: Box::new(|_| Ok(())),
+            on_resume: Box::new(|_| Ok(())),
+        }
     }
 }
 
-async fn run_test_loop<B, S, F, R, E>(
+impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
+    fn start_turn(
+        &mut self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+        cancel: CancellationToken,
+    ) -> AgentEventStream {
+        (self.start_turn)(messages, steering, cancel)
+    }
+
+    fn on_rewind(&mut self, turn_index: usize) -> Result<(), String> {
+        (self.on_rewind)(turn_index)
+    }
+
+    fn open_editor(
+        &mut self,
+        terminal: &mut Terminal<B>,
+        initial: &str,
+    ) -> anyhow::Result<EditorOutcome> {
+        (self.open_editor)(terminal, initial)
+    }
+
+    fn fork_session(
+        &mut self,
+        turn: Option<usize>,
+    ) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> {
+        (self.fork_session)(turn)
+    }
+
+    fn switch_session(&mut self, session_id: &str) -> anyhow::Result<Vec<Message>> {
+        (self.switch_session)(session_id)
+    }
+
+    fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_> {
+        (self.on_compact)(focus, messages)
+    }
+
+    fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> anyhow::Result<()> {
+        (self.on_suspend)(terminal)
+    }
+
+    fn on_resume(&mut self, terminal: &mut Terminal<B>) -> anyhow::Result<()> {
+        (self.on_resume)(terminal)
+    }
+}
+
+async fn run_test_loop<'a, B, S, F, R, E>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
@@ -118,9 +168,9 @@ where
     B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize) -> Result<(), String>,
-    E: FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>,
+    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream + 'a,
+    R: FnMut(usize) -> Result<(), String> + 'a,
+    E: FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome> + 'a,
 {
     let mut signals = stream::pending();
     super::run_loop(
@@ -128,17 +178,11 @@ where
         app,
         events,
         &mut signals,
-        LoopHandlers {
-            start_turn,
-            on_rewind,
-            open_editor,
-            fork_session: |_| Ok(None),
-            switch_session: |_: &str| anyhow::bail!("no session store configured"),
-            on_compact: |_, _| -> CompactFuture<'_> {
-                Box::pin(async { Err(CompactionError::NothingToCompact) })
-            },
-            on_suspend: |_: &mut Terminal<B>| Ok(()),
-            on_resume: |_: &mut Terminal<B>| Ok(()),
+        TestHost {
+            start_turn: Box::new(start_turn),
+            on_rewind: Box::new(on_rewind),
+            open_editor: Box::new(open_editor),
+            ..TestHost::default()
         },
     )
     .await
@@ -160,7 +204,7 @@ where
         app,
         events,
         &mut signals,
-        noop_loop_handlers::<B>(),
+        TestHost::<B>::default(),
     )
     .await
 }

@@ -47,7 +47,7 @@ impl App {
             return self.handle_fullscreen_mouse(mouse, now);
         }
         if self.overlay.is_some() {
-            return self.handle_overlay_mouse(mouse);
+            return self.handle_overlay_mouse(mouse, now);
         }
         if self.composer.active_trigger.is_some() {
             return self.handle_trigger_mouse(mouse);
@@ -310,7 +310,7 @@ impl App {
         false
     }
 
-    fn handle_overlay_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+    fn handle_overlay_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
@@ -355,7 +355,7 @@ impl App {
                     _ => Some(OverlayOutcome::Dismissed),
                 };
 
-                outcome.and_then(|outcome| self.complete_overlay(outcome))
+                outcome.and_then(|outcome| self.complete_overlay(outcome, now))
             }
 
             _ => None,

@@ -5,21 +5,18 @@ use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::Result;
-use ox_core::agent::{
-    Agent, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver, steering_channel,
-};
+use ox_core::agent::{Agent, AgentEvent, CancellationToken, steering_channel};
 use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
 use ox_core::session::{ForkPoint, RewindTarget, SessionError};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
-use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::{
-    ActiveTurn, ClipboardPasteOutcome, CompactFuture, CompactResult, EditorOutcome, LoopContext,
-    LoopControl, LoopHandlers, PluginCommandOutcome, ShellCommandOutcome,
+    ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome, LoopContext, LoopControl,
+    PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -29,30 +26,19 @@ use crate::transcript::text_line_and_byte_counts;
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 
-pub(super) async fn handle_app_action<'a, B, F, R, E, K, W, C, U, M>(
+pub(super) async fn handle_app_action<B, H>(
     action: AppAction,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C, U, M>,
+    ctx: &mut LoopContext<'_, B, H>,
 ) -> Result<LoopControl>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize) -> Result<(), String>,
-    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
-    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
-    W: FnMut(&str) -> Result<Vec<Message>>,
-    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
-    U: FnMut(&mut Terminal<B>) -> Result<()>,
+    H: RunnerHost<B>,
 {
     match action {
         AppAction::Submit { text, attachments } => {
             let messages = ctx.app.submit_user_message(text, attachments);
-            start_agent_turn(
-                ctx.app,
-                messages,
-                ctx.active_turn,
-                &mut ctx.handlers.start_turn,
-            );
+            start_agent_turn(ctx.app, messages, ctx.active_turn, ctx.host);
         }
 
         AppAction::Steer { message, mode } => {
@@ -65,14 +51,17 @@ where
         }
 
         AppAction::Rewind { turn_index, .. } => {
-            if let Err(err) = (ctx.handlers.on_rewind)(turn_index) {
+            if let Err(err) = ctx.host.on_rewind(turn_index) {
                 ctx.app
                     .push_system_message(format!("failed to rewind session: {err}"));
             }
         }
 
         AppAction::OpenEditor => {
-            match (ctx.handlers.open_editor)(ctx.terminal, &ctx.app.expanded_input())? {
+            match ctx
+                .host
+                .open_editor(ctx.terminal, &ctx.app.expanded_input())?
+            {
                 EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
                 EditorOutcome::Failed(err) => {
                     ctx.app.push_system_message(format!("editor failed: {err}"));
@@ -85,19 +74,22 @@ where
         }
 
         AppAction::Fork(turn) => {
-            apply_fork_result(ctx.app, (ctx.handlers.fork_session)(turn));
+            apply_fork_result(ctx.app, ctx.host.fork_session(turn));
         }
 
         AppAction::SwitchSession(id) => {
-            handle_switch_session(ctx.app, &id, &mut ctx.handlers.switch_session);
+            handle_switch_session(ctx.app, &id, &mut |sid| ctx.host.switch_session(sid));
         }
 
         AppAction::ForkSession(source_id) => {
-            handle_fork_session(ctx.app, &source_id, &mut ctx.handlers.switch_session);
+            handle_fork_session(ctx.app, &source_id, &mut |sid| ctx.host.switch_session(sid));
         }
 
         AppAction::Compact(focus) => {
-            let result = (ctx.handlers.on_compact)(focus, ctx.app.messages().to_vec()).await;
+            let result = ctx
+                .host
+                .on_compact(focus, ctx.app.messages().to_vec())
+                .await;
             apply_compact_result(ctx.app, result);
         }
 
@@ -137,7 +129,7 @@ where
         }
 
         AppAction::Suspend => {
-            (ctx.handlers.on_suspend)(ctx.terminal)?;
+            ctx.host.on_suspend(ctx.terminal)?;
             let size = ctx.terminal.size()?;
             *ctx.terminal_size = (size.width, size.height);
         }
@@ -151,14 +143,12 @@ where
     Ok(LoopControl::Continue)
 }
 
-fn start_agent_turn<F>(
+fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     messages: Vec<Message>,
     active_turn: &mut ActiveTurn,
-    start_turn: &mut F,
-) where
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-{
+    host: &mut H,
+) {
     let (tx, rx) = steering_channel();
     let cancel = CancellationToken::new();
     app.set_active_steering(Some(tx.clone()));
@@ -166,7 +156,7 @@ fn start_agent_turn<F>(
     active_turn.cancel = Some(cancel.clone());
     active_turn.tool_starts.clear();
     active_turn.reset_model_turn();
-    active_turn.stream = Some(start_turn(messages, rx, cancel));
+    active_turn.stream = Some(host.start_turn(messages, rx, cancel));
 }
 
 pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
@@ -487,7 +477,7 @@ pub(super) fn spawn_plugin_command(
     args: String,
     viewport: (u16, u16),
 ) {
-    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, false, None);
+    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, None);
 }
 
 pub(super) fn spawn_plugin_view_resize_refresh(
@@ -497,7 +487,7 @@ pub(super) fn spawn_plugin_view_resize_refresh(
     command: String,
     args: String,
     viewport: (u16, u16),
-    expected_generation: u64,
+    resize_generation: u64,
 ) {
     spawn_plugin_command_inner(
         app,
@@ -506,15 +496,10 @@ pub(super) fn spawn_plugin_view_resize_refresh(
         command,
         args,
         viewport,
-        true,
-        Some(expected_generation),
+        Some(resize_generation),
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "dispatches both interactive and resize-refresh plugin command invocations"
-)]
 fn spawn_plugin_command_inner(
     app: &mut App,
     tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
@@ -522,11 +507,10 @@ fn spawn_plugin_command_inner(
     command: String,
     args: String,
     viewport: (u16, u16),
-    is_resize_refresh: bool,
-    expected_generation: Option<u64>,
+    resize_generation: Option<u64>,
 ) {
     let Some(client) = app.plugin_by_name(&plugin) else {
-        if !is_resize_refresh {
+        if resize_generation.is_none() {
             app.push_system_message(format!("plugin `{plugin}` is not available"));
         }
         return;
@@ -560,26 +544,22 @@ fn spawn_plugin_command_inner(
             command,
             args,
             viewport,
-            is_resize_refresh,
-            expected_generation,
+            resize_generation,
             parsed_view,
             result,
         });
     });
 }
 
-pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C, U, M>(
+pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     outcome: PluginCommandOutcome,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    handlers: &mut LoopHandlers<F, R, E, K, W, C, U, M>,
-) where
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-{
-    if outcome.is_resize_refresh {
+    host: &mut H,
+) {
+    if let Some(expected_generation) = outcome.resize_generation {
         if outcome.result.is_ok()
             && let Some(view) = outcome.parsed_view
-            && let Some(expected_generation) = outcome.expected_generation
         {
             _ = app.apply_plugin_view_resize(
                 &outcome.plugin,
@@ -619,7 +599,7 @@ pub(super) fn apply_plugin_command_outcome<F, R, E, K, W, C, U, M>(
                         );
                     } else {
                         let messages = app.submit_user_message(output.content, Vec::new());
-                        start_agent_turn(app, messages, active_turn, &mut handlers.start_turn);
+                        start_agent_turn(app, messages, active_turn, host);
                     }
                 }
             }

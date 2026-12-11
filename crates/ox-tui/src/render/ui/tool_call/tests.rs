@@ -153,19 +153,21 @@ fn header_keeps_badge_with_short_target_at_exact_fit_width() {
 }
 
 #[test]
-fn summarize_args_formats_scalars_arrays_and_single_key_objects() {
+fn summarize_args_handles_single_key_multi_key_and_raw_arguments() {
     assert_eq!(summarize_args(""), (None, None));
     assert_eq!(summarize_args("   "), (None, None));
     assert_eq!(summarize_args("{}"), (None, None));
     assert_eq!(summarize_args(" { } "), (None, None));
 
-    // Single-key string drops `key=` noise and omits overflow when single-line.
+    // Single-key string shows the value directly, emitting a Text overflow when multiline.
     assert_eq!(
         summarize_args(r#"{"path":"src/lib.rs"}"#),
         (Some("src/lib.rs".into()), None)
     );
-
-    // Single-key multiline string emits a titled Text overflow block.
+    assert_eq!(
+        summarize_args(r#"{"k":""}"#),
+        (Some(r#"k="""#.into()), None)
+    );
     let (target, overflow) = summarize_args(r#"{"script":"echo a\necho b"}"#);
     assert_eq!(target.as_deref(), Some("echo a echo b"));
     assert_eq!(
@@ -179,114 +181,47 @@ fn summarize_args_formats_scalars_arrays_and_single_key_objects() {
         })
     );
 
-    // Single-key string array uses shell-token formatting with zero overflow.
-    assert_eq!(
-        summarize_args(r#"{"argv":["cargo","check"]}"#),
-        (Some("cargo check".into()), None)
-    );
-
-    // Single-key scalars keep `key=value` with zero overflow.
+    // Single-key non-string and multi-key objects format up to 3 `k=val` pairs.
     assert_eq!(summarize_args(r#"{"k":1}"#), (Some("k=1".into()), None));
     assert_eq!(
-        summarize_args(r#"{"force":true}"#),
-        (Some("force=true".into()), None)
+        summarize_args(r#"{"a":true,"b":null,"c":[]}"#),
+        (Some("a=true b=null c=[]".into()), None)
     );
     assert_eq!(
-        summarize_args(r#"{"empty":null}"#),
-        (Some("empty=null".into()), None)
+        summarize_args(r#"{"empty":{}}"#),
+        (Some("empty={}".into()), None)
     );
-
-    // Top-level JSON string arrays use shell-token quoting.
-    assert_eq!(
-        summarize_args(r#"["cargo","check"]"#),
-        (Some("cargo check".into()), None)
-    );
-    assert_eq!(
-        summarize_args(r#"["rg","foo bar","src"]"#),
-        (Some(r#"rg "foo bar" src"#.into()), None)
-    );
-
-    // Top-level short scalar array formats as comma-separated scalars.
-    assert_eq!(summarize_args("[1, 2, 3]"), (Some("1, 2, 3".into()), None));
-
-    // Complex array shows `[N items]` and pretty JSON Code block.
-    let (target, overflow) = summarize_args(r#"[{"a":1},{"b":2}]"#);
-    assert_eq!(target.as_deref(), Some("[2 items]"));
+    let (target, overflow) = summarize_args(r#"{"a":"","b":"hello world","c":[1,2],"d":{"x":1}}"#);
+    assert_eq!(target.as_deref(), Some(r#"a="" b="hello world" c=[2] +1"#));
     assert!(matches!(
-        overflow.as_ref(),
+        overflow,
         Some(DisplayBlock::Code {
-            lang: Some(lang),
-            title: Some(title),
+            lang: Some(ref lang),
+            title: Some(ref title),
             ..
         }) if lang == "json" && title == "args"
     ));
-}
 
-#[test]
-fn summarize_args_eliminates_duplication_for_multi_key_objects_and_raw_text() {
-    // Multi-key object with all lossless values emits NO overflow block.
+    // Other valid JSON values show the sanitized text and pretty-JSON overflow only if truncated.
     assert_eq!(
-        summarize_args(r#"{"limit":5,"query":"tool display","tags":["tui","core"]}"#),
-        (
-            Some(r#"limit=5 query="tool display" tags=[tui, core]"#.into()),
-            None
-        )
+        summarize_args("[1, 2, 3]"),
+        (Some("[1, 2, 3]".into()), None)
     );
+    assert_eq!(summarize_args("42"), (Some("42".into()), None));
+    let long_json = format!(r#""{}""#, "a".repeat(super::MAX_SUMMARY_CHARS + 16));
+    let (long_target, long_overflow) = summarize_args(&long_json);
+    assert!(long_target.is_some());
+    assert!(matches!(long_overflow, Some(DisplayBlock::Code { .. })));
 
-    // Multi-key object with >3 keys marks `+1` and only puts the overflow key in Fields.
-    let (target, overflow) = summarize_args(r#"{"a":"","b":"hello world","c":[1,2],"d":{"x":1}}"#);
-    assert_eq!(
-        target.as_deref(),
-        Some(r#"a="" b="hello world" c=[1, 2] +1"#)
-    );
-    assert_eq!(
-        overflow,
-        Some(DisplayBlock::Fields {
-            title: None,
-            fields: vec![DisplayField {
-                key: "d".into(),
-                value: r#"{"x":1}"#.into(),
-            }],
-        })
-    );
-
-    // Multi-key object with nested object excludes lossless sibling keys from overflow.
-    let (target, overflow) = summarize_args(r#"{"flag":true,"n":7,"obj":{"k":1,"m":2}}"#);
-    assert_eq!(target.as_deref(), Some("flag=true n=7 obj={2}"));
-    assert_eq!(
-        overflow,
-        Some(DisplayBlock::Fields {
-            title: None,
-            fields: vec![DisplayField {
-                key: "obj".into(),
-                value: r#"{"k":1,"m":2}"#.into(),
-            }],
-        })
-    );
-
-    // Multi-key object with >4 scalar array formats overflow cleanly without JSON brackets.
-    let (target, overflow) = summarize_args(r#"{"limit":5,"tags":["a","b","c","d","e"]}"#);
-    assert_eq!(target.as_deref(), Some("limit=5 tags=[5]"));
-    assert_eq!(
-        overflow,
-        Some(DisplayBlock::Fields {
-            title: None,
-            fields: vec![DisplayField {
-                key: "tags".into(),
-                value: "a, b, c, d, e".into(),
-            }],
-        })
-    );
-
-    // Raw non-JSON text only emits `args` block when multiline or truncated.
+    // Raw non-JSON text emits a Text overflow only when multiline or truncated.
     assert_eq!(
         summarize_args("single line raw"),
         (Some("single line raw".into()), None)
     );
-    let (target, overflow) = summarize_args("raw\n  arg\tvalue");
-    assert_eq!(target.as_deref(), Some("raw arg value"));
+    let (raw_target, raw_overflow) = summarize_args("raw\n  arg\tvalue");
+    assert_eq!(raw_target.as_deref(), Some("raw arg value"));
     assert_eq!(
-        overflow,
+        raw_overflow,
         Some(DisplayBlock::Text {
             title: Some("args".into()),
             content: "raw\n  arg\tvalue".into(),
@@ -378,8 +313,13 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
         },
         ctx,
     );
-    assert_eq!(run_out.len(), 2);
-    assert!(line_text(&run_out[1]).contains("url: https://example.com"));
+    assert!(run_out.len() > 2);
+    assert!(
+        run_out
+            .iter()
+            .map(line_text)
+            .any(|line| line.contains(r#""url": "https://example.com""#))
+    );
 }
 
 #[test]
@@ -1363,119 +1303,6 @@ fn generic_fallback_pretty_prints_valid_json_and_strips_ansi_for_text() {
         ctx,
     );
     assert_eq!(line_text(&ansi_out[1]), "   │ ok    val");
-}
-
-#[test]
-fn summarize_args_handles_json_scalars_empty_collections_and_control_strings() {
-    assert_eq!(summarize_args(r#""   ""#), (None, None));
-    let (str_target, str_overflow) = summarize_args(r#""line1\nline2""#);
-    assert_eq!(str_target.as_deref(), Some("line1 line2"));
-    assert!(matches!(str_overflow, Some(DisplayBlock::Text { .. })));
-    assert_eq!(summarize_args("42"), (Some("42".to_owned()), None));
-    assert_eq!(summarize_args("false"), (Some("false".to_owned()), None));
-    assert_eq!(summarize_args("null"), (Some("null".to_owned()), None));
-
-    let (ctrl_target, ctrl_overflow) = summarize_args(r#"{"k":"\u0007\u0008"}"#);
-    assert_eq!(ctrl_target.as_deref(), Some(r#"k="""#));
-    assert!(matches!(ctrl_overflow, Some(DisplayBlock::Text { .. })));
-
-    let long_key = "k".repeat(super::MAX_SUMMARY_CHARS + 10);
-    let long_scalar_json = format!(r#"{{"{long_key}": 12345}}"#);
-    let (long_target, long_overflow) = summarize_args(&long_scalar_json);
-    assert!(long_target.is_some());
-    assert!(matches!(long_overflow, Some(DisplayBlock::Fields { .. })));
-
-    let (nested_target, nested_overflow) = summarize_args(r#"{"cfg":{"a":1,"b":2}}"#);
-    assert_eq!(nested_target.as_deref(), Some("cfg={2}"));
-    assert!(matches!(
-        &nested_overflow,
-        Some(DisplayBlock::Code {
-            lang: Some(lang),
-            ..
-        }) if lang == "json"
-    ));
-
-    assert_eq!(
-        summarize_args(r#"{"empty":{}}"#),
-        (Some("empty={}".to_owned()), None)
-    );
-    assert_eq!(
-        summarize_args(r#"{"list":[]}"#),
-        (Some("list=[]".to_owned()), None)
-    );
-}
-
-#[test]
-fn summarize_args_handles_multi_key_overflow_and_complex_arrays() {
-    let long_val = "x".repeat(super::MAX_SUMMARY_CHARS + 10);
-    let first_over = format!(r#"{{"first":"{long_val}","second":false}}"#);
-    let (target, overflow) = summarize_args(&first_over);
-    assert!(target.as_deref().is_some_and(|s| s.ends_with("+1")));
-    let Some(DisplayBlock::Fields { fields, .. }) = overflow else {
-        panic!("expected Fields overflow");
-    };
-    assert_eq!(fields.len(), 2);
-    assert_eq!(fields[1].key, "second");
-    assert_eq!(fields[1].value, "false");
-
-    let mid_val = "y".repeat(super::MAX_SUMMARY_CHARS / 2 + 10);
-    let second_over = format!(r#"{{"a":"{mid_val}","b":"{mid_val}","c":1}}"#);
-    let (target2, overflow2) = summarize_args(&second_over);
-    assert!(target2.as_deref().is_some_and(|s| s.ends_with("+2")));
-    assert!(matches!(overflow2, Some(DisplayBlock::Fields { .. })));
-
-    let (ctrl_arr_target, ctrl_arr_overflow) =
-        summarize_args(r#"{"a_tags":["ok","bad\nline"],"b_objs":[{"x":1}],"c_ctrl":"\u0007"}"#);
-    assert_eq!(
-        ctrl_arr_target.as_deref(),
-        Some(r#"a_tags=[2] b_objs=[1] c_ctrl="""#)
-    );
-    assert_eq!(
-        summarize_args(r#"{"a":"plain","b":1}"#),
-        (Some("a=plain b=1".to_owned()), None)
-    );
-    assert!(matches!(
-        ctrl_arr_overflow,
-        Some(DisplayBlock::Fields { .. })
-    ));
-
-    let (scalar_arr_target, scalar_arr_overflow) =
-        summarize_args(r#"{"a":1,"b":2,"c":3,"z_arr":[1,false,"hi"]}"#);
-    assert_eq!(scalar_arr_target.as_deref(), Some("a=1 b=2 c=3 +1"));
-    let Some(DisplayBlock::Fields { fields, .. }) = scalar_arr_overflow else {
-        panic!("expected Fields overflow for omitted scalar array");
-    };
-    assert_eq!(fields[0].value, "1, false, hi");
-}
-
-#[test]
-fn summarize_args_handles_empty_mixed_and_truncated_arrays() {
-    assert_eq!(summarize_args("[]"), (Some("[]".to_owned()), None));
-
-    let (mixed_target, mixed_overflow) = summarize_args(r#"["", "line1\nline2", 42, false]"#);
-    assert_eq!(
-        mixed_target.as_deref(),
-        Some(r#""", line1 line2, 42, false"#)
-    );
-    assert!(matches!(mixed_overflow, Some(DisplayBlock::Text { .. })));
-
-    let (single_obj_target, single_obj_overflow) = summarize_args(r#"[{"a":1}]"#);
-    assert_eq!(single_obj_target.as_deref(), Some("[1 item]"));
-    assert!(matches!(
-        single_obj_overflow,
-        Some(DisplayBlock::Code { .. })
-    ));
-
-    let (str_arr_target, str_arr_overflow) =
-        summarize_args(r#"["", "\u0007", "hello world", "line1\nline2"]"#);
-    assert_eq!(
-        str_arr_target.as_deref(),
-        Some(r#""" "" "hello world" "line1 line2""#)
-    );
-    let Some(DisplayBlock::Text { content, .. }) = str_arr_overflow else {
-        panic!("expected Text overflow for lossy string array");
-    };
-    assert!(content.contains("\"hello world\""));
 }
 
 #[test]

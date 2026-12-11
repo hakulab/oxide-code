@@ -6,17 +6,21 @@ use std::borrow::Borrow;
 use std::collections::HashMap;
 use std::fmt;
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use thiserror::Error;
 
 pub use config::{KeyBindingValue, KeybindingsConfig, parse_keybindings_table};
 
 /// Errors produced while parsing or applying keybinding configuration.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum KeymapError {
     /// An action name in `[keybindings]` does not match any known [`CommandId`].
+    #[error("unknown keybinding action `{0}`")]
     UnknownAction(String),
     /// A key chord string could not be parsed.
+    #[error("invalid key chord `{chord}`: {reason}")]
     InvalidChord {
         /// Original chord string from configuration.
         chord: String,
@@ -24,19 +28,6 @@ pub enum KeymapError {
         reason: &'static str,
     },
 }
-
-impl fmt::Display for KeymapError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::UnknownAction(action) => write!(f, "unknown keybinding action `{action}`"),
-            Self::InvalidChord { chord, reason } => {
-                write!(f, "invalid key chord `{chord}`: {reason}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for KeymapError {}
 
 /// Normalized key chord used as a keymap lookup key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -158,17 +149,16 @@ impl FromStr for KeyChord {
             });
         }
 
-        let code =
-            parse_key_code(key_trimmed, modifiers).ok_or_else(|| KeymapError::InvalidChord {
-                chord: input.to_owned(),
-                reason: "unknown key name",
-            })?;
+        let code = parse_key_code(key_trimmed).ok_or_else(|| KeymapError::InvalidChord {
+            chord: input.to_owned(),
+            reason: "unknown key name",
+        })?;
 
-        Ok(Self { code, modifiers })
+        Ok(Self::new(code, modifiers))
     }
 }
 
-fn parse_key_code(token: &str, modifiers: KeyModifiers) -> Option<KeyCode> {
+fn parse_key_code(token: &str) -> Option<KeyCode> {
     let lower = token.to_ascii_lowercase();
     match lower.as_str() {
         "enter" | "return" => return Some(KeyCode::Enter),
@@ -204,12 +194,7 @@ fn parse_key_code(token: &str, modifiers: KeyModifiers) -> Option<KeyCode> {
         return None;
     }
 
-    let normalized = if !modifiers.is_empty() && ch.is_ascii_alphabetic() {
-        ch.to_ascii_lowercase()
-    } else {
-        ch
-    };
-    Some(KeyCode::Char(normalized))
+    Some(KeyCode::Char(ch))
 }
 
 impl fmt::Display for KeyChord {
@@ -575,266 +560,78 @@ pub struct Keymap {
     bindings: HashMap<KeySequence, CommandId>,
 }
 
+const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
+    // Cursor
+    (CommandId::MoveCursorLeft, &["left"]),
+    (CommandId::MoveCursorRight, &["right"]),
+    (CommandId::MoveWordLeft, &["ctrl+left", "alt+left"]),
+    (CommandId::MoveWordRight, &["ctrl+right", "alt+right"]),
+    (CommandId::MoveLineStart, &["home", "ctrl+a", "super+left"]),
+    (CommandId::MoveLineEnd, &["end", "ctrl+e", "super+right"]),
+    (CommandId::MoveCursorHome, &["ctrl+home", "super+up"]),
+    (CommandId::MoveCursorEnd, &["ctrl+end", "super+down"]),
+    // Editing and history
+    (CommandId::Backspace, &["backspace"]),
+    (CommandId::Delete, &["delete"]),
+    (
+        CommandId::KillWordLeft,
+        &["ctrl+backspace", "ctrl+w", "alt+backspace"],
+    ),
+    (CommandId::KillWordRight, &["ctrl+delete", "alt+delete"]),
+    (CommandId::KillToLineStart, &["ctrl+u", "super+backspace"]),
+    (CommandId::KillToLineEnd, &["ctrl+k"]),
+    (CommandId::Yank, &["ctrl+y"]),
+    (
+        CommandId::Undo,
+        &["ctrl+_", "ctrl+shift+-", "alt+z", "super+z"],
+    ),
+    (CommandId::Redo, &["alt+shift+z", "super+shift+z"]),
+    (
+        CommandId::PasteClipboard,
+        &["ctrl+v", "alt+v", "shift+insert"],
+    ),
+    (CommandId::HistoryPrev, &["up", "ctrl+p"]),
+    (CommandId::HistoryNext, &["down", "ctrl+n"]),
+    (CommandId::ReverseSearch, &["ctrl+r"]),
+    (CommandId::Submit, &["enter"]),
+    (CommandId::SteerInterrupt, &["ctrl+enter"]),
+    (
+        CommandId::InsertNewline,
+        &["shift+enter", "ctrl+j", "alt+enter"],
+    ),
+    // Transcript scroll and session
+    (CommandId::ScrollUp, &["shift+up"]),
+    (CommandId::ScrollDown, &["shift+down"]),
+    (CommandId::PageUp, &["pageup"]),
+    (CommandId::PageDown, &["pagedown"]),
+    (CommandId::OpenPalette, &["ctrl+shift+p", "super+shift+p"]),
+    (CommandId::OpenEditor, &["ctrl+g", "ctrl+x ctrl+e"]),
+    (CommandId::OpenRewind, &["esc esc"]),
+    (CommandId::ClearScreen, &["ctrl+l"]),
+    (CommandId::ToggleExpand, &["ctrl+o"]),
+    (CommandId::DismissOverlay, &["esc"]),
+    (CommandId::Suspend, &["ctrl+z"]),
+    (CommandId::Interrupt, &["ctrl+c"]),
+    (CommandId::DeleteOrEof, &["ctrl+d"]),
+];
+
+static DEFAULT_KEYMAP: LazyLock<HashMap<KeySequence, CommandId>> = LazyLock::new(|| {
+    let mut bindings = HashMap::new();
+    for &(command, sequences) in DEFAULT_BINDINGS {
+        for raw in sequences {
+            let sequence = KeySequence::from_str(raw).expect("valid built-in keybinding");
+            bindings.insert(sequence, command);
+        }
+    }
+    bindings
+});
+
 impl Default for Keymap {
     fn default() -> Self {
-        let mut bindings = HashMap::new();
-        bind_default_cursor(&mut bindings);
-        bind_default_editing(&mut bindings);
-        bind_default_session(&mut bindings);
-        Self { bindings }
+        Self {
+            bindings: DEFAULT_KEYMAP.clone(),
+        }
     }
-}
-
-fn insert_chord(
-    bindings: &mut HashMap<KeySequence, CommandId>,
-    chord: KeyChord,
-    command: CommandId,
-) {
-    bindings.insert(KeySequence::single(chord), command);
-}
-
-fn bind_default_cursor(bindings: &mut HashMap<KeySequence, CommandId>) {
-    // Cursor: character
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Left),
-        CommandId::MoveCursorLeft,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Right),
-        CommandId::MoveCursorRight,
-    );
-
-    // Cursor: word
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Left).with_ctrl(),
-        CommandId::MoveWordLeft,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Left).with_alt(),
-        CommandId::MoveWordLeft,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Right).with_ctrl(),
-        CommandId::MoveWordRight,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Right).with_alt(),
-        CommandId::MoveWordRight,
-    );
-
-    // Cursor: line and buffer
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Home),
-        CommandId::MoveLineStart,
-    );
-    insert_chord(bindings, KeyChord::ctrl('a'), CommandId::MoveLineStart);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Left).with_super(),
-        CommandId::MoveLineStart,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::End),
-        CommandId::MoveLineEnd,
-    );
-    insert_chord(bindings, KeyChord::ctrl('e'), CommandId::MoveLineEnd);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Right).with_super(),
-        CommandId::MoveLineEnd,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Home).with_ctrl(),
-        CommandId::MoveCursorHome,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Up).with_super(),
-        CommandId::MoveCursorHome,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::End).with_ctrl(),
-        CommandId::MoveCursorEnd,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Down).with_super(),
-        CommandId::MoveCursorEnd,
-    );
-}
-
-fn bind_default_editing(bindings: &mut HashMap<KeySequence, CommandId>) {
-    // Deletion and yank
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Backspace),
-        CommandId::Backspace,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Delete),
-        CommandId::Delete,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Backspace).with_ctrl(),
-        CommandId::KillWordLeft,
-    );
-    insert_chord(bindings, KeyChord::ctrl('w'), CommandId::KillWordLeft);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Backspace).with_alt(),
-        CommandId::KillWordLeft,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Delete).with_ctrl(),
-        CommandId::KillWordRight,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Delete).with_alt(),
-        CommandId::KillWordRight,
-    );
-    insert_chord(bindings, KeyChord::ctrl('u'), CommandId::KillToLineStart);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Backspace).with_super(),
-        CommandId::KillToLineStart,
-    );
-    insert_chord(bindings, KeyChord::ctrl('k'), CommandId::KillToLineEnd);
-    insert_chord(bindings, KeyChord::ctrl('y'), CommandId::Yank);
-    bind_default_undo_redo(bindings);
-    insert_chord(bindings, KeyChord::ctrl('v'), CommandId::PasteClipboard);
-    insert_chord(bindings, KeyChord::alt('v'), CommandId::PasteClipboard);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Insert).with_shift(),
-        CommandId::PasteClipboard,
-    );
-
-    // History and search
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Up),
-        CommandId::HistoryPrev,
-    );
-    insert_chord(bindings, KeyChord::ctrl('p'), CommandId::HistoryPrev);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Down),
-        CommandId::HistoryNext,
-    );
-    insert_chord(bindings, KeyChord::ctrl('n'), CommandId::HistoryNext);
-    insert_chord(bindings, KeyChord::ctrl('r'), CommandId::ReverseSearch);
-
-    // Submit and newline
-    insert_chord(bindings, KeyChord::plain(KeyCode::Enter), CommandId::Submit);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Enter).with_ctrl(),
-        CommandId::SteerInterrupt,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Enter).with_shift(),
-        CommandId::InsertNewline,
-    );
-    insert_chord(bindings, KeyChord::ctrl('j'), CommandId::InsertNewline);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Enter).with_alt(),
-        CommandId::InsertNewline,
-    );
-}
-
-fn bind_default_undo_redo(bindings: &mut HashMap<KeySequence, CommandId>) {
-    insert_chord(bindings, KeyChord::ctrl('_'), CommandId::Undo);
-    insert_chord(bindings, KeyChord::ctrl('-').with_shift(), CommandId::Undo);
-    insert_chord(bindings, KeyChord::alt('z'), CommandId::Undo);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Char('z')).with_super(),
-        CommandId::Undo,
-    );
-    insert_chord(bindings, KeyChord::alt('z').with_shift(), CommandId::Redo);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Char('z'))
-            .with_super()
-            .with_shift(),
-        CommandId::Redo,
-    );
-}
-
-fn bind_default_session(bindings: &mut HashMap<KeySequence, CommandId>) {
-    // Transcript scroll
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Up).with_shift(),
-        CommandId::ScrollUp,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Down).with_shift(),
-        CommandId::ScrollDown,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::PageUp),
-        CommandId::PageUp,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::PageDown),
-        CommandId::PageDown,
-    );
-
-    // Session and app
-    insert_chord(
-        bindings,
-        KeyChord::ctrl('p').with_shift(),
-        CommandId::OpenPalette,
-    );
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Char('p'))
-            .with_super()
-            .with_shift(),
-        CommandId::OpenPalette,
-    );
-    insert_chord(bindings, KeyChord::ctrl('g'), CommandId::OpenEditor);
-    bindings.insert(
-        KeySequence::from_chords(vec![KeyChord::ctrl('x'), KeyChord::ctrl('e')]),
-        CommandId::OpenEditor,
-    );
-    bindings.insert(
-        KeySequence::from_chords(vec![
-            KeyChord::plain(KeyCode::Esc),
-            KeyChord::plain(KeyCode::Esc),
-        ]),
-        CommandId::OpenRewind,
-    );
-    insert_chord(bindings, KeyChord::ctrl('l'), CommandId::ClearScreen);
-    insert_chord(bindings, KeyChord::ctrl('o'), CommandId::ToggleExpand);
-    insert_chord(
-        bindings,
-        KeyChord::plain(KeyCode::Esc),
-        CommandId::DismissOverlay,
-    );
-    insert_chord(bindings, KeyChord::ctrl('z'), CommandId::Suspend);
-    insert_chord(bindings, KeyChord::ctrl('c'), CommandId::Interrupt);
-    insert_chord(bindings, KeyChord::ctrl('d'), CommandId::DeleteOrEof);
 }
 
 impl Keymap {

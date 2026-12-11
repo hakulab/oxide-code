@@ -11,10 +11,9 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
 use super::super::{
-    EditorOutcome, LoopHandlers, fork_agent_session, rewind_agent_session, run_loop,
-    switch_agent_session,
+    EditorOutcome, fork_agent_session, rewind_agent_session, run_loop, switch_agent_session,
 };
-use super::{noop_loop_handlers, run_test_loop};
+use super::{TestHost, run_test_loop};
 use crate::app::TranscriptEntry;
 use crate::test_support::{key, test_app, test_app_with_sessions};
 
@@ -104,7 +103,7 @@ async fn run_loop_handles_fork_ok_none_and_error() {
         &mut app,
         &mut events,
         &mut signals,
-        LoopHandlers {
+        TestHost::<TestBackend> {
             fork_session: Box::new(|turn: Option<usize>| {
                 let current = call_idx;
                 call_idx += 1;
@@ -116,8 +115,8 @@ async fn run_loop_handles_fork_ok_none_and_error() {
                     1 => Ok(None),
                     _ => Err(anyhow::anyhow!("sqlite busy")),
                 }
-            }) as _,
-            ..noop_loop_handlers::<TestBackend>()
+            }),
+            ..TestHost::default()
         },
     )
     .await
