@@ -54,7 +54,18 @@ export default defineConfig({
       // Starlight resolves `autogenerate.directory` against `entry.filePath`, which `glob({ base: '../docs' })`
       // records under `../docs/`.
       sidebar: [
-        { label: 'Guides', items: [{ autogenerate: { directory: `${DOCS_DIR}/guides` } }] },
+        {
+          label: 'Guides',
+          items: [
+            { slug: 'guides/getting-started' },
+            { slug: 'guides/building-plugins' },
+            { slug: 'guides/nix' },
+            {
+              label: 'Comparison & Migration',
+              items: [{ autogenerate: { directory: `${DOCS_DIR}/guides/migrating` } }],
+            },
+          ],
+        },
         {
           label: 'Core Reference',
           items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/core` } }],

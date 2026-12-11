@@ -1,6 +1,10 @@
+anomalyco
 anstyle
+anthropics
 astrojs
 BADF
+bwrap
+BYOK
 cachix
 Catppuccin
 clippy
@@ -13,7 +17,9 @@ devkit
 direnv
 doas
 dorny
+earendil
 envrc
+EROFS
 esac
 esbuild
 FEFF
@@ -97,3 +103,4 @@ webpki
 workerd
 xclip
 xhigh
+yeongyu

@@ -8,11 +8,12 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ## Guides
 
-| Document           | Topic                                                                   |
-| ------------------ | ----------------------------------------------------------------------- |
-| [Getting Started]  | Installing `ox`, minimal configuration, and first runs                  |
-| [Building Plugins] | Extending `ox` with out-of-process JSON-RPC 2.0 plugins in any language |
-| [Nix]              | Running `ox` with Nix, overlay, and Home Manager                        |
+| Document                 | Topic                                                                   |
+| ------------------------ | ----------------------------------------------------------------------- |
+| [Getting Started]        | Installing `ox`, minimal configuration, and first runs                  |
+| [Building Plugins]       | Extending `ox` with out-of-process JSON-RPC 2.0 plugins in any language |
+| [Nix]                    | Running `ox` with Nix, overlay, and Home Manager                        |
+| [Comparison & Migration] | Comparing `ox` with other harnesses and migrating configs and plugins   |
 
 ## Reference
 
@@ -84,6 +85,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [CLI]: reference/core/cli.md
 [Commands]: reference/tui/commands.md
 [Compaction]: reference/core/compaction.md
+[Comparison & Migration]: guides/migrating/index.md
 [Configuration]: reference/core/configuration.md
 [Conventions]: conventions.md
 [Getting Started]: guides/getting-started.md
