@@ -4,11 +4,11 @@
 
 ## Read Before You Edit
 
-| When the change touches               | Read                                                   |
-| ------------------------------------- | ------------------------------------------------------ |
-| Workspace crates or plugin boundaries | [Architecture Overview](docs/architecture/overview.md) |
-| Docs, issues, or pull requests        | [Conventions](docs/conventions.md)                     |
-| Tests                                 | [Testing](docs/testing.md)                             |
+| When the change touches               | Read                    |
+| ------------------------------------- | ----------------------- |
+| Workspace crates or plugin boundaries | [Architecture Overview] |
+| Docs, issues, or pull requests        | [Conventions]           |
+| Tests                                 | [Testing]               |
 
 ## Verification
 
@@ -23,3 +23,7 @@ cargo test                                        # Run tests
 cargo llvm-cov --workspace --show-missing-lines   # Check test coverage
 cargo deny check                                  # Check dependencies when Cargo.toml or Cargo.lock changes
 ```
+
+[Architecture Overview]: docs/architecture/overview.md
+[Conventions]: docs/conventions.md
+[Testing]: docs/testing.md
