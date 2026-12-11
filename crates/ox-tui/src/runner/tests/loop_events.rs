@@ -464,9 +464,13 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
             move |_messages, mut steering, _cancel| {
                 let steer_tx = steer_tx.clone();
                 Box::pin(stream::once(async move {
-                    for _ in 0..2 {
-                        if let Some(item) = steering.recv().await {
+                    let mut received = 0;
+                    while received < 2 {
+                        if let Some(item) = steering.try_recv() {
                             _ = steer_tx.send(item);
+                            received += 1;
+                        } else {
+                            tokio::task::yield_now().await;
                         }
                     }
                     AgentEvent::TextDelta("steered ok".into())

@@ -676,35 +676,14 @@ fn steering_sender_pop_last_and_drain_are_atomic() {
     assert_eq!(tx.pop_last(), None);
 }
 
-#[tokio::test]
-async fn steering_channel_async_recv_and_close_semantics() {
-    let (tx, mut rx) = steering_channel();
-
-    // Async recv wakes when a message arrives and returns None once all senders drop.
-    let tx_clone = tx.clone();
-    let recv_task = tokio::spawn(async move {
-        let first = rx.recv().await;
-        let second = rx.recv().await;
-        (first, second)
-    });
-    tx_clone
-        .send("async msg", SteeringMode::Queue)
-        .expect("send async msg");
-    drop(tx_clone);
-    drop(tx);
-    let (first, second) = recv_task.await.expect("join recv task");
-    assert_eq!(
-        first,
-        Some((SteeringMessage::text("async msg"), SteeringMode::Queue))
-    );
-    assert_eq!(second, None);
-
+#[test]
+fn steering_channel_close_semantics() {
     // Dropping receiver marks sender closed and returns Err with the payload.
-    let (tx2, rx2) = steering_channel();
-    drop(rx2);
-    assert!(tx2.is_closed());
+    let (tx, rx) = steering_channel();
+    drop(rx);
+    assert!(tx.is_closed());
     assert_eq!(
-        tx2.send("after drop", SteeringMode::Queue),
+        tx.send("after drop", SteeringMode::Queue),
         Err(SteeringMessage::text("after drop"))
     );
 }

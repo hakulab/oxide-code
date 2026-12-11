@@ -21,7 +21,7 @@ pub enum ForkPoint {
     UserTurn(usize),
 }
 
-/// Target position for [`SessionStore::rewind`] and [`crate::agent::Agent::rewind`].
+/// Target position for [`SessionStore::rewind`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RewindTarget {
     /// Keep the message with this row identifier and delete all subsequent messages.

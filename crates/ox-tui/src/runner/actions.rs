@@ -6,12 +6,12 @@ use std::process::Stdio;
 
 use anyhow::Result;
 use ox_core::agent::{
-    AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver, steering_channel,
+    Agent, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver, steering_channel,
 };
 use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
-use ox_core::session::ForkPoint;
+use ox_core::session::{ForkPoint, RewindTarget, SessionError};
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
@@ -167,6 +167,63 @@ fn start_agent_turn<F>(
     active_turn.tool_starts.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(start_turn(messages, rx, cancel));
+}
+
+pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
+    let Some((store, session_id)) = agent.session() else {
+        return Ok(());
+    };
+    store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .rewind(session_id, RewindTarget::BeforeUserTurn(turn_index))
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+pub(super) fn fork_agent_session(
+    agent: &mut Agent,
+    turn: Option<usize>,
+) -> Result<Option<(String, Option<Vec<Message>>)>> {
+    let Some((store, session_id)) = agent.session() else {
+        return Ok(None);
+    };
+    let at = turn.map_or(ForkPoint::Head, ForkPoint::UserTurn);
+    let (new_id, synced_messages) = {
+        let guard = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let new_id = guard.fork_session(session_id, at)?.id;
+        let synced_messages = turn
+            .map(|_| guard.load_hydrated_active_messages(&new_id))
+            .transpose()?;
+        (new_id, synced_messages)
+    };
+    agent.set_session_id(new_id.clone());
+    Ok(Some((new_id, synced_messages)))
+}
+
+pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Result<Vec<Message>> {
+    let Some((store, _)) = agent.session() else {
+        return Err(SessionError::NotFound {
+            id: session_id.to_owned(),
+        }
+        .into());
+    };
+    let active_messages = {
+        let guard = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.get_session(session_id)?.is_none() {
+            return Err(SessionError::NotFound {
+                id: session_id.to_owned(),
+            }
+            .into());
+        }
+        guard.load_hydrated_active_messages(session_id)?
+    };
+    agent.set_session_id(session_id);
+    Ok(active_messages)
 }
 
 fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {

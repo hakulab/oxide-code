@@ -504,7 +504,7 @@ fn up_arrow_recalls_queued_steering_atomically_when_composer_empty() {
     ));
     app.submit_user_message("earlier prompt".into(), Vec::new());
 
-    let (tx, mut rx) = steering_channel();
+    let (tx, rx) = steering_channel();
     app.set_active_steering(Some(tx.clone()));
 
     type_text(&mut app, "check image");
@@ -566,8 +566,8 @@ fn up_arrow_recalls_queued_steering_atomically_when_composer_empty() {
     assert_eq!(app.pending_steering(), Vec::new());
 
     tx.send(msg1, SteeringMode::Queue).expect("re-queue msg1");
-    drop(rx.recv());
     assert!(tx.pop_last().is_some());
+    drop(rx);
     app.set_input(String::new());
     assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
     assert_eq!(app.pending_attachments(), []);

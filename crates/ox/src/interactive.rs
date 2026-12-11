@@ -310,8 +310,7 @@ fn attach_chat_session(
     };
     let active = prepare_session(&store, &session_mode, &session_ctx, std::io::sink())?;
     if !active.prior_messages.is_empty() {
-        app = app.with_messages(active.prior_messages.clone());
-        agent = agent.with_history(active.prior_messages);
+        app = app.with_messages(active.prior_messages);
     }
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
@@ -605,7 +604,7 @@ mod tests {
 
         assert_eq!(app.session_id(), Some("session-42"));
         assert_eq!(app.messages(), expected.as_slice());
-        assert_eq!(agent.history(), expected.as_slice());
+        assert_eq!(agent.session().map(|(_, id)| id), Some("session-42"));
 
         let (ephemeral_app, ephemeral_agent) = attach_chat_session(
             App::new(TEST_MODEL),
@@ -617,7 +616,7 @@ mod tests {
         .expect("ephemeral attach_chat_session should succeed");
         assert_eq!(ephemeral_app.session_id(), None);
         assert_eq!(ephemeral_app.messages(), []);
-        assert_eq!(ephemeral_agent.history(), []);
+        assert!(ephemeral_agent.session().is_none());
     }
 
     fn ephemeral_session_args() -> SessionArgs {

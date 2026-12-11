@@ -6,7 +6,6 @@ use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::steering::cancelled_or_pending;
 use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
@@ -14,6 +13,7 @@ use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
     LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas, load_tool_schemas_spec,
 };
+use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
 
 pub(super) async fn execute_tools(
     ctx: &RunContext,
@@ -23,13 +23,11 @@ pub(super) async fn execute_tools(
     tool_calls: Vec<(String, String, Value)>,
     cancel: Option<&CancellationToken>,
 ) -> Option<Vec<ContentBlock>> {
-    const CANCELLED_MESSAGE: &str = "Cancelled by user interrupt";
-
     let mut tool_results = Vec::with_capacity(tool_calls.len());
 
     for (id, name, mut arguments) in tool_calls {
         if cancel.is_some_and(CancellationToken::is_cancelled) {
-            let output = ToolOutput::error(CANCELLED_MESSAGE);
+            let output = ToolOutput::error(CANCELLED_BY_USER_MESSAGE);
             if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
                 return None;
             }
@@ -61,7 +59,7 @@ pub(super) async fn execute_tools(
 
         let output = tokio::select! {
             biased;
-            () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_MESSAGE),
+            () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
             output = run_single_tool(
                 ctx,
                 loaded_skills,

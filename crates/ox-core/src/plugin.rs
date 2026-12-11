@@ -396,7 +396,7 @@ impl Tool for PluginTool {
         {
             Ok(output) => Ok(output),
 
-            Err(PluginError::Cancelled) => Ok(ToolOutput::error("Cancelled by user interrupt")),
+            Err(PluginError::Cancelled) => Ok(ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE)),
 
             Err(PluginError::Timeout(ms)) => Err(ToolError::Timeout(ms.div_ceil(1000))),
 
@@ -445,19 +445,16 @@ impl PluginManager {
     }
 
     /// Returns all registered plugins in registration order.
-    #[must_use]
     pub fn plugins(&self) -> &[Arc<PluginClient>] {
         &self.plugins
     }
 
     /// Looks up a registered plugin by its manifest [`PluginManifest::name`].
-    #[must_use]
     pub fn get(&self, name: &str) -> Option<&Arc<PluginClient>> {
         self.plugins.iter().find(|p| p.manifest().name == name)
     }
 
     /// Returns the first registered plugin advertising `compaction = true` in its manifest.
-    #[must_use]
     pub fn find_compactor(&self) -> Option<&Arc<PluginClient>> {
         self.plugins.iter().find(|p| p.manifest().compaction)
     }
@@ -468,7 +465,6 @@ impl PluginManager {
     /// precedence over manifest declarations with strict specificity `exact > type/* > */* or *`.
     /// Otherwise, returns the first registered plugin whose
     /// [`PluginManifest::attachment_converters`] matches `media_type`.
-    #[must_use]
     pub fn find_attachment_converter(
         &self,
         media_type: &str,

@@ -1,19 +1,19 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use futures_util::StreamExt as _;
 use indoc::indoc;
 use serde_json::json;
-use tempfile::{TempDir, tempdir};
+use tempfile::tempdir;
 
-use super::super::{Agent, AgentConfig, AgentEvent, RunOptions};
-use super::{empty_agent, stub_file_tools_registry};
+use super::super::{AgentConfig, AgentEvent, RunOptions};
+use super::stub_file_tools_registry;
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary,
 };
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
-use crate::session::{RewindTarget, SessionStore};
+use crate::session::{ForkPoint, RewindTarget, SessionStore};
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
     TEST_MODEL, events_turn, test_manifest, text_turn,
@@ -22,7 +22,7 @@ use crate::test_support::{
 #[tokio::test]
 async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
     let dir = tempdir().expect("create tempdir");
-    let history = vec![
+    let mut history = vec![
         Message::user("first"),
         Message::assistant("reply"),
         Message::user("second"),
@@ -41,13 +41,18 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         .build()
         .with_session(Arc::clone(&store), "session-compact")
         .with_plugins(plugins)
-        .with_system_refresher(Arc::new(|| Some("refreshed system".into())))
-        .with_history(history);
+        .with_system_refresher(Arc::new(|| Some("refreshed system".into())));
 
     let outcome = agent
-        .compact(CompactionTrigger::Manual, Some("focus on goal"))
+        .compact(
+            &mut history,
+            CompactionTrigger::Manual,
+            Some("focus on goal"),
+        )
         .await
         .expect("manual compact");
+
+    assert_eq!(history.len(), 2);
 
     assert_eq!(outcome.before_messages, 3);
     assert_eq!(outcome.after_messages, 2);
@@ -90,11 +95,11 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
 
     let mut no_plugin_agent = AgentTestBuilder::new(dir.path())
         .config(cfg.clone())
-        .build()
-        .with_history(history.clone());
+        .build();
+    let mut no_plugin_history = history.clone();
     assert!(matches!(
         no_plugin_agent
-            .compact(CompactionTrigger::Manual, None)
+            .compact(&mut no_plugin_history, CompactionTrigger::Manual, None)
             .await,
         Err(CompactionError::Unavailable)
     ));
@@ -114,20 +119,24 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
     let mut err_agent = AgentTestBuilder::new(dir.path())
         .config(cfg.clone())
         .build()
-        .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])))
-        .with_history(history.clone());
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])));
+    let mut err_history = history.clone();
     assert!(matches!(
-        err_agent.compact(CompactionTrigger::Manual, None).await,
+        err_agent
+            .compact(&mut err_history, CompactionTrigger::Manual, None)
+            .await,
         Err(CompactionError::Plugin(_))
     ));
 
     let mut empty_agent = AgentTestBuilder::new(dir.path())
         .config(cfg)
         .build()
-        .with_plugins(compactor_plugin_manager("   \n  ").await)
-        .with_history(history);
+        .with_plugins(compactor_plugin_manager("   \n  ").await);
+    let mut empty_history = history;
     assert!(matches!(
-        empty_agent.compact(CompactionTrigger::Manual, None).await,
+        empty_agent
+            .compact(&mut empty_history, CompactionTrigger::Manual, None)
+            .await,
         Err(CompactionError::EmptySummary)
     ));
 }
@@ -295,7 +304,7 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.compaction.keep_recent_tokens = 0;
 
-    let initial_active = store
+    let mut initial_active = store
         .lock()
         .expect("lock store")
         .load_active_messages("session-inc")
@@ -306,12 +315,11 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
         .config(cfg)
         .build()
         .with_session(Arc::clone(&store), "session-inc")
-        .with_plugins(plugins)
-        .with_history(initial_active);
+        .with_plugins(plugins);
 
     // Active history is [prev_summary, u1], so cut = 1 (compacted_prefix_len == 1).
     let outcome = agent
-        .compact(CompactionTrigger::Manual, None)
+        .compact(&mut initial_active, CompactionTrigger::Manual, None)
         .await
         .expect("incremental compact");
 
@@ -327,21 +335,16 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
 
 #[test]
 fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlite() {
-    let (_dir, store, mut agent) = compacted_session_fixture();
+    let store = compacted_session_fixture();
 
-    let fork_id = agent
-        .fork_session(Some(1))
+    let fork_id = store
+        .fork_session("session-post-compact", ForkPoint::UserTurn(1))
         .expect("fork after compaction")
-        .expect("fork id");
+        .id;
 
-    let expected_fork = store
-        .lock()
-        .unwrap()
-        .load_active_messages(&fork_id)
-        .unwrap();
-    assert_eq!(agent.history, expected_fork);
+    let forked_active = store.load_active_messages(&fork_id).unwrap();
     assert_eq!(
-        agent.history,
+        forked_active,
         vec![
             Message::user("u0"),
             Message::assistant("a0"),
@@ -349,37 +352,27 @@ fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlit
         ]
     );
 
-    agent
-        .rewind(RewindTarget::BeforeUserTurn(1))
+    store
+        .rewind(&fork_id, RewindTarget::BeforeUserTurn(1))
         .expect("rewind before u1");
 
-    let expected_before = store
-        .lock()
-        .unwrap()
-        .load_active_messages(&fork_id)
-        .unwrap();
-    assert_eq!(agent.history, expected_before);
+    let rewound_active = store.load_active_messages(&fork_id).unwrap();
     assert_eq!(
-        agent.history,
+        rewound_active,
         vec![Message::user("u0"), Message::assistant("a0")]
     );
 }
 
 #[test]
 fn post_compaction_rewind_to_user_message_invalidates_compaction_and_reloads_from_sqlite() {
-    let (_dir, store, mut agent) = compacted_session_fixture();
+    let store = compacted_session_fixture();
 
-    agent
-        .rewind(RewindTarget::AfterUserTurn(0))
+    store
+        .rewind("session-post-compact", RewindTarget::AfterUserTurn(0))
         .expect("rewind to u0 after compaction");
 
-    let expected = store
-        .lock()
-        .unwrap()
-        .load_active_messages("session-post-compact")
-        .unwrap();
-    assert_eq!(agent.history, expected);
-    assert_eq!(agent.history, vec![Message::user("u0")]);
+    let active = store.load_active_messages("session-post-compact").unwrap();
+    assert_eq!(active, vec![Message::user("u0")]);
 }
 
 async fn compactor_plugin_manager(summary: &'static str) -> Arc<PluginManager> {
@@ -427,8 +420,7 @@ fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     cfg
 }
 
-fn compacted_session_fixture() -> (TempDir, Arc<Mutex<SessionStore>>, Agent) {
-    let dir = tempdir().expect("create tempdir");
+fn compacted_session_fixture() -> SessionStore {
     let store = SessionSeed::new("session-post-compact")
         .title("PostCompact")
         .messages([
@@ -448,18 +440,10 @@ fn compacted_session_fixture() -> (TempDir, Arc<Mutex<SessionStore>>, Agent) {
             },
             "manual",
         )
-        .into_shared_store();
+        .into_store();
 
-    let initial_active = store
-        .lock()
-        .unwrap()
-        .load_active_messages("session-post-compact")
-        .unwrap();
+    let initial_active = store.load_active_messages("session-post-compact").unwrap();
     assert_eq!(initial_active.len(), 3);
 
-    let agent = empty_agent(dir.path())
-        .with_session(Arc::clone(&store), "session-post-compact")
-        .with_history(initial_active);
-
-    (dir, store, agent)
+    store
 }

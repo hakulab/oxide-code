@@ -24,7 +24,6 @@ use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
-use ox_core::session::RewindTarget;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -40,7 +39,8 @@ use self::actions::{
     write_file_and_report,
 };
 use self::actions::{
-    apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
+    apply_clipboard_paste_outcome, apply_plugin_command_outcome, fork_agent_session,
+    handle_app_action, rewind_agent_session, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
@@ -130,13 +130,11 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
                             .with_cancel(cancel),
                     )
             },
-            on_rewind: |turn_index, messages: &[Message]| {
-                let mut agent = agent_ref
+            on_rewind: |turn_index, _messages: &[Message]| {
+                let agent = agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked");
-                let result = agent.rewind(RewindTarget::BeforeUserTurn(turn_index));
-                agent.set_history(messages.to_vec());
-                result.map(|_| ()).map_err(|err| err.to_string())
+                rewind_agent_session(&agent, turn_index)
             },
             open_editor: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, initial: &str| {
                 suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
@@ -145,24 +143,21 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
                 let mut agent = agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked");
-                let new_id = agent.fork_session(turn)?;
-                let synced_messages = turn.map(|_| agent.history().to_vec());
-                Ok(new_id.map(|id| (id, synced_messages)))
+                fork_agent_session(&mut agent, turn)
             },
             switch_session: |session_id: &str| {
                 let mut agent = agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked");
-                agent.switch_session(session_id).map_err(Into::into)
+                switch_agent_session(&mut agent, session_id)
             },
-            on_compact: |focus: Option<String>, messages: Vec<Message>| -> CompactFuture<'_> {
+            on_compact: |focus: Option<String>, mut messages: Vec<Message>| -> CompactFuture<'_> {
                 Box::pin(async move {
                     let mut agent = agent_ref.lock().await;
-                    agent.set_history(messages);
                     let outcome = agent
-                        .compact(CompactionTrigger::Manual, focus.as_deref())
+                        .compact(&mut messages, CompactionTrigger::Manual, focus.as_deref())
                         .await?;
-                    Ok((agent.history().to_vec(), outcome))
+                    Ok((messages, outcome))
                 })
             },
             on_suspend: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| {

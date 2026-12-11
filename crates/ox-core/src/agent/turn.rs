@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::AgentEvent;
-use super::steering::cancelled_or_pending;
+use crate::cancelled_or_pending;
 use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::message::ContentBlock;
 
