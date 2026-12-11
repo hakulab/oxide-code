@@ -2,7 +2,7 @@
 
 mod resolver;
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -430,7 +430,6 @@ impl AgentSpawner {
 
         let mut usage = Usage::default();
         let mut fallback_text = String::new();
-        let mut persisted_steering = VecDeque::new();
         let mut outcome = Err(SpawnError::UnexpectedEnd);
 
         while let Some(event) = stream.next().await {
@@ -439,23 +438,14 @@ impl AgentSpawner {
 
                 AgentEvent::TurnUsage(turn_usage) => usage += turn_usage,
 
-                AgentEvent::SteeringInjected { message, .. } => {
-                    if session_id.is_some() {
-                        persisted_steering.push_back(message);
-                    }
-                }
-
                 AgentEvent::Done {
                     reason,
                     turns,
                     messages,
                 } => {
-                    if let Err(err) = self.persist_spawn_messages(
-                        session_id.as_deref(),
-                        &messages,
-                        prefix_len,
-                        &mut persisted_steering,
-                    ) {
+                    if let Err(err) =
+                        self.persist_spawn_messages(session_id.as_deref(), &messages, prefix_len)
+                    {
                         outcome = Err(err);
                         break;
                     }
@@ -484,6 +474,7 @@ impl AgentSpawner {
                 AgentEvent::ThinkingDelta(_)
                 | AgentEvent::ToolCallStart { .. }
                 | AgentEvent::ToolResult { .. }
+                | AgentEvent::SteeringInjected { .. }
                 | AgentEvent::Compacted { .. } => {}
             }
         }
@@ -508,6 +499,11 @@ impl AgentSpawner {
 
     /// Spawns an [`Agent`] configured by `spec` and `options`, returning its live event stream and
     /// resolved persisted session identifier without waiting for completion.
+    ///
+    /// Callers driving the returned stream directly are responsible for persisting completed
+    /// messages from [`AgentEvent::Done`] and firing [`HookEvent::SubagentStop`] if desired.
+    ///
+    /// [`HookEvent::SubagentStop`]: crate::hooks::HookEvent::SubagentStop
     pub fn spawn_stream(
         &self,
         spec: SpawnSpec,
@@ -545,9 +541,7 @@ impl AgentSpawner {
         config.pinned_skills = spec.pinned_skills;
         config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
         config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
-        if matches!(spec.persistence, SpawnPersistence::Ephemeral) {
-            config.compaction.enabled = false;
-        }
+        config.compaction.enabled = false;
 
         let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
@@ -556,9 +550,6 @@ impl AgentSpawner {
         }
         if let Some(resolver) = &self.attachment_resolver {
             agent = agent.with_attachment_resolver(Arc::clone(resolver));
-        }
-        if let (Some(store), Some(id)) = (&self.session_store, &session_id) {
-            agent = agent.with_session(Arc::clone(store), id.clone());
         }
 
         let mut messages = match spec.context {
@@ -687,17 +678,12 @@ impl AgentSpawner {
         session_id: Option<&str>,
         messages: &[Message],
         prefix_len: usize,
-        persisted_steering: &mut VecDeque<Message>,
     ) -> Result<(), SpawnError> {
         let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
             return Ok(());
         };
         let store = crate::lock_unpoisoned(store);
         for message in messages.iter().skip(prefix_len) {
-            if persisted_steering.front() == Some(message) {
-                persisted_steering.pop_front();
-                continue;
-            }
             store
                 .append_message(session_id, message)
                 .map_err(|err| SpawnError::SessionError(err.to_string()))?;
@@ -869,6 +855,34 @@ impl Tool for InvokeSubagentTool {
     }
 }
 
+fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
+    let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
+    let parts: Vec<&str> = assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    Some(parts.join("\n"))
+}
+
+fn derive_spawn_title(prompt: &str) -> String {
+    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "Untitled".to_owned();
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_SPAWN_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
 fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
     if profiles.is_empty() {
         format!("unknown profile `{name}` (no profiles configured)")
@@ -898,34 +912,6 @@ fn intersect_allowed_tools(
         (Some(profile_list), None) => Some(profile_list.to_vec()),
         (None, call_list) => call_list,
     }
-}
-
-fn derive_spawn_title(prompt: &str) -> String {
-    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return "Untitled".to_owned();
-    }
-
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_SPAWN_TITLE_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
-}
-
-fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
-    let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
-    let parts: Vec<&str> = assistant
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    Some(parts.join("\n"))
 }
 
 #[cfg(test)]

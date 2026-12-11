@@ -938,6 +938,30 @@ fn fork_session_clamps_seq_and_survives_parent_deletion() {
 }
 
 #[test]
+fn fork_session_with_title_overrides_or_inherits_source_title() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("parent-1", "Original Title", TEST_MODEL, "/work")
+        .expect("create parent");
+    store
+        .append_message("parent-1", &Message::user("hello"))
+        .expect("append message");
+
+    let custom = store
+        .fork_session_with_title("parent-1", ForkPoint::Head, Some("Custom Fork"))
+        .expect("fork with custom title");
+    assert_eq!(custom.title, "Custom Fork");
+    assert_eq!(custom.parent_session_id.as_deref(), Some("parent-1"));
+    assert_eq!(custom.forked_from_seq, Some(0));
+
+    let inherited = store
+        .fork_session_with_title("parent-1", ForkPoint::Head, None)
+        .expect("fork with inherited title");
+    assert_eq!(inherited.title, "Original Title");
+    assert_eq!(inherited.parent_session_id.as_deref(), Some("parent-1"));
+}
+
+#[test]
 fn compaction_persistence_and_fork() {
     let dir = tempdir().expect("create tempdir");
     let db_path = dir.path().join("sessions.db");
@@ -1284,28 +1308,4 @@ fn list_child_sessions_returns_direct_children_in_order_with_counts() {
             .expect("list empty children"),
         Vec::new()
     );
-}
-
-#[test]
-fn fork_session_with_title_overrides_or_inherits_source_title() {
-    let store = SessionStore::open_in_memory().expect("open in-memory store");
-    store
-        .create_session("parent-1", "Original Title", TEST_MODEL, "/work")
-        .expect("create parent");
-    store
-        .append_message("parent-1", &Message::user("hello"))
-        .expect("append message");
-
-    let custom = store
-        .fork_session_with_title("parent-1", ForkPoint::Head, Some("Custom Fork"))
-        .expect("fork with custom title");
-    assert_eq!(custom.title, "Custom Fork");
-    assert_eq!(custom.parent_session_id.as_deref(), Some("parent-1"));
-    assert_eq!(custom.forked_from_seq, Some(0));
-
-    let inherited = store
-        .fork_session_with_title("parent-1", ForkPoint::Head, None)
-        .expect("fork with inherited title");
-    assert_eq!(inherited.title, "Original Title");
-    assert_eq!(inherited.parent_session_id.as_deref(), Some("parent-1"));
 }

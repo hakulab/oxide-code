@@ -692,6 +692,163 @@ async fn spawn_attach_session_errors_when_session_is_missing() {
     assert!(matches!(err, SpawnError::SessionError(msg) if msg.contains("missing-session")));
 }
 
+#[tokio::test]
+async fn spawn_attach_session_appends_only_new_messages_after_fork_prefix() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "follow-up reply",
+        6,
+        3,
+    )]));
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let prior_history = vec![
+        Message::user("prior prompt"),
+        Message::assistant("prior reply"),
+    ];
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("existing-1", "Existing", TEST_MODEL, "/work")
+            .expect("create existing session");
+        for msg in &prior_history {
+            guard
+                .append_message("existing-1", msg)
+                .expect("append prior message");
+        }
+    }
+
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+
+    let mut spec = SpawnSpec::new("follow-up prompt", dir.path());
+    spec.context = SpawnContext::Fork(prior_history);
+    spec.persistence = SpawnPersistence::AttachSession("existing-1".to_owned());
+
+    let result = spawner.spawn(spec).await.unwrap();
+    assert_eq!(result.session_id.as_deref(), Some("existing-1"));
+    assert_eq!(result.text, "follow-up reply");
+
+    let persisted: Vec<Message> = store
+        .lock()
+        .unwrap()
+        .load_messages("existing-1")
+        .unwrap()
+        .into_iter()
+        .map(|stored| stored.message)
+        .collect();
+    assert_eq!(
+        persisted,
+        vec![
+            Message::user("prior prompt"),
+            Message::assistant("prior reply"),
+            Message::user("follow-up prompt"),
+            Message::assistant("follow-up reply"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn spawn_persist_new_creates_root_session_with_derived_title() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "root reply",
+        4,
+        2,
+    )]));
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+
+    let mut spec = SpawnSpec::new("  summarize\n\t workspace   changes  ", dir.path());
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: None,
+        title: None,
+    };
+
+    let result = spawner.spawn(spec).await.unwrap();
+    let session_id = result.session_id.expect("persisted root session id");
+
+    let record = store
+        .lock()
+        .unwrap()
+        .get_session(&session_id)
+        .unwrap()
+        .expect("root session exists");
+    assert_eq!(record.parent_session_id, None);
+    assert_eq!(record.title, "summarize workspace changes");
+}
+
+#[tokio::test]
+async fn spawn_persistence_errors_when_no_session_store_attached() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::empty());
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+
+    let mut persist_spec = SpawnSpec::new("new session", dir.path());
+    persist_spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: None,
+        title: None,
+    };
+    let persist_err = spawner
+        .spawn(persist_spec)
+        .await
+        .expect_err("PersistNew without store must fail");
+    assert!(matches!(persist_err, SpawnError::SessionError(msg) if msg.contains("session store")));
+
+    let mut attach_spec = SpawnSpec::new("attach session", dir.path());
+    attach_spec.persistence = SpawnPersistence::AttachSession("session-1".to_owned());
+    let attach_err = spawner
+        .spawn(attach_spec)
+        .await
+        .expect_err("AttachSession without store must fail");
+    assert!(matches!(attach_err, SpawnError::SessionError(msg) if msg.contains("session store")));
+}
+
+#[tokio::test]
+async fn spawn_with_options_persists_steering_in_chronological_order() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_1", "read", json!({"path": "a.rs"})),
+        text_turn_with_usage("steered reply", 8, 4),
+    ]));
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let spawner = AgentSpawner::new(wire, Arc::new(stub_registry(&["read"])), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+
+    let (steering_tx, steering_rx) = crate::agent::steering_channel();
+    steering_tx
+        .send("also check b.rs", crate::agent::SteeringMode::Queue)
+        .expect("queue steering");
+
+    let mut spec = SpawnSpec::new("check a.rs", dir.path());
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: None,
+        title: Some("Steered Run".to_owned()),
+    };
+
+    let result = spawner
+        .spawn_with_options(spec, RunOptions::default().with_steering(steering_rx))
+        .await
+        .unwrap();
+    let session_id = result.session_id.expect("persisted session id");
+    assert_eq!(result.text, "steered reply");
+
+    let stored = store.lock().unwrap().load_messages(&session_id).unwrap();
+    let sequences: Vec<i64> = stored.iter().map(|m| m.seq).collect();
+    assert_eq!(sequences, vec![0, 1, 2, 3, 4]);
+    assert_eq!(stored[0].message, Message::user("check a.rs"));
+    assert_eq!(stored[1].message.role, Role::Assistant);
+    assert_eq!(stored[2].message.role, Role::User);
+    assert_eq!(stored[3].message, Message::user("also check b.rs"));
+    assert_eq!(stored[4].message, Message::assistant("steered reply"));
+}
+
 struct MapResolver {
     parent_wire: Arc<dyn Wire>,
     fast_wire: Arc<dyn Wire>,
