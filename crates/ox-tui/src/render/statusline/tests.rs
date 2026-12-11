@@ -281,6 +281,17 @@ fn statusline_input_from_app_populates_telemetry_fields() {
     assert_eq!(initial.active_subagents, None);
     assert_eq!(initial.reasoning_effort.as_deref(), Some("xhigh"));
 
+    let ignored_samples = [
+        (0, Some(1_000)),
+        (100, Some(0)),
+        (100, Some(-5)),
+        (100, None),
+    ];
+    for (tokens, duration) in ignored_samples {
+        app.record_turn_throughput(tokens, duration);
+        assert_eq!(app.output_tokens_per_sec(), None);
+    }
+
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 1_000,
         output_tokens: 200,
@@ -289,6 +300,10 @@ fn statusline_input_from_app_populates_telemetry_fields() {
         reasoning_tokens: 50,
     }));
     app.record_turn_throughput(200, Some(2_000));
+    for (tokens, duration) in ignored_samples {
+        app.record_turn_throughput(tokens, duration);
+        assert_eq!(app.output_tokens_per_sec(), Some(100.0));
+    }
     app.upsert_subagent(SubagentStatus {
         id: "sub-1".into(),
         role: "explorer".into(),

@@ -535,8 +535,7 @@ impl App {
         self.usage.last_output_tokens_per_sec
     }
 
-    /// Records the latest completed turn's output token throughput from `output_tokens` and
-    /// `duration_ms`.
+    /// Records the latest turn's output throughput from `output_tokens` and `duration_ms`.
     pub fn record_turn_throughput(&mut self, output_tokens: u64, duration_ms: Option<i64>) {
         self.usage.record_throughput(output_tokens, duration_ms);
     }

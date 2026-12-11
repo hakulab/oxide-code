@@ -82,10 +82,10 @@ pub struct ModelPricing {
     /// Cost in USD per million output tokens.
     pub output: f64,
     /// Cost in USD per million cache-read input tokens.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero")]
     pub cache_read: f64,
     /// Cost in USD per million cache-write input tokens.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    #[serde(skip_serializing_if = "is_zero")]
     pub cache_write: f64,
 }
 
@@ -180,7 +180,7 @@ pub struct CatalogModel {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_attachment_bytes: Option<u64>,
     /// Optional user-configured token pricing rates in USD per million tokens.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pricing: Option<ModelPricing>,
 }
 

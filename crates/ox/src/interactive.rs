@@ -635,16 +635,36 @@ mod tests {
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
             .expect("write config");
+        let project_dir = tempfile::tempdir().expect("create temp project dir");
+        let ox_dir = project_dir.path().join(".ox");
+        tokio::fs::create_dir_all(&ox_dir)
+            .await
+            .expect("create .ox dir");
+        tokio::fs::write(
+            ox_dir.join("models.toml"),
+            formatdoc! {r#"
+                [[models]]
+                id = "{TEST_MODEL}"
+                provider_wire = "google"
+                context_window = 128000
+                max_output_tokens = 16384
+                supports_reasoning = true
+                pricing = {{ input = 2.5, output = 10.0, cache_read = 0.25, cache_write = 3.0 }}
+            "#},
+        )
+        .await
+        .expect("write project models.toml");
         let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
                         config: Some(cfg_file.path().to_path_buf()),
+                        reasoning_effort: Some(ReasoningEffort::High),
                         ..ProviderArgs::default()
                     },
-                    cwd: None,
+                    cwd: Some(project_dir.path().to_path_buf()),
                     max_turns: DEFAULT_MAX_TURNS,
-                    trust: false,
+                    trust: true,
                 },
                 session: ephemeral_session_args(),
             },
@@ -657,6 +677,16 @@ mod tests {
         assert_eq!(
             app.theme(),
             &Theme::by_name("catppuccin-mocha").expect("builtin theme")
+        );
+        assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::High));
+        assert_eq!(
+            app.model_pricing(),
+            Some(ox_core::catalog::ModelPricing {
+                input: 2.5,
+                output: 10.0,
+                cache_read: 0.25,
+                cache_write: 3.0,
+            })
         );
         assert!(plugins.is_empty());
     }

@@ -334,16 +334,16 @@ pub struct StatusLineInput {
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub expanded: bool,
     /// Cumulative estimated session cost in USD, when model pricing is configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     /// Output token throughput (tokens / s) of the latest completed turn, when available.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens_per_sec: Option<f64>,
     /// Number of currently active subagents, omitted when zero.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_subagents: Option<u32>,
     /// Active reasoning effort level (lowercase string), when configured.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
     /// Semantic theme palette and optional statusline overrides.
     #[serde(default)]
