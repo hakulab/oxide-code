@@ -53,12 +53,24 @@ export default defineConfig({
       // Starlight resolves `autogenerate.directory` against `entry.filePath`, which `glob({ base: '../docs' })`
       // records under `../docs/`.
       sidebar: [
-        { label: 'Guides', autogenerate: { directory: `${DOCS_DIR}/guides` } },
-        { label: 'Core Reference', autogenerate: { directory: `${DOCS_DIR}/reference/core` } },
-        { label: 'TUI Reference', autogenerate: { directory: `${DOCS_DIR}/reference/tui` } },
-        { label: 'Extensions', autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } },
+        { label: 'Guides', items: [{ autogenerate: { directory: `${DOCS_DIR}/guides` } }] },
+        {
+          label: 'Core Reference',
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/core` } }],
+        },
+        {
+          label: 'TUI Reference',
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/tui` } }],
+        },
+        {
+          label: 'Extensions',
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } }],
+        },
         { label: 'Official Plugins', slug: 'reference/plugins' },
-        { label: 'Architecture', autogenerate: { directory: `${DOCS_DIR}/architecture` } },
+        {
+          label: 'Architecture',
+          items: [{ autogenerate: { directory: `${DOCS_DIR}/architecture` } }],
+        },
         { label: 'Contributing', items: [{ slug: 'conventions' }, { slug: 'testing' }] },
       ],
     }),
