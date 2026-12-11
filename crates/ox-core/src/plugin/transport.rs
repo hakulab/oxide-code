@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, RpcError};
+use ox_sys::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
@@ -16,7 +17,6 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{HostCallback, OX_STATE_DB_ENV, PluginConfig, PluginError};
-use crate::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 
 const MAX_CANCELLED_IDS: usize = 1024;
 

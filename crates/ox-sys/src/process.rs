@@ -1,8 +1,8 @@
 //! Shared Unix process-group lifecycle and cleanup helpers for non-interactive subprocesses.
 //!
 //! Spawning a subprocess in its own Unix process group (`process_group(0)`) ensures that timeouts,
-//! cancellations, and dropped futures terminate the entire process tree—including grandchildren
-//! that trap `SIGTERM`—without signaling the host's foreground terminal group.
+//! cancellations, and dropped futures terminate the entire process tree (including grandchildren
+//! that trap `SIGTERM`) without signaling the host's foreground terminal group.
 
 use std::io::{self, ErrorKind};
 use std::process::{ExitStatus, Output};
@@ -16,8 +16,7 @@ use tokio_util::sync::CancellationToken;
 /// Grace period between `SIGTERM` and `SIGKILL` when terminating a process group.
 pub const TERM_GRACE_PERIOD: Duration = Duration::from_millis(200);
 
-/// Outcome of awaiting a [`ProcessGroupChild`] to completion with optional timeout and
-/// cancellation.
+/// Outcome of awaiting a [`ProcessGroupChild`] with optional timeout and cancellation.
 #[derive(Debug)]
 pub enum ProcessOutput {
     /// The child exited normally or via a signal before any timeout or cancellation.
@@ -79,8 +78,9 @@ impl Drop for ProcessGroupGuard {
 /// inner `Child` drops, keeping `pgid` pinned until after the signal is delivered.
 #[derive(Debug)]
 pub struct ProcessGroupChild {
+    // Declared before `child` so `Drop` signals `-pgid` while `child` is still un-reaped.
+    guard: ProcessGroupGuard,
     child: Child,
-    pgid: Option<Pid>,
 }
 
 impl ProcessGroupChild {
@@ -89,11 +89,11 @@ impl ProcessGroupChild {
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
         cmd.process_group(0).kill_on_drop(true);
         let child = cmd.spawn()?;
-        let pgid = child
-            .id()
-            .and_then(|raw| i32::try_from(raw).ok())
-            .and_then(Pid::from_raw);
-        Ok(Self { child, pgid })
+        let guard = child.id().map_or(
+            ProcessGroupGuard::from_pid(None),
+            ProcessGroupGuard::from_raw_pid,
+        );
+        Ok(Self { guard, child })
     }
 
     /// Returns the OS-assigned process identifier of the child, if it has not yet been reaped.
@@ -105,7 +105,7 @@ impl ProcessGroupChild {
     /// Returns the armed process group ID, or `None` once the child has been reaped or terminated.
     #[must_use]
     pub const fn pgid(&self) -> Option<Pid> {
-        self.pgid
+        self.guard.pgid()
     }
 
     /// Takes ownership of the child's piped standard input handle, if present.
@@ -126,17 +126,17 @@ impl ProcessGroupChild {
     /// Waits for the child to exit and disarms the process-group guard immediately after reaping.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
         let status = self.child.wait().await?;
-        self.pgid = None;
+        self.guard.disarm();
         Ok(status)
     }
 
     /// Terminates the entire process group with `SIGTERM`, waits [`TERM_GRACE_PERIOD`], then
     /// escalates to `SIGKILL` and reaps the direct child.
     ///
-    /// Keeps `self.pgid` armed across the grace-period sleep so dropping this future mid-flight
+    /// Keeps the guard armed across the grace-period sleep so dropping this future mid-flight
     /// still sends `SIGKILL` to `-pgid` in [`Drop`] before the inner `Child` is reaped.
     pub async fn terminate(&mut self) {
-        let Some(pgid) = self.pgid else {
+        let Some(pgid) = self.guard.pgid() else {
             return;
         };
 
@@ -145,7 +145,7 @@ impl ProcessGroupChild {
         _ = kill_process_group(pgid, Signal::TERM);
         tokio::time::sleep(TERM_GRACE_PERIOD).await;
 
-        self.pgid = None;
+        self.guard.disarm();
         _ = kill_process_group(pgid, Signal::KILL);
         _ = self.child.start_kill();
         _ = tokio::time::timeout(TERM_GRACE_PERIOD, self.child.wait()).await;
@@ -212,14 +212,6 @@ impl ProcessGroupChild {
     }
 }
 
-impl Drop for ProcessGroupChild {
-    fn drop(&mut self) {
-        if let Some(pgid) = self.pgid.take() {
-            _ = kill_process_group(pgid, Signal::KILL);
-        }
-    }
-}
-
 enum SelectOutcome {
     Completed(io::Result<Output>),
     TimedOut,
@@ -248,22 +240,58 @@ async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
+    use rustix::io::Errno;
     use rustix::process::{Pid, test_kill_process};
     use tempfile::tempdir;
     use tokio::process::Command;
     use tokio_util::sync::CancellationToken;
 
     use super::{ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD};
-    use crate::test_support::{assert_process_exits, fixture_script, wait_for_pid_file};
+
+    fn fixture_script(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    async fn wait_for_pid_file(path: &Path) -> Pid {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if let Ok(raw) = fs::read_to_string(path)
+                && raw.ends_with('\n')
+                && let Ok(pid) = raw.trim().parse::<i32>()
+                && let Some(pid) = Pid::from_raw(pid)
+            {
+                return pid;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "timed out waiting for pid file {}",
+                path.display()
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    async fn assert_process_exits(pid: Pid, context: &str) {
+        for _ in 0..40 {
+            if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{context}: process {} still alive", pid.as_raw_nonzero());
+    }
 
     #[tokio::test]
     async fn process_group_guard_kills_on_drop_and_skips_when_disarmed() {
         let dir = tempdir().expect("tempdir");
 
-        // Armed guard sends SIGKILL to the process group on drop.
         let armed_pid_file = dir.path().join("armed.pid");
         let mut armed_cmd = Command::new("sh");
         armed_cmd
@@ -286,7 +314,6 @@ mod tests {
         .await;
         _ = armed_child.wait().await;
 
-        // Disarmed guard leaves the process group running on drop.
         let disarmed_pid_file = dir.path().join("disarmed.pid");
         let mut disarmed_cmd = Command::new("sh");
         disarmed_cmd
@@ -310,7 +337,6 @@ mod tests {
             "dropping disarmed ProcessGroupGuard must not signal process group"
         );
 
-        // Clean up the process group via an armed guard before reaping.
         drop(ProcessGroupGuard::from_pid(disarmed_pid));
         assert_process_exits(disarmed_grandchild, "cleanup guard should kill grandchild").await;
         _ = disarmed_child.wait().await;
@@ -387,13 +413,11 @@ mod tests {
 
         {
             let mut term = Box::pin(child.terminate());
-            // Poll once to send SIGTERM and enter the grace-period sleep, then cancel mid-sleep.
             tokio::select! {
                 () = &mut term => panic!("terminate finished before grace period elapsed"),
                 () = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         }
-        // `pgid` must remain armed when `terminate()` was dropped mid-grace-period.
         assert!(child.pgid().is_some());
         drop(child);
 
@@ -448,7 +472,6 @@ mod tests {
         assert_eq!(output.stdout, b"hello-stdin");
         assert_eq!(output.stderr, b"err-msg");
 
-        // Child closes stdin immediately before reading a large payload -> BrokenPipe ignored.
         let mut early_exit_cmd = Command::new("sh");
         early_exit_cmd
             .arg("-c")
@@ -474,7 +497,6 @@ mod tests {
     async fn wait_with_output_timeout_and_cancel_kill_grandchildren() {
         let dir = tempdir().expect("tempdir");
 
-        // Timeout path
         let timeout_pid_file = dir.path().join("timeout.pid");
         let mut timeout_cmd = Command::new("sh");
         timeout_cmd
@@ -493,7 +515,6 @@ mod tests {
         assert!(matches!(outcome, ProcessOutput::TimedOut));
         assert_process_exits(timeout_grandchild, "timeout should kill grandchild").await;
 
-        // Cancellation path
         let cancel_pid_file = dir.path().join("cancel.pid");
         let mut cancel_cmd = Command::new("sh");
         cancel_cmd

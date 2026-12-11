@@ -4,7 +4,7 @@
 use std::fs::{self, DirBuilder, File};
 use std::io::{self, ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rustix::fs::{Mode, OFlags};
 use tempfile::NamedTempFile;
@@ -59,26 +59,24 @@ pub fn ensure_private_parent_dir(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Tightens `path` to owner-only read/write (`0o600`) permissions.
+pub fn set_private_file_mode(path: &Path) -> io::Result<()> {
+    let mode = fs::metadata(path)?.permissions().mode();
+    if (mode & 0o777) != 0o600 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+enum AtomicWriteMode {
+    PreserveExisting,
+    Private,
+}
+
 /// Writes `contents` to `path` atomically via a temporary file in the same directory and rename.
 pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
-    let parent = match path.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => {
-            fs::create_dir_all(parent)?;
-            parent
-        }
-        _ => Path::new("."),
-    };
-    let mut temp = NamedTempFile::new_in(parent)?;
-    temp.write_all(contents.as_ref())?;
-    temp.flush()?;
-    match fs::metadata(path) {
-        Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
-        Err(err) if err.kind() == ErrorKind::NotFound => {}
-        Err(err) => return Err(err),
-    }
-    temp.as_file().sync_all()?;
-    temp.persist(path).map_err(|err| err.error)?;
-    Ok(())
+    atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::PreserveExisting)
 }
 
 /// Writes `contents` to `path` atomically with `0o600` permissions.
@@ -86,23 +84,42 @@ pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
 /// Missing parent directories are created with mode `0o700`. Pre-existing parent directories are
 /// left with their existing permissions so shared directories such as `/tmp` are never altered.
 pub fn atomic_write_private(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::Private)
+}
+
+fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -> io::Result<()> {
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => {
-            if !parent.exists() {
-                DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(parent)?;
+            match mode {
+                AtomicWriteMode::PreserveExisting => fs::create_dir_all(parent)?,
+                AtomicWriteMode::Private => {
+                    if !parent.exists() {
+                        DirBuilder::new()
+                            .recursive(true)
+                            .mode(0o700)
+                            .create(parent)?;
+                    }
+                }
             }
             parent
         }
         _ => Path::new("."),
     };
+
     let mut temp = NamedTempFile::new_in(parent)?;
-    temp.write_all(contents.as_ref())?;
+    temp.write_all(contents)?;
     temp.flush()?;
-    temp.as_file()
-        .set_permissions(fs::Permissions::from_mode(0o600))?;
+    match mode {
+        AtomicWriteMode::PreserveExisting => match fs::metadata(path) {
+            Ok(meta) => temp.as_file().set_permissions(meta.permissions())?,
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        },
+        AtomicWriteMode::Private => {
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o600))?;
+        }
+    }
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|err| err.error)?;
     Ok(())
@@ -136,6 +153,33 @@ pub fn read_optional(path: &Path) -> io::Result<Option<String>> {
     }
 }
 
+/// Lists regular files in `dir` whose extension matches `ext` (ASCII case-insensitively), sorted
+/// lexicographically by path.
+///
+/// Returns an empty vector when `dir` does not exist.
+pub fn list_files_with_extension(dir: &Path, ext: &str) -> io::Result<Vec<PathBuf>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+
+    let mut files = Vec::new();
+    for entry in entries {
+        let path = entry?.path();
+        if path.is_file()
+            && path
+                .extension()
+                .and_then(|value| value.to_str())
+                .is_some_and(|value| value.eq_ignore_ascii_case(ext))
+        {
+            files.push(path);
+        }
+    }
+    files.sort();
+    Ok(files)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -148,7 +192,8 @@ mod tests {
 
     use super::{
         atomic_write, atomic_write_private, ensure_parent_dir, ensure_private_dir,
-        ensure_private_parent_dir, open_regular_nonblocking, read_optional,
+        ensure_private_parent_dir, list_files_with_extension, open_regular_nonblocking,
+        read_optional, set_private_file_mode,
     };
 
     #[test]
@@ -223,6 +268,34 @@ mod tests {
     #[test]
     fn ensure_private_parent_dir_handles_bare_filename() {
         ensure_private_parent_dir(Path::new("bare.txt")).expect("bare filename is a no-op");
+    }
+
+    #[test]
+    fn set_private_file_mode_tightens_loose_file_and_keeps_0600() {
+        let dir = TempDir::new().expect("tempdir");
+        let target = dir.path().join("secret.log");
+        fs::write(&target, "hello").expect("write file");
+        fs::set_permissions(&target, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        set_private_file_mode(&target).expect("tighten to 0600");
+        assert_eq!(
+            fs::metadata(&target)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+
+        set_private_file_mode(&target).expect("idempotent on 0600");
+        assert_eq!(
+            fs::metadata(&target)
+                .expect("metadata")
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
     }
 
     #[test]
@@ -393,5 +466,27 @@ mod tests {
             None
         );
         assert!(read_optional(dir.path()).is_err());
+    }
+
+    #[test]
+    fn list_files_with_extension_filters_case_insensitively_sorts_and_ignores_missing_dir() {
+        let dir = TempDir::new().expect("tempdir");
+
+        assert_eq!(
+            list_files_with_extension(&dir.path().join("missing"), "md")
+                .expect("missing dir returns empty"),
+            Vec::<std::path::PathBuf>::new()
+        );
+
+        fs::write(dir.path().join("b.md"), "b").expect("write b.md");
+        fs::write(dir.path().join("a.MD"), "a").expect("write a.MD");
+        fs::write(dir.path().join("ignore.txt"), "txt").expect("write ignore.txt");
+        fs::create_dir(dir.path().join("nested.md")).expect("create dir named nested.md");
+
+        let files = list_files_with_extension(dir.path(), "md").expect("list md files");
+        assert_eq!(
+            files,
+            vec![dir.path().join("a.MD"), dir.path().join("b.md")]
+        );
     }
 }

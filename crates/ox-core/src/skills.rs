@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use indoc::formatdoc;
+use ox_sys::xdg;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -17,7 +18,6 @@ use crate::tools::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, Tool, ToolContext, ToolDisplay, ToolError,
     ToolOutput, truncate_display_text,
 };
-use crate::xdg;
 
 /// Filename searched inside each skill directory.
 pub const SKILL_FILENAME: &str = "SKILL.md";

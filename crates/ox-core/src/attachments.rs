@@ -140,7 +140,7 @@ pub fn load_attachment_from_path(
     max_bytes: usize,
 ) -> Result<ContentBlock, AttachmentLoadError> {
     let Some(file) =
-        crate::fs::open_regular_nonblocking(path).map_err(|source| AttachmentLoadError::Io {
+        ox_sys::fs::open_regular_nonblocking(path).map_err(|source| AttachmentLoadError::Io {
             path: path.to_path_buf(),
             source,
         })?

@@ -4,8 +4,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::display::clamped_code_block;
-use crate::fs::{commit_tracked_write, resolve_non_empty_path};
-use crate::{ToolContext, ToolDisplay, ToolError, ToolOutput};
+use crate::{
+    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, resolve_non_empty_path,
+};
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

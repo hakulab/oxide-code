@@ -10,10 +10,9 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
+use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
-use crate::{fs as ox_fs, xdg};
 
 /// Errors produced while resolving, loading, querying, or saving the trust store.
 #[derive(Debug, Error)]

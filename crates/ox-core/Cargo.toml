@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-support = []
+test-support = ["dep:rustix"]
 
 [dependencies]
 async-trait.workspace = true
@@ -19,15 +19,15 @@ base64.workspace = true
 futures-util.workspace = true
 indoc.workspace = true
 ox-jsonrpc.workspace = true
+ox-sys.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, optional = true }
 saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sse-stream.workspace = true
-tempfile.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
@@ -38,6 +38,8 @@ tracing.workspace = true
 criterion.workspace = true
 insta.workspace = true
 ox-core = { workspace = true, features = ["test-support"] }
+rustix.workspace = true
+tempfile.workspace = true
 wiremock.workspace = true
 
 [[bench]]

@@ -7,7 +7,7 @@ use std::os::unix::process::CommandExt as _;
 use std::process::{Command, Stdio};
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::process::ProcessGroupGuard;
+use ox_sys::process::ProcessGroupGuard;
 use ratatui::Frame;
 use ratatui::layout::Rect;
 use ratatui::text::Line;

@@ -69,7 +69,7 @@ fn default_session_db_path_from(
     xdg_data_home: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Result<PathBuf> {
-    let Some(dir) = ox_core::xdg::data_home_from(xdg_data_home, home) else {
+    let Some(dir) = ox_sys::xdg::data_home_from(xdg_data_home, home) else {
         bail!("cannot determine session database path. Set --session-db, XDG_DATA_HOME, or HOME");
     };
 

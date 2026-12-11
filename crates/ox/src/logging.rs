@@ -5,11 +5,11 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
-use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
-use ox_core::xdg;
+use ox_sys::{fs as ox_fs, xdg};
 use regex::Regex;
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::fmt::MakeWriter;
@@ -193,10 +193,7 @@ struct RotatingFileWriter {
 impl RotatingFileWriter {
     /// Opens or creates `path` for appending, creating parent directories as needed.
     fn open(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)?;
-            fs::set_permissions(parent, fs::Permissions::from_mode(0o700))?;
-        }
+        ox_fs::ensure_private_parent_dir(&path)?;
 
         let file = open_log_file(&path)?;
         let current_size = file.metadata().map_or(0, |meta| meta.len());
@@ -275,7 +272,9 @@ impl io::Write for RotatingFileWriter {
 fn open_log_file(path: &Path) -> io::Result<File> {
     let mut options = OpenOptions::new();
     options.create(true).append(true).mode(0o600);
-    options.open(path)
+    let file = options.open(path)?;
+    ox_fs::set_private_file_mode(path)?;
+    Ok(file)
 }
 
 fn rotated_path(base: &Path, index: usize) -> PathBuf {
@@ -510,6 +509,28 @@ mod tests {
             "second-18-byte-l!\n"
         );
         assert!(!rotated_path(&log_path, 1).exists());
+    }
+
+    #[test]
+    fn rotating_file_writer_tightens_existing_log_and_preserves_sticky_parent() {
+        let dir = TempDir::new().expect("create temp dir");
+        let sticky = dir.path().join("sticky");
+        fs::create_dir(&sticky).expect("create sticky dir");
+        fs::set_permissions(&sticky, fs::Permissions::from_mode(0o1777)).expect("chmod 1777");
+
+        let log_path = sticky.join("ox.log");
+        fs::write(&log_path, "existing\n").expect("write existing log");
+        fs::set_permissions(&log_path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
+
+        let _writer = RotatingFileWriter::open(log_path.clone(), 4096, 3).expect("open writer");
+
+        assert_mode(&log_path, 0o600);
+        let sticky_mode = fs::metadata(&sticky)
+            .expect("sticky metadata")
+            .permissions()
+            .mode()
+            & 0o1777;
+        assert_eq!(sticky_mode, 0o1777);
     }
 
     #[test]

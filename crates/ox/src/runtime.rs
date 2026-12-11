@@ -153,7 +153,7 @@ pub(crate) fn resolve_reasoning_effort(
         return Ok(None);
     }
     let user_path =
-        ox_core::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
+        ox_sys::xdg::config_home().map(|dir| dir.join(CONFIG_DIR_NAME).join(MODELS_FILENAME));
     let catalog = load_model_catalog(user_path.as_deref(), project_root)?;
     Ok(catalog.clamp_reasoning_effort(model_id, requested))
 }
@@ -169,7 +169,7 @@ fn resolve_default_config_path_from(
     xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    ox_core::xdg::config_home_from(xdg_config_home, home)
+    ox_sys::xdg::config_home_from(xdg_config_home, home)
         .map(|dir| dir.join(CONFIG_DIR_NAME).join(CONFIG_FILENAME))
 }
 

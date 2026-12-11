@@ -11,8 +11,8 @@ use ox_core::agent::{
 use ox_core::compaction::CompactionError;
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
-use ox_core::process::{ProcessGroupChild, ProcessOutput};
 use ox_core::session::ForkPoint;
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use ratatui::Terminal;
 use ratatui::backend::Backend;
 use tokio::sync::mpsc;
@@ -406,7 +406,7 @@ pub(super) fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPas
 }
 
 pub(super) fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
-    match ox_core::fs::atomic_write_private(path, content) {
+    match ox_sys::fs::atomic_write_private(path, content) {
         Ok(()) => {
             let (lines, bytes) = text_line_and_byte_counts(content);
             let line_word = if lines == 1 { "line" } else { "lines" };

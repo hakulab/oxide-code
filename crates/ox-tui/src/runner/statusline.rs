@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_core::plugin::resolve_plugin_binary;
-use ox_core::process::ProcessGroupChild;
 use ox_jsonrpc::{Request, send_request};
+use ox_sys::process::ProcessGroupChild;
 use ratatui::text::Line;
 use tokio::io::{AsyncBufRead, AsyncWrite, BufReader};
 use tokio::net::UnixStream;

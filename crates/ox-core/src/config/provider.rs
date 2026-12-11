@@ -6,12 +6,12 @@ use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use super::ConfigError;
 use crate::client::ReasoningEffort;
-use crate::process::{ProcessGroupChild, ProcessOutput};
 
 const DEFAULT_AUTH_COMMAND_TIMEOUT_MS: u64 = 30_000;
 

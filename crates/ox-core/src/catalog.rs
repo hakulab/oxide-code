@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use ox_sys::fs::read_optional;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::client::ReasoningEffort;
 use crate::config::ProviderWire;
-use crate::fs::read_optional;
 
 const BUILTIN_CATALOG_TOML: &str = include_str!("../catalog/models.toml");
 

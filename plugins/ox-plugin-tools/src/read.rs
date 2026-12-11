@@ -7,10 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
-use crate::fs::resolve_non_empty_path;
 use crate::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE,
-    ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path,
+    ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path, resolve_non_empty_path,
 };
 
 /// Default maximum number of lines returned when `limit` is omitted.

@@ -1,8 +1,10 @@
 [workspace]
 members = [
+  "crates/ox-sys",
   "crates/ox-jsonrpc",
   "crates/ox-core",
   "crates/ox-acp",
+  "crates/ox-tui-ansi",
   "crates/ox-tui-svg",
   "crates/ox-tui",
   "crates/ox-tui-previews",
@@ -45,12 +47,14 @@ must_use_candidate = "allow"
 
 [workspace.dependencies]
 ansi-to-tui = "9"
+anstyle = "1"
 anyhow = "1"
 async-trait = "0.1"
 base64 = "0.23"
 clap = { version = "4", features = ["derive", "env"] }
 criterion = { version = "0.8", default-features = false, features = ["cargo_bench_support"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
+etcetera = "0.11"
 futures-util = "0.3"
 indoc = "2"
 insta = { version = "1", default-features = false, features = ["json"] }
@@ -59,7 +63,9 @@ ox-core = { path = "crates/ox-core" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-plugin-compaction = { path = "plugins/ox-plugin-compaction" }
 ox-plugin-stats = { path = "plugins/ox-plugin-stats" }
+ox-sys = { path = "crates/ox-sys" }
 ox-tui = { path = "crates/ox-tui" }
+ox-tui-ansi = { path = "crates/ox-tui-ansi" }
 ox-tui-svg = { path = "crates/ox-tui-svg" }
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"

@@ -2,6 +2,7 @@
 
 use std::process::{Output, Stdio};
 
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::Deserialize;
 use tokio::process::Command;
 
@@ -10,7 +11,6 @@ use super::{
     PermissionHookOutcome,
 };
 use crate::plugin::PluginHookResult;
-use crate::process::{ProcessGroupChild, ProcessOutput};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
