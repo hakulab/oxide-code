@@ -93,8 +93,9 @@ mod tests {
             "session_id": "session-1",
             "tool_name": "bash",
             "tool_input": { "command": "echo {{cwd}}" },
-            "stop_block_count": 2,
             "reason": "policy check",
+            "stop_block_count": 2,
+            "wait_kind": "idle_prompt",
         });
 
         let template = indoc! {"
@@ -104,8 +105,9 @@ mod tests {
             tool={{tool_name}}
             input={{tool_input}}
             output={{tool_output}}
-            blocks={{stop_block_count}}
             reason={{reason}}
+            blocks={{stop_block_count}}
+            wait_kind={{wait_kind}}
             unknown={{not_a_field}}
         "};
 
@@ -118,8 +120,9 @@ mod tests {
             tool=bash
             input={"command":"echo {{cwd}}"}
             output=
-            blocks=2
             reason=policy check
+            blocks=2
+            wait_kind=idle_prompt
             unknown={{not_a_field}}
         "#};
         assert_eq!(rendered, expected);
