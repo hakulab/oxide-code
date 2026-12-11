@@ -9,10 +9,12 @@ use std::collections::BTreeMap;
 
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use crate::color::{Style, StyledSpan, parse_ansi_spans, render_ansi_line, resolve_segment_style};
+use crate::color::{
+    Effects, Style, StyledSpan, parse_ansi_spans, render_ansi_line, resolve_theme_style,
+};
 use crate::commands::CommandCache;
 use crate::config::{
-    ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentRef,
+    ContextThresholds, StatusLineConfig, StatusLineStyle, StatusSegment, StatusSegmentKind,
 };
 use crate::protocol::{ResolvedTheme, StatusLineInput, StatusLineOutput};
 
@@ -115,12 +117,21 @@ struct RenderContext<'a> {
     command_outputs: &'a BTreeMap<Vec<String>, String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
 #[derive(Clone, Copy)]
-struct RightAlignOpts {
-    width: u16,
-    trailing_pad: usize,
+struct BarLayout {
+    available: usize,
+    sep_width: usize,
     min_gap: usize,
-    gap_style: Option<Style>,
+    leading_pad: bool,
+    trailing_pad: usize,
+    gap_style: Style,
+    pad_fill: Option<Style>,
 }
 
 struct SegmentSlot<T> {
@@ -128,6 +139,17 @@ struct SegmentSlot<T> {
     overhead: usize,
     priority: i32,
     payload: T,
+}
+
+struct RenderedSegment {
+    style: Style,
+    override_style: Option<Style>,
+    ansi_spans: Vec<StyledSpan>,
+}
+
+enum ContextUsage {
+    Percent { pct: u64, tier_style: Style },
+    Tokens(String),
 }
 
 #[derive(Clone, Copy)]
@@ -138,116 +160,70 @@ struct FitBudget {
     ascii: bool,
 }
 
-fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {
-    let theme_override = match segment.kind_ref() {
-        StatusSegmentRef::Model => theme.model,
-        StatusSegmentRef::Expanded => theme.expanded,
-        StatusSegmentRef::Command(_) => theme.command,
-        StatusSegmentRef::Context | StatusSegmentRef::Status => None,
-    };
-    let segment_override = segment.style().map(resolve_segment_style);
-    match (theme_override, segment_override) {
-        (Some(theme_style), Some(seg_style)) => Some(theme_style.patch(seg_style)),
-        (Some(theme_style), None) => Some(theme_style),
-        (None, Some(seg_style)) => Some(seg_style),
-        (None, None) => None,
-    }
+#[derive(Clone, Copy)]
+struct RightAlignOpts {
+    width: u16,
+    trailing_pad: usize,
+    min_gap: usize,
+    gap_style: Option<Style>,
 }
 
-fn has_explicit_color(style: Option<Style>) -> bool {
-    style.is_some_and(|s| s.fg.is_some() || s.bg.is_some())
-}
-
-fn parse_command_output(output: &str) -> Option<(String, Vec<StyledSpan>)> {
-    let first_line = output.lines().next().unwrap_or_default().trim();
-    if first_line.is_empty() {
-        return None;
-    }
-    let parsed = parse_ansi_spans(first_line);
-    let plain: String = parsed.iter().map(|s| s.text.as_str()).collect();
-    if plain.trim().is_empty() {
-        return None;
-    }
-    let has_ansi_style = parsed.iter().any(|s| s.style != Style::default());
-    let spans = if has_ansi_style { parsed } else { Vec::new() };
-    Some((plain, spans))
-}
-
-fn render_label_spans(
-    label: &str,
-    ansi_spans: &[StyledSpan],
-    base_style: Style,
-    modifier_override: Option<Style>,
+fn render_bar<T>(
+    config: &StatusLineConfig,
+    ctx: &RenderContext<'_>,
+    layout: BarLayout,
+    collect: impl Fn(&StatusSegment) -> Option<SegmentSlot<T>>,
+    build: impl Fn(&[SegmentSlot<T>], Side) -> Vec<StyledSpan>,
 ) -> Vec<StyledSpan> {
-    if ansi_spans.is_empty() {
-        return vec![StyledSpan::styled(label.to_owned(), base_style)];
-    }
-    let mut out = Vec::new();
-    let mut label_chars = label.chars().peekable();
-    let mut truncated = false;
-    for span in ansi_spans {
-        let mut chunk = String::new();
-        for ch in span.text.chars() {
-            if label_chars.peek() == Some(&ch) {
-                chunk.push(ch);
-                _ = label_chars.next();
-            } else {
-                truncated = true;
-                break;
-            }
-        }
-        if !chunk.is_empty() {
-            out.push(StyledSpan::styled(
-                chunk,
-                merge_ansi_style(base_style, span.style, modifier_override),
-            ));
-        }
-        if truncated || label_chars.peek().is_none() {
-            break;
-        }
-    }
-    let tail: String = label_chars.collect();
-    if !tail.is_empty() {
-        out.push(StyledSpan::styled(
-            tail,
-            merge_ansi_style(base_style, Style::default(), modifier_override),
-        ));
-    }
-    out
-}
+    let mut left_slots: Vec<_> = config.left.iter().filter_map(&collect).collect();
+    let mut right_slots: Vec<_> = config.right.iter().filter_map(&collect).collect();
+    fit_status_segments(
+        &mut left_slots,
+        &mut right_slots,
+        FitBudget {
+            available: layout.available,
+            sep_width: layout.sep_width,
+            min_gap: layout.min_gap,
+            ascii: ctx.ascii,
+        },
+    );
 
-const fn merge_ansi_style(
-    base_style: Style,
-    ansi_style: Style,
-    modifier_override: Option<Style>,
-) -> Style {
-    let style = base_style.patch(ansi_style);
-    match modifier_override {
-        Some(ov) => style.patch(ov),
-        None => style,
+    let left_spans = build(&left_slots, Side::Left);
+    let right_spans = build(&right_slots, Side::Right);
+    if left_spans.is_empty() && right_spans.is_empty() {
+        let mut empty = Vec::new();
+        if let Some(fill) = layout.pad_fill {
+            pad_to_width(&mut empty, ctx.width, fill);
+        }
+        return empty;
     }
-}
 
-fn group_width<T>(items: &[SegmentSlot<T>], sep_width: usize) -> usize {
-    if items.is_empty() {
-        return 0;
-    }
-    let content: usize = items.iter().map(|i| i.label.width() + i.overhead).sum();
-    content + sep_width.saturating_mul(items.len() - 1)
-}
-
-fn combined_width<T>(
-    left: &[SegmentSlot<T>],
-    right: &[SegmentSlot<T>],
-    budget: FitBudget,
-) -> usize {
-    let lw = group_width(left, budget.sep_width);
-    let rw = group_width(right, budget.sep_width);
-    if !left.is_empty() && !right.is_empty() {
-        lw + budget.min_gap + rw
+    let min_gap = if left_spans.is_empty() {
+        0
     } else {
-        lw + rw
+        layout.min_gap
+    };
+    let mut spans = Vec::with_capacity(left_spans.len() + usize::from(layout.leading_pad));
+    if layout.leading_pad {
+        spans.push(StyledSpan::styled(" ", layout.gap_style));
     }
+    spans.extend(left_spans);
+
+    append_right_aligned(
+        &mut spans,
+        right_spans,
+        RightAlignOpts {
+            width: ctx.width,
+            trailing_pad: layout.trailing_pad,
+            min_gap,
+            gap_style: Some(layout.gap_style),
+        },
+    );
+    if let Some(fill) = layout.pad_fill {
+        pad_to_width(&mut spans, ctx.width, fill);
+    }
+
+    spans
 }
 
 fn fit_status_segments<T>(
@@ -294,6 +270,28 @@ fn fit_status_segments<T>(
             last[0].label = truncate_to_width(&last[0].label, max_label, budget.ascii);
         }
     }
+}
+
+fn combined_width<T>(
+    left: &[SegmentSlot<T>],
+    right: &[SegmentSlot<T>],
+    budget: FitBudget,
+) -> usize {
+    let lw = group_width(left, budget.sep_width);
+    let rw = group_width(right, budget.sep_width);
+    if !left.is_empty() && !right.is_empty() {
+        lw + budget.min_gap + rw
+    } else {
+        lw + rw
+    }
+}
+
+fn group_width<T>(items: &[SegmentSlot<T>], sep_width: usize) -> usize {
+    if items.is_empty() {
+        return 0;
+    }
+    let content: usize = items.iter().map(|i| i.label.width() + i.overhead).sum();
+    content + sep_width.saturating_mul(items.len() - 1)
 }
 
 fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
@@ -366,6 +364,76 @@ fn pad_to_width(spans: &mut Vec<StyledSpan>, width: u16, fill_style: Style) {
     }
 }
 
+fn render_text_segment(
+    segment: &StatusSegment,
+    thresholds: ContextThresholds,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> Option<(String, RenderedSegment)> {
+    let override_style = resolved_segment_override(segment, theme);
+    let (label, default_style, ansi_spans) = match &segment.kind {
+        StatusSegmentKind::Model => {
+            let mut style = Style::default().add_effect(Effects::BOLD);
+            if let Some(fg) = theme.border_focused.fg.or(theme.status_bar.fg) {
+                style = style.fg(fg);
+            }
+            (ctx.model_display.to_owned(), style, Vec::new())
+        }
+
+        StatusSegmentKind::Context => match resolve_context_usage(thresholds, ctx, theme) {
+            ContextUsage::Percent { pct, tier_style } => {
+                (format!("Ctx: {pct}%"), tier_style, Vec::new())
+            }
+            ContextUsage::Tokens(used) => (format!("Ctx: {used}"), theme.status_bar, Vec::new()),
+        },
+
+        StatusSegmentKind::Expanded => {
+            if !ctx.expanded {
+                return None;
+            }
+            ("expanded".to_owned(), theme.muted, Vec::new())
+        }
+
+        StatusSegmentKind::Status => match ctx.status {
+            ParsedStatus::Idle => return None,
+            ParsedStatus::Thinking => ("thinking".to_owned(), theme.tool_running, Vec::new()),
+            ParsedStatus::Streaming => ("streaming".to_owned(), theme.tool_ok, Vec::new()),
+            ParsedStatus::RunningTool(name) => (name.to_owned(), theme.tool_running, Vec::new()),
+        },
+
+        StatusSegmentKind::Command(cmd) => {
+            let (plain, ansi_spans) = resolve_command_segment(cmd, ctx, override_style)?;
+            (plain, Style::default(), ansi_spans)
+        }
+    };
+    let style = match override_style {
+        Some(ov) => default_style.patch(ov),
+        None => default_style,
+    };
+    Some((
+        label,
+        RenderedSegment {
+            style,
+            override_style,
+            ansi_spans,
+        },
+    ))
+}
+
+fn resolve_context_usage(
+    thresholds: ContextThresholds,
+    ctx: &RenderContext<'_>,
+    theme: &ResolvedTheme,
+) -> ContextUsage {
+    if let Some(window) = ctx.context_window.filter(|&w| w > 0) {
+        let pct = ctx.used_tokens.saturating_mul(100) / window;
+        let tier_style = context_tier_style(pct, thresholds, theme);
+        ContextUsage::Percent { pct, tier_style }
+    } else {
+        ContextUsage::Tokens(format_tokens_k(ctx.used_tokens))
+    }
+}
+
 const fn context_tier_style(
     pct: u64,
     thresholds: ContextThresholds,
@@ -393,6 +461,113 @@ fn format_tokens_k(tokens: u64) -> String {
         format!("{whole}k")
     } else {
         format!("{whole}.{tenths}k")
+    }
+}
+
+fn resolve_command_segment(
+    cmd: &[String],
+    ctx: &RenderContext<'_>,
+    override_style: Option<Style>,
+) -> Option<(String, Vec<StyledSpan>)> {
+    let output = ctx.command_outputs.get(cmd)?;
+    let (plain, raw_spans) = parse_command_output(output)?;
+    let ansi_spans = if has_explicit_color(override_style) {
+        Vec::new()
+    } else {
+        raw_spans
+    };
+    Some((plain, ansi_spans))
+}
+
+fn parse_command_output(output: &str) -> Option<(String, Vec<StyledSpan>)> {
+    let first_line = output.lines().next().unwrap_or_default().trim();
+    if first_line.is_empty() {
+        return None;
+    }
+    let parsed = parse_ansi_spans(first_line);
+    let plain: String = parsed.iter().map(|s| s.text.as_str()).collect();
+    if plain.trim().is_empty() {
+        return None;
+    }
+    let has_ansi_style = parsed.iter().any(|s| s.style != Style::default());
+    let spans = if has_ansi_style { parsed } else { Vec::new() };
+    Some((plain, spans))
+}
+
+fn has_explicit_color(style: Option<Style>) -> bool {
+    style.is_some_and(|s| s.fg.is_some() || s.bg.is_some())
+}
+
+fn resolved_segment_override(segment: &StatusSegment, theme: &ResolvedTheme) -> Option<Style> {
+    let theme_override = match &segment.kind {
+        StatusSegmentKind::Model => theme.model,
+        StatusSegmentKind::Expanded => theme.expanded,
+        StatusSegmentKind::Command(_) => theme.command,
+        StatusSegmentKind::Context | StatusSegmentKind::Status => None,
+    };
+    let segment_override = segment
+        .has_style_override()
+        .then(|| resolve_theme_style(&segment.style));
+    match (theme_override, segment_override) {
+        (Some(theme_style), Some(seg_style)) => Some(theme_style.patch(seg_style)),
+        (Some(theme_style), None) => Some(theme_style),
+        (None, Some(seg_style)) => Some(seg_style),
+        (None, None) => None,
+    }
+}
+
+fn render_label_spans(
+    label: &str,
+    ansi_spans: &[StyledSpan],
+    base_style: Style,
+    override_style: Option<Style>,
+) -> Vec<StyledSpan> {
+    if ansi_spans.is_empty() {
+        return vec![StyledSpan::styled(label.to_owned(), base_style)];
+    }
+    let mut out = Vec::new();
+    let mut label_chars = label.chars().peekable();
+    let mut truncated = false;
+    for span in ansi_spans {
+        let mut chunk = String::new();
+        for ch in span.text.chars() {
+            if label_chars.peek() == Some(&ch) {
+                chunk.push(ch);
+                _ = label_chars.next();
+            } else {
+                truncated = true;
+                break;
+            }
+        }
+        if !chunk.is_empty() {
+            out.push(StyledSpan::styled(
+                chunk,
+                merge_ansi_style(base_style, span.style, override_style),
+            ));
+        }
+        if truncated || label_chars.peek().is_none() {
+            break;
+        }
+    }
+    let tail: String = label_chars.collect();
+    if !tail.is_empty() {
+        out.push(StyledSpan::styled(
+            tail,
+            merge_ansi_style(base_style, Style::default(), override_style),
+        ));
+    }
+    out
+}
+
+const fn merge_ansi_style(
+    base_style: Style,
+    ansi_style: Style,
+    override_style: Option<Style>,
+) -> Style {
+    let style = base_style.patch(ansi_style);
+    match override_style {
+        Some(ov) => style.patch(ov),
+        None => style,
     }
 }
 

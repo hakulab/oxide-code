@@ -3,24 +3,19 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{bind_private_unix_listener, reject_socket_shutdown, verify_peer_uid};
+use ox_jsonrpc::unix::{bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket};
 use ox_jsonrpc::{DispatchAction, Request, Response, RpcError, serve_ndjson};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::UnixStream;
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::oneshot;
 
 use crate::protocol::StatusLineInput;
 use crate::render::StatuslineEngine;
 
 /// Default idle timeout before the shared Unix-socket daemon exits with zero active clients.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Backoff delay after a transient `accept()` error to avoid spinning on persistent limits.
-const ACCEPT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
 
 /// Runs the private stdio NDJSON JSON-RPC 2.0 server loop until `shutdown` or EOF.
 pub async fn serve_stdio<R, W>(
@@ -68,78 +63,14 @@ async fn serve_socket_with_ready(
         _ = tx.send(());
     }
 
-    let active_clients = Arc::new(AtomicUsize::new(0));
-    let client_done = Arc::new(Notify::new());
-    let mut tasks = tokio::task::JoinSet::new();
-
-    loop {
-        while tasks.try_join_next().is_some() {}
-
-        let is_idle = active_clients.load(Ordering::Acquire) == 0;
-        tokio::select! {
-            accepted = listener.accept() => {
-                let (stream, _) = match accepted {
-                    Ok(conn) => conn,
-                    Err(err) if is_fatal_accept_error(&err) => {
-                        eprintln!("ox-plugin-statusline: fatal accept error: {err}");
-                        break;
-                    }
-                    Err(err) => {
-                        eprintln!("ox-plugin-statusline: accept error: {err}");
-                        tokio::time::sleep(ACCEPT_ERROR_BACKOFF).await;
-                        continue;
-                    }
-                };
-                if verify_peer_uid(&stream).is_err() {
-                    drop(stream);
-                    continue;
-                }
-                spawn_client(
-                    &mut tasks,
-                    stream,
-                    Arc::clone(&engine),
-                    Arc::clone(&active_clients),
-                    Arc::clone(&client_done),
-                );
-            }
-            () = tokio::time::sleep(idle_timeout), if is_idle => {
-                if active_clients.load(Ordering::Acquire) == 0 {
-                    break;
-                }
-            }
-            () = client_done.notified(), if !is_idle => {}
+    serve_unix_socket(listener, Some(idle_timeout), None, move |stream| {
+        let engine = Arc::clone(&engine);
+        async move {
+            let (read_half, write_half) = stream.into_split();
+            _ = serve_connection(read_half, write_half, engine, false).await;
         }
-    }
-
-    tasks.shutdown().await;
-    Ok(())
-}
-
-fn is_fatal_accept_error(err: &io::Error) -> bool {
-    // POSIX bad file descriptor (errno 9 on both Linux and macOS) has no dedicated `io::ErrorKind`.
-    const BAD_FD: i32 = 9;
-    matches!(
-        err.kind(),
-        io::ErrorKind::InvalidInput | io::ErrorKind::Unsupported
-    ) || err.raw_os_error() == Some(BAD_FD)
-}
-
-fn spawn_client(
-    tasks: &mut tokio::task::JoinSet<()>,
-    stream: UnixStream,
-    engine: Arc<StatuslineEngine>,
-    active_clients: Arc<AtomicUsize>,
-    client_done: Arc<Notify>,
-) {
-    active_clients.fetch_add(1, Ordering::AcqRel);
-    tasks.spawn(async move {
-        let _client_guard = ClientGuard {
-            active_clients,
-            client_done,
-        };
-        let (read_half, write_half) = stream.into_split();
-        _ = serve_connection(read_half, write_half, engine, false).await;
-    });
+    })
+    .await
 }
 
 async fn serve_connection<R, W>(
@@ -198,20 +129,6 @@ async fn dispatch_request(
         }
 
         other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
-    }
-}
-
-/// Decrements active client count and wakes the idle monitor when a client task finishes.
-struct ClientGuard {
-    active_clients: Arc<AtomicUsize>,
-    client_done: Arc<Notify>,
-}
-
-impl Drop for ClientGuard {
-    fn drop(&mut self) {
-        if self.active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.client_done.notify_one();
-        }
     }
 }
 
@@ -445,27 +362,6 @@ mod tests {
             .expect_err("non-socket path must return an error");
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(regular_file.exists());
-    }
-
-    #[test]
-    fn is_fatal_accept_error_distinguishes_fatal_from_transient_errors() {
-        assert!(is_fatal_accept_error(&io::Error::from(
-            io::ErrorKind::InvalidInput
-        )));
-        assert!(is_fatal_accept_error(&io::Error::from(
-            io::ErrorKind::Unsupported
-        )));
-        assert!(is_fatal_accept_error(&io::Error::from_raw_os_error(9)));
-
-        assert!(!is_fatal_accept_error(&io::Error::from(
-            io::ErrorKind::ConnectionAborted
-        )));
-        assert!(!is_fatal_accept_error(&io::Error::from(
-            io::ErrorKind::Interrupted
-        )));
-        assert!(!is_fatal_accept_error(&io::Error::from(
-            io::ErrorKind::WouldBlock
-        )));
     }
 
     fn sample_render_params(cwd: &str, config: &Value) -> Value {
