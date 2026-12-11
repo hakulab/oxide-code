@@ -31,7 +31,7 @@ sidebar:
 
 - **Session and Agent Lifecycle**
 
-  - Stores non-destructive SQLite transcripts supporting append, rewind, fork, and compaction epochs.
+  - Stores SQLite transcripts supporting append, rewind, non-destructive fork, and compaction epochs.
   - Delegates subagents recursively via `AgentSpawner` with depth limits and monotonically narrowing tool allowlists. See [Sessions], [Compaction], and [Subagents].
 
 - **External Plugin Protocol**
@@ -56,13 +56,13 @@ Coding-agent harnesses often introduce separate subsystems for rules, skills, wo
 | Prompt and agent guardrails    | Claude Code prompt / agent hooks, permission rules | **Lifecycle Hook + Plugin Protocol**: LLM policy checks in `ox-plugin-guard` via `hook/invoke`, `host/complete`, `host/invoke_tool` |
 | MCP servers                    | Claude Code MCP, `mcp.json`                        | **Tool + Plugin Protocol**: external tool and prompt bridge in `ox-plugin-mcp` via `tool/call` and `command/invoke`                 |
 | Persistent memory              | Claude Code auto-memory, `MEMORY.md`               | **Context Unit**: cross-session project notes injected through the `memory` section from `[memory]`                                 |
-| Session branching              | Pi session tree / `/fork`, transcript checkpoints  | **Session and Agent Lifecycle**: append-only SQLite session tree with `/fork`, `/rewind`, and `/compact`                            |
+| Session branching              | Pi session tree / `/fork`, transcript checkpoints  | **Session and Agent Lifecycle**: SQLite session tree with `/fork`, `/rewind`, and non-destructive `/compact` epochs                 |
 | Statusline and custom UI       | Pi custom UI, statusline scripts                   | **Plugin Protocol**: live footer via `ox-plugin-statusline` and interactive [Plugin UI] views                                       |
 | Packages and extensions        | Pi extensions and packages                         | **Plugin Protocol + Config**: out-of-process `ox-protocol` v1 `[[plugins]]` and declarative `package_roots`                         |
 
 ## Plugin Boundary
 
-`ox-core` owns the agent loop, provider wire adapters, SQLite persistence, tool registry, and extension hosts. Official plugins under `plugins/` are standalone executables that depend only on leaf protocol crates with no Rust crate dependency on `ox-core` internals. See [Architecture Overview].
+`ox-core` owns the agent loop, provider wire adapters, SQLite persistence, tool registry, and extension hosts. Official plugins under `plugins/` are standalone executables that depend only on shared leaf crates with no Rust crate dependency on `ox-core` internals. See [Architecture Overview].
 
 Before adding a feature to `ox-core`, check these questions:
 
