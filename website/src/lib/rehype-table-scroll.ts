@@ -15,22 +15,10 @@ interface HastParent {
 
 type HastNode = HastElement | HastParent;
 
-function isElement(node: HastNode): node is HastElement {
-  return node.type === 'element' && 'tagName' in node;
-}
-
-function isTableScrollWrapper(node: HastNode): boolean {
-  if (!isElement(node)) {
-    return false;
-  }
-  const className = node.properties?.className;
-  if (Array.isArray(className)) {
-    return className.includes('table-scroll');
-  }
-  if (typeof className === 'string') {
-    return className.split(/\s+/).includes('table-scroll');
-  }
-  return false;
+export function rehypeTableScroll() {
+  return (tree: HastNode): void => {
+    wrapTables(tree);
+  };
 }
 
 function wrapTables(node: HastNode): void {
@@ -56,8 +44,20 @@ function wrapTables(node: HastNode): void {
   }
 }
 
-export function rehypeTableScroll() {
-  return (tree: HastNode): void => {
-    wrapTables(tree);
-  };
+function isTableScrollWrapper(node: HastNode): boolean {
+  if (!isElement(node)) {
+    return false;
+  }
+  const className = node.properties?.className;
+  if (Array.isArray(className)) {
+    return className.includes('table-scroll');
+  }
+  if (typeof className === 'string') {
+    return className.split(/\s+/).includes('table-scroll');
+  }
+  return false;
+}
+
+function isElement(node: HastNode): node is HastElement {
+  return node.type === 'element' && 'tagName' in node;
 }

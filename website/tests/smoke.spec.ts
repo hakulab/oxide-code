@@ -183,7 +183,7 @@ test.describe('oxide-code docs smoke tests', () => {
     ]) {
       await page.setViewportSize(viewport);
 
-      for (const path of ['/reference/plugins/', '/reference/core/performance/']) {
+      for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
         await page.goto(path);
 
         const layout = await page.evaluate(() => {
@@ -203,7 +203,6 @@ test.describe('oxide-code docs smoke tests', () => {
         expect(layout.hasScrollableWrapper).toBe(true);
       }
 
-      await page.goto('/reference/plugins/');
       for (const identifier of ['ox-core', 'ox-plugin-statusline']) {
         const rects = await page
           .locator('.sl-markdown-content td code', { hasText: identifier })
