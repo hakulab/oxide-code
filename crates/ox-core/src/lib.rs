@@ -13,6 +13,7 @@ pub mod compaction;
 pub mod config;
 pub mod frontmatter;
 pub mod hooks;
+pub mod mailbox;
 pub mod memory;
 pub mod message;
 pub mod plugin;

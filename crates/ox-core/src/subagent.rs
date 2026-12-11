@@ -1,6 +1,7 @@
 //! Unified subagent spawning (`Agent` + [`SpawnSpec`]) and the `invoke_subagent` tool.
 
 mod resolver;
+pub mod team;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+pub use self::team::{TeamHandle, TeammateSnapshot, TeammateState};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
     DEFAULT_MAX_TURNS, RunOptions,
@@ -225,6 +227,14 @@ pub enum SpawnError {
     /// The agent event stream ended before emitting a terminal event.
     #[error("subagent stream ended unexpectedly without completion")]
     UnexpectedEnd,
+
+    /// Teammate name was empty, whitespace-only, or reserved.
+    #[error("invalid teammate name `{0}`")]
+    InvalidTeammateName(String),
+
+    /// A teammate with the given name is already registered in the team.
+    #[error("duplicate teammate name `{0}`")]
+    DuplicateTeammate(String),
 }
 
 /// Outcome of a completed subagent run.
