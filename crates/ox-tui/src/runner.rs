@@ -101,7 +101,7 @@ type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
 /// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
 pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     if app.session_store().is_none()
-        && let Some(store) = agent.session_store()
+        && let Some((store, _)) = agent.session()
     {
         app.set_session_store(Arc::clone(store));
     }
@@ -130,7 +130,7 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
                             .with_cancel(cancel),
                     )
             },
-            on_rewind: |turn_index, _messages: &[Message]| {
+            on_rewind: |turn_index| {
                 let agent = agent_ref
                     .try_lock()
                     .expect("agent is not concurrently locked");
@@ -365,7 +365,7 @@ where
     S: Stream<Item = io::Result<Event>> + Unpin,
     Sig: Stream<Item = SignalEvent> + Unpin,
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    R: FnMut(usize) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
     W: FnMut(&str) -> Result<Vec<Message>>,
@@ -599,7 +599,7 @@ where
     B: Backend,
     B::Error: Send + Sync + 'static,
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    R: FnMut(usize) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
     W: FnMut(&str) -> Result<Vec<Message>>,

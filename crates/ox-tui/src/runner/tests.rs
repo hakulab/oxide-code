@@ -75,7 +75,7 @@ const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 type BoxedStartTurn<'a> =
     Box<dyn FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream + 'a>;
-type NoopRewind = fn(usize, &[Message]) -> Result<(), String>;
+type NoopRewind = fn(usize) -> Result<(), String>;
 type NoopEditor<B> = fn(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>;
 type BoxedFork<'a> =
     Box<dyn FnMut(Option<usize>) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> + 'a>;
@@ -96,7 +96,7 @@ type NoopLoopHandlers<'a, B> = LoopHandlers<
 fn noop_loop_handlers<'a, B: SyncOutputBackend>() -> NoopLoopHandlers<'a, B> {
     LoopHandlers {
         start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
-        on_rewind: |_, _| Ok(()),
+        on_rewind: |_| Ok(()),
         open_editor: |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         fork_session: Box::new(|_| Ok(None)),
         switch_session: |_| anyhow::bail!("no session store configured"),
@@ -119,7 +119,7 @@ where
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    R: FnMut(usize) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome>,
 {
     let mut signals = stream::pending();

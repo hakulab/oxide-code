@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use globset::GlobBuilder;
+use globset::Glob;
 use ox_protocol::plugin::PluginHookSubscription;
 pub use ox_protocol::plugin::{HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision};
 use serde::{Deserialize, Serialize};
@@ -539,9 +539,7 @@ pub(crate) fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str
 
 /// Matches `text` against a glob `pattern` (`*`, `**`, `?`, `{a,b}`).
 pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
-    GlobBuilder::new(pattern)
-        .build()
-        .is_ok_and(|glob| glob.compile_matcher().is_match(text))
+    Glob::new(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(text))
 }
 
 #[cfg(test)]

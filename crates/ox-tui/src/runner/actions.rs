@@ -37,7 +37,7 @@ where
     B: Backend,
     B::Error: Send + Sync + 'static,
     F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize, &[Message]) -> Result<(), String>,
+    R: FnMut(usize) -> Result<(), String>,
     E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
     K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
     W: FnMut(&str) -> Result<Vec<Message>>,
@@ -65,7 +65,7 @@ where
         }
 
         AppAction::Rewind { turn_index, .. } => {
-            if let Err(err) = (ctx.handlers.on_rewind)(turn_index, ctx.app.messages()) {
+            if let Err(err) = (ctx.handlers.on_rewind)(turn_index) {
                 ctx.app
                     .push_system_message(format!("failed to rewind session: {err}"));
             }

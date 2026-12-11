@@ -313,11 +313,6 @@ impl Agent {
             .map(|(store, id)| (store, id.as_str()))
     }
 
-    /// Returns the attached [`SessionStore`], if any.
-    pub fn session_store(&self) -> Option<&Arc<Mutex<SessionStore>>> {
-        self.runtime.session.as_ref().map(|(store, _)| store)
-    }
-
     /// Updates the active session identifier when a [`SessionStore`] is attached.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         if let Some((_, active_id)) = &mut self.runtime.session {

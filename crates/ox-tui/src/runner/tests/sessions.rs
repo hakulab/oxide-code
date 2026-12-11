@@ -47,15 +47,15 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
     key_events.push(Ok(Event::Key(key(KeyCode::Enter))));
 
     let mut events = Box::pin(stream::iter(key_events));
-    let mut observed: Option<(usize, usize)> = None;
+    let mut observed: Option<usize> = None;
 
     run_test_loop(
         &mut terminal,
         &mut app,
         &mut events,
         |_, _, _| Box::pin(stream::empty()),
-        |turn_index, messages| {
-            observed = Some((turn_index, messages.len()));
+        |turn_index| {
+            observed = Some(turn_index);
             Err("sqlite locked".into())
         },
         |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
@@ -63,7 +63,8 @@ async fn run_loop_invokes_rewind_callback_and_surfaces_errors() {
     .await
     .expect("run_loop should handle rewind cleanly");
 
-    assert_eq!(observed, Some((1, 2)));
+    assert_eq!(observed, Some(1));
+    assert_eq!(app.messages().len(), 2);
     assert_eq!(app.input(), "second");
     assert_eq!(
         app.entries().last(),
