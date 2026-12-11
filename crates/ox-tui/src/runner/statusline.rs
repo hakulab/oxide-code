@@ -165,15 +165,34 @@ impl StatuslineRefresher {
 }
 
 fn is_width_only_change(prev: &StatusLineInput, next: &StatusLineInput) -> bool {
-    prev.width != next.width
-        && prev.cwd == next.cwd
-        && prev.model == next.model
-        && prev.context == next.context
-        && prev.status == next.status
-        && prev.expanded == next.expanded
-        && prev.theme == next.theme
-        && prev.glyphs == next.glyphs
-        && prev.config == next.config
+    let StatusLineInput {
+        cwd,
+        model,
+        context,
+        status,
+        width,
+        expanded,
+        cost_usd,
+        output_tokens_per_sec,
+        active_subagents,
+        reasoning_effort,
+        theme,
+        glyphs,
+        config,
+    } = prev;
+    *width != next.width
+        && *cwd == next.cwd
+        && *model == next.model
+        && *context == next.context
+        && *status == next.status
+        && *expanded == next.expanded
+        && *cost_usd == next.cost_usd
+        && *output_tokens_per_sec == next.output_tokens_per_sec
+        && *active_subagents == next.active_subagents
+        && *reasoning_effort == next.reasoning_effort
+        && *theme == next.theme
+        && *glyphs == next.glyphs
+        && *config == next.config
 }
 
 fn spawn_plugin_worker() -> mpsc::UnboundedSender<PluginWorkerRequest> {

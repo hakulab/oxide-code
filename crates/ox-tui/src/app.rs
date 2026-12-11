@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
-use ox_core::client::Usage;
+use ox_core::catalog::ModelPricing;
+use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::{estimate_message_tokens, extract_prior_summary};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
@@ -230,6 +231,20 @@ impl App {
         self
     }
 
+    /// Sets optional model pricing rates used to estimate turn and session costs.
+    #[must_use]
+    pub const fn with_model_pricing(mut self, pricing: ModelPricing) -> Self {
+        self.usage.model_pricing = Some(pricing);
+        self
+    }
+
+    /// Sets the active reasoning effort level reported in [`StatusLineInput`].
+    #[must_use]
+    pub const fn with_reasoning_effort(mut self, effort: ReasoningEffort) -> Self {
+        self.session.reasoning_effort = Some(effort);
+        self
+    }
+
     /// Sets the auto-compaction threshold percentage (`0..=100`) reported in context snapshots.
     #[must_use]
     pub const fn with_auto_compact_threshold_pct(mut self, pct: u8) -> Self {
@@ -300,6 +315,11 @@ impl App {
     /// Returns the configured provider name, if any.
     pub fn provider(&self) -> Option<&str> {
         self.session.provider.as_deref()
+    }
+
+    /// Returns the active reasoning effort level, if configured.
+    pub const fn reasoning_effort(&self) -> Option<ReasoningEffort> {
+        self.session.reasoning_effort
     }
 
     /// Returns the active session identifier, if any.
@@ -486,6 +506,39 @@ impl App {
     /// Returns the configured model context window size in tokens, if known.
     pub const fn context_window(&self) -> Option<u64> {
         self.usage.context_window
+    }
+
+    /// Returns the configured per-model pricing rates, if any.
+    pub const fn model_pricing(&self) -> Option<ModelPricing> {
+        self.usage.model_pricing
+    }
+
+    /// Returns cumulative estimated session cost in micro-dollars, when pricing is configured and
+    /// at least one turn has been estimated.
+    pub const fn session_cost_micros(&self) -> Option<i64> {
+        self.usage.session_cost_micros
+    }
+
+    /// Returns cumulative estimated session cost in USD, when available.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only USD conversion from accumulated micro-dollars"
+    )]
+    pub fn session_cost_usd(&self) -> Option<f64> {
+        self.usage
+            .session_cost_micros
+            .map(|micros| (micros as f64) / 1_000_000.0)
+    }
+
+    /// Returns the latest completed turn's output token throughput in tokens / s, if available.
+    pub const fn output_tokens_per_sec(&self) -> Option<f64> {
+        self.usage.last_output_tokens_per_sec
+    }
+
+    /// Records the latest completed turn's output token throughput from `output_tokens` and
+    /// `duration_ms`.
+    pub fn record_turn_throughput(&mut self, output_tokens: u64, duration_ms: Option<i64>) {
+        self.usage.record_throughput(output_tokens, duration_ms);
     }
 }
 

@@ -1,6 +1,7 @@
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
-use ox_core::client::Usage;
+use ox_core::catalog::ModelPricing;
+use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::test_support::TEST_MODEL;
 use ox_protocol::tui::GlyphsInput;
 use ratatui::Terminal;
@@ -15,6 +16,7 @@ use super::{
     ThemeInput, parse_ansi_lines, parse_single_ansi_line, render_statusline,
     run_statusline_command, statusline_height, theme_input_from_theme,
 };
+use crate::app::{SubagentState, SubagentStatus};
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
@@ -34,6 +36,10 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         status: "idle".into(),
         width: 80,
         expanded: false,
+        cost_usd: None,
+        output_tokens_per_sec: None,
+        active_subagents: None,
+        reasoning_effort: None,
         theme: ThemeInput::default(),
         glyphs: GlyphsInput::default(),
         config: Value::Object(serde_json::Map::new()),
@@ -118,6 +124,10 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
         status: "idle".into(),
         width: 100,
         expanded: true,
+        cost_usd: Some(0.0125),
+        output_tokens_per_sec: Some(48.0),
+        active_subagents: Some(1),
+        reasoning_effort: Some("high".into()),
         theme: theme_input_from_theme(&Theme::default()),
         glyphs: GlyphsInput {
             ascii: false,
@@ -251,4 +261,43 @@ fn statusline_input_tracks_streaming_and_tool_statuses_and_formats_all_theme_col
         assert_eq!(style.fg.as_deref(), expected);
         assert_eq!(style.bold, Some(false));
     }
+}
+
+#[test]
+fn statusline_input_from_app_populates_telemetry_fields() {
+    let pricing = ModelPricing {
+        input: 3.0,
+        output: 15.0,
+        cache_read: 0.3,
+        cache_write: 0.0,
+    };
+    let mut app = test_app()
+        .with_model_pricing(pricing)
+        .with_reasoning_effort(ReasoningEffort::Xhigh);
+
+    let initial = app.statusline_input(100);
+    assert_eq!(initial.cost_usd, None);
+    assert_eq!(initial.output_tokens_per_sec, None);
+    assert_eq!(initial.active_subagents, None);
+    assert_eq!(initial.reasoning_effort.as_deref(), Some("xhigh"));
+
+    app.apply_agent_event(AgentEvent::TurnUsage(Usage {
+        input_tokens: 1_000,
+        output_tokens: 200,
+        cache_read_tokens: 0,
+        cache_write_tokens: 0,
+        reasoning_tokens: 50,
+    }));
+    app.record_turn_throughput(200, Some(2_000));
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "explorer".into(),
+        state: SubagentState::Running("rg".into()),
+    });
+
+    let updated = app.statusline_input(100);
+    assert_eq!(updated.cost_usd, Some(0.006));
+    assert_eq!(updated.output_tokens_per_sec, Some(100.0));
+    assert_eq!(updated.active_subagents, Some(1));
+    assert_eq!(updated.reasoning_effort.as_deref(), Some("xhigh"));
 }

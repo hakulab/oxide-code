@@ -32,6 +32,7 @@ input_modalities = ["text", "image"]
 | `supported_efforts`    | `string[]` | `[]`       | Optional list of accepted `reasoning_effort` levels                  |
 | `input_modalities`     | `string[]` | `["text"]` | Accepted input modalities (`text`, `image`, `pdf`, `audio`, `video`) |
 | `max_attachment_bytes` | `integer`  | None       | Optional maximum attachment payload size in bytes                    |
+| `pricing`              | `table`    | None       | Optional per-model token pricing rates in USD per million tokens     |
 
 ## Local Catalog Overrides
 
@@ -44,6 +45,33 @@ input_modalities = ["text", "image"]
 | Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
 
 Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
+
+## Optional Custom Pricing
+
+The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `~/.config/ox/models.toml` or `.ox/models.toml` to enable local cost estimation:
+
+```toml
+[[models]]
+id = "my-local-model"
+provider_wire = "openai"
+context_window = 131072
+max_output_tokens = 16384
+
+[models.pricing]
+input = 3.0
+output = 15.0
+cache_read = 0.3
+cache_write = 3.75
+```
+
+| Field         | Type    | Default  | Description                              |
+| ------------- | ------- | -------- | ---------------------------------------- |
+| `input`       | `float` | Required | USD per million input tokens             |
+| `output`      | `float` | Required | USD per million output tokens            |
+| `cache_read`  | `float` | `0.0`    | USD per million cache-read input tokens  |
+| `cache_write` | `float` | `0.0`    | USD per million cache-write input tokens |
+
+Every rate must be a finite non-negative number, and unknown keys are rejected. When pricing is configured for the active model, `ox` estimates per-turn `cost_micros` (1 USD = 1,000,000 micros) in `usage_events` for `/stats` and accumulates `cost_usd` in `StatusLineInput`. `reasoning_tokens` is excluded from the sum because providers already count reasoning tokens inside `output_tokens`.
 
 ## Reasoning Effort Clamping
 

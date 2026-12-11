@@ -8,7 +8,7 @@ use ox_sys::fs::read_optional;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::client::ReasoningEffort;
+use crate::client::{ReasoningEffort, Usage};
 use crate::config::ProviderWire;
 
 const BUILTIN_CATALOG_TOML: &str = include_str!("../catalog/models.toml");
@@ -45,8 +45,112 @@ fn default_input_modalities() -> Vec<InputModality> {
     vec![InputModality::Text]
 }
 
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde skip_serializing_if passes field values by reference"
+)]
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+fn validate_rate(field: &str, value: f64) -> Result<f64, String> {
+    if !value.is_finite() || value < 0.0 {
+        return Err(format!(
+            "pricing.{field} must be a finite non-negative number, got {value}"
+        ));
+    }
+    Ok(if value == 0.0 { 0.0 } else { value })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawModelPricing {
+    input: f64,
+    output: f64,
+    #[serde(default)]
+    cache_read: f64,
+    #[serde(default)]
+    cache_write: f64,
+}
+
+/// Optional per-model token pricing rates in USD per million tokens.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(try_from = "RawModelPricing")]
+pub struct ModelPricing {
+    /// Cost in USD per million input tokens.
+    pub input: f64,
+    /// Cost in USD per million output tokens.
+    pub output: f64,
+    /// Cost in USD per million cache-read input tokens.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_read: f64,
+    /// Cost in USD per million cache-write input tokens.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: f64,
+}
+
+impl TryFrom<RawModelPricing> for ModelPricing {
+    type Error = String;
+
+    fn try_from(raw: RawModelPricing) -> Result<Self, Self::Error> {
+        Ok(Self {
+            input: validate_rate("input", raw.input)?,
+            output: validate_rate("output", raw.output)?,
+            cache_read: validate_rate("cache_read", raw.cache_read)?,
+            cache_write: validate_rate("cache_write", raw.cache_write)?,
+        })
+    }
+}
+
+impl ModelPricing {
+    /// Returns `true` when every pricing rate is finite and non-negative.
+    #[must_use]
+    pub const fn is_valid(&self) -> bool {
+        self.input.is_finite()
+            && self.input >= 0.0
+            && self.output.is_finite()
+            && self.output >= 0.0
+            && self.cache_read.is_finite()
+            && self.cache_read >= 0.0
+            && self.cache_write.is_finite()
+            && self.cache_write >= 0.0
+    }
+
+    /// Estimates the cost in micro-dollars (1 USD = 1,000,000 micros) for `usage`.
+    ///
+    /// Rates are in USD per million tokens, so multiplying token counts by their rates yields
+    /// micro-dollars directly. `reasoning_tokens` is excluded because providers already count
+    /// reasoning tokens inside `output_tokens`, and `input_tokens` is already net of
+    /// `cache_read_tokens`. Returns `None` when any rate is invalid or the total is non-finite or
+    /// negative, and saturates at `i64::MAX` on overflow.
+    #[must_use]
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        reason = "f64 token cost arithmetic rounds to micro-dollars and saturates at i64::MAX"
+    )]
+    pub fn estimate_cost_micros(&self, usage: &Usage) -> Option<i64> {
+        if !self.is_valid() {
+            return None;
+        }
+        let total = (usage.input_tokens as f64) * self.input
+            + (usage.output_tokens as f64) * self.output
+            + (usage.cache_read_tokens as f64) * self.cache_read
+            + (usage.cache_write_tokens as f64) * self.cache_write;
+        if !total.is_finite() || total < 0.0 {
+            return None;
+        }
+        let rounded = total.round();
+        if rounded >= i64::MAX as f64 {
+            Some(i64::MAX)
+        } else {
+            Some(rounded as i64)
+        }
+    }
+}
+
 /// Objective metadata for a single model in a [`ModelCatalog`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CatalogModel {
     /// Unique wire model identifier (for example `gemini-4-carbon`).
@@ -75,6 +179,9 @@ pub struct CatalogModel {
     /// Optional maximum attachment payload size in bytes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_attachment_bytes: Option<u64>,
+    /// Optional user-configured token pricing rates in USD per million tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing: Option<ModelPricing>,
 }
 
 impl CatalogModel {
@@ -134,6 +241,13 @@ impl CatalogModel {
             .max()
             .or_else(|| self.supported_efforts.iter().copied().min())
     }
+
+    /// Estimates the cost in micro-dollars for `usage` using [`Self::pricing`], returning `None`
+    /// when pricing is unset or invalid.
+    #[must_use]
+    pub fn estimate_cost_micros(&self, usage: &Usage) -> Option<i64> {
+        self.pricing?.estimate_cost_micros(usage)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -144,7 +258,7 @@ struct RawCatalog {
 }
 
 /// Collection of [`CatalogModel`] entries keyed by model identifier.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct ModelCatalog {
     models: BTreeMap<String, CatalogModel>,
 }
@@ -576,5 +690,141 @@ mod tests {
         assert!(multimodal.supports_media_type("audio/mpeg"));
         assert!(multimodal.supports_media_type("video/mp4"));
         assert!(!multimodal.supports_media_type("application/octet-stream"));
+    }
+
+    #[test]
+    fn pricing_parsing_defaults_normalization_and_validation() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "basic-priced"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 16384
+
+            [models.pricing]
+            input = -0.0
+            output = 12.5
+
+            [[models]]
+            id = "full-priced"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 8192
+            pricing = { input = 3.0, output = 15.0, cache_read = 0.3, cache_write = 3.75 }
+        "#})
+        .unwrap();
+
+        let basic = catalog.get("basic-priced").unwrap();
+        let basic_pricing = basic.pricing.expect("basic pricing parsed");
+        assert_eq!(basic_pricing.input.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(basic_pricing.output, 12.5);
+        assert_eq!(basic_pricing.cache_read, 0.0);
+        assert_eq!(basic_pricing.cache_write, 0.0);
+        assert!(basic_pricing.is_valid());
+        let serialized_basic = toml::to_string(&basic_pricing).unwrap();
+        assert!(!serialized_basic.contains("cache_read"));
+        assert!(!serialized_basic.contains("cache_write"));
+
+        let full = catalog.get("full-priced").unwrap();
+        let full_pricing = full.pricing.expect("full pricing parsed");
+        assert_eq!(full_pricing.input, 3.0);
+        assert_eq!(full_pricing.output, 15.0);
+        assert_eq!(full_pricing.cache_read, 0.3);
+        assert_eq!(full_pricing.cache_write, 3.75);
+
+        let invalid_cases = [
+            "pricing = { input = -1.0, output = 2.0 }",
+            "pricing = { input = 1.0, output = -0.01 }",
+            "pricing = { input = 1.0, output = 2.0, cache_read = -0.1 }",
+            "pricing = { input = 1.0, output = 2.0, cache_write = -0.1 }",
+            "pricing = { input = nan, output = 2.0 }",
+            "pricing = { input = 1.0, output = inf }",
+            "pricing = { input = 1.0, output = 2.0, extra = 3.0 }",
+        ];
+        for case in invalid_cases {
+            let raw = formatdoc! {r#"
+                [[models]]
+                id = "bad-pricing"
+                provider_wire = "openai"
+                context_window = 32768
+                max_output_tokens = 4096
+                {case}
+            "#};
+            assert!(
+                ModelCatalog::from_toml(&raw).is_err(),
+                "expected pricing error for: {case}"
+            );
+        }
+    }
+
+    #[test]
+    fn estimate_cost_micros_handles_cache_rounding_zero_invalid_and_overflow() {
+        let pricing = ModelPricing {
+            input: 3.0,
+            output: 15.0,
+            cache_read: 0.3,
+            cache_write: 3.75,
+        };
+        let usage = Usage {
+            input_tokens: 1_000,
+            output_tokens: 500,
+            reasoning_tokens: 200,
+            cache_read_tokens: 4_000,
+            cache_write_tokens: 100,
+        };
+        assert_eq!(pricing.estimate_cost_micros(&usage), Some(12_075));
+
+        let rounding_pricing = ModelPricing {
+            input: 0.15,
+            output: 0.6,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let rounding_usage = Usage {
+            input_tokens: 3,
+            output_tokens: 1,
+            ..Usage::default()
+        };
+        assert_eq!(
+            rounding_pricing.estimate_cost_micros(&rounding_usage),
+            Some(1)
+        );
+
+        let zero_pricing = ModelPricing {
+            input: 0.0,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        assert_eq!(zero_pricing.estimate_cost_micros(&usage), Some(0));
+
+        let overflow_pricing = ModelPricing {
+            input: 1e12,
+            output: 0.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        let huge_usage = Usage {
+            input_tokens: u64::MAX,
+            ..Usage::default()
+        };
+        assert_eq!(
+            overflow_pricing.estimate_cost_micros(&huge_usage),
+            Some(i64::MAX)
+        );
+
+        let invalid_pricing = ModelPricing {
+            input: -1.0,
+            output: 2.0,
+            cache_read: 0.0,
+            cache_write: 0.0,
+        };
+        assert!(!invalid_pricing.is_valid());
+        assert_eq!(invalid_pricing.estimate_cost_micros(&usage), None);
+
+        let mut model = crate::test_support::test_catalog_model(vec![InputModality::Text], None);
+        assert_eq!(model.estimate_cost_micros(&usage), None);
+        model.pricing = Some(pricing);
+        assert_eq!(model.estimate_cost_micros(&usage), Some(12_075));
     }
 }

@@ -17,7 +17,8 @@ use ox_tui::{
 };
 
 use crate::runtime::{
-    RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort, resolve_workdir,
+    ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
+    resolve_workdir,
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
@@ -213,8 +214,7 @@ fn build_chat_app(
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         state_store,
-        model.display_name.clone(),
-        model.context_window,
+        model,
     );
     Ok(app)
 }
@@ -287,17 +287,22 @@ fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {
 fn apply_optional_app_metadata(
     mut app: App,
     state_store: Option<StateStore>,
-    model_display_name: Option<String>,
-    context_window: Option<u64>,
+    model: &ModelRuntime,
 ) -> App {
     if let Some(state_store) = state_store {
         app = app.with_state_store(Arc::new(Mutex::new(state_store)));
     }
-    if let Some(name) = model_display_name {
+    if let Some(name) = model.display_name.clone() {
         app = app.with_model_display_name(name);
     }
-    if let Some(window) = context_window {
+    if let Some(window) = model.context_window {
         app = app.with_context_window(window);
+    }
+    if let Some(pricing) = model.catalog_model.as_ref().and_then(|entry| entry.pricing) {
+        app = app.with_model_pricing(pricing);
+    }
+    if let Some(effort) = model.reasoning_effort {
+        app = app.with_reasoning_effort(effort);
     }
     app
 }
