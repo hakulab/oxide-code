@@ -64,11 +64,13 @@ pub fn parse_verdict(raw: &str) -> Result<GuardVerdict> {
         }
     }
 
-    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}'))
-        && start < end
-        && let Ok(verdict) = serde_json::from_str::<GuardVerdict>(&trimmed[start..=end])
-    {
-        return Ok(verdict);
+    for (start, _) in trimmed.match_indices('{') {
+        if let Some(Ok(verdict)) = serde_json::Deserializer::from_str(&trimmed[start..])
+            .into_iter::<GuardVerdict>()
+            .next()
+        {
+            return Ok(verdict);
+        }
     }
 
     bail!("guard response did not contain a valid JSON verdict object")
@@ -141,6 +143,16 @@ mod tests {
                     reason: None,
                     system_message: None,
                     additional_context: Some("Verified.".to_owned()),
+                },
+            ),
+            (
+                "inline object after earlier braces in prose",
+                r#"Inspected {foo: bar} snippet. Final verdict: {"ok": false, "reason": "Bad diff"}."#,
+                GuardVerdict {
+                    ok: false,
+                    reason: Some("Bad diff".to_owned()),
+                    system_message: None,
+                    additional_context: None,
                 },
             ),
         ];

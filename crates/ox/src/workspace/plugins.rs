@@ -30,8 +30,7 @@ use super::callback::{ScopedHostCallback, WorkspaceHostCallback};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutoEnablePolicy {
     Always,
-    WhenGuardConfigured,
-    WhenMcpConfigured,
+    WhenConfigured(&'static [&'static str]),
 }
 
 #[derive(Clone, Copy)]
@@ -64,13 +63,13 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
     OfficialPluginSpec {
         name: "guard",
         binary: "ox-plugin-guard",
-        policy: AutoEnablePolicy::WhenGuardConfigured,
+        policy: AutoEnablePolicy::WhenConfigured(&["guard.toml"]),
         default_timeout_ms: Some(0),
     },
     OfficialPluginSpec {
         name: "mcp",
         binary: "ox-plugin-mcp",
-        policy: AutoEnablePolicy::WhenMcpConfigured,
+        policy: AutoEnablePolicy::WhenConfigured(&["mcp.toml", "mcp.json"]),
         default_timeout_ms: None,
     },
 ];
@@ -129,20 +128,8 @@ fn resolve_effective_plugins_with_ctx(
         let discovered_config = match spec.policy {
             AutoEnablePolicy::Always => None,
 
-            AutoEnablePolicy::WhenGuardConfigured => {
-                let discovered = discover_plugin_config(ctx, &["guard.toml"]);
-                let active = discovered.is_some()
-                    || user_entry.as_ref().is_some_and(|entry| {
-                        entry.enabled == Some(true) || is_non_empty_config(&entry.config)
-                    });
-                if !active {
-                    continue;
-                }
-                discovered
-            }
-
-            AutoEnablePolicy::WhenMcpConfigured => {
-                let discovered = discover_plugin_config(ctx, &["mcp.toml", "mcp.json"]);
+            AutoEnablePolicy::WhenConfigured(filenames) => {
+                let discovered = discover_plugin_config(ctx, filenames);
                 let active = discovered.is_some()
                     || user_entry.as_ref().is_some_and(|entry| {
                         entry.enabled == Some(true) || is_non_empty_config(&entry.config)

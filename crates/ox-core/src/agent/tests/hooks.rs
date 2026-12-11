@@ -9,7 +9,7 @@ use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_re
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
-use crate::test_support::{AgentTestBuilder, ScriptedWire, text_turn, tool_call_turn};
+use crate::test_support::{AgentTestBuilder, ScriptedWire, events_turn, text_turn, tool_call_turn};
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
@@ -159,6 +159,59 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
     let post_payload = std::fs::read_to_string(&post_marker).expect("read post payload");
     assert!(post_payload.contains("PostToolUse"));
     assert!(post_payload.contains("rewritten.txt"));
+}
+
+#[tokio::test]
+async fn post_tool_use_receives_last_assistant_message_from_same_turn() {
+    let dir = tempdir().expect("create tempdir");
+    let post_marker = dir.path().join("post-msg.json");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::TextDelta("Writing the file now.".into()),
+            ResponseEvent::ToolCall {
+                id: "call_post_msg".into(),
+                name: "write".into(),
+                arguments: json!({ "path": "note.txt", "content": "hi\n" }),
+                thought_signature: None,
+            },
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn("All set."),
+    ]));
+
+    let hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::PostToolUse,
+        Some("write"),
+        format!("cat > '{}'", post_marker.display()),
+    )]);
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_hooks(hooks);
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("write note")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(matches!(
+        events.last(),
+        Some(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 2,
+            ..
+        })
+    ));
+
+    let post_payload = std::fs::read_to_string(&post_marker).expect("read post payload");
+    let parsed: crate::hooks::HookInput =
+        serde_json::from_str(&post_payload).expect("parse PostToolUse HookInput");
+    assert_eq!(parsed.event, HookEvent::PostToolUse);
+    assert_eq!(
+        parsed.last_assistant_message.as_deref(),
+        Some("Writing the file now.")
+    );
 }
 
 #[tokio::test]
