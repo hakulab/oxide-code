@@ -938,6 +938,30 @@ fn fork_session_clamps_seq_and_survives_parent_deletion() {
 }
 
 #[test]
+fn fork_session_with_title_overrides_or_inherits_source_title() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("parent-1", "Original Title", TEST_MODEL, "/work")
+        .expect("create parent");
+    store
+        .append_message("parent-1", &Message::user("hello"))
+        .expect("append message");
+
+    let custom = store
+        .fork_session_with_title("parent-1", ForkPoint::Head, Some("Custom Fork"))
+        .expect("fork with custom title");
+    assert_eq!(custom.title, "Custom Fork");
+    assert_eq!(custom.parent_session_id.as_deref(), Some("parent-1"));
+    assert_eq!(custom.forked_from_seq, Some(0));
+
+    let inherited = store
+        .fork_session_with_title("parent-1", ForkPoint::Head, None)
+        .expect("fork with inherited title");
+    assert_eq!(inherited.title, "Original Title");
+    assert_eq!(inherited.parent_session_id.as_deref(), Some("parent-1"));
+}
+
+#[test]
 fn compaction_persistence_and_fork() {
     let dir = tempdir().expect("create tempdir");
     let db_path = dir.path().join("sessions.db");
@@ -1204,5 +1228,84 @@ fn load_recent_messages_returns_tail_in_chronological_order_and_respects_compact
             Message::user("m2"),
             Message::assistant("m3"),
         ]
+    );
+}
+
+#[test]
+fn create_child_session_links_parent_and_rejects_missing_parent() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("parent-1", "Parent", TEST_MODEL, "/work")
+        .expect("create parent");
+
+    let child = store
+        .create_child_session("child-1", "Child task", TEST_MODEL, "/work", "parent-1")
+        .expect("create child session");
+    assert_eq!(child.id, "child-1");
+    assert_eq!(child.title, "Child task");
+    assert_eq!(child.parent_session_id.as_deref(), Some("parent-1"));
+    assert_eq!(child.forked_from_seq, None);
+
+    let fetched = store
+        .get_session("child-1")
+        .expect("get child")
+        .expect("child exists");
+    assert_eq!(fetched, child);
+
+    let err = store
+        .create_child_session("orphan-1", "Orphan", TEST_MODEL, "/work", "missing-parent")
+        .expect_err("missing parent should fail");
+    assert!(matches!(err, SessionError::NotFound { id } if id == "missing-parent"));
+}
+
+#[test]
+fn list_child_sessions_returns_direct_children_in_order_with_counts() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("parent-1", "Parent", TEST_MODEL, "/work")
+        .expect("create parent");
+    store
+        .create_session("other-root", "Other", TEST_MODEL, "/work")
+        .expect("create other root");
+    store
+        .create_child_session("child-a", "First child", TEST_MODEL, "/work", "parent-1")
+        .expect("create child-a");
+    store
+        .create_child_session("child-b", "Second child", TEST_MODEL, "/work", "parent-1")
+        .expect("create child-b");
+    store
+        .create_child_session("grandchild", "Grandchild", TEST_MODEL, "/work", "child-a")
+        .expect("create grandchild");
+
+    store
+        .append_message("child-b", &Message::user("hello"))
+        .expect("append to child-b");
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET updated_at = 100 WHERE id = 'child-a'",
+            [],
+        )
+        .expect("set child-a updated_at");
+    store
+        .conn
+        .execute(
+            "UPDATE sessions SET updated_at = 200 WHERE id = 'child-b'",
+            [],
+        )
+        .expect("set child-b updated_at");
+
+    let children = store
+        .list_child_sessions("parent-1")
+        .expect("list children");
+    let ids: Vec<&str> = children.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, vec!["child-b", "child-a"]);
+    assert_eq!(children[0].message_count, 1);
+    assert_eq!(children[1].message_count, 0);
+    assert_eq!(
+        store
+            .list_child_sessions("other-root")
+            .expect("list empty children"),
+        Vec::new()
     );
 }

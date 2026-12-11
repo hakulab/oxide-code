@@ -101,7 +101,7 @@ pub struct SessionRecord {
     pub model: String,
     /// Working directory where the session was created.
     pub working_dir: String,
-    /// Identifier of the parent session when this session was created by forking.
+    /// Identifier of the parent session when forked or spawned as a child.
     pub parent_session_id: Option<String>,
     /// Inclusive sequence number in the parent session from which this session was forked.
     pub forked_from_seq: Option<i64>,
@@ -122,7 +122,7 @@ pub struct SessionSummary {
     pub model: String,
     /// Working directory where the session was created.
     pub working_dir: String,
-    /// Identifier of the parent session when this session was created by forking.
+    /// Identifier of the parent session when forked or spawned as a child.
     pub parent_session_id: Option<String>,
     /// Creation timestamp in Unix epoch milliseconds.
     pub created_at: i64,
@@ -242,6 +242,54 @@ impl SessionStore {
         })
     }
 
+    /// Creates a new child session linked to `parent_session_id` without copying parent messages.
+    pub fn create_child_session(
+        &self,
+        id: &str,
+        title: &str,
+        model: &str,
+        working_dir: &str,
+        parent_session_id: &str,
+    ) -> Result<SessionRecord, SessionError> {
+        let now = now_millis();
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+
+        let parent_exists: Option<i64> = tx
+            .query_row(
+                "SELECT 1 FROM sessions WHERE id = ?1",
+                params![parent_session_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if parent_exists.is_none() {
+            return Err(SessionError::NotFound {
+                id: parent_session_id.to_owned(),
+            });
+        }
+
+        tx.execute(
+            indoc! {"
+                INSERT INTO sessions (
+                    id, title, model, working_dir, parent_session_id, created_at, updated_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "},
+            params![id, title, model, working_dir, parent_session_id, now, now],
+        )?;
+        tx.commit()?;
+
+        Ok(SessionRecord {
+            id: id.to_owned(),
+            title: title.to_owned(),
+            model: model.to_owned(),
+            working_dir: working_dir.to_owned(),
+            parent_session_id: Some(parent_session_id.to_owned()),
+            forked_from_seq: None,
+            created_at: now,
+            updated_at: now,
+        })
+    }
+
     /// Fetches a single session by identifier, returning `None` when it does not exist.
     pub fn get_session(&self, id: &str) -> Result<Option<SessionRecord>, SessionError> {
         self.conn
@@ -285,21 +333,28 @@ impl SessionStore {
             ORDER BY s.updated_at DESC, s.id ASC
         "})?;
 
-        let rows = stmt.query_map([], |row| {
-            let message_count: i64 = row.get(7)?;
-            let compaction_count: i64 = row.get(8)?;
-            Ok(SessionSummary {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                model: row.get(2)?,
-                working_dir: row.get(3)?,
-                parent_session_id: row.get(4)?,
-                created_at: row.get(5)?,
-                updated_at: row.get(6)?,
-                message_count: usize::try_from(message_count).unwrap_or(0),
-                compaction_count: usize::try_from(compaction_count).unwrap_or(0),
-            })
-        })?;
+        let rows = stmt.query_map([], row_to_session_summary)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(SessionError::from)
+    }
+
+    /// Lists direct child sessions of `parent_id` with their persisted message and compaction
+    /// counts, ordered by `updated_at` descending and breaking ties by `id` ascending.
+    pub fn list_child_sessions(
+        &self,
+        parent_id: &str,
+    ) -> Result<Vec<SessionSummary>, SessionError> {
+        let mut stmt = self.conn.prepare(indoc! {"
+            SELECT s.id, s.title, s.model, s.working_dir, s.parent_session_id,
+                   s.created_at, s.updated_at,
+                   (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+                   (SELECT COUNT(*) FROM compactions c WHERE c.session_id = s.id)
+            FROM sessions s
+            WHERE s.parent_session_id = ?1
+            ORDER BY s.updated_at DESC, s.id ASC
+        "})?;
+
+        let rows = stmt.query_map(params![parent_id], row_to_session_summary)?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(SessionError::from)
     }
@@ -587,6 +642,22 @@ fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
         forked_from_seq: row.get(5)?,
         created_at: row.get(6)?,
         updated_at: row.get(7)?,
+    })
+}
+
+fn row_to_session_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionSummary> {
+    let message_count: i64 = row.get(7)?;
+    let compaction_count: i64 = row.get(8)?;
+    Ok(SessionSummary {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        model: row.get(2)?,
+        working_dir: row.get(3)?,
+        parent_session_id: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+        message_count: usize::try_from(message_count).unwrap_or(0),
+        compaction_count: usize::try_from(compaction_count).unwrap_or(0),
     })
 }
 

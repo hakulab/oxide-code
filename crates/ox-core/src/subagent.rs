@@ -3,8 +3,8 @@
 mod resolver;
 
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
@@ -14,15 +14,19 @@ use thiserror::Error;
 
 pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
 use crate::agent::{
-    Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS,
-    RunOptions,
+    Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
+    DEFAULT_MAX_TURNS, RunOptions,
 };
+use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::AgentProfile;
 use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::session::{SessionError, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+
+const MAX_SPAWN_TITLE_CHARS: usize = 80;
 
 /// Default maximum nesting depth for subagent delegation.
 pub const DEFAULT_MAX_DEPTH: usize = 3;
@@ -83,6 +87,23 @@ pub enum SpawnLifecycle {
     Persistent,
 }
 
+/// Persistence policy for a spawned [`Agent`] run.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SpawnPersistence {
+    /// Run in memory without writing to any [`SessionStore`].
+    #[default]
+    Ephemeral,
+    /// Create a new persisted session, optionally linked under `parent_session_id`.
+    PersistNew {
+        /// Parent session identifier for lineage tracking, if any.
+        parent_session_id: Option<String>,
+        /// Optional session title. Defaults to a concise summary of the spawn prompt.
+        title: Option<String>,
+    },
+    /// Append new messages from this run to an existing persisted session.
+    AttachSession(String),
+}
+
 /// Specification describing how to spawn an [`Agent`] for a delegated task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpawnSpec {
@@ -92,6 +113,8 @@ pub struct SpawnSpec {
     pub context: SpawnContext,
     /// Lifecycle policy (`OneShot` or `Persistent`).
     pub lifecycle: SpawnLifecycle,
+    /// Persistence policy (`Ephemeral`, `PersistNew`, or `AttachSession`).
+    pub persistence: SpawnPersistence,
     /// Working directory for tool execution.
     pub cwd: PathBuf,
     /// Optional named profile override resolved from `[profiles]`.
@@ -108,6 +131,8 @@ pub struct SpawnSpec {
     pub allowed_tools: Option<Vec<String>>,
     /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
     pub read_only: bool,
+    /// Whether lifecycle and subagent hooks fire for this run. Defaults to `true`.
+    pub fire_hooks: bool,
     /// Optional turn cap override. Falls back to the spawner's default turn cap.
     pub max_turns: Option<usize>,
     /// Optional `Stop` hook block cap override. Falls back to the spawner's default.
@@ -117,12 +142,14 @@ pub struct SpawnSpec {
 }
 
 impl SpawnSpec {
-    /// Creates a [`SpawnSpec`] with [`SpawnContext::Fresh`] and [`SpawnLifecycle::OneShot`].
+    /// Creates a [`SpawnSpec`] with [`SpawnContext::Fresh`], [`SpawnLifecycle::OneShot`], and
+    /// [`SpawnPersistence::Ephemeral`].
     pub fn new(prompt: impl Into<String>, cwd: impl Into<PathBuf>) -> Self {
         Self {
             prompt: prompt.into(),
             context: SpawnContext::Fresh,
             lifecycle: SpawnLifecycle::OneShot,
+            persistence: SpawnPersistence::Ephemeral,
             cwd: cwd.into(),
             profile: None,
             model: None,
@@ -131,9 +158,29 @@ impl SpawnSpec {
             pinned_skills: Vec::new(),
             allowed_tools: None,
             read_only: false,
+            fire_hooks: true,
             max_turns: None,
             max_stop_blocks: None,
             max_depth: None,
+        }
+    }
+
+    /// Creates a single-turn, read-only, tool-free, hook-free ephemeral fork over `history`.
+    pub fn ephemeral_fork(
+        prompt: impl Into<String>,
+        cwd: impl Into<PathBuf>,
+        history: Vec<Message>,
+    ) -> Self {
+        Self {
+            context: SpawnContext::Fork(history),
+            lifecycle: SpawnLifecycle::OneShot,
+            persistence: SpawnPersistence::Ephemeral,
+            allowed_tools: Some(Vec::new()),
+            read_only: true,
+            fire_hooks: false,
+            max_turns: Some(1),
+            max_stop_blocks: Some(0),
+            ..Self::new(prompt, cwd)
         }
     }
 }
@@ -167,6 +214,10 @@ pub enum SpawnError {
     #[error("failed to initialize provider wire: {0}")]
     WireError(String),
 
+    /// Creating, attaching, or updating a persisted session failed.
+    #[error("subagent session error: {0}")]
+    SessionError(String),
+
     /// The spawned agent reported a runtime or wire error.
     #[error("subagent error: {0}")]
     AgentError(String),
@@ -189,6 +240,16 @@ pub struct SpawnResult {
     pub stop_reason: AgentStopReason,
     /// Full conversation history from the run.
     pub messages: Vec<Message>,
+    /// Persisted session identifier when the run was backed by a [`SessionStore`].
+    pub session_id: Option<String>,
+}
+
+/// Active streaming subagent run returned by [`AgentSpawner::spawn_stream`].
+pub struct SpawnRun {
+    /// Incremental event stream emitted by the spawned [`Agent`].
+    pub stream: AgentEventStream,
+    /// Persisted session identifier when the run is backed by a [`SessionStore`].
+    pub session_id: Option<String>,
 }
 
 /// Factory that spawns real [`Agent`] instances from a [`SpawnSpec`].
@@ -197,12 +258,18 @@ pub struct AgentSpawner {
     wire: Arc<dyn Wire>,
     tools: Arc<ToolRegistry>,
     default_model: String,
+    default_context_window: Option<u64>,
+    default_max_output_tokens: Option<u32>,
+    default_reasoning_effort: Option<ReasoningEffort>,
+    default_system: Option<String>,
     default_max_turns: usize,
     default_max_stop_blocks: usize,
     default_max_depth: usize,
     current_depth: usize,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
+    attachment_resolver: Option<Arc<AttachmentResolver>>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
 }
@@ -218,15 +285,51 @@ impl AgentSpawner {
             wire,
             tools,
             default_model: default_model.into(),
+            default_context_window: None,
+            default_max_output_tokens: None,
+            default_reasoning_effort: None,
+            default_system: None,
             default_max_turns: DEFAULT_MAX_TURNS,
             default_max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             default_max_depth: DEFAULT_MAX_DEPTH,
             current_depth: 0,
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
+            attachment_resolver: None,
+            session_store: None,
             model_resolver: None,
             profiles: Arc::new(BTreeMap::new()),
         }
+    }
+
+    /// Creates an [`AgentSpawner`] inheriting wire, tools, model defaults, system prompt, hooks,
+    /// skills, attachment resolver, and session store from `agent`.
+    pub fn from_agent(agent: &Agent) -> Self {
+        let config = agent.config();
+        let mut spawner = Self::new(
+            Arc::clone(agent.wire()),
+            Arc::clone(agent.tools()),
+            config.model.clone(),
+        )
+        .with_default_system(config.system.clone())
+        .with_max_turns(config.max_turns)
+        .with_max_stop_blocks(config.max_stop_blocks)
+        .with_hooks(agent.hooks().clone())
+        .with_skills(Arc::clone(agent.skills()));
+
+        spawner.default_context_window = config.context_window;
+        spawner.default_max_output_tokens = config.max_output_tokens;
+        spawner.default_reasoning_effort = config.reasoning_effort;
+        spawner.attachment_resolver = agent.attachment_resolver().cloned();
+        spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
+        spawner
+    }
+
+    /// Sets the default system prompt inherited by forked spawns when `system_prompt` is `None`.
+    #[must_use]
+    pub fn with_default_system(mut self, system: Option<String>) -> Self {
+        self.default_system = system;
+        self
     }
 
     /// Overrides the default maximum turns for spawned agents.
@@ -257,7 +360,7 @@ impl AgentSpawner {
         self
     }
 
-    /// Attaches a [`HookRunner`] passed to every spawned [`Agent`].
+    /// Attaches a [`HookRunner`] passed to every spawned [`Agent`] when `fire_hooks` is `true`.
     #[must_use]
     pub fn with_hooks(mut self, hooks: HookRunner) -> Self {
         self.hooks = hooks;
@@ -268,6 +371,21 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.skills = skills;
+        self
+    }
+
+    /// Attaches an [`AttachmentResolver`] passed to every spawned [`Agent`].
+    #[must_use]
+    pub fn with_attachment_resolver(mut self, resolver: Arc<AttachmentResolver>) -> Self {
+        self.attachment_resolver = Some(resolver);
+        self
+    }
+
+    /// Attaches a [`SessionStore`] used for [`SpawnPersistence::PersistNew`] and
+    /// [`SpawnPersistence::AttachSession`] runs.
+    #[must_use]
+    pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
+        self.session_store = Some(store);
         self
     }
 
@@ -287,45 +405,29 @@ impl AgentSpawner {
 
     /// Spawns an [`Agent`] configured by `spec`, runs it to completion, and collects its output.
     pub async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnResult, SpawnError> {
-        let max_depth = spec.max_depth.unwrap_or(self.default_max_depth);
-        if self.current_depth >= max_depth {
-            return Err(SpawnError::MaxDepthExceeded {
-                depth: self.current_depth,
-                max_depth,
-            });
-        }
+        self.spawn_with_options(spec, RunOptions::default()).await
+    }
 
-        let target = self.resolve_model_target(
-            spec.profile.as_deref(),
-            spec.model.as_deref(),
-            spec.reasoning_effort,
-        )?;
-
-        let child_tools =
-            self.build_child_registry(spec.allowed_tools.as_deref(), spec.read_only, max_depth);
+    /// Spawns an [`Agent`] configured by `spec` and `options`, runs it to completion, persists
+    /// newly produced messages when configured, and collects its output.
+    pub async fn spawn_with_options(
+        &self,
+        spec: SpawnSpec,
+        options: RunOptions,
+    ) -> Result<SpawnResult, SpawnError> {
         let subagent_cwd = spec.cwd.clone();
-        let tool_ctx = ToolContext::new(spec.cwd);
-
-        let mut config = AgentConfig::new(target.model);
-        config.context_window = target.context_window;
-        config.max_output_tokens = target.max_output_tokens;
-        config.reasoning_effort = target.reasoning_effort;
-        config.system = spec.system_prompt;
-        config.pinned_skills = spec.pinned_skills;
-        config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
-        config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
-
-        let agent = Agent::new(target.wire, child_tools, tool_ctx, config)
-            .with_hooks(self.hooks.clone())
-            .with_skills(Arc::clone(&self.skills));
-
-        let mut messages = match spec.context {
-            SpawnContext::Fresh => Vec::new(),
-            SpawnContext::Fork(history) => history,
+        let lifecycle = spec.lifecycle;
+        let fire_hooks = spec.fire_hooks;
+        let prefix_len = match &spec.context {
+            SpawnContext::Fresh => 0,
+            SpawnContext::Fork(history) => history.len(),
         };
-        messages.push(Message::user(spec.prompt));
 
-        let mut stream = agent.run(messages, RunOptions::default());
+        let SpawnRun {
+            mut stream,
+            session_id,
+        } = self.spawn_stream(spec, options)?;
+
         let mut usage = Usage::default();
         let mut fallback_text = String::new();
         let mut outcome = Err(SpawnError::UnexpectedEnd);
@@ -341,8 +443,15 @@ impl AgentSpawner {
                     turns,
                     messages,
                 } => {
+                    if let Err(err) =
+                        self.persist_spawn_messages(session_id.as_deref(), &messages, prefix_len)
+                    {
+                        outcome = Err(err);
+                        break;
+                    }
+
                     let text = extract_final_assistant_text(&messages).unwrap_or(fallback_text);
-                    let returned_messages = match spec.lifecycle {
+                    let returned_messages = match lifecycle {
                         SpawnLifecycle::OneShot => Vec::new(),
                         SpawnLifecycle::Persistent => messages,
                     };
@@ -352,6 +461,7 @@ impl AgentSpawner {
                         turns,
                         stop_reason: reason,
                         messages: returned_messages,
+                        session_id: session_id.clone(),
                     });
                     break;
                 }
@@ -369,7 +479,7 @@ impl AgentSpawner {
             }
         }
 
-        if !self.hooks.is_empty() {
+        if fire_hooks && !self.hooks.is_empty() {
             let last_assistant_message = outcome
                 .as_ref()
                 .ok()
@@ -385,6 +495,71 @@ impl AgentSpawner {
         }
 
         outcome
+    }
+
+    /// Spawns an [`Agent`] configured by `spec` and `options`, returning its live event stream and
+    /// resolved persisted session identifier without waiting for completion.
+    ///
+    /// Callers driving the returned stream directly are responsible for persisting completed
+    /// messages from [`AgentEvent::Done`] and firing [`HookEvent::SubagentStop`] if desired.
+    ///
+    /// [`HookEvent::SubagentStop`]: crate::hooks::HookEvent::SubagentStop
+    pub fn spawn_stream(
+        &self,
+        spec: SpawnSpec,
+        options: RunOptions,
+    ) -> Result<SpawnRun, SpawnError> {
+        let max_depth = spec.max_depth.unwrap_or(self.default_max_depth);
+        if self.current_depth >= max_depth {
+            return Err(SpawnError::MaxDepthExceeded {
+                depth: self.current_depth,
+                max_depth,
+            });
+        }
+
+        let target = self.resolve_model_target(
+            spec.profile.as_deref(),
+            spec.model.as_deref(),
+            spec.reasoning_effort,
+        )?;
+
+        let session_id =
+            self.resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)?;
+
+        let child_tools =
+            self.build_child_registry(spec.allowed_tools.as_deref(), spec.read_only, max_depth);
+        let tool_ctx = ToolContext::new(spec.cwd);
+
+        let is_fork = matches!(spec.context, SpawnContext::Fork(_));
+        let mut config = AgentConfig::new(target.model);
+        config.context_window = target.context_window;
+        config.max_output_tokens = target.max_output_tokens;
+        config.reasoning_effort = target.reasoning_effort;
+        config.system = spec
+            .system_prompt
+            .or_else(|| is_fork.then(|| self.default_system.clone()).flatten());
+        config.pinned_skills = spec.pinned_skills;
+        config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
+        config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
+        config.compaction.enabled = false;
+
+        let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
+            .with_skills(Arc::clone(&self.skills));
+        if spec.fire_hooks {
+            agent = agent.with_hooks(self.hooks.clone());
+        }
+        if let Some(resolver) = &self.attachment_resolver {
+            agent = agent.with_attachment_resolver(Arc::clone(resolver));
+        }
+
+        let mut messages = match spec.context {
+            SpawnContext::Fresh => Vec::new(),
+            SpawnContext::Fork(history) => history,
+        };
+        messages.push(Message::user(spec.prompt));
+
+        let stream = agent.run(messages, options);
+        Ok(SpawnRun { stream, session_id })
     }
 
     fn resolve_model_target(
@@ -414,10 +589,68 @@ impl AgentSpawner {
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
             model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
-            context_window: None,
-            max_output_tokens: None,
-            reasoning_effort: resolved_effort,
+            context_window: self.default_context_window,
+            max_output_tokens: self.default_max_output_tokens,
+            reasoning_effort: resolved_effort.or(self.default_reasoning_effort),
         })
+    }
+
+    fn resolve_session_id(
+        &self,
+        persistence: &SpawnPersistence,
+        prompt: &str,
+        model: &str,
+        cwd: &Path,
+    ) -> Result<Option<String>, SpawnError> {
+        match persistence {
+            SpawnPersistence::Ephemeral => Ok(None),
+
+            SpawnPersistence::PersistNew {
+                parent_session_id,
+                title,
+            } => {
+                let Some(store) = &self.session_store else {
+                    return Err(SpawnError::SessionError(
+                        "no session store attached to spawner".to_owned(),
+                    ));
+                };
+                let id = generate_session_id();
+                let title = title.clone().unwrap_or_else(|| derive_spawn_title(prompt));
+                let working_dir = cwd.to_string_lossy();
+                let store = crate::lock_unpoisoned(store);
+                match parent_session_id.as_deref() {
+                    Some(parent_id) => store
+                        .create_child_session(&id, &title, model, &working_dir, parent_id)
+                        .map_err(|err| SpawnError::SessionError(err.to_string()))?,
+                    None => store
+                        .create_session(&id, &title, model, &working_dir)
+                        .map_err(|err| SpawnError::SessionError(err.to_string()))?,
+                };
+                Ok(Some(id))
+            }
+
+            SpawnPersistence::AttachSession(session_id) => {
+                let Some(store) = &self.session_store else {
+                    return Err(SpawnError::SessionError(
+                        "no session store attached to spawner".to_owned(),
+                    ));
+                };
+                let store = crate::lock_unpoisoned(store);
+                let exists = store
+                    .get_session(session_id)
+                    .map_err(|err| SpawnError::SessionError(err.to_string()))?
+                    .is_some();
+                if !exists {
+                    return Err(SpawnError::SessionError(
+                        SessionError::NotFound {
+                            id: session_id.clone(),
+                        }
+                        .to_string(),
+                    ));
+                }
+                Ok(Some(session_id.clone()))
+            }
+        }
     }
 
     fn build_child_registry(
@@ -438,6 +671,24 @@ impl AgentSpawner {
         }
 
         Arc::new(child)
+    }
+
+    fn persist_spawn_messages(
+        &self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+    ) -> Result<(), SpawnError> {
+        let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
+            return Ok(());
+        };
+        let store = crate::lock_unpoisoned(store);
+        for message in messages.iter().skip(prefix_len) {
+            store
+                .append_message(session_id, message)
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+        }
+        Ok(())
     }
 }
 
@@ -604,6 +855,34 @@ impl Tool for InvokeSubagentTool {
     }
 }
 
+fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
+    let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
+    let parts: Vec<&str> = assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    Some(parts.join("\n"))
+}
+
+fn derive_spawn_title(prompt: &str) -> String {
+    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    if normalized.is_empty() {
+        return "Untitled".to_owned();
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_SPAWN_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
 fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
     if profiles.is_empty() {
         format!("unknown profile `{name}` (no profiles configured)")
@@ -633,19 +912,6 @@ fn intersect_allowed_tools(
         (Some(profile_list), None) => Some(profile_list.to_vec()),
         (None, call_list) => call_list,
     }
-}
-
-fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
-    let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
-    let parts: Vec<&str> = assistant
-        .content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    Some(parts.join("\n"))
 }
 
 #[cfg(test)]

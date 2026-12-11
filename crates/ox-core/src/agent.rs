@@ -340,6 +340,18 @@ impl Agent {
             .map(|(store, id)| (store, id.as_str()))
     }
 
+    pub(crate) const fn wire(&self) -> &Arc<dyn Wire> {
+        &self.runtime.wire
+    }
+
+    pub(crate) const fn skills(&self) -> &Arc<SkillRegistry> {
+        &self.runtime.skills
+    }
+
+    pub(crate) fn attachment_resolver(&self) -> Option<&Arc<AttachmentResolver>> {
+        self.runtime.attachment_resolver.as_ref()
+    }
+
     /// Updates the active session identifier when a [`SessionStore`] is attached.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         if let Some((_, active_id)) = &mut self.runtime.session {
