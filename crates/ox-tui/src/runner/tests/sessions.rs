@@ -1,15 +1,19 @@
 use std::io;
+use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::test_support::SessionSeed;
+use ox_core::test_support::{AgentTestBuilder, SessionSeed};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use super::super::{EditorOutcome, LoopHandlers, run_loop};
+use super::super::{
+    EditorOutcome, LoopHandlers, fork_agent_session, rewind_agent_session, run_loop,
+    switch_agent_session,
+};
 use super::{noop_loop_handlers, run_test_loop};
 use crate::app::TranscriptEntry;
 use crate::test_support::{key, test_app, test_app_with_sessions};
@@ -222,4 +226,82 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
             "Forked session s-src -> {new_id}"
         )))
     );
+}
+
+#[test]
+fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
+    let dir = tempfile::tempdir().expect("create tempdir");
+    let mut detached = AgentTestBuilder::new(dir.path()).build();
+    assert_eq!(rewind_agent_session(&detached, 0), Ok(()));
+    assert_eq!(
+        fork_agent_session(&mut detached, None).expect("detached fork"),
+        None
+    );
+    assert!(
+        switch_agent_session(&mut detached, "s-missing")
+            .expect_err("detached switch should fail")
+            .to_string()
+            .contains("s-missing")
+    );
+
+    let store = SessionSeed::new("s1")
+        .title("First")
+        .messages([
+            Message::user("u0"),
+            Message::assistant("a0"),
+            Message::user("u1"),
+            Message::assistant("a1"),
+        ])
+        .into_shared_store();
+    {
+        let guard = store.lock().expect("lock store");
+        SessionSeed::new("s2")
+            .title("Second")
+            .messages([Message::user("u2"), Message::assistant("a2")])
+            .seed_into(&guard);
+    }
+
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .build()
+        .with_session(Arc::clone(&store), "s1");
+
+    assert!(rewind_agent_session(&agent, 5).is_err());
+    rewind_agent_session(&agent, 1).expect("rewind before turn 1");
+    assert_eq!(
+        store
+            .lock()
+            .expect("lock store")
+            .load_active_messages("s1")
+            .expect("load s1"),
+        vec![Message::user("u0"), Message::assistant("a0")]
+    );
+
+    let (head_fork, head_synced) = fork_agent_session(&mut agent, None)
+        .expect("fork at head")
+        .expect("fork id");
+    assert_ne!(head_fork, "s1");
+    assert_eq!(head_synced, None);
+    assert_eq!(agent.session().map(|(_, id)| id), Some(head_fork.as_str()));
+
+    let (turn_fork, turn_synced) = fork_agent_session(&mut agent, Some(0))
+        .expect("fork at turn 0")
+        .expect("fork id");
+    assert_ne!(turn_fork, head_fork);
+    assert_eq!(turn_synced, Some(vec![Message::user("u0")]));
+    assert_eq!(agent.session().map(|(_, id)| id), Some(turn_fork.as_str()));
+
+    let switched = switch_agent_session(&mut agent, "s2").expect("switch to s2");
+    assert_eq!(
+        switched,
+        vec![Message::user("u2"), Message::assistant("a2")]
+    );
+    assert_eq!(agent.session().map(|(_, id)| id), Some("s2"));
+
+    assert!(
+        switch_agent_session(&mut agent, "no-such-session")
+            .expect_err("missing session should fail")
+            .to_string()
+            .contains("no-such-session")
+    );
+    assert_eq!(agent.session().map(|(_, id)| id), Some("s2"));
 }
