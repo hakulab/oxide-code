@@ -229,7 +229,7 @@ fn resolve_workspace_trust_in_store(
 
     _ = write!(
         writer,
-        "Trust workspace {} to load project-local AGENTS.md, skills, MCP configs, and prompt overrides? [y/N] ",
+        "Trust workspace {} to load project-local AGENTS.md, skills, profiles, MCP configs, and prompt overrides? [y/N] ",
         workdir.display()
     );
     _ = writer.flush();

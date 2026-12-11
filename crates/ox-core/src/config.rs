@@ -296,9 +296,8 @@ impl Config {
         }
     }
 
-    /// Loads a config file with sibling `config.d/*.toml`, per-kind directories (`providers/`,
-    /// `models/`, `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared
-    /// `package_roots`.
+    /// Loads a config file, `config.d/*.toml`, per-kind directories (`providers/`, `models/`,
+    /// `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared `package_roots`.
     ///
     /// Strictly read-only: never creates or mutates files in the config directory, so Nix / Home
     /// Manager read-only symlinks work without wrappers.

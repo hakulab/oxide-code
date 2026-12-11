@@ -1424,11 +1424,12 @@ mod tests {
         )
         .expect("write project profile");
         let cfg_path = root.join("config.toml");
+        let pkg_dir = pkg.display();
         std::fs::write(
             &cfg_path,
             formatdoc! {r#"
                 default_model = "primary"
-                package_roots = ["{}"]
+                package_roots = ["{pkg_dir}"]
 
                 [providers.openai]
                 wire = "openai"
@@ -1449,7 +1450,7 @@ mod tests {
 
                 [profiles]
                 fast = "helper"
-            "#, pkg.display()},
+            "#},
         )
         .expect("write config");
         (cfg_path, project_dir)

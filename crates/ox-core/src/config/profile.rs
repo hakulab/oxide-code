@@ -173,8 +173,7 @@ pub fn parse_profile_file(path: &Path) -> Result<(String, AgentProfile), Profile
 
 /// Parses a Markdown [`AgentProfile`] from YAML frontmatter and body `content`.
 ///
-/// The profile key comes from the trimmed `name` frontmatter field when present, falling back to
-/// `path.file_stem()`.
+/// Uses the trimmed frontmatter `name` as the profile key, or `path.file_stem()` when absent.
 pub fn parse_profile_content(
     path: &Path,
     content: &str,
@@ -223,18 +222,25 @@ pub fn parse_profile_content(
 
     let max_turns = match optional_trimmed(&parsed, "max_turns") {
         Some(raw) => {
-            let parsed_turns =
-                raw.parse::<usize>()
+            let parsed_i64 =
+                raw.parse::<i64>()
                     .map_err(|_| ProfileError::MalformedFrontmatter {
                         path: path.to_path_buf(),
-                        reason: format!("invalid max_turns `{raw}`: expected an integer >= 1"),
+                        reason: format!(
+                            "invalid max_turns `{raw}`: expected an integer in 1..={}",
+                            i64::MAX
+                        ),
                     })?;
-            if parsed_turns == 0 {
-                return Err(ProfileError::MalformedFrontmatter {
+            let parsed_turns = usize::try_from(parsed_i64)
+                .ok()
+                .filter(|&turns| turns >= 1)
+                .ok_or_else(|| ProfileError::MalformedFrontmatter {
                     path: path.to_path_buf(),
-                    reason: "invalid max_turns `0`: expected an integer >= 1".to_owned(),
-                });
-            }
+                    reason: format!(
+                        "invalid max_turns `{raw}`: expected an integer in 1..={}",
+                        i64::MAX
+                    ),
+                })?;
             Some(parsed_turns)
         }
         None => None,
@@ -621,6 +627,10 @@ mod tests {
                 "---\nreasoning_effort: turbo\n---\n",
             ),
             ("zero max_turns", "---\nmax_turns: 0\n---\n"),
+            (
+                "max_turns exceeds i64::MAX",
+                "---\nmax_turns: 9223372036854775808\n---\n",
+            ),
             ("invalid read_only", "---\nread_only: maybe\n---\n"),
         ];
 

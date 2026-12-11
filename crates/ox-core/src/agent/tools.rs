@@ -6,7 +6,7 @@ use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, RunContext};
+use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
@@ -310,7 +310,7 @@ pub(super) fn inject_pinned_skills(
                 tracing::warn!(
                     skill = name,
                     error = %err,
-                    "pinned skill not found or unreadable; skipping"
+                    "skipping missing or unreadable pinned skill"
                 );
             }
         }

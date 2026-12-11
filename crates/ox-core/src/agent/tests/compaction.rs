@@ -14,6 +14,7 @@ use crate::compaction::{
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::{ForkPoint, RewindTarget, SessionStore};
+use crate::skills::SkillRegistry;
 use crate::test_support::{
     AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
     TEST_MODEL, events_turn, test_manifest, text_turn,
@@ -361,6 +362,115 @@ fn post_compaction_fork_and_rewind_before_user_message_reload_history_from_sqlit
         rewound_active,
         vec![Message::user("u0"), Message::assistant("a0")]
     );
+}
+
+#[tokio::test]
+async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_active_and_matchers()
+{
+    let dir = tempdir().expect("create tempdir");
+    let skills_root = dir.path().join("skills");
+    let always_dir = skills_root.join("always-on");
+    let pinned_dir = skills_root.join("pinned-write");
+    std::fs::create_dir_all(&always_dir).expect("create always skill dir");
+    std::fs::create_dir_all(&pinned_dir).expect("create pinned skill dir");
+    std::fs::write(
+        always_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: always-on
+            description: Always active skill
+            activation: always
+            ---
+            ALWAYS_BODY
+        "},
+    )
+    .expect("write always-on skill");
+    std::fs::write(
+        pinned_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: pinned-write
+            description: Pinned and tool-matched skill
+            on_tools:
+              - write
+            ---
+            PINNED_BODY
+        "},
+    )
+    .expect("write pinned-write skill");
+    let skills = Arc::new(SkillRegistry::discover(&[skills_root]));
+    assert_eq!(skills.always_active().len(), 1);
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.system = Some("initial-sys".to_owned());
+    cfg.pinned_skills = vec![
+        "always-on".to_owned(),
+        "pinned-write".to_owned(),
+        "pinned-write".to_owned(),
+        "missing-skill".to_owned(),
+    ];
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("out.txt"),
+        text_turn("All done."),
+    ]));
+    let plugins = compactor_plugin_manager("## Goal\nCompacted summary").await;
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_plugins(plugins)
+        .with_system_refresher(Arc::new(|| Some("fresh-sys".to_owned())));
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user("earlier turn"),
+                Message::assistant("earlier reply"),
+                Message::user("write out.txt"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    let tool_result = events.iter().find_map(|event| match event {
+        AgentEvent::ToolResult { content, .. } => Some(content.as_str()),
+        _ => None,
+    });
+    assert!(
+        !tool_result.unwrap_or_default().contains("PINNED_BODY"),
+        "matcher should not re-inject already pinned skill into tool result"
+    );
+    assert!(events.iter().any(|e| matches!(
+        e,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+
+    let first_sys = requests[0].system.as_deref().expect("turn 1 system");
+    assert_eq!(
+        first_sys.matches("ALWAYS_BODY").count(),
+        0,
+        "preloaded always-active skill should not be duplicated by pinned_skills"
+    );
+    assert_eq!(first_sys.matches("PINNED_BODY").count(), 1);
+
+    let second_sys = requests[1].system.as_deref().expect("turn 2 system");
+    assert!(second_sys.contains("fresh-sys"));
+    assert_eq!(
+        second_sys.matches("ALWAYS_BODY").count(),
+        0,
+        "preloaded always-active skill should stay deduplicated after compaction"
+    );
+    assert_eq!(second_sys.matches("PINNED_BODY").count(), 1);
 }
 
 #[test]

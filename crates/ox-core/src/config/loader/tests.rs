@@ -832,14 +832,16 @@ fn load_merges_toml_and_markdown_profiles_with_whole_key_replacement() {
     )
     .unwrap();
 
+    let first_pkg = pkg_a.display();
+    let second_pkg = pkg_b.display();
     fs::write(
         user_root.join("config.toml"),
         formatdoc! {r#"
-            package_roots = ["{}", "{}"]
+            package_roots = ["{first_pkg}", "{second_pkg}"]
 
             [profiles]
             shared = "user-shorthand"
-        "#, pkg_a.display(), pkg_b.display()},
+        "#},
     )
     .unwrap();
     fs::write(

@@ -222,7 +222,7 @@ impl WorkspaceHostCallback {
                     )
                 } else if let Some(profile) = complete.profile {
                     return Err(RpcError::invalid_params(format!(
-                        "unknown model profile `{profile}`"
+                        "unknown profile `{profile}`"
                     )));
                 } else {
                     (

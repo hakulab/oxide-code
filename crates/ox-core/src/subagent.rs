@@ -33,8 +33,7 @@ pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 /// Mutating tool names stripped when `read_only` is enabled.
 pub const MUTATING_TOOLS: &[&str] = &["write", "edit", "bash"];
 
-/// Returns a cloned [`ToolRegistry`] containing only the tools permitted by `allowed_tools` and
-/// `read_only`.
+/// Clones `tools` keeping only entries permitted by `allowed_tools` and `read_only`.
 ///
 /// When `read_only` is `true`, [`MUTATING_TOOLS`] are stripped before `allowed_tools` is applied.
 #[must_use]
@@ -152,7 +151,7 @@ pub enum SpawnError {
     },
 
     /// Requested profile name was not found in configuration.
-    #[error("unknown model profile `{0}`")]
+    #[error("unknown profile `{0}`")]
     UnknownProfile(String),
 
     /// Configured model entry referenced a provider missing from `[providers]`.
@@ -279,8 +278,7 @@ impl AgentSpawner {
         self
     }
 
-    /// Attaches a [`SkillRegistry`] used to resolve always-active and pinned skills for spawned
-    /// agents.
+    /// Attaches a [`SkillRegistry`] for always-active and pinned skills in spawned agents.
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.skills = skills;

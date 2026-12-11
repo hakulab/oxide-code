@@ -42,7 +42,7 @@ pub struct PackageRoot {
 pub struct LoadedConfig {
     /// Final merged configuration.
     pub config: Config,
-    /// Ordered list of TOML files loaded (lowest to highest precedence).
+    /// Ordered list of loaded configuration and profile files (lowest to highest precedence).
     pub sources: Vec<PathBuf>,
     /// Discovered package roots in precedence order, deduplicated by canonical path.
     pub package_roots: Vec<PackageRoot>,
