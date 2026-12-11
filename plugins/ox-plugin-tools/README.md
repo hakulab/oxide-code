@@ -24,18 +24,6 @@ Shared behavior across these tools:
 - **Read-before-modify precondition**: Existing files must be read before `write` or `edit` modifies them, and external edits or atomic renames trigger a precondition error until the file is read again.
 - **Working directory resolution**: Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted).
 
-## Concurrency and Cancellation
-
-`ox-plugin-tools` dispatches each `tool/call` concurrently on its own task while serializing JSON-RPC response frames through a dedicated writer task, so fast `read`, `write`, or `edit` calls complete without blocking behind a long-running `bash` command.
-
-When the host sends a `$/cancelRequest` notification for an in-flight request ID, the plugin:
-
-1. Cancels that request's token.
-2. Terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation).
-3. Replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
-
-On `shutdown` or stdin EOF, all remaining in-flight tasks are cancelled and drained before exiting.
-
 ## Configuration
 
 `ox` auto-enables `ox-plugin-tools` under `name = "tools"` with `timeout_ms = 0` (unbounded per-RPC timeout so `bash` commands honor their own `timeout_secs` parameter) whenever the binary is available beside `ox` or on `PATH`. It accepts no `[[plugins]].config` options.
@@ -49,6 +37,13 @@ timeout_ms = 60000
 ```
 
 See [Official Plugins] to disable auto-enablement or override binary discovery.
+
+## Protocol Behavior
+
+- **`initialize`**: Returns a `PluginManifest` named `"ox-plugin-tools"` advertising `read`, `write`, `edit`, and `bash` with `deferred: false`.
+- **`tool/call`**: Dispatches each call concurrently on its own task while serializing JSON-RPC response frames through a dedicated writer task, so fast `read`, `write`, or `edit` calls complete without blocking behind a long-running `bash` command.
+- **`$/cancelRequest`**: Cancels the matching in-flight request token, terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
+- **`shutdown`**: Cancels and drains all remaining in-flight tasks, replies `{}`, and exits cleanly (stdin EOF also cancels and drains in-flight tasks before exit).
 
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
