@@ -3,7 +3,7 @@ title: Plugin UI
 description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
 ---
 
-`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol](plugin-protocol.md) for the core stdio NDJSON-RPC 2.0 transport and method schemas.
+`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol](plugin-protocol.md) for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods](plugin-methods.md) for capability method schemas.
 
 ## Shared `RenderContext`
 
