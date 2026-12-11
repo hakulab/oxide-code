@@ -102,15 +102,15 @@ headers = { Authorization = "Bearer token" }
 
 ### Stdio Server Fields
 
-| Field         | Type                   | Default   | Description                                                                                                                          |
-| ------------- | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| `command`     | `string` or `string[]` | Required  | Executable string or full argv array (must include a non-empty executable)                                                           |
-| `args`        | `string[]`             | `[]`      | Additional arguments appended after `command`                                                                                        |
-| `env`         | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process (overrides `env_files` and inherited environment)                           |
-| `env_files`   | `map<string, string>`  | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                               |
-| `clear_proxy` | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` |
-| `timeout_ms`  | `integer`              | `30000`   | Per-request timeout in milliseconds                                                                                                  |
-| `defer_tools` | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                             |
+| Field         | Type                   | Default   | Description                                                                                                                                          |
+| ------------- | ---------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `command`     | `string` or `string[]` | Required  | Executable string or full argv array (must include a non-empty executable)                                                                           |
+| `args`        | `string[]`             | `[]`      | Additional arguments appended after `command`                                                                                                        |
+| `env`         | `map<string, string>`  | `{}`      | Extra environment variables passed to the server process (overrides `env_files` and inherited environment)                                           |
+| `env_files`   | `map<string, string>`  | `{}`      | Map of environment variable names to files whose trimmed UTF-8 contents provide values                                                               |
+| `clear_proxy` | `boolean`              | `false`   | Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase counterparts from the child environment before `env` and `env_files` |
+| `timeout_ms`  | `integer`              | `30000`   | Per-request timeout in milliseconds                                                                                                                  |
+| `defer_tools` | `boolean`              | Inherited | Optional per-server override for top-level `defer_tools`                                                                                             |
 
 ### Streamable HTTP Server Fields
 

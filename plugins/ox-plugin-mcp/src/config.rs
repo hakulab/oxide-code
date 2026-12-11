@@ -171,8 +171,7 @@ pub struct HttpServerConfig {
     pub header_files: BTreeMap<String, PathBuf>,
     /// Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>`.
     pub bearer_token_file: Option<PathBuf>,
-    /// Command whose trimmed UTF-8 stdout sets `Authorization: Bearer <token>` (args redacted in
-    /// [`fmt::Debug`]).
+    /// Command printing a bearer token to stdout (args redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
     /// Additional PEM CA certificate bundles merged into the rustls root store.
     #[serde(default)]

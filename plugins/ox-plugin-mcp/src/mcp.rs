@@ -290,6 +290,20 @@ impl McpClient {
     }
 }
 
+async fn resolve_stdio_env(
+    config: &StdioServerConfig,
+) -> Result<BTreeMap<String, String>, McpError> {
+    let mut env = config.env.clone();
+    for (key, path) in &config.env_files {
+        if env.contains_key(key) {
+            continue;
+        }
+        let value = read_secret_file(key, path).await?;
+        env.insert(key.clone(), value);
+    }
+    Ok(env)
+}
+
 fn build_stdio_command(
     program: &str,
     args: &[String],
@@ -305,20 +319,6 @@ fn build_stdio_command(
     }
     command.envs(resolved_env);
     command
-}
-
-async fn resolve_stdio_env(
-    config: &StdioServerConfig,
-) -> Result<BTreeMap<String, String>, McpError> {
-    let mut env = config.env.clone();
-    for (key, path) in &config.env_files {
-        if env.contains_key(key) {
-            continue;
-        }
-        let value = read_secret_file(key, path).await?;
-        env.insert(key.clone(), value);
-    }
-    Ok(env)
 }
 
 async fn resolve_http_headers(
@@ -453,17 +453,15 @@ async fn run_auth_command(command: &[String], timeout: Duration) -> Result<Strin
     };
 
     if !output.status.success() {
+        let status = output.status;
         let stderr_raw = String::from_utf8_lossy(&output.stderr);
         let stderr = stderr_raw.trim();
         let reason = if stderr.is_empty() {
-            format!("`{program}` exited with {}", output.status)
+            format!("`{program}` exited with {status}")
         } else {
             let end = stderr.floor_char_boundary(MAX_AUTH_STDERR_BYTES.min(stderr.len()));
-            format!(
-                "`{program}` exited with {}: {}",
-                output.status,
-                &stderr[..end]
-            )
+            let detail = &stderr[..end];
+            format!("`{program}` exited with {status}: {detail}")
         };
         return Err(McpError::AuthCommand { reason });
     }
