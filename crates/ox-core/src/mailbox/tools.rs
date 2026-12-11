@@ -47,13 +47,13 @@ impl Tool for SendMessageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: SEND_MESSAGE_TOOL_NAME.to_owned(),
-            description: "Send a message to a peer agent by name, or use \"*\" to broadcast to all other peers.".to_owned(),
+            description: r#"Send a message to a peer agent by name, or use "*" to broadcast to all other peers."#.to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "to": {
                         "type": "string",
-                        "description": "Recipient peer name, or \"*\" to broadcast to all other peers."
+                        "description": r#"Recipient peer name, or "*" to broadcast to all other peers."#
                     },
                     "body": {
                         "type": "string",

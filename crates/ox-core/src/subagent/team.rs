@@ -125,6 +125,9 @@ impl TeamHandle {
         let notify = self.mailbox.register(name.clone(), steering_tx);
 
         let initial_spec = spec.clone();
+        spec.prompt.clear();
+        spec.context = SpawnContext::Fresh;
+
         let options = RunOptions::default()
             .with_steering(steering_rx)
             .with_cancel(self.cancel.clone());
@@ -185,6 +188,33 @@ struct TeammateContext {
     notify: Arc<Notify>,
 }
 
+struct TeammateTeardownGuard<'a> {
+    ctx: &'a TeammateContext,
+    armed: bool,
+}
+
+impl<'a> TeammateTeardownGuard<'a> {
+    fn new(ctx: &'a TeammateContext) -> Self {
+        Self { ctx, armed: true }
+    }
+
+    fn finish(mut self, final_state: TeammateState) {
+        self.armed = false;
+        finish_teammate(self.ctx, final_state);
+    }
+}
+
+impl Drop for TeammateTeardownGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            finish_teammate(
+                self.ctx,
+                TeammateState::Failed("teammate task panicked".to_owned()),
+            );
+        }
+    }
+}
+
 enum TurnOutcome {
     Done {
         turns: usize,
@@ -195,7 +225,33 @@ enum TurnOutcome {
     Failed(String),
 }
 
+fn ensure_mailbox_tools_allowed(allowed_tools: &mut Option<Vec<String>>) {
+    let Some(list) = allowed_tools.as_mut() else {
+        return;
+    };
+    for required in [SEND_MESSAGE_TOOL_NAME, LIST_PEERS_TOOL_NAME] {
+        if !list.iter().any(|name| name == required) {
+            list.push(required.to_owned());
+        }
+    }
+}
+
+fn build_teammate_spawner(
+    base: &AgentSpawner,
+    mailbox: &Arc<AgentMailbox>,
+    name: &str,
+) -> AgentSpawner {
+    let mut tools = (*base.tools).clone();
+    tools.register(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
+    tools.register(Arc::new(ListPeersTool::new(Arc::clone(mailbox))));
+
+    let mut spawner = base.clone();
+    spawner.tools = Arc::new(tools);
+    spawner
+}
+
 async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut prefix_len: usize) {
+    let guard = TeammateTeardownGuard::new(&ctx);
     let session_id = current_run.session_id.clone();
 
     loop {
@@ -210,24 +266,24 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
                     ctx.spawner
                         .persist_spawn_messages(session_id.as_deref(), &messages, prefix_len)
                 {
-                    finish_teammate(&ctx, TeammateState::Failed(err.to_string()));
+                    guard.finish(TeammateState::Failed(err.to_string()));
                     return;
                 }
                 add_turns(&ctx.snapshots, &ctx.name, turns);
                 (messages, steering_injected)
             }
             TurnOutcome::Cancelled => {
-                finish_teammate(&ctx, TeammateState::Completed);
+                guard.finish(TeammateState::Completed);
                 return;
             }
             TurnOutcome::Failed(err) => {
-                finish_teammate(&ctx, TeammateState::Failed(err));
+                guard.finish(TeammateState::Failed(err));
                 return;
             }
         };
 
         if ctx.cancel.is_cancelled() {
-            finish_teammate(&ctx, TeammateState::Completed);
+            guard.finish(TeammateState::Completed);
             return;
         }
 
@@ -241,11 +297,14 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
 
         if pending.is_empty() {
             let Some(arrived) = wait_for_mail(&ctx).await else {
-                finish_teammate(&ctx, TeammateState::Completed);
+                guard.finish(TeammateState::Completed);
                 return;
             };
             pending = arrived;
         }
+
+        let (steering_tx, steering_rx) = steering_channel();
+        pending.extend(ctx.mailbox.rebind_and_drain(&ctx.name, steering_tx));
 
         let prompt = format_pending_messages(&pending);
         prefix_len = messages.len();
@@ -258,8 +317,6 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
             .clone()
             .map_or(SpawnPersistence::Ephemeral, SpawnPersistence::AttachSession);
 
-        let (steering_tx, steering_rx) = steering_channel();
-        _ = ctx.mailbox.register(ctx.name.clone(), steering_tx);
         set_state(&ctx.snapshots, &ctx.name, TeammateState::Running);
 
         let options = RunOptions::default()
@@ -268,7 +325,7 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
         match ctx.spawner.spawn_stream(next_spec, options) {
             Ok(run) => current_run = run,
             Err(err) => {
-                finish_teammate(&ctx, TeammateState::Failed(err.to_string()));
+                guard.finish(TeammateState::Failed(err.to_string()));
                 return;
             }
         }
@@ -316,6 +373,17 @@ async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> Tur
     }
 }
 
+fn finish_teammate(ctx: &TeammateContext, final_state: TeammateState) {
+    set_state(&ctx.snapshots, &ctx.name, final_state);
+    ctx.mailbox.unregister(&ctx.name);
+}
+
+fn add_turns(snapshots: &Mutex<BTreeMap<String, TeammateSnapshot>>, name: &str, turns: usize) {
+    if let Some(entry) = crate::lock_unpoisoned(snapshots).get_mut(name) {
+        entry.turns += turns;
+    }
+}
+
 async fn wait_for_mail(ctx: &TeammateContext) -> Option<Vec<PeerMessage>> {
     set_state(&ctx.snapshots, &ctx.name, TeammateState::Waiting);
 
@@ -329,31 +397,6 @@ async fn wait_for_mail(ctx: &TeammateContext) -> Option<Vec<PeerMessage>> {
                     return Some(arrived);
                 }
             }
-        }
-    }
-}
-
-fn build_teammate_spawner(
-    base: &AgentSpawner,
-    mailbox: &Arc<AgentMailbox>,
-    name: &str,
-) -> AgentSpawner {
-    let mut tools = (*base.tools).clone();
-    tools.register(Arc::new(SendMessageTool::new(Arc::clone(mailbox), name)));
-    tools.register(Arc::new(ListPeersTool::new(Arc::clone(mailbox))));
-
-    let mut spawner = base.clone();
-    spawner.tools = Arc::new(tools);
-    spawner
-}
-
-fn ensure_mailbox_tools_allowed(allowed_tools: &mut Option<Vec<String>>) {
-    let Some(list) = allowed_tools.as_mut() else {
-        return;
-    };
-    for required in [SEND_MESSAGE_TOOL_NAME, LIST_PEERS_TOOL_NAME] {
-        if !list.iter().any(|name| name == required) {
-            list.push(required.to_owned());
         }
     }
 }
@@ -374,17 +417,6 @@ fn set_state(
     if let Some(entry) = crate::lock_unpoisoned(snapshots).get_mut(name) {
         entry.state = state;
     }
-}
-
-fn add_turns(snapshots: &Mutex<BTreeMap<String, TeammateSnapshot>>, name: &str, turns: usize) {
-    if let Some(entry) = crate::lock_unpoisoned(snapshots).get_mut(name) {
-        entry.turns += turns;
-    }
-}
-
-fn finish_teammate(ctx: &TeammateContext, final_state: TeammateState) {
-    set_state(&ctx.snapshots, &ctx.name, final_state);
-    ctx.mailbox.unregister(&ctx.name);
 }
 
 #[cfg(test)]

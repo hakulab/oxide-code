@@ -103,6 +103,18 @@ impl AgentMailbox {
         }
     }
 
+    /// Atomically replaces `peer_id`'s [`SteeringSender`] and drains any unread inbox messages
+    /// under a single lock.
+    #[must_use]
+    pub fn rebind_and_drain(&self, peer_id: &str, steering: SteeringSender) -> Vec<PeerMessage> {
+        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let Some(slot) = inner.peers.get_mut(peer_id) else {
+            return Vec::new();
+        };
+        slot.steering = steering;
+        slot.inbox.drain(..).collect()
+    }
+
     /// Removes `peer_id` and its unread inbox from the mailbox.
     pub fn unregister(&self, peer_id: &str) {
         crate::lock_unpoisoned(&self.inner).peers.remove(peer_id);
@@ -124,23 +136,19 @@ impl AgentMailbox {
         }
 
         let mut inner = crate::lock_unpoisoned(&self.inner);
-        if !inner.peers.contains_key(&to) {
+        let MailboxInner { next_id, peers } = &mut *inner;
+        let Some(slot) = peers.get_mut(&to) else {
             return Err(MailboxError::UnknownPeer(to));
-        }
+        };
 
-        let id = next_message_id(&mut inner);
+        *next_id += 1;
         let msg = PeerMessage {
-            id,
+            id: *next_id,
             from,
-            to: to.clone(),
+            to,
             body,
             timestamp_ms: crate::sqlite::now_millis(),
         };
-
-        let slot = inner
-            .peers
-            .get_mut(&to)
-            .expect("peer existence was verified above");
         deliver_to_slot(slot, &msg);
         Ok(msg)
     }
@@ -155,27 +163,22 @@ impl AgentMailbox {
         }
 
         let mut inner = crate::lock_unpoisoned(&self.inner);
-        let recipients: Vec<String> = inner
-            .peers
-            .keys()
-            .filter(|peer_id| peer_id.as_str() != from)
-            .cloned()
-            .collect();
-
+        let MailboxInner { next_id, peers } = &mut *inner;
         let timestamp_ms = crate::sqlite::now_millis();
-        let mut delivered = Vec::with_capacity(recipients.len());
-        for to in recipients {
-            let id = next_message_id(&mut inner);
+        let mut delivered = Vec::with_capacity(peers.len());
+        for (to, slot) in peers.iter_mut() {
+            if to == &from {
+                continue;
+            }
+            *next_id += 1;
             let msg = PeerMessage {
-                id,
+                id: *next_id,
                 from: from.clone(),
                 to: to.clone(),
                 body: body.clone(),
                 timestamp_ms,
             };
-            if let Some(slot) = inner.peers.get_mut(&to) {
-                deliver_to_slot(slot, &msg);
-            }
+            deliver_to_slot(slot, &msg);
             delivered.push(msg);
         }
         delivered
@@ -201,11 +204,6 @@ impl AgentMailbox {
             .cloned()
             .collect()
     }
-}
-
-fn next_message_id(inner: &mut MailboxInner) -> u64 {
-    inner.next_id += 1;
-    inner.next_id
 }
 
 fn deliver_to_slot(slot: &mut PeerSlot, msg: &PeerMessage) {

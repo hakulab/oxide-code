@@ -75,6 +75,28 @@ fn reregister_preserves_notify_and_unread_inbox() {
 }
 
 #[test]
+fn rebind_and_drain_atomically_swaps_steering_and_drains_inbox() {
+    let mailbox = AgentMailbox::new();
+    let (tx1, _rx1) = steering_channel();
+    _ = mailbox.register("bob", tx1);
+
+    let pending = mailbox.send("alice", "bob", "before rebind").unwrap();
+
+    let (tx2, mut rx2) = steering_channel();
+    let drained = mailbox.rebind_and_drain("bob", tx2);
+    assert_eq!(drained, vec![pending]);
+    assert_eq!(mailbox.drain_inbox("bob"), Vec::<PeerMessage>::new());
+
+    let after = mailbox.send("alice", "bob", "after rebind").unwrap();
+    let (steering_msg, mode) = rx2
+        .try_recv()
+        .expect("rebound steering sender should receive subsequent messages");
+    assert_eq!(mode, SteeringMode::Queue);
+    assert_eq!(steering_msg.text, "[Message from alice]: after rebind");
+    assert_eq!(mailbox.drain_inbox("bob"), vec![after]);
+}
+
+#[test]
 fn send_rejects_empty_body_and_unknown_peer() {
     let mailbox = AgentMailbox::new();
     let (tx, _rx) = steering_channel();
