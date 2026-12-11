@@ -192,6 +192,10 @@ pub struct Config {
     /// the TUI frontend.
     #[serde(default)]
     pub keybindings: toml::Table,
+    /// Optional list of declarative package root directories contributing config, skills, prompts,
+    /// hooks, plugins, themes, or instructions.
+    #[serde(default)]
+    pub package_roots: Vec<PathBuf>,
     /// Optional out-of-process command hooks.
     #[serde(default)]
     pub hooks: Vec<HookConfig>,
@@ -207,10 +211,6 @@ pub struct Config {
     /// Conversation compaction configuration (`[compaction]` in `config.toml`).
     #[serde(default)]
     pub compaction: CompactionConfig,
-    /// Optional list of declarative package root directories contributing config, skills, prompts,
-    /// hooks, plugins, themes, or instructions.
-    #[serde(default)]
-    pub package_roots: Vec<PathBuf>,
 }
 
 impl Config {
@@ -222,12 +222,12 @@ impl Config {
     /// Merges `overlay` on top of `self` with deterministic precedence:
     ///
     /// - Map entries (`providers`, `models`, `profiles`) are inserted / overridden by key.
-    /// - Opaque TOML tables (`tui`, `statusline`, `keybindings`) merge recursively by key, with
-    ///   overlay arrays and non-table values replacing base entries.
-    /// - Lists (`hooks`, `plugins`) append overlay items in order.
-    /// - `package_roots` appends unique paths while preserving first-seen order.
     /// - Top-level scalars (`default_model`, `max_stop_blocks`, `theme`) override when `Some`
     ///   (and non-empty for strings).
+    /// - Opaque TOML tables (`tui`, `statusline`, `keybindings`) merge recursively by key, with
+    ///   overlay arrays and non-table values replacing base entries.
+    /// - `package_roots` appends unique paths while preserving first-seen order.
+    /// - Lists (`hooks`, `plugins`) append overlay items in order.
     /// - `memory`, `attachments`, and `compaction` override individual fields when explicitly set,
     ///   and `attachments.converters` merges by key.
     pub fn merge(&mut self, overlay: Self) {
@@ -243,6 +243,16 @@ impl Config {
         }
         if let Some(theme) = overlay.theme.filter(|s| !s.trim().is_empty()) {
             self.theme = Some(theme);
+        }
+
+        deep_merge_table(&mut self.tui, overlay.tui);
+        deep_merge_table(&mut self.statusline, overlay.statusline);
+        deep_merge_table(&mut self.keybindings, overlay.keybindings);
+
+        for root in overlay.package_roots {
+            if !self.package_roots.contains(&root) {
+                self.package_roots.push(root);
+            }
         }
 
         self.hooks.extend(overlay.hooks);
@@ -283,16 +293,6 @@ impl Config {
         }
         if overlay.compaction.prompt_file.is_some() {
             self.compaction.prompt_file = overlay.compaction.prompt_file;
-        }
-
-        deep_merge_table(&mut self.statusline, overlay.statusline);
-        deep_merge_table(&mut self.keybindings, overlay.keybindings);
-        deep_merge_table(&mut self.tui, overlay.tui);
-
-        for root in overlay.package_roots {
-            if !self.package_roots.contains(&root) {
-                self.package_roots.push(root);
-            }
         }
     }
 

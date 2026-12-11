@@ -110,10 +110,10 @@ where
         HostCompleteParams {
             prompt,
             system: Some(system),
-            max_tokens,
             profile: None,
             model: None,
             reasoning_effort: None,
+            max_tokens,
         },
     )
     .await?;

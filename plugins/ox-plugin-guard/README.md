@@ -28,26 +28,26 @@ enabled = false
 
 Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins]].config.rules`):
 
-| Field              | Type       | Default        | Description                                                                           |
-| ------------------ | ---------- | -------------- | ------------------------------------------------------------------------------------- |
-| `name`             | `string`   | Optional       | Identifier used in warning logs and error messages                                    |
-| `event`            | `string`   | Required       | Lifecycle event name (`PreToolUse`, `PostToolUse`, `Stop`, and others)                |
-| `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (`host/complete`) or `"agent"` (`invoke_subagent`)        |
-| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or `globset` globs (`["write", "mcp__*"]`)        |
-| `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"` or `"block"`) applied on RPC, timeout, or parse errors        |
-| `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from `HookInput`               |
-| `system`           | `string`   | Default prompt | Optional system prompt override (supports `{{field}}` placeholders)                   |
-| `profile`          | `string`   | Optional       | Named model profile from host `[profiles]` (mutually exclusive with `model`)          |
-| `model`            | `string`   | Optional       | Model key or wire model identifier override (mutually exclusive with `profile`)       |
-| `reasoning_effort` | `string`   | Optional       | Reasoning effort override (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
-| `max_tokens`       | `integer`  | Optional       | Maximum output token limit for `prompt` rules                                         |
-| `allowed_tools`    | `string[]` | Optional       | Tool allowlist for `agent` rules                                                      |
-| `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                             |
-| `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)          |
+| Field              | Type       | Default        | Description                                                                     |
+| ------------------ | ---------- | -------------- | ------------------------------------------------------------------------------- |
+| `name`             | `string`   | Optional       | Identifier used in warning logs and error messages                              |
+| `event`            | `string`   | Required       | Lifecycle event name (see [Lifecycle Events])                                   |
+| `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (`host/complete`) or `"agent"` (`invoke_subagent`)  |
+| `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or `globset` globs                          |
+| `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"` or `"block"`) applied on RPC, timeout, or parse errors  |
+| `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from `HookInput`         |
+| `system`           | `string`   | Default prompt | Optional system prompt override (supports `{{field}}` placeholders)             |
+| `profile`          | `string`   | Optional       | Named model profile from host `[profiles]` (mutually exclusive with `model`)    |
+| `model`            | `string`   | Optional       | Model key or wire model identifier override (mutually exclusive with `profile`) |
+| `reasoning_effort` | `string`   | Optional       | Reasoning effort override (see [`reasoning_effort` levels][Configuration])      |
+| `max_tokens`       | `integer`  | Optional       | Maximum output token limit for `prompt` rules                                   |
+| `allowed_tools`    | `string[]` | Optional       | Tool allowlist for `agent` rules                                                |
+| `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                       |
+| `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)    |
 
 ### Template Placeholders
 
-`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `session_id`, `prompt`, `turn`, `tool_name`, `tool_input`, `tool_output`, `tool_is_error`, `last_assistant_message`, `stop_block_count`, `reason`, `trigger`, and `custom_instructions`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
+`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `session_id`, `prompt`, `tool_name`, `tool_input`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, and `wait_kind`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
 
 ## Examples
 
@@ -113,4 +113,6 @@ Both `prompt` and `agent` rules expect a JSON verdict object (raw JSON or inside
 See [Command Hooks] for lifecycle events, blocking semantics, and `max_stop_blocks`.
 
 [Command Hooks]: ../../docs/reference/extensions/hooks.md
+[Configuration]: ../../docs/reference/core/configuration.md#modelsname
+[Lifecycle Events]: ../../docs/reference/extensions/hooks.md#lifecycle-events
 [Plugin Methods]: ../../docs/reference/extensions/plugin-methods.md#hookinvoke

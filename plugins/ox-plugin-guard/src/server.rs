@@ -255,10 +255,10 @@ where
                 let params = HostCompleteParams {
                     prompt,
                     system: Some(system),
-                    max_tokens: rule.max_tokens,
                     profile: rule.profile.clone(),
                     model: rule.model.clone(),
                     reasoning_effort: rule.reasoning_effort,
+                    max_tokens: rule.max_tokens,
                 };
                 let result: HostCompleteResult = request_host(
                     lines,

@@ -27,8 +27,8 @@ pub(crate) struct ModelRuntime {
     pub(crate) provider: ProviderConfig,
     pub(crate) wire_model: String,
     pub(crate) display_name: Option<String>,
-    pub(crate) max_output_tokens: Option<u32>,
     pub(crate) context_window: Option<u64>,
+    pub(crate) max_output_tokens: Option<u32>,
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
     pub(crate) catalog_model: Option<CatalogModel>,
 }
@@ -94,9 +94,11 @@ impl ResolvedRuntime {
         let profile = self.active_profile.as_ref();
         AgentConfig {
             model: self.model.wire_model.clone(),
-            system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
+            context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
+            system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
+            pinned_skills: profile.map(|p| p.skills.clone()).unwrap_or_default(),
             max_turns: max_turns
                 .or_else(|| profile.and_then(|p| p.max_turns))
                 .unwrap_or(DEFAULT_MAX_TURNS),
@@ -104,9 +106,7 @@ impl ResolvedRuntime {
                 .extensions
                 .max_stop_blocks
                 .unwrap_or(DEFAULT_MAX_STOP_BLOCKS),
-            context_window: self.model.context_window,
             compaction: self.extensions.compaction.clone(),
-            pinned_skills: profile.map(|p| p.skills.clone()).unwrap_or_default(),
         }
     }
 
@@ -131,9 +131,9 @@ impl ResolvedRuntime {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
+            context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: default_reasoning_effort,
-            context_window: self.model.context_window,
         };
         Arc::new(ConfigModelResolver::new(
             parent_wire,
@@ -273,8 +273,8 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             },
             wire_model: model,
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
             context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
+            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },
@@ -382,8 +382,8 @@ fn resolve_runtime_from_config(
             provider: provider_cfg,
             wire_model,
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
-            max_output_tokens,
             context_window,
+            max_output_tokens,
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },

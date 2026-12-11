@@ -196,17 +196,17 @@ mod tests {
                 json!({
                     "prompt": "summarize",
                     "system": "be brief",
-                    "max_tokens": 64,
                     "profile": "fast",
                     "reasoning_effort": "low",
+                    "max_tokens": 64,
                 }),
                 HostRequest::Complete(HostCompleteParams {
                     prompt: "summarize".into(),
                     system: Some("be brief".into()),
-                    max_tokens: Some(64),
                     profile: Some("fast".into()),
                     model: None,
                     reasoning_effort: Some(ReasoningEffort::Low),
+                    max_tokens: Some(64),
                 }),
             ),
         ];

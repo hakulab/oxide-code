@@ -39,10 +39,10 @@ pub enum PromptError {
 pub enum SectionOverride {
     /// Replace the section body with new content.
     Replace(String),
-    /// Append content after the existing section body.
-    Append(String),
     /// Prepend content before the existing section body.
     Prepend(String),
+    /// Append content after the existing section body.
+    Append(String),
     /// Remove the section from the rendered prompt.
     Remove,
 }
@@ -106,21 +106,21 @@ impl SystemPromptBuilder {
                 self.sections[index].content = content;
             }
 
-            SectionOverride::Append(addition) => {
-                let existing = &mut self.sections[index].content;
-                if existing.trim().is_empty() {
-                    *existing = addition;
-                } else if !addition.trim().is_empty() {
-                    *existing = format!("{}\n\n{}", existing.trim_end(), addition.trim_start());
-                }
-            }
-
             SectionOverride::Prepend(prefix) => {
                 let existing = &mut self.sections[index].content;
                 if existing.trim().is_empty() {
                     *existing = prefix;
                 } else if !prefix.trim().is_empty() {
                     *existing = format!("{}\n\n{}", prefix.trim_end(), existing.trim_start());
+                }
+            }
+
+            SectionOverride::Append(addition) => {
+                let existing = &mut self.sections[index].content;
+                if existing.trim().is_empty() {
+                    *existing = addition;
+                } else if !addition.trim().is_empty() {
+                    *existing = format!("{}\n\n{}", existing.trim_end(), addition.trim_start());
                 }
             }
 

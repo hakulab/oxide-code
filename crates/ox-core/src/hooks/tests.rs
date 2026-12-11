@@ -357,6 +357,29 @@ async fn runner_honors_on_error_block_on_blocking_events() {
 }
 
 #[tokio::test]
+async fn prompt_wait_is_non_blocking_even_with_on_error_block() {
+    let mut hook = sh_hook(
+        HookEvent::PromptWait,
+        None,
+        r"printf 'failed\n' >&2; exit 1",
+    );
+    hook.on_error = HookErrorPolicy::Block;
+    let runner = HookRunner::new(vec![hook]);
+
+    let outcome = runner
+        .run(&HookInput::prompt_wait(
+            "/workspace",
+            None,
+            PromptWaitKind::IdlePrompt,
+        ))
+        .await;
+    assert!(
+        matches!(outcome, HookOutcome::Error { ref message } if message.contains("failed")),
+        "expected HookOutcome::Error, got {outcome:?}"
+    );
+}
+
+#[tokio::test]
 async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
     let dir = tempdir().expect("create tempdir");
     let input = HookInput::stop(dir.path());
@@ -455,6 +478,34 @@ async fn runner_is_empty_when_only_silent_plugins_registered() {
             .with_plugins(vec![silent_plugin])
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn has_hooks_for_checks_command_and_plugin_hooks() {
+    let empty = HookRunner::default();
+    assert!(!empty.has_hooks_for(HookEvent::PromptWait));
+
+    let with_cmd = HookRunner::new(vec![sh_hook(HookEvent::PromptWait, None, "exit 0")]);
+    assert!(with_cmd.has_hooks_for(HookEvent::PromptWait));
+    assert!(!with_cmd.has_hooks_for(HookEvent::PermissionRequest));
+
+    let manifest = hook_plugin_manifest(
+        "wait-notifier",
+        vec![PluginHookSubscription {
+            event: HookEvent::PromptWait,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+        }],
+    );
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect plugin"),
+    );
+    let with_plugin = HookRunner::default().with_plugins(vec![plugin]);
+    assert!(with_plugin.has_hooks_for(HookEvent::PromptWait));
+    assert!(!with_plugin.has_hooks_for(HookEvent::PreToolUse));
 }
 
 #[tokio::test]
@@ -840,7 +891,7 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
     assert_eq!(config.matchers, vec!["bash"]);
     assert_eq!(config.on_error, HookErrorPolicy::Block);
 
-    let idle = HookInput::prompt_wait("/workspace", PromptWaitKind::IdlePrompt, Some("s1".into()));
+    let idle = HookInput::prompt_wait("/workspace", Some("s1".into()), PromptWaitKind::IdlePrompt);
     let idle_json = serde_json::to_value(&idle).expect("serialize idle PromptWait");
     assert_eq!(idle_json["event"], "PromptWait");
     assert_eq!(idle_json["wait_kind"], "idle_prompt");
@@ -867,57 +918,6 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
 
     let stop_json = serde_json::to_value(HookInput::stop("/workspace")).expect("serialize Stop");
     assert!(stop_json.get("wait_kind").is_none());
-}
-
-#[tokio::test]
-async fn has_hooks_for_checks_command_and_plugin_hooks() {
-    let empty = HookRunner::default();
-    assert!(!empty.has_hooks_for(HookEvent::PromptWait));
-
-    let with_cmd = HookRunner::new(vec![sh_hook(HookEvent::PromptWait, None, "exit 0")]);
-    assert!(with_cmd.has_hooks_for(HookEvent::PromptWait));
-    assert!(!with_cmd.has_hooks_for(HookEvent::PermissionRequest));
-
-    let manifest = hook_plugin_manifest(
-        "wait-notifier",
-        vec![PluginHookSubscription {
-            event: HookEvent::PromptWait,
-            matchers: Vec::new(),
-            on_error: HookErrorPolicy::Allow,
-        }],
-    );
-    let plugin = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .connect()
-            .await
-            .expect("connect plugin"),
-    );
-    let with_plugin = HookRunner::default().with_plugins(vec![plugin]);
-    assert!(with_plugin.has_hooks_for(HookEvent::PromptWait));
-    assert!(!with_plugin.has_hooks_for(HookEvent::PreToolUse));
-}
-
-#[tokio::test]
-async fn prompt_wait_is_non_blocking_even_with_on_error_block() {
-    let mut hook = sh_hook(
-        HookEvent::PromptWait,
-        None,
-        r"printf 'failed\n' >&2; exit 1",
-    );
-    hook.on_error = HookErrorPolicy::Block;
-    let runner = HookRunner::new(vec![hook]);
-
-    let outcome = runner
-        .run(&HookInput::prompt_wait(
-            "/workspace",
-            PromptWaitKind::IdlePrompt,
-            None,
-        ))
-        .await;
-    assert!(
-        matches!(outcome, HookOutcome::Error { ref message } if message.contains("failed")),
-        "expected HookOutcome::Error, got {outcome:?}"
-    );
 }
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {

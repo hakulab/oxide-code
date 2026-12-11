@@ -107,12 +107,12 @@ pub struct Skill {
     pub path: PathBuf,
     /// Activation mode controlling automatic session-start injection.
     pub activation: SkillActivation,
+    /// Whether the skill can be invoked directly by the user as a `/<name>` slash command.
+    pub user_invocable: bool,
     /// File path glob patterns that trigger automatic loading before matching tool calls.
     pub on_files: Vec<String>,
     /// Tool name glob patterns that trigger automatic loading before matching tool calls.
     pub on_tools: Vec<String>,
-    /// Whether the skill can be invoked directly by the user as a `/<name>` slash command.
-    pub user_invocable: bool,
 }
 
 impl Skill {
@@ -226,19 +226,19 @@ impl SkillRegistry {
             .collect()
     }
 
-    /// Returns all registered skills matching `tool_name` or optional `file_path` in name order.
-    pub fn matching_skills(&self, tool_name: &str, file_path: Option<&str>) -> Vec<&Skill> {
-        self.skills
-            .values()
-            .filter(|skill| skill.matches_tool_call(tool_name, file_path))
-            .collect()
-    }
-
     /// Returns all registered skills with `user_invocable` enabled in deterministic name order.
     pub fn user_invocable(&self) -> Vec<&Skill> {
         self.skills
             .values()
             .filter(|skill| skill.user_invocable)
+            .collect()
+    }
+
+    /// Returns all registered skills matching `tool_name` or optional `file_path` in name order.
+    pub fn matching_skills(&self, tool_name: &str, file_path: Option<&str>) -> Vec<&Skill> {
+        self.skills
+            .values()
+            .filter(|skill| skill.matches_tool_call(tool_name, file_path))
             .collect()
     }
 
@@ -467,9 +467,6 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         }
     };
 
-    let on_files = parse_list_field(&parsed, "on_files");
-    let on_tools = parse_list_field(&parsed, "on_tools");
-
     let user_invocable = match parsed.get("user_invocable") {
         None => activation == SkillActivation::OnDemand,
         Some("true") => true,
@@ -482,15 +479,18 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         }
     };
 
+    let on_files = parse_list_field(&parsed, "on_files");
+    let on_tools = parse_list_field(&parsed, "on_tools");
+
     let body = parsed.body.replace("\r\n", "\n");
     let skill = Skill {
         name,
         description,
         path: path.to_path_buf(),
         activation,
+        user_invocable,
         on_files,
         on_tools,
-        user_invocable,
     };
     Ok((skill, body))
 }

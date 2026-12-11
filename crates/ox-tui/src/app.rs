@@ -947,20 +947,6 @@ impl App {
     }
 }
 
-fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
-    let mut message = format!("Allow tool `{}` to run?", request.tool_name);
-    if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
-        message.push_str("\n\n");
-        message.push_str(reason.trim());
-    }
-    if !request.arguments.is_null() && request.arguments != serde_json::json!({}) {
-        message.push_str("\n\n`");
-        message.push_str(&request.arguments.to_string());
-        message.push('`');
-    }
-    message
-}
-
 fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut SessionContextSnapshot) {
     const ATTACHMENT_TOKENS: u64 = 256;
 
@@ -1054,6 +1040,20 @@ fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut Sessio
     }
 
     snapshot.deferred_tools_loaded = loaded_deferred.len() as u64;
+}
+
+fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
+    let mut message = format!("Allow tool `{}` to run?", request.tool_name);
+    if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(reason.trim());
+    }
+    if !request.arguments.is_null() && request.arguments != serde_json::json!({}) {
+        message.push_str("\n\n`");
+        message.push_str(&request.arguments.to_string());
+        message.push('`');
+    }
+    message
 }
 
 #[cfg(test)]

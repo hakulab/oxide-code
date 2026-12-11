@@ -353,10 +353,10 @@ async fn request_host_complete_errors_on_eof_missing_and_malformed_result() {
     let sample_params = || WireHostCompleteParams {
         prompt: "summarize".to_owned(),
         system: None,
-        max_tokens: None,
         profile: None,
         model: None,
         reasoning_effort: None,
+        max_tokens: None,
     };
 
     let cases = [

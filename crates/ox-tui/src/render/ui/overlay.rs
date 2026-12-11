@@ -112,32 +112,6 @@ pub(super) fn render_overlay(
     }
 }
 
-fn confirm_message_lines(
-    message: &str,
-    content_width: u16,
-    ctx: RenderCtx<'_>,
-    ascii: bool,
-) -> Vec<Line<'static>> {
-    let width_opt = (content_width > 0).then_some(content_width);
-    let md_opts = MarkdownOptions::new(ctx.theme)
-        .base_style(ctx.theme.overlay.title)
-        .width(width_opt)
-        .ascii(ascii);
-    let rendered = render_markdown(message, &md_opts);
-    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
-    if wrapped.is_empty() {
-        return vec![Line::default()];
-    }
-    clamp_wrapped_lines(
-        &mut wrapped,
-        MAX_CONFIRM_MESSAGE_LINES,
-        usize::from(content_width),
-        ctx.theme.overlay.title,
-        ascii,
-    );
-    wrapped
-}
-
 #[derive(Clone, Copy)]
 struct SelectView<'a> {
     title: &'a str,
@@ -264,6 +238,32 @@ fn render_confirm_overlay(
 
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);
+}
+
+fn confirm_message_lines(
+    message: &str,
+    content_width: u16,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+) -> Vec<Line<'static>> {
+    let width_opt = (content_width > 0).then_some(content_width);
+    let md_opts = MarkdownOptions::new(ctx.theme)
+        .base_style(ctx.theme.overlay.title)
+        .width(width_opt)
+        .ascii(ascii);
+    let rendered = render_markdown(message, &md_opts);
+    let mut wrapped = wrap_lines(&rendered, usize::from(content_width));
+    if wrapped.is_empty() {
+        return vec![Line::default()];
+    }
+    clamp_wrapped_lines(
+        &mut wrapped,
+        MAX_CONFIRM_MESSAGE_LINES,
+        usize::from(content_width),
+        ctx.theme.overlay.title,
+        ascii,
+    );
+    wrapped
 }
 
 fn render_input_overlay(

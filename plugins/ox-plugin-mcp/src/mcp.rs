@@ -367,10 +367,6 @@ async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client,
     // Only set connect_timeout so long-lived Streamable HTTP SSE streams are not aborted.
     let mut builder = reqwest::Client::builder().connect_timeout(config.timeout());
 
-    if config.no_proxy {
-        builder = builder.no_proxy();
-    }
-
     let mut extra_certs = Vec::new();
     for cert_path in &config.extra_ca_certs {
         let pem = tokio::fs::read(cert_path)
@@ -394,6 +390,10 @@ async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client,
     }
     if !extra_certs.is_empty() {
         builder = builder.tls_certs_merge(extra_certs);
+    }
+
+    if config.no_proxy {
+        builder = builder.no_proxy();
     }
 
     Ok(builder.build()?)

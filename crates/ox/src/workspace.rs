@@ -158,15 +158,15 @@ impl WorkspaceRuntime {
         plugins: &WorkspacePlugins,
     ) -> Agent {
         let (system, system_refresher) = build_system_prompt_and_refresher(SystemPromptInputs {
-            explicit_system: agent_cfg.system.clone(),
             workdir: workdir.clone(),
+            trust,
             model: Some(agent_cfg.model.clone()),
+            instruction_files: self.runtime.extensions.instruction_files.clone(),
+            explicit_system: agent_cfg.system.clone(),
             memory_cfg: self.runtime.extensions.memory.clone(),
             skills: Arc::clone(&skills),
             plugin_sections: plugins.prompt_sections.clone(),
             prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
-            instruction_files: self.runtime.extensions.instruction_files.clone(),
-            trust,
         });
         agent_cfg.system = system;
         let mut agent = attach_optional_plugins(

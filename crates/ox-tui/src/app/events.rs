@@ -46,11 +46,6 @@ impl App {
                 display,
             } => self.apply_tool_result(call_id, name, content, is_error, display),
             AgentEvent::TurnUsage(turn) => self.usage.record_turn(turn),
-            AgentEvent::Done {
-                reason,
-                turns,
-                messages,
-            } => self.apply_done(&reason, turns, messages),
             AgentEvent::SteeringInjected { message, .. } => self.apply_steering_injected(message),
             AgentEvent::Compacted {
                 before_messages,
@@ -63,6 +58,11 @@ impl App {
                 summary_chars,
                 trigger.as_str(),
             ),
+            AgentEvent::Done {
+                reason,
+                turns,
+                messages,
+            } => self.apply_done(&reason, turns, messages),
             AgentEvent::Error(err) => self.apply_error(&err),
         }
     }
@@ -115,51 +115,6 @@ impl App {
         });
     }
 
-    fn apply_done(&mut self, reason: &AgentStopReason, turns: usize, messages: Vec<Message>) {
-        self.transcript.messages = messages;
-        self.activity.clear_busy();
-        if matches!(reason, AgentStopReason::MaxTurnsReached) {
-            self.transcript
-                .entries
-                .push(TranscriptEntry::System(format!(
-                    "max turns ({turns}) reached"
-                )));
-        }
-        self.evaluate_hints();
-    }
-
-    fn apply_steering_injected(&mut self, message: Message) {
-        self.push_user_message(message);
-    }
-
-    fn push_user_message(&mut self, message: Message) {
-        let display = message_text(&message);
-        self.transcript.entries.push(TranscriptEntry::User(display));
-        self.transcript.messages.push(message);
-        self.transcript.scroll = 0;
-    }
-
-    fn apply_compacted(
-        &mut self,
-        before_messages: usize,
-        after_messages: usize,
-        summary_chars: usize,
-        trigger_label: &str,
-    ) {
-        self.usage.reset_context();
-        self.transcript.push_system_message(format!(
-            "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
-        ));
-    }
-
-    fn apply_error(&mut self, err: &str) {
-        self.activity.clear_busy();
-        self.transcript
-            .entries
-            .push(TranscriptEntry::System(format!("error: {err}")));
-        self.evaluate_hints();
-    }
-
     fn apply_tool_result(
         &mut self,
         call_id: String,
@@ -207,6 +162,51 @@ impl App {
             });
         }
         self.activity.set_busy(AppStatus::Thinking);
+    }
+
+    fn apply_steering_injected(&mut self, message: Message) {
+        self.push_user_message(message);
+    }
+
+    fn push_user_message(&mut self, message: Message) {
+        let display = message_text(&message);
+        self.transcript.entries.push(TranscriptEntry::User(display));
+        self.transcript.messages.push(message);
+        self.transcript.scroll = 0;
+    }
+
+    fn apply_compacted(
+        &mut self,
+        before_messages: usize,
+        after_messages: usize,
+        summary_chars: usize,
+        trigger_label: &str,
+    ) {
+        self.usage.reset_context();
+        self.transcript.push_system_message(format!(
+            "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
+        ));
+    }
+
+    fn apply_done(&mut self, reason: &AgentStopReason, turns: usize, messages: Vec<Message>) {
+        self.transcript.messages = messages;
+        self.activity.clear_busy();
+        if matches!(reason, AgentStopReason::MaxTurnsReached) {
+            self.transcript
+                .entries
+                .push(TranscriptEntry::System(format!(
+                    "max turns ({turns}) reached"
+                )));
+        }
+        self.evaluate_hints();
+    }
+
+    fn apply_error(&mut self, err: &str) {
+        self.activity.clear_busy();
+        self.transcript
+            .entries
+            .push(TranscriptEntry::System(format!("error: {err}")));
+        self.evaluate_hints();
     }
 
     /// Cancels the active agent turn in UI state without exiting the TUI.

@@ -233,7 +233,10 @@ mod tests {
         let pre_edit = client
             .call_tool(
                 "edit",
-                json!({ "path": "note.txt", "edits": [{ "old_text": "world", "new_text": "rust" }] }),
+                json!({
+                    "path": "note.txt",
+                    "edits": [{ "old_text": "world", "new_text": "rust" }]
+                }),
                 ToolCallOptions::default().with_cwd(dir_a.path()),
             )
             .await
@@ -255,7 +258,10 @@ mod tests {
         let edit_a = client
             .call_tool(
                 "edit",
-                json!({ "path": "note.txt", "edits": [{ "old_text": "world", "new_text": "rust" }] }),
+                json!({
+                    "path": "note.txt",
+                    "edits": [{ "old_text": "world", "new_text": "rust" }]
+                }),
                 ToolCallOptions::default().with_cwd(dir_a.path()),
             )
             .await

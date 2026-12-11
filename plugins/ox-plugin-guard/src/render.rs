@@ -16,16 +16,17 @@ const SUPPORTED_FIELDS: &[&str] = &[
     "cwd",
     "session_id",
     "prompt",
-    "turn",
     "tool_name",
     "tool_input",
     "tool_output",
     "tool_is_error",
-    "last_assistant_message",
-    "stop_block_count",
     "reason",
     "trigger",
     "custom_instructions",
+    "turn",
+    "last_assistant_message",
+    "stop_block_count",
+    "wait_kind",
 ];
 
 /// Renders `template` by replacing `{{field}}` placeholders with values from `hook_input`.

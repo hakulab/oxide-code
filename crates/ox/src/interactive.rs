@@ -534,7 +534,10 @@ mod tests {
             let res = host_callback
                 .handle_request(
                     HOST_METHOD_INVOKE_TOOL,
-                    serde_json::json!({ "name": "load_skill", "arguments": { "name": "only-a" } }),
+                    serde_json::json!({
+                        "name": "load_skill",
+                        "arguments": { "name": "only-a" }
+                    }),
                 )
                 .await;
             assert_eq!(res.is_ok(), expect_skill, "turn {id} ({sid})");
@@ -1045,8 +1048,8 @@ mod tests {
                 },
                 wire_model: TEST_MODEL.to_owned(),
                 display_name: None,
-                max_output_tokens: None,
                 context_window: None,
+                max_output_tokens: None,
                 reasoning_effort: None,
                 catalog_model: None,
             },

@@ -102,18 +102,18 @@ pub struct SpawnSpec {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional system instruction override.
     pub system_prompt: Option<String>,
+    /// Skill names pinned at session start from the spawner's [`SkillRegistry`].
+    pub pinned_skills: Vec<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
     pub allowed_tools: Option<Vec<String>>,
+    /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
+    pub read_only: bool,
     /// Optional turn cap override. Falls back to the spawner's default turn cap.
     pub max_turns: Option<usize>,
     /// Optional `Stop` hook block cap override. Falls back to the spawner's default.
     pub max_stop_blocks: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
-    /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
-    pub read_only: bool,
-    /// Skill names pinned at session start from the spawner's [`SkillRegistry`].
-    pub pinned_skills: Vec<String>,
 }
 
 impl SpawnSpec {
@@ -128,12 +128,12 @@ impl SpawnSpec {
             model: None,
             reasoning_effort: None,
             system_prompt: None,
+            pinned_skills: Vec::new(),
             allowed_tools: None,
+            read_only: false,
             max_turns: None,
             max_stop_blocks: None,
             max_depth: None,
-            read_only: false,
-            pinned_skills: Vec::new(),
         }
     }
 }
@@ -202,9 +202,9 @@ pub struct AgentSpawner {
     default_max_depth: usize,
     current_depth: usize,
     hooks: HookRunner,
+    skills: Arc<SkillRegistry>,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
-    skills: Arc<SkillRegistry>,
 }
 
 impl AgentSpawner {
@@ -223,9 +223,9 @@ impl AgentSpawner {
             default_max_depth: DEFAULT_MAX_DEPTH,
             current_depth: 0,
             hooks: HookRunner::default(),
+            skills: Arc::new(SkillRegistry::new()),
             model_resolver: None,
             profiles: Arc::new(BTreeMap::new()),
-            skills: Arc::new(SkillRegistry::new()),
         }
     }
 
@@ -264,6 +264,13 @@ impl AgentSpawner {
         self
     }
 
+    /// Attaches a [`SkillRegistry`] for always-active and pinned skills in spawned agents.
+    #[must_use]
+    pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
+        self.skills = skills;
+        self
+    }
+
     /// Attaches a [`ModelResolver`] for cross-provider profile and model resolution.
     #[must_use]
     pub fn with_model_resolver(mut self, resolver: Arc<dyn ModelResolver>) -> Self {
@@ -275,13 +282,6 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_profiles(mut self, profiles: Arc<BTreeMap<String, AgentProfile>>) -> Self {
         self.profiles = profiles;
-        self
-    }
-
-    /// Attaches a [`SkillRegistry`] for always-active and pinned skills in spawned agents.
-    #[must_use]
-    pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
-        self.skills = skills;
         self
     }
 
@@ -307,13 +307,13 @@ impl AgentSpawner {
         let tool_ctx = ToolContext::new(spec.cwd);
 
         let mut config = AgentConfig::new(target.model);
-        config.system = spec.system_prompt;
+        config.context_window = target.context_window;
         config.max_output_tokens = target.max_output_tokens;
         config.reasoning_effort = target.reasoning_effort;
+        config.system = spec.system_prompt;
+        config.pinned_skills = spec.pinned_skills;
         config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
         config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
-        config.context_window = target.context_window;
-        config.pinned_skills = spec.pinned_skills;
 
         let agent = Agent::new(target.wire, child_tools, tool_ctx, config)
             .with_hooks(self.hooks.clone())
@@ -414,9 +414,9 @@ impl AgentSpawner {
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
             model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
+            context_window: None,
             max_output_tokens: None,
             reasoning_effort: resolved_effort,
-            context_window: None,
         })
     }
 
@@ -587,15 +587,15 @@ impl Tool for InvokeSubagentTool {
         spec.system_prompt = parsed
             .system_prompt
             .or_else(|| profile.and_then(|p| p.system_prompt.clone()));
+        spec.pinned_skills = profile.map(|p| p.skills.clone()).unwrap_or_default();
         spec.allowed_tools = intersect_allowed_tools(
             profile.and_then(|p| p.tools.as_deref()),
             parsed.allowed_tools,
         );
+        spec.read_only = profile.is_some_and(|p| p.read_only);
         spec.max_turns = parsed
             .max_turns
             .or_else(|| profile.and_then(|p| p.max_turns));
-        spec.read_only = profile.is_some_and(|p| p.read_only);
-        spec.pinned_skills = profile.map(|p| p.skills.clone()).unwrap_or_default();
 
         match self.spawner.spawn(spec).await {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
