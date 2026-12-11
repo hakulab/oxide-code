@@ -214,10 +214,13 @@ Request:
   "id": 7,
   "method": "prompt/sections",
   "params": {
-    "cwd": "/workspace"
+    "cwd": "/workspace",
+    "trusted": true
   }
 }
 ```
+
+`params.trusted` is an optional boolean indicating whether the host trusts `cwd` to load project-local instructions or configuration. Plugins that read workspace-local files should treat an omitted or `false` value as untrusted.
 
 Response:
 

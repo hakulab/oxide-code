@@ -405,9 +405,11 @@ pub(super) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>
 pub(super) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
+    trusted: bool,
 ) -> Vec<PromptSection> {
     let params = PromptSectionsParams {
         cwd: Some(workdir.to_path_buf()),
+        trusted: Some(trusted),
     };
     let mut sections = Vec::new();
     for client in plugins {
@@ -1060,9 +1062,14 @@ mod tests {
                 compaction: false,
             })
             .with_callback(Arc::clone(&callback))
-            .on_request("prompt/sections", |_| {
+            .on_request("prompt/sections", |params| {
+                let content = match params.get("trusted").and_then(Value::as_bool) {
+                    Some(true) => "Dynamic plugin section",
+                    Some(false) => "Untrusted dynamic plugin section",
+                    None => panic!("expected trusted bool in prompt/sections params"),
+                };
                 ScriptedReply::Result(json!({
-                    "sections": [{ "name": "dyn_sec", "content": "Dynamic plugin section" }],
+                    "sections": [{ "name": "dyn_sec", "content": content }],
                 }))
             })
             .connect()
@@ -1092,14 +1099,21 @@ mod tests {
         );
 
         let clients = vec![dyn_client, static_client];
-        let sections = collect_plugin_prompt_sections(&clients, dir.path()).await;
-        shutdown_plugins(&clients).await;
+        let untrusted_sections = collect_plugin_prompt_sections(&clients, dir.path(), false).await;
+        assert_eq!(
+            untrusted_sections[0],
+            PromptSection::new("dyn_sec", "Untrusted dynamic plugin section")
+        );
 
-        assert_eq!(sections.len(), 2);
-        assert_eq!(sections[0].name, "dyn_sec");
-        assert_eq!(sections[0].content, "Dynamic plugin section");
-        assert_eq!(sections[1].name, "static_sec");
-        assert_eq!(sections[1].content, "Manifest fallback section");
+        let sections = collect_plugin_prompt_sections(&clients, dir.path(), true).await;
+        shutdown_plugins(&clients).await;
+        assert_eq!(
+            sections,
+            vec![
+                PromptSection::new("dyn_sec", "Dynamic plugin section"),
+                PromptSection::new("static_sec", "Manifest fallback section"),
+            ]
+        );
 
         let prompts_dir = dir.path().join(".ox").join("prompts");
         std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");

@@ -345,4 +345,48 @@ mod tests {
         let decoded_out: PluginCommandOutput = serde_json::from_value(encoded_out).unwrap();
         assert_eq!(decoded_out, with_view);
     }
+
+    #[test]
+    fn prompt_sections_params_round_trip_with_and_without_trusted() {
+        let empty = PromptSectionsParams::default();
+        let empty_json = serde_json::to_value(&empty).unwrap();
+        assert_eq!(empty_json, json!({}));
+        assert_eq!(
+            serde_json::from_value::<PromptSectionsParams>(empty_json).unwrap(),
+            empty
+        );
+
+        let omitted_trusted: PromptSectionsParams =
+            serde_json::from_value(json!({ "cwd": "/workspace" })).unwrap();
+        assert_eq!(
+            omitted_trusted,
+            PromptSectionsParams {
+                cwd: Some("/workspace".into()),
+                trusted: None,
+            }
+        );
+        assert!(
+            serde_json::to_value(&omitted_trusted)
+                .unwrap()
+                .get("trusted")
+                .is_none()
+        );
+
+        for trusted in [true, false] {
+            let params = PromptSectionsParams {
+                cwd: Some("/workspace".into()),
+                trusted: Some(trusted),
+            };
+            let encoded = serde_json::to_value(&params).unwrap();
+            assert_eq!(
+                encoded,
+                json!({
+                    "cwd": "/workspace",
+                    "trusted": trusted,
+                })
+            );
+            let decoded: PromptSectionsParams = serde_json::from_value(encoded).unwrap();
+            assert_eq!(decoded, params);
+        }
+    }
 }
