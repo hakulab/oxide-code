@@ -1,184 +1,88 @@
 //! Concurrent NDJSON-RPC 2.0 server loop with `$/cancelRequest` support.
 
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, CancelRequestParams, Response, RpcError, parse_optional_params,
-    parse_request, read_line, write_message,
+    ConcurrentAction, Request, Response, RpcError, parse_optional_params, serve_ndjson_concurrent,
 };
 use ox_protocol::plugin::ToolCallParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
-use tokio::sync::mpsc;
-use tokio::task::JoinSet;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
-use crate::{
-    FileTracker, ToolContext, ToolError, ToolOutput, bash, edit, lock_unpoisoned, read, write,
-};
+use crate::{FileTracker, ToolContext, ToolError, ToolOutput, bash, edit, read, write};
 
 const PLUGIN_NAME: &str = "ox-plugin-tools";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum RequestKey {
-    Uint(u64),
-    Int(i64),
-    Str(String),
-}
-
-impl RequestKey {
-    fn from_value(value: &Value) -> Option<Self> {
-        if let Some(u) = value.as_u64() {
-            Some(Self::Uint(u))
-        } else if let Some(i) = value.as_i64() {
-            Some(Self::Int(i))
-        } else {
-            value.as_str().map(|s| Self::Str(s.to_owned()))
-        }
-    }
-}
-
-type InFlightMap = Arc<StdMutex<HashMap<RequestKey, CancellationToken>>>;
-
-struct InFlightGuard {
-    in_flight: InFlightMap,
-    key: RequestKey,
-}
-
-impl InFlightGuard {
-    fn new(in_flight: InFlightMap, key: RequestKey) -> Self {
-        Self { in_flight, key }
-    }
-}
-
-impl Drop for InFlightGuard {
-    fn drop(&mut self) {
-        _ = lock_unpoisoned(&self.in_flight).remove(&self.key);
-    }
-}
 
 #[derive(Debug, Default, Deserialize)]
 struct InitializeParams {}
 
 /// Serves concurrent NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, mut writer: W) -> Result<()>
+pub async fn serve<R, W>(reader: R, writer: W) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
 {
-    let mut lines = BufReader::new(reader);
-    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Response>();
-    let writer_task = tokio::spawn(async move {
-        while let Some(response) = writer_rx.recv().await {
-            write_message(&mut writer, &response).await?;
-        }
-        Ok::<(), std::io::Error>(())
-    });
-
     let file_tracker = Arc::new(FileTracker::new());
-    let in_flight: InFlightMap = Arc::new(StdMutex::new(HashMap::new()));
-    let mut tasks = JoinSet::new();
-
-    loop {
-        while tasks.try_join_next().is_some() {}
-
-        let Some(line) = read_line(&mut lines)
-            .await
-            .context("failed to read JSON-RPC request line")?
-        else {
-            break;
-        };
-
-        let req = match parse_request(&line) {
-            Ok(req) => req,
-            Err(err_resp) => {
-                _ = writer_tx.send(err_resp);
-                continue;
-            }
-        };
-
-        let Some(id) = req.id else {
-            if req.method == CANCEL_REQUEST_METHOD
-                && let Ok(params) =
-                    serde_json::from_value::<CancelRequestParams>(req.params.unwrap_or(Value::Null))
-                && let Some(key) = RequestKey::from_value(&params.id)
-                && let Some(token) = lock_unpoisoned(&in_flight).get(&key).cloned()
-            {
-                token.cancel();
-            }
-            continue;
-        };
-
-        let params = req.params.unwrap_or(Value::Null);
-        match req.method.as_str() {
-            "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-                Ok(_) => _ = writer_tx.send(Response::ok(id, plugin_manifest_json())),
-                Err(err) => _ = writer_tx.send(Response::err(id, err)),
-            },
-
-            "tool/call" => spawn_tool_call(
-                id,
-                params,
-                &file_tracker,
-                &in_flight,
-                &writer_tx,
-                &mut tasks,
-            ),
-
-            "shutdown" => {
-                cancel_all(&in_flight);
-                drain_tasks(&mut tasks, SHUTDOWN_DRAIN_TIMEOUT).await;
-                _ = writer_tx.send(Response::ok(id, json!({})));
-                break;
-            }
-
-            other => {
-                _ = writer_tx.send(Response::err(id, RpcError::method_not_found(other)));
-            }
-        }
-    }
-
-    cancel_all(&in_flight);
-    drain_tasks(&mut tasks, SHUTDOWN_DRAIN_TIMEOUT).await;
-    drop(writer_tx);
-    writer_task
-        .await
-        .context("writer task panicked")?
-        .context("failed to write JSON-RPC response")?;
-
-    Ok(())
+    serve_ndjson_concurrent(
+        reader,
+        writer,
+        SHUTDOWN_DRAIN_TIMEOUT,
+        move |req, cancel| dispatch_request(req, cancel, &file_tracker),
+    )
+    .await
+    .context("failed to serve NDJSON-RPC requests")
 }
 
-fn spawn_tool_call(
+fn dispatch_request(
+    req: Request,
+    cancel: CancellationToken,
+    file_tracker: &Arc<FileTracker>,
+) -> ConcurrentAction {
+    let id = req
+        .id
+        .expect("serve_ndjson_concurrent filters notifications");
+    let params = req.params.unwrap_or(Value::Null);
+
+    match req.method.as_str() {
+        "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
+            Ok(_) => ConcurrentAction::Reply(Response::ok(id, plugin_manifest_json())),
+            Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
+        },
+
+        "tool/call" => dispatch_tool_call(id, params, file_tracker, cancel),
+
+        "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+
+        other => ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other))),
+    }
+}
+
+fn dispatch_tool_call(
     id: Value,
     params: Value,
     file_tracker: &Arc<FileTracker>,
-    in_flight: &InFlightMap,
-    writer_tx: &mpsc::UnboundedSender<Response>,
-    tasks: &mut JoinSet<()>,
-) {
+    cancel: CancellationToken,
+) -> ConcurrentAction {
     let parsed: ToolCallParams = match serde_json::from_value(params) {
         Ok(parsed) => parsed,
         Err(err) => {
-            _ = writer_tx.send(Response::err(
+            return ConcurrentAction::Reply(Response::err(
                 id,
                 RpcError::invalid_params(format!("invalid tool/call params: {err}")),
             ));
-            return;
         }
     };
 
     if !is_known_tool(&parsed.name) {
-        _ = writer_tx.send(Response::err(
+        return ConcurrentAction::Reply(Response::err(
             id,
             RpcError::invalid_params(format!("unknown tool: {}", parsed.name)),
         ));
-        return;
     }
 
     let cwd = match parsed.cwd {
@@ -186,47 +90,35 @@ fn spawn_tool_call(
         None => match std::env::current_dir() {
             Ok(cwd) => cwd,
             Err(err) => {
-                _ = writer_tx.send(Response::err(
+                return ConcurrentAction::Reply(Response::err(
                     id,
                     RpcError::internal_error(format!("failed to resolve working directory: {err}")),
                 ));
-                return;
             }
         },
     };
 
-    let cancel = CancellationToken::new();
-    let key = RequestKey::from_value(&id);
-    if let Some(ref k) = key {
-        _ = lock_unpoisoned(in_flight).insert(k.clone(), cancel.clone());
-    }
-
     let task_tracker = Arc::clone(file_tracker);
-    let task_in_flight = Arc::clone(in_flight);
-    let task_writer = writer_tx.clone();
     let tool_name = parsed.name;
     let tool_args = parsed.arguments;
 
-    _ = tasks.spawn(async move {
-        let guard = key.map(|k| InFlightGuard::new(task_in_flight, k));
+    ConcurrentAction::Spawn(Box::pin(async move {
         let ctx = ToolContext {
             cwd,
             file_tracker: task_tracker,
             cancel: cancel.clone(),
         };
         let result = dispatch_tool(&tool_name, &ctx, tool_args).await;
-        drop(guard);
 
-        let response = if cancel.is_cancelled() {
+        if cancel.is_cancelled() {
             Response::err(id, RpcError::request_cancelled("request cancelled"))
         } else {
             match result {
                 Ok(output) => serialize_tool_output(id, &output),
                 Err(err) => serialize_tool_output(id, &ToolOutput::error(err.to_string())),
             }
-        };
-        _ = task_writer.send(response);
-    });
+        }
+    }))
 }
 
 fn plugin_manifest_json() -> Value {
@@ -268,25 +160,6 @@ fn serialize_tool_output(id: Value, output: &ToolOutput) -> Response {
             id,
             RpcError::internal_error(format!("failed to serialize tool output: {err}")),
         ),
-    }
-}
-
-fn cancel_all(in_flight: &InFlightMap) {
-    let tokens: Vec<CancellationToken> = lock_unpoisoned(in_flight).values().cloned().collect();
-    for token in tokens {
-        token.cancel();
-    }
-}
-
-async fn drain_tasks(tasks: &mut JoinSet<()>, timeout: Duration) {
-    if tokio::time::timeout(timeout, async {
-        while tasks.join_next().await.is_some() {}
-    })
-    .await
-    .is_err()
-    {
-        tasks.abort_all();
-        while tasks.join_next().await.is_some() {}
     }
 }
 

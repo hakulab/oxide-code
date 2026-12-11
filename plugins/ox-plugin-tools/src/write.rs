@@ -16,7 +16,7 @@ struct WriteArgs {
 }
 
 /// Returns the JSON manifest entry for the `write` tool.
-pub fn spec() -> Value {
+pub(crate) fn spec() -> Value {
     json!({
         "name": "write",
         "description": "Write content to a file, creating parent directories if needed. Existing files must be read first.",
@@ -41,7 +41,7 @@ pub fn spec() -> Value {
 
 /// Atomically writes a file after verifying that any existing target is tracked and unchanged,
 /// then records the new metadata stamp in `ctx.file_tracker`.
-pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
     let args: WriteArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 

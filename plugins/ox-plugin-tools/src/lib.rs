@@ -1,41 +1,42 @@
 //! Out-of-process core tools (`read`, `write`, `edit`, `bash`) plugin for `oxide-code`.
 //!
-//! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared [`FileTracker`]
+//! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared `FileTracker`
 //! and `$/cancelRequest` process-group cancellation.
 
-pub mod bash;
-pub mod display;
-pub mod edit;
-pub mod file_tracker;
-pub mod read;
-pub mod server;
+mod bash;
+mod display;
+mod edit;
+mod file_tracker;
+mod read;
+mod server;
 #[cfg(test)]
-pub(crate) mod test_support;
-pub mod write;
+mod test_support;
+mod write;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::Arc;
 
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-pub use self::display::{
-    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
-    ToolDisplay, lang_from_path, sanitize_single_line, truncate_display_text,
-};
-pub use self::file_tracker::{FileStamp, FileTracker};
 pub use self::server::serve;
 
+pub(crate) use self::display::{
+    DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, lang_from_path,
+    sanitize_single_line, truncate_display_text,
+};
+pub(crate) use self::file_tracker::FileTracker;
+
 /// Maximum tool output size in bytes before truncation.
-pub const MAX_OUTPUT_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
 pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
-pub enum ToolError {
+pub(crate) enum ToolError {
     /// Tool arguments failed deserialization or validation.
     #[error("invalid arguments: {0}")]
     InvalidArgs(String),
@@ -51,20 +52,20 @@ pub enum ToolError {
 
 /// Output produced by a tool invocation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct ToolOutput {
+pub(crate) struct ToolOutput {
     /// Textual output returned to the model.
-    pub content: String,
+    pub(crate) content: String,
     /// Whether the tool invocation resulted in an error.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub is_error: bool,
+    pub(crate) is_error: bool,
     /// Optional structured presentation payload for UI hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub display: Option<ToolDisplay>,
+    pub(crate) display: Option<ToolDisplay>,
 }
 
 impl ToolOutput {
     /// Creates a successful tool output.
-    pub fn ok(content: impl Into<String>) -> Self {
+    pub(crate) fn ok(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
             is_error: false,
@@ -73,7 +74,7 @@ impl ToolOutput {
     }
 
     /// Creates an error tool output.
-    pub fn error(content: impl Into<String>) -> Self {
+    pub(crate) fn error(content: impl Into<String>) -> Self {
         Self {
             content: content.into(),
             is_error: true,
@@ -83,7 +84,7 @@ impl ToolOutput {
 
     /// Attaches a structured [`ToolDisplay`] payload to this tool output.
     #[must_use]
-    pub fn with_display(mut self, display: ToolDisplay) -> Self {
+    pub(crate) fn with_display(mut self, display: ToolDisplay) -> Self {
         self.display = Some(display);
         self
     }
@@ -91,18 +92,18 @@ impl ToolOutput {
 
 /// Shared execution context passed to every tool invocation.
 #[derive(Debug, Clone)]
-pub struct ToolContext {
+pub(crate) struct ToolContext {
     /// Working directory used to resolve relative paths and run commands.
-    pub cwd: PathBuf,
+    pub(crate) cwd: PathBuf,
     /// Shared tracker enforcing read-before-edit and external drift detection.
-    pub file_tracker: Arc<FileTracker>,
+    pub(crate) file_tracker: Arc<FileTracker>,
     /// Cancellation token observed by long-running tools such as `bash`.
-    pub cancel: CancellationToken,
+    pub(crate) cancel: CancellationToken,
 }
 
 impl ToolContext {
-    /// Creates a new tool context rooted at `cwd` with a fresh [`FileTracker`].
-    pub fn new(cwd: impl Into<PathBuf>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
             file_tracker: Arc::new(FileTracker::new()),
@@ -110,24 +111,17 @@ impl ToolContext {
         }
     }
 
-    /// Returns a copy of this context bound to `cancel`.
+    #[cfg(test)]
     #[must_use]
-    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+    pub(crate) fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
         self
     }
 
     /// Resolves `path` against `self.cwd` when relative, or returns it as-is when absolute.
-    pub fn resolve_path(&self, path: &str) -> PathBuf {
+    pub(crate) fn resolve_path(&self, path: &str) -> PathBuf {
         self.cwd.join(path)
     }
-}
-
-/// Acquires `mutex`, recovering the inner guard if a previous holder panicked.
-pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Validates that `path` is non-empty and resolves it against `ctx.cwd`.
