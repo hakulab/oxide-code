@@ -190,7 +190,7 @@ impl AnsiPalette {
 pub struct RenderContextInput {
     /// Available body width in display columns (excluding shell horizontal padding).
     pub width: u16,
-    /// Available body height in display rows (excluding shell header/dividers/footer).
+    /// Available body height in display rows (excluding shell header, dividers, and footer).
     pub height: u16,
     /// Glyph capabilities and separator string.
     pub glyphs: GlyphsInput,

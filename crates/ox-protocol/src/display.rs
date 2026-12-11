@@ -204,7 +204,7 @@ pub fn sanitize_single_line_checked(input: &str, max_chars: usize) -> (Option<St
         }
 
         if pending_space {
-            if char_count >= max_chars {
+            if char_count.saturating_add(1) >= max_chars {
                 truncated = true;
                 break;
             }
@@ -633,6 +633,10 @@ mod tests {
         assert_eq!(
             sanitize_single_line_checked("ab", 2),
             (Some("ab".into()), false)
+        );
+        assert_eq!(
+            sanitize_single_line_checked("a b", 2),
+            (Some("a".into()), true)
         );
     }
 

@@ -1,4 +1,4 @@
-//! Wire protocol re-exports and local theme/config resolution for `ox-plugin-statusline`.
+//! Wire protocol re-exports and local theme and config resolution for `ox-plugin-statusline`.
 
 pub use ox_protocol::tui::{
     ContextInput, GlyphsInput, ModelInput, StatusLineInput, StatusLineOutput, ThemeInput,

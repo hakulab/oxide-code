@@ -518,7 +518,7 @@ pub struct ToolCallResult {
     /// Text output returned to the model.
     pub content: String,
     /// Whether the tool reported an error.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_error: bool,
     /// Optional opaque structured presentation payload for UI hosts.
     #[serde(skip_serializing_if = "Option::is_none")]
