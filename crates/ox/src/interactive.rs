@@ -70,7 +70,8 @@ impl AcpSessionFactory {
         let skills = discover_skills(
             &workdir,
             trust_decision,
-            &self.ws.runtime.extensions.skill_dirs,
+            self.ws.runtime.extensions.user_skills_dir.as_deref(),
+            &self.ws.runtime.extensions.package_skill_dirs,
         );
         let tools = build_tool_registry(
             &self.plugins.clients,
@@ -127,7 +128,12 @@ async fn build_chat_agent_with_default_config(
 ) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
     let mut ws =
         WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
-    let skills = discover_skills(&ws.workdir, ws.trust, &ws.runtime.extensions.skill_dirs);
+    let skills = discover_skills(
+        &ws.workdir,
+        ws.trust,
+        ws.runtime.extensions.user_skills_dir.as_deref(),
+        &ws.runtime.extensions.package_skill_dirs,
+    );
     let state_store = open_state_store_gracefully();
     let state_db_path = state_store
         .as_ref()

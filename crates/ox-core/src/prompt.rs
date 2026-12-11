@@ -24,8 +24,8 @@ pub enum PromptError {
         source: std::io::Error,
     },
 
-    /// Failed to read an individual section override file.
-    #[error("failed to read prompt override file {path}: {source}")]
+    /// Failed to read a prompt override or instruction file.
+    #[error("failed to read prompt file {path}: {source}")]
     ReadFile {
         /// File path that could not be read.
         path: PathBuf,
@@ -198,8 +198,7 @@ impl SystemPromptBuilder {
 /// Result of loading ordered `AGENTS.md` instruction files with per-file fault isolation.
 #[derive(Debug, Default)]
 pub struct LoadedInstructions {
-    /// Trimmed, non-empty instruction bodies joined with `\n\n`, or `None` when none produced
-    /// content.
+    /// Trimmed, non-empty instruction bodies joined with `\n\n`, or `None` when empty.
     pub content: Option<String>,
     /// Per-file read errors recorded while skipping unreadable or non-UTF-8 files.
     pub errors: Vec<PromptError>,
@@ -207,10 +206,9 @@ pub struct LoadedInstructions {
 
 /// Loads and concatenates instruction files from `paths` in order.
 ///
-/// Missing (`NotFound`) and whitespace-only files are skipped silently. Files that resolve to the
-/// same canonical path are included only once (first-seen wins). Unreadable or non-UTF-8 files
-/// record a [`PromptError::ReadFile`] in [`LoadedInstructions::errors`] without aborting sibling
-/// files.
+/// Missing (`NotFound`) and whitespace-only files are skipped. Duplicate canonical paths are
+/// included once (first-seen wins), and unreadable or non-UTF-8 files record a
+/// [`PromptError::ReadFile`] in [`LoadedInstructions::errors`] without aborting siblings.
 pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
     let mut seen = BTreeSet::new();
     let mut parts = Vec::new();

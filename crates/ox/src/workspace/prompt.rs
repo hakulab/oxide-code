@@ -25,17 +25,40 @@ pub(super) struct SystemPromptInputs {
 pub(crate) fn discover_skills(
     workdir: &Path,
     trust: TrustDecision,
-    extra_skill_dirs: &[PathBuf],
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
 ) -> Arc<SkillRegistry> {
-    let mut roots: Vec<PathBuf> = match trust {
-        TrustDecision::Allowed => SkillRegistry::default_roots(workdir),
-        TrustDecision::Untrusted => SkillRegistry::default_roots(workdir)
-            .into_iter()
-            .filter(|root| !root.starts_with(workdir))
-            .collect(),
-    };
-    roots.extend(extra_skill_dirs.iter().rev().cloned());
+    let roots = assemble_skill_roots(
+        workdir,
+        trust,
+        SkillRegistry::default_roots(workdir),
+        user_skills_dir,
+        package_skill_dirs,
+    );
     Arc::new(SkillRegistry::discover(&roots))
+}
+
+fn assemble_skill_roots(
+    workdir: &Path,
+    trust: TrustDecision,
+    default_roots: Vec<PathBuf>,
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+    let (project_roots, global_roots): (Vec<PathBuf>, Vec<PathBuf>) = default_roots
+        .into_iter()
+        .partition(|root| root.starts_with(workdir));
+
+    let mut roots = Vec::new();
+    if trust == TrustDecision::Allowed {
+        roots.extend(project_roots);
+    }
+    if let Some(dir) = user_skills_dir {
+        roots.push(dir.to_path_buf());
+    }
+    roots.extend(global_roots);
+    roots.extend(package_skill_dirs.iter().rev().cloned());
+    roots
 }
 
 pub(super) fn build_system_prompt_and_refresher(
@@ -142,7 +165,7 @@ mod tests {
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
-    use super::{SystemPromptInputs, build_system_prompt, discover_skills};
+    use super::{SystemPromptInputs, assemble_skill_roots, build_system_prompt, discover_skills};
 
     #[test]
     fn build_system_prompt_assembles_instructions_memory_skills_and_trust_gated_overrides() {
@@ -179,7 +202,7 @@ mod tests {
             dir: None,
         };
 
-        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, &[]);
+        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
@@ -201,7 +224,7 @@ mod tests {
         assert!(trusted_prompt.contains("Remember clippy rules"));
         assert!(trusted_prompt.contains("- demo: Demo skill"));
 
-        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, &[]);
+        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
         let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
@@ -275,9 +298,14 @@ mod tests {
             "only in project",
         );
 
-        let extra_skill_dirs = vec![pkg_a, pkg_b, user_skills];
+        let pkg_skill_dirs = vec![pkg_a, pkg_b];
 
-        let trusted = discover_skills(&workdir, TrustDecision::Allowed, &extra_skill_dirs);
+        let trusted = discover_skills(
+            &workdir,
+            TrustDecision::Allowed,
+            Some(&user_skills),
+            &pkg_skill_dirs,
+        );
         assert_eq!(
             trusted.get("shared").expect("shared").description,
             "from project"
@@ -296,7 +324,12 @@ mod tests {
         );
         assert!(trusted.get("project-only").is_some());
 
-        let untrusted = discover_skills(&workdir, TrustDecision::Untrusted, &extra_skill_dirs);
+        let untrusted = discover_skills(
+            &workdir,
+            TrustDecision::Untrusted,
+            Some(&user_skills),
+            &pkg_skill_dirs,
+        );
         assert_eq!(
             untrusted.get("shared").expect("shared").description,
             "from user"
@@ -310,6 +343,50 @@ mod tests {
             "only in pkg_a"
         );
         assert!(untrusted.get("project-only").is_none());
+    }
+
+    #[test]
+    fn custom_config_skills_dir_beats_default_xdg_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let xdg_skills = dir.path().join("xdg-ox-skills");
+        let custom_skills = dir.path().join("custom-config-skills");
+        let pkg_skills = dir.path().join("pkg-skills");
+
+        let write_skill = |root: &std::path::Path, name: &str, desc: &str| {
+            let skill_dir = root.join(name);
+            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {desc}\n---\nBody.\n"),
+            )
+            .expect("write SKILL.md");
+        };
+
+        write_skill(&xdg_skills, "shared", "from default XDG");
+        write_skill(&xdg_skills, "xdg-only", "from default XDG");
+        write_skill(&custom_skills, "shared", "from --config root");
+        write_skill(&pkg_skills, "shared", "from package");
+        write_skill(&pkg_skills, "xdg-only", "from package");
+
+        let default_roots = vec![workdir.join(".ox").join("skills"), xdg_skills];
+        let roots = assemble_skill_roots(
+            &workdir,
+            TrustDecision::Untrusted,
+            default_roots,
+            Some(&custom_skills),
+            &[pkg_skills],
+        );
+        let registry = SkillRegistry::discover(&roots);
+
+        assert_eq!(
+            registry.get("shared").expect("shared").description,
+            "from --config root"
+        );
+        assert_eq!(
+            registry.get("xdg-only").expect("xdg-only").description,
+            "from default XDG"
+        );
     }
 
     #[test]

@@ -34,7 +34,12 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         .iter()
         .map(|path| load_attachment_from_path(path, ws.runtime.extensions.attachments.max_bytes))
         .collect::<Result<Vec<_>, _>>()?;
-    let skills = discover_skills(&ws.workdir, ws.trust, &ws.runtime.extensions.skill_dirs);
+    let skills = discover_skills(
+        &ws.workdir,
+        ws.trust,
+        ws.runtime.extensions.user_skills_dir.as_deref(),
+        &ws.runtime.extensions.package_skill_dirs,
+    );
     let agent_cfg = ws
         .runtime
         .agent_config(args.workspace.provider.system, args.workspace.max_turns);

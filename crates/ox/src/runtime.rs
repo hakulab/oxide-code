@@ -41,7 +41,8 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) memory: MemoryConfig,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
-    pub(crate) skill_dirs: Vec<PathBuf>,
+    pub(crate) user_skills_dir: Option<PathBuf>,
+    pub(crate) package_skill_dirs: Vec<PathBuf>,
     pub(crate) prompt_dirs: Vec<PathBuf>,
     pub(crate) instruction_files: Vec<PathBuf>,
 }
@@ -236,7 +237,12 @@ fn resolve_runtime_from_config(
     } else {
         None
     };
-    let skill_dirs = loaded.skill_dirs();
+    let user_skills_dir = loaded.skills_dir.clone();
+    let package_skill_dirs = loaded
+        .package_roots
+        .iter()
+        .filter_map(|pkg| pkg.skills_dir.clone())
+        .collect();
     let prompt_dirs = loaded.prompt_dirs();
     let instruction_files = loaded.instruction_files();
     let cfg = loaded.config;
@@ -285,7 +291,8 @@ fn resolve_runtime_from_config(
             memory: cfg.memory,
             attachments: cfg.attachments,
             compaction: cfg.compaction,
-            skill_dirs,
+            user_skills_dir,
+            package_skill_dirs,
             prompt_dirs,
             instruction_files,
         },
@@ -910,12 +917,12 @@ mod tests {
         .await
         .expect("resolve runtime with package roots");
         assert_eq!(
-            runtime.extensions.skill_dirs,
-            vec![
-                pkg_a.join("skills"),
-                pkg_b.join("skills"),
-                user_root.join("skills"),
-            ]
+            runtime.extensions.user_skills_dir,
+            Some(user_root.join("skills"))
+        );
+        assert_eq!(
+            runtime.extensions.package_skill_dirs,
+            vec![pkg_a.join("skills"), pkg_b.join("skills")]
         );
         assert_eq!(
             runtime.extensions.prompt_dirs,
@@ -938,8 +945,9 @@ mod tests {
         })
         .await
         .expect("no-config fallback should still discover default prompts and AGENTS.md");
+        assert_eq!(fallback_runtime.extensions.user_skills_dir, None);
         assert_eq!(
-            fallback_runtime.extensions.skill_dirs,
+            fallback_runtime.extensions.package_skill_dirs,
             Vec::<PathBuf>::new()
         );
         assert_eq!(

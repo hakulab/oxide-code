@@ -717,7 +717,7 @@ mod tests {
                     "},
                 )
                 .expect("write SKILL.md");
-                discover_skills(dir.path(), TrustDecision::Allowed, &[])
+                discover_skills(dir.path(), TrustDecision::Allowed, None, &[])
             } else {
                 Arc::new(ox_core::skills::SkillRegistry::default())
             };
@@ -858,7 +858,7 @@ mod tests {
         std::fs::write(prompts_dir.join("dyn_sec.md"), "Workspace override")
             .expect("write override");
 
-        let skills = discover_skills(dir.path(), TrustDecision::Untrusted, &[]);
+        let skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         let (untrusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
             explicit_system: None,
             workdir: dir.path().to_path_buf(),
