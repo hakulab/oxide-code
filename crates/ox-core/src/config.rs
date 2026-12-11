@@ -169,8 +169,8 @@ pub struct Config {
     pub profiles: BTreeMap<String, String>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
-    /// Optional maximum number of consecutive [`HookEvent::Stop`](crate::hooks::HookEvent::Stop)
-    /// hook blocks allowed in a single agent run.
+    /// Optional maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks
+    /// allowed in a single agent run.
     pub max_stop_blocks: Option<usize>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
     pub theme: Option<String>,

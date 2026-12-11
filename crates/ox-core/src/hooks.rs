@@ -215,7 +215,7 @@ impl HookInput {
         self
     }
 
-    /// Attaches the current consecutive `Stop` block count to this hook payload.
+    /// Attaches the current `Stop` block count to this hook payload.
     #[must_use]
     pub fn with_stop_block_count(mut self, count: usize) -> Self {
         self.stop_block_count = Some(count);

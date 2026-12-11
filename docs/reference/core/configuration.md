@@ -73,7 +73,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` (in list order) and the user configuration root, deduplicated by canonical path. Skills resolve from highest to lowest precedence (trusted workspace, user configuration, then `package_roots` in reverse list order). `AGENTS.md` files concatenate from lowest to highest precedence before `--system`, and `prompts/` overrides apply from lowest to highest precedence (see [System Prompt]).
-- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
+- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -133,7 +133,7 @@ env = { RUST_LOG = "info" }
 | Field             | Type      | Default | Description                                                                                                                         |
 | ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `default_model`   | `string`  | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
-| `max_stop_blocks` | `integer` | `3`     | Maximum consecutive `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                           |
+| `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
 | `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes]. |
 | `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 

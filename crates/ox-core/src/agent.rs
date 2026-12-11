@@ -41,7 +41,7 @@ use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
 
-/// Default maximum number of consecutive [`HookEvent::Stop`] blocks allowed in a single run.
+/// Default maximum number of [`HookEvent::Stop`] blocks allowed in a single run.
 ///
 /// [`HookEvent::Stop`]: crate::hooks::HookEvent::Stop
 pub const DEFAULT_MAX_STOP_BLOCKS: usize = 3;
@@ -59,8 +59,8 @@ pub struct AgentConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Maximum number of model turns before stopping.
     pub max_turns: usize,
-    /// Maximum number of consecutive [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook
-    /// blocks allowed before the agent stops anyway. Set to `0` to disable blocking `Stop` hooks.
+    /// Maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks allowed
+    /// before the agent stops anyway. Set to `0` to disable blocking `Stop` hooks.
     pub max_stop_blocks: usize,
     /// Optional model context window in tokens used to compute the auto-compaction threshold.
     pub context_window: Option<u64>,

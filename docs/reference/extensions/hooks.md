@@ -51,7 +51,7 @@ flowchart TD
   Start([Run Start]) --> SS[SessionStart]
   SS --> UPS{UserPromptSubmit}
   UPS -->|Block| SE[SessionEnd]
-  UPS -->|Allow| TurnCheck{turns < max_turns?}
+  UPS -->|Allow| TurnCheck{"turns < max_turns?"}
 
   TurnCheck -->|Yes| Compact[PreCompact if auto-compacting]
   Compact --> Model[Model Turn]
@@ -71,7 +71,7 @@ flowchart TD
   HasTools -->|No| Steer{Queued steering?}
   Steer -->|Yes| TurnCheck
   Steer -->|No| StopHook{Stop}
-  StopHook -->|Block & under max_stop_blocks / max_turns| Inject[Inject block reason as user message]
+  StopHook -->|Block and under max_stop_blocks / max_turns| Inject[Inject block reason as user message]
   Inject --> TurnCheck
   StopHook -->|Allow or limit reached| SE
 

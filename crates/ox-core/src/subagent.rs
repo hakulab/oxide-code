@@ -77,7 +77,7 @@ pub struct SpawnSpec {
     pub allowed_tools: Option<Vec<String>>,
     /// Optional turn cap override. Falls back to the spawner's default turn cap.
     pub max_turns: Option<usize>,
-    /// Optional consecutive `Stop` hook block cap override. Falls back to the spawner's default.
+    /// Optional `Stop` hook block cap override. Falls back to the spawner's default.
     pub max_stop_blocks: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
@@ -202,7 +202,7 @@ impl AgentSpawner {
         self
     }
 
-    /// Overrides the default maximum consecutive `Stop` hook blocks for spawned agents.
+    /// Overrides the default maximum `Stop` hook blocks for spawned agents.
     #[must_use]
     pub fn with_max_stop_blocks(mut self, max_stop_blocks: usize) -> Self {
         self.default_max_stop_blocks = max_stop_blocks;
@@ -613,13 +613,15 @@ fn intersect_allowed_tools(
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
     let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
-    let mut out = String::new();
-    for block in &assistant.content {
-        if let ContentBlock::Text { text } = block {
-            out.push_str(text);
-        }
-    }
-    Some(out)
+    let parts: Vec<&str> = assistant
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    Some(parts.join("\n"))
 }
 
 #[cfg(test)]

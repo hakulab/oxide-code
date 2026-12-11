@@ -243,9 +243,7 @@ Response:
   "jsonrpc": "2.0",
   "id": 8,
   "result": {
-    "blocks": [
-      { "type": "text", "text": "Extracted document summary..." }
-    ]
+    "blocks": [{ "type": "text", "text": "Extracted document summary..." }]
   }
 }
 ```
@@ -263,12 +261,7 @@ Request:
   "method": "compaction/compact",
   "params": {
     "messages": [
-      {
-        "role": "user",
-        "content": [
-          { "type": "text", "text": "Fix the failing parser test." }
-        ]
-      }
+      { "role": "user", "content": [{ "type": "text", "text": "Fix the failing parser test." }] }
     ],
     "previous_summary": "Optional prior summary for incremental compaction",
     "focus": "Preserve file paths and error messages",

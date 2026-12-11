@@ -83,6 +83,7 @@ impl WorkspaceHostCallback {
     async fn handle_request_for(
         &self,
         plugin_name: &str,
+        hook_plugin_name: &str,
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
@@ -90,7 +91,7 @@ impl WorkspaceHostCallback {
             Some(HostRequest::Log(log_params)) => Ok(Self::handle_log(&log_params)),
             Some(HostRequest::AskPermission(perm)) => self.handle_ask_permission(perm).await,
             Some(HostRequest::InvokeTool(invoke)) => {
-                self.handle_invoke_tool(plugin_name, invoke).await
+                self.handle_invoke_tool(hook_plugin_name, invoke).await
             }
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
@@ -286,7 +287,8 @@ impl WorkspaceHostCallback {
 #[async_trait]
 impl HostCallback for WorkspaceHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.handle_request_for("plugin", method, params).await
+        self.handle_request_for("plugin", "plugin", method, params)
+            .await
     }
 
     async fn handle_notification(&self, method: &str, params: Value) {
@@ -299,15 +301,34 @@ impl HostCallback for WorkspaceHostCallback {
 }
 
 pub(super) struct ScopedHostCallback {
-    pub(super) plugin_name: String,
-    pub(super) inner: Arc<WorkspaceHostCallback>,
+    plugin_name: String,
+    manifest_name: OnceLock<String>,
+    inner: Arc<WorkspaceHostCallback>,
+}
+
+impl ScopedHostCallback {
+    pub(super) fn new(plugin_name: String, inner: Arc<WorkspaceHostCallback>) -> Self {
+        Self {
+            plugin_name,
+            manifest_name: OnceLock::new(),
+            inner,
+        }
+    }
+
+    pub(super) fn set_manifest_name(&self, name: String) {
+        _ = self.manifest_name.set(name);
+    }
 }
 
 #[async_trait]
 impl HostCallback for ScopedHostCallback {
     async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        let hook_plugin_name = self
+            .manifest_name
+            .get()
+            .map_or(self.plugin_name.as_str(), String::as_str);
         self.inner
-            .handle_request_for(&self.plugin_name, method, params)
+            .handle_request_for(&self.plugin_name, hook_plugin_name, method, params)
             .await
     }
 
@@ -751,10 +772,7 @@ mod tests {
             None,
             Some(tx),
         ));
-        let scoped = ScopedHostCallback {
-            plugin_name: "git-helper".to_owned(),
-            inner,
-        };
+        let scoped = ScopedHostCallback::new("git-helper".to_owned(), inner);
 
         let accepted = scoped
             .handle_request(
@@ -776,10 +794,7 @@ mod tests {
     async fn scoped_host_callback_emit_hint_rejects_when_channel_unavailable() {
         let dir = TempDir::new().expect("create temp workspace");
         let inner = Arc::new(test_callback(dir.path()));
-        let scoped = ScopedHostCallback {
-            plugin_name: "git-helper".to_owned(),
-            inner,
-        };
+        let scoped = ScopedHostCallback::new("git-helper".to_owned(), inner);
 
         let unavailable = scoped
             .handle_request(
@@ -803,10 +818,7 @@ mod tests {
             None,
             Some(tx),
         ));
-        let scoped = ScopedHostCallback {
-            plugin_name: "git-helper".to_owned(),
-            inner,
-        };
+        let scoped = ScopedHostCallback::new("git-helper".to_owned(), inner);
 
         for (label, params) in [
             ("empty id", json!({ "id": "  ", "text": "Run /diff" })),
@@ -960,7 +972,7 @@ mod tests {
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
         let guard_plugin = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "guard".into(),
+                name: "ox-plugin-guard".into(),
                 version: "0.1.0".into(),
                 tools: Vec::new(),
                 commands: Vec::new(),
@@ -1014,10 +1026,9 @@ mod tests {
         .with_hooks(hooks);
         callback.set_base_spawner(spawner);
 
-        let scoped = ScopedHostCallback {
-            plugin_name: "guard".to_owned(),
-            inner: callback,
-        };
+        // Config name ("guard") intentionally differs from manifest name ("ox-plugin-guard").
+        let scoped = ScopedHostCallback::new("guard".to_owned(), callback);
+        scoped.set_manifest_name("ox-plugin-guard".to_owned());
         let val = scoped
             .handle_request(
                 HOST_METHOD_INVOKE_TOOL,

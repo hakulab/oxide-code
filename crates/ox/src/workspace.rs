@@ -131,6 +131,7 @@ impl WorkspaceRuntime {
                 wire: &self.wire,
                 wire_model: &agent_cfg.model,
                 max_turns: agent_cfg.max_turns,
+                max_stop_blocks: agent_cfg.max_stop_blocks,
                 hooks: &plugins.hook_runner,
                 model_resolver,
                 roles,

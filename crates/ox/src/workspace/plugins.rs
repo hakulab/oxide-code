@@ -288,12 +288,16 @@ async fn spawn_plugins(
         if !plugin_cfg.is_enabled() {
             continue;
         }
-        let scoped: Arc<dyn HostCallback> = Arc::new(ScopedHostCallback {
-            plugin_name: plugin_cfg.name.clone(),
-            inner: Arc::clone(&callback),
-        });
-        match PluginClient::spawn(plugin_cfg, scoped, state_db_path).await {
-            Ok(client) => clients.push(Arc::new(client)),
+        let scoped = Arc::new(ScopedHostCallback::new(
+            plugin_cfg.name.clone(),
+            Arc::clone(&callback),
+        ));
+        let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
+        match PluginClient::spawn(plugin_cfg, host_callback, state_db_path).await {
+            Ok(client) => {
+                scoped.set_manifest_name(client.manifest().name.clone());
+                clients.push(Arc::new(client));
+            }
 
             Err(err) => {
                 shutdown_plugins(&clients).await;
@@ -316,6 +320,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) wire: &'a Arc<dyn Wire>,
     pub(crate) wire_model: &'a str,
     pub(crate) max_turns: usize,
+    pub(crate) max_stop_blocks: usize,
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) roles: Arc<SubagentRoleRegistry>,
@@ -342,6 +347,7 @@ pub(crate) fn build_tool_registry(
         subagent.wire_model,
     )
     .with_max_turns(subagent.max_turns)
+    .with_max_stop_blocks(subagent.max_stop_blocks)
     .with_hooks(subagent.hooks.clone())
     .with_model_resolver(subagent.model_resolver)
     .with_roles(subagent.roles);
@@ -408,7 +414,7 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::indoc;
-    use ox_core::agent::DEFAULT_MAX_TURNS;
+    use ox_core::agent::{DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
     use ox_core::client::{ClientError, EventStream, Request, Wire};
     use ox_core::hooks::HookRunner;
     use ox_core::memory::MemoryConfig;
@@ -765,6 +771,7 @@ mod tests {
                     wire: &wire,
                     wire_model: TEST_MODEL,
                     max_turns: DEFAULT_MAX_TURNS,
+                    max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
                     hooks: &hooks,
                     model_resolver: resolver,
                     roles: Arc::new(ox_core::subagent::SubagentRoleRegistry::new()),

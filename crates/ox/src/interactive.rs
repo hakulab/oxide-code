@@ -89,6 +89,11 @@ impl AcpSessionFactory {
             .ws
             .runtime
             .build_model_resolver(Arc::clone(&self.ws.wire), reasoning_effort);
+        let mut agent_cfg = self
+            .ws
+            .runtime
+            .agent_config(self.explicit_system.clone(), self.max_turns);
+        agent_cfg.reasoning_effort = reasoning_effort;
         let (tools, spawner) = build_tool_registry(
             &self.plugins.clients,
             &skills,
@@ -96,6 +101,7 @@ impl AcpSessionFactory {
                 wire: &self.ws.wire,
                 wire_model: &self.ws.runtime.model.wire_model,
                 max_turns: self.max_turns,
+                max_stop_blocks: agent_cfg.max_stop_blocks,
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
                 roles,
@@ -104,11 +110,6 @@ impl AcpSessionFactory {
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
         self.plugins.host_callback.set_base_spawner(spawner.clone());
-        let mut agent_cfg = self
-            .ws
-            .runtime
-            .agent_config(self.explicit_system.clone(), self.max_turns);
-        agent_cfg.reasoning_effort = reasoning_effort;
         let agent = self.ws.build_agent(
             workdir.clone(),
             trust_decision,
