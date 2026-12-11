@@ -1,11 +1,15 @@
 //! MCP client adapter backed by `rmcp` over stdio and Streamable HTTP transports.
 
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::time::Duration;
 
-use reqwest::header::{HeaderName, HeaderValue};
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
+use reqwest::header::{AUTHORIZATION, HeaderName, HeaderValue};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
     ErrorCode, GetPromptRequestParams, GetPromptResult, Implementation, ResourceContents,
@@ -24,6 +28,19 @@ use crate::protocol::{
     PluginCommandArg, ToolCallResult, ToolDefinition, ToolDisplay, qualify_command_name,
     qualify_tool_name, truncate_display_text,
 };
+
+const PROXY_ENV_VARS: [&str; 8] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "no_proxy",
+];
+
+const MAX_AUTH_STDERR_BYTES: usize = 256;
 
 /// Errors produced while communicating with an upstream MCP server.
 #[derive(Debug, Error)]
@@ -45,6 +62,30 @@ pub(crate) enum McpError {
         /// Header name.
         name: String,
         /// Validation error.
+        reason: String,
+    },
+    /// Failed to load an extra CA certificate bundle.
+    #[error("failed to load CA certificate `{}`: {reason}", path.display())]
+    CaCert {
+        /// Certificate file path.
+        path: PathBuf,
+        /// Error detail.
+        reason: String,
+    },
+    /// Failed to read or validate a secret file.
+    #[error("failed to read secret file for `{key}` at `{}`: {reason}", path.display())]
+    SecretFile {
+        /// Header, environment variable, or config key name.
+        key: String,
+        /// Secret file path.
+        path: PathBuf,
+        /// Error detail.
+        reason: String,
+    },
+    /// Failed to obtain a bearer token from `auth_command`.
+    #[error("MCP auth_command failed: {reason}")]
+    AuthCommand {
+        /// Failure detail (never includes command stdout).
         reason: String,
     },
     /// MCP session initialization failed.
@@ -104,8 +145,8 @@ impl McpClient {
             });
         };
 
-        let mut command = Command::new(program);
-        command.args(args).envs(&config.env);
+        let resolved_env = resolve_stdio_env(config).await?;
+        let command = build_stdio_command(program, args, config, resolved_env);
 
         let transport = TokioChildProcess::new(command).map_err(|source| McpError::Spawn {
             program: program.clone(),
@@ -119,25 +160,9 @@ impl McpClient {
     }
 
     async fn connect_http(config: &HttpServerConfig) -> Result<Self, McpError> {
-        let mut custom_headers = HashMap::with_capacity(config.headers.len());
-        for (name, value) in &config.headers {
-            let header_name =
-                HeaderName::from_bytes(name.as_bytes()).map_err(|err| McpError::InvalidHeader {
-                    name: name.clone(),
-                    reason: err.to_string(),
-                })?;
-            let header_value =
-                HeaderValue::from_str(value).map_err(|err| McpError::InvalidHeader {
-                    name: name.clone(),
-                    reason: err.to_string(),
-                })?;
-            custom_headers.insert(header_name, header_value);
-        }
-
         let timeout = config.timeout();
-        let http_client = reqwest::Client::builder()
-            .connect_timeout(timeout)
-            .build()?;
+        let custom_headers = resolve_http_headers(config).await?;
+        let http_client = build_http_client(config).await?;
         let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
             .custom_headers(custom_headers);
         let transport = StreamableHttpClientTransport::with_client(http_client, transport_config);
@@ -265,6 +290,212 @@ impl McpClient {
     }
 }
 
+fn build_stdio_command(
+    program: &str,
+    args: &[String],
+    config: &StdioServerConfig,
+    resolved_env: BTreeMap<String, String>,
+) -> Command {
+    let mut command = Command::new(program);
+    command.args(args);
+    if config.clear_proxy {
+        for var in PROXY_ENV_VARS {
+            command.env_remove(var);
+        }
+    }
+    command.envs(resolved_env);
+    command
+}
+
+async fn resolve_stdio_env(
+    config: &StdioServerConfig,
+) -> Result<BTreeMap<String, String>, McpError> {
+    let mut env = config.env.clone();
+    for (key, path) in &config.env_files {
+        if env.contains_key(key) {
+            continue;
+        }
+        let value = read_secret_file(key, path).await?;
+        env.insert(key.clone(), value);
+    }
+    Ok(env)
+}
+
+async fn resolve_http_headers(
+    config: &HttpServerConfig,
+) -> Result<HashMap<HeaderName, HeaderValue>, McpError> {
+    let mut custom_headers = HashMap::with_capacity(
+        config.headers.len()
+            + config.header_files.len()
+            + usize::from(config.bearer_token_file.is_some() || config.auth_command.is_some()),
+    );
+
+    for (name, value) in &config.headers {
+        let header_name = parse_header_name(name)?;
+        let header_value = parse_sensitive_header_value(name, value)?;
+        custom_headers.insert(header_name, header_value);
+    }
+
+    for (name, path) in &config.header_files {
+        let header_name = parse_header_name(name)?;
+        if custom_headers.contains_key(&header_name) {
+            continue;
+        }
+        let value = read_secret_file(name, path).await?;
+        let header_value = parse_sensitive_header_value(name, &value)?;
+        custom_headers.insert(header_name, header_value);
+    }
+
+    if let Entry::Vacant(entry) = custom_headers.entry(AUTHORIZATION) {
+        if let Some(path) = &config.bearer_token_file {
+            let token = read_secret_file("bearer_token_file", path).await?;
+            let header_value =
+                parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
+            entry.insert(header_value);
+        } else if let Some(cmd) = &config.auth_command {
+            let token = run_auth_command(cmd, config.timeout()).await?;
+            let header_value =
+                parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
+            entry.insert(header_value);
+        }
+    }
+
+    Ok(custom_headers)
+}
+
+async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client, McpError> {
+    // Only set connect_timeout so long-lived Streamable HTTP SSE streams are not aborted.
+    let mut builder = reqwest::Client::builder().connect_timeout(config.timeout());
+
+    if config.no_proxy {
+        builder = builder.no_proxy();
+    }
+
+    let mut extra_certs = Vec::new();
+    for cert_path in &config.extra_ca_certs {
+        let pem = tokio::fs::read(cert_path)
+            .await
+            .map_err(|err| McpError::CaCert {
+                path: cert_path.clone(),
+                reason: err.to_string(),
+            })?;
+        let certs =
+            reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| McpError::CaCert {
+                path: cert_path.clone(),
+                reason: err.to_string(),
+            })?;
+        if certs.is_empty() {
+            return Err(McpError::CaCert {
+                path: cert_path.clone(),
+                reason: "PEM bundle contained no certificates".to_owned(),
+            });
+        }
+        extra_certs.extend(certs);
+    }
+    if !extra_certs.is_empty() {
+        builder = builder.tls_certs_merge(extra_certs);
+    }
+
+    Ok(builder.build()?)
+}
+
+async fn read_secret_file(key: &str, path: &Path) -> Result<String, McpError> {
+    let raw = tokio::fs::read_to_string(path)
+        .await
+        .map_err(|err| McpError::SecretFile {
+            key: key.to_owned(),
+            path: path.to_path_buf(),
+            reason: err.to_string(),
+        })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(McpError::SecretFile {
+            key: key.to_owned(),
+            path: path.to_path_buf(),
+            reason: "secret file is empty".to_owned(),
+        });
+    }
+    Ok(trimmed.to_owned())
+}
+
+async fn run_auth_command(command: &[String], timeout: Duration) -> Result<String, McpError> {
+    let Some((program, args)) = command.split_first() else {
+        return Err(McpError::AuthCommand {
+            reason: "command must not be empty".to_owned(),
+        });
+    };
+
+    let mut process = Command::new(program);
+    process
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child =
+        ProcessGroupChild::spawn(&mut process).map_err(|err| McpError::AuthCommand {
+            reason: format!("failed to spawn `{program}`: {err}"),
+        })?;
+
+    let output = match child
+        .wait_with_output(None, Some(timeout), None)
+        .await
+        .map_err(|err| McpError::AuthCommand {
+            reason: format!("failed to wait for `{program}`: {err}"),
+        })? {
+        ProcessOutput::Completed(output) => output,
+        ProcessOutput::TimedOut | ProcessOutput::Cancelled => {
+            return Err(McpError::Timeout {
+                method: "auth_command".to_owned(),
+                timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+            });
+        }
+    };
+
+    if !output.status.success() {
+        let stderr_raw = String::from_utf8_lossy(&output.stderr);
+        let stderr = stderr_raw.trim();
+        let reason = if stderr.is_empty() {
+            format!("`{program}` exited with {}", output.status)
+        } else {
+            let end = stderr.floor_char_boundary(MAX_AUTH_STDERR_BYTES.min(stderr.len()));
+            format!(
+                "`{program}` exited with {}: {}",
+                output.status,
+                &stderr[..end]
+            )
+        };
+        return Err(McpError::AuthCommand { reason });
+    }
+
+    let stdout = String::from_utf8(output.stdout).map_err(|_| McpError::AuthCommand {
+        reason: format!("`{program}` produced non-UTF-8 output"),
+    })?;
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Err(McpError::AuthCommand {
+            reason: format!("`{program}` produced empty output"),
+        });
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn parse_header_name(name: &str) -> Result<HeaderName, McpError> {
+    HeaderName::from_bytes(name.as_bytes()).map_err(|err| McpError::InvalidHeader {
+        name: name.to_owned(),
+        reason: err.to_string(),
+    })
+}
+
+fn parse_sensitive_header_value(name: &str, value: &str) -> Result<HeaderValue, McpError> {
+    let mut header_value = HeaderValue::from_str(value).map_err(|err| McpError::InvalidHeader {
+        name: name.to_owned(),
+        reason: err.to_string(),
+    })?;
+    header_value.set_sensitive(true);
+    Ok(header_value)
+}
+
 async fn with_timeout<T>(
     timeout: Duration,
     method: &str,
@@ -381,15 +612,61 @@ fn try_pretty_json(content: &str, is_error: bool) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::ffi::OsStr;
+    use std::io::Write as _;
     use std::path::Path;
 
     use indoc::indoc;
     use serde_json::json;
+    use tempfile::NamedTempFile;
     use wiremock::MockServer;
 
     use super::*;
     use crate::config::{CommandSpec, HttpServerConfig, StdioServerConfig};
     use crate::test_support::MockMcpServerBuilder;
+
+    const TEST_CA_PEM: &str = indoc! {"
+        -----BEGIN CERTIFICATE-----
+        MIICETCCAbgCCQDJdUS14m8bWjAKBggqhkjOPQQDAjAXMRUwEwYDVQQDDAx0ZXN0
+        LmludmFsaWQwHhcNMjYxMTMwMDk1MjAwWhcNMjYxMjAxMDk1MjAwWjAXMRUwEwYD
+        VQQDDAx0ZXN0LmludmFsaWQwggFLMIIBAwYHKoZIzj0CATCB9wIBATAsBgcqhkjO
+        PQEBAiEA/////wAAAAEAAAAAAAAAAAAAAAD///////////////8wWwQg/////wAA
+        AAEAAAAAAAAAAAAAAAD///////////////wEIFrGNdiqOpPns+u9VXaYhrxlHQaw
+        zFOw9jvOPD4n0mBLAxUAxJ02CIbnBJNqZnjhE50mt4GffpAEQQRrF9Hy4SxCR/i8
+        5uVjpEDydwN9gS3rM6D0oTlF2JjClk/jQuL+Gn+bjufrSnwPnhYrzjNXazFezsu2
+        QGg3v1H1AiEA/////wAAAAD//////////7zm+q2nF56E87nKwvxjJVECAQEDQgAE
+        OvYM8OnZvwd3wGiHPbeXH1jGSl0BT/el4chhb37QqULW6cRcFXLu39F7Oi7nKatr
+        po6nxG+RLOo2OTfMojPjvzAKBggqhkjOPQQDAgNHADBEAiAZv9lEi8cEU7HwyPKU
+        dKd6+x5RFdCAUF0uIIyrVQxyxQIgKORyLumyytOzXJGaeF1A36OjB5pON7CIWxdm
+        Gbktu40=
+        -----END CERTIFICATE-----
+    "};
+
+    fn test_http_config(url: impl Into<String>) -> HttpServerConfig {
+        HttpServerConfig {
+            url: url.into(),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: Some(5_000),
+            defer_tools: None,
+        }
+    }
+
+    fn test_stdio_config(command: CommandSpec) -> StdioServerConfig {
+        StdioServerConfig {
+            command,
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            defer_tools: None,
+        }
+    }
 
     #[tokio::test]
     async fn http_client_completes_handshake_list_and_call() {
@@ -406,10 +683,8 @@ mod tests {
         let mut headers = BTreeMap::new();
         headers.insert("x-api-key".to_owned(), "secret".to_owned());
         let config = McpServerConfig::Http(HttpServerConfig {
-            url: server.uri(),
             headers,
-            timeout_ms: Some(5_000),
-            defer_tools: None,
+            ..test_http_config(server.uri())
         });
 
         let client = McpClient::connect(&config).await.expect("connect http");
@@ -435,14 +710,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn http_client_sends_resolved_bearer_and_header_files_with_no_proxy() {
+        let server = MockServer::start().await;
+
+        MockMcpServerBuilder::new()
+            .require_header("authorization", "Bearer file-bearer-token")
+            .require_header("x-api-key", "file-api-key")
+            .tool("ping", "Ping the server")
+            .call_text_reply("pong")
+            .mount(&server)
+            .await;
+
+        let mut bearer_file = NamedTempFile::new().expect("temp bearer file");
+        writeln!(bearer_file, "  file-bearer-token  ").expect("write bearer");
+        let mut key_file = NamedTempFile::new().expect("temp key file");
+        writeln!(key_file, "file-api-key").expect("write key");
+
+        let config = McpServerConfig::Http(HttpServerConfig {
+            bearer_token_file: Some(bearer_file.path().to_path_buf()),
+            header_files: BTreeMap::from([("X-Api-Key".to_owned(), key_file.path().to_path_buf())]),
+            no_proxy: true,
+            ..test_http_config(server.uri())
+        });
+
+        let client = McpClient::connect(&config).await.expect("connect http");
+        let result = client
+            .call_tool("ping", json!({}))
+            .await
+            .expect("call tool");
+        assert_eq!(result.content, "pong");
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn http_client_rejects_invalid_headers() {
         let mut headers = BTreeMap::new();
         headers.insert("bad header".to_owned(), "value".to_owned());
         let config = McpServerConfig::Http(HttpServerConfig {
-            url: "http://127.0.0.1:1".to_owned(),
             headers,
             timeout_ms: Some(1_000),
-            defer_tools: None,
+            ..test_http_config("http://127.0.0.1:1")
         });
 
         let err = McpClient::connect(&config)
@@ -453,18 +760,289 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn build_http_client_validates_extra_ca_certs_and_no_proxy() {
+        let mut valid_file = NamedTempFile::new().expect("temp valid pem");
+        valid_file
+            .write_all(TEST_CA_PEM.as_bytes())
+            .expect("write valid pem");
+
+        let mut invalid_file = NamedTempFile::new().expect("temp invalid pem");
+        invalid_file
+            .write_all(
+                indoc! {"
+                    -----BEGIN CERTIFICATE-----
+                    !!!not-base64!!!
+                    -----END CERTIFICATE-----
+                "}
+                .as_bytes(),
+            )
+            .expect("write invalid pem");
+
+        let empty_file = NamedTempFile::new().expect("temp empty pem");
+
+        let cases = [
+            ("valid pem", valid_file.path().to_path_buf(), true),
+            (
+                "missing file",
+                PathBuf::from("/nonexistent/ox-plugin-mcp-ca.pem"),
+                false,
+            ),
+            ("invalid pem", invalid_file.path().to_path_buf(), false),
+            ("empty pem", empty_file.path().to_path_buf(), false),
+        ];
+
+        for (label, cert_path, expect_ok) in cases {
+            let cfg = HttpServerConfig {
+                extra_ca_certs: vec![cert_path],
+                no_proxy: true,
+                ..test_http_config("https://mcp.example.com/rpc")
+            };
+            let result = build_http_client(&cfg).await;
+            if expect_ok {
+                result.unwrap_or_else(|err| panic!("case `{label}` expected Ok, got {err:?}"));
+            } else {
+                assert!(
+                    matches!(result, Err(McpError::CaCert { .. })),
+                    "case `{label}` expected CaCert error"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn resolve_http_headers_applies_precedence_and_marks_sensitive() {
+        let mut bearer_file = NamedTempFile::new().expect("temp bearer file");
+        writeln!(bearer_file, "  bearer-from-file  ").expect("write bearer");
+
+        let mut key_file = NamedTempFile::new().expect("temp key file");
+        writeln!(key_file, "  key-from-file  ").expect("write key");
+
+        let mut auth_header_file = NamedTempFile::new().expect("temp auth header file");
+        writeln!(auth_header_file, "Bearer from-header-file").expect("write auth header");
+
+        let auth_cmd = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            "printf ' token-from-cmd \\n'".to_owned(),
+        ];
+
+        // header_files + auth_command when bearer_token_file is unset.
+        let cmd_cfg = HttpServerConfig {
+            header_files: BTreeMap::from([("X-Api-Key".to_owned(), key_file.path().to_path_buf())]),
+            auth_command: Some(auth_cmd.clone()),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        let cmd_headers = resolve_http_headers(&cmd_cfg)
+            .await
+            .expect("resolve auth_command headers");
+        let auth_val = cmd_headers
+            .get(&AUTHORIZATION)
+            .expect("Authorization header");
+        assert_eq!(auth_val.to_str().expect("utf8"), "Bearer token-from-cmd");
+        assert!(auth_val.is_sensitive());
+        let key_val = cmd_headers
+            .get(&HeaderName::from_static("x-api-key"))
+            .expect("X-Api-Key header");
+        assert_eq!(key_val.to_str().expect("utf8"), "key-from-file");
+        assert!(key_val.is_sensitive());
+
+        // bearer_token_file takes precedence over auth_command.
+        let bearer_cfg = HttpServerConfig {
+            bearer_token_file: Some(bearer_file.path().to_path_buf()),
+            auth_command: Some(vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()]),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        let bearer_headers = resolve_http_headers(&bearer_cfg)
+            .await
+            .expect("bearer_token_file suppresses auth_command");
+        assert_eq!(
+            bearer_headers
+                .get(&AUTHORIZATION)
+                .expect("Authorization")
+                .to_str()
+                .expect("utf8"),
+            "Bearer bearer-from-file"
+        );
+
+        // header_files Authorization suppresses bearer_token_file and inline headers override
+        // header_files case-insensitively.
+        let precedence_cfg = HttpServerConfig {
+            headers: BTreeMap::from([("x-api-key".to_owned(), "inline-key".to_owned())]),
+            header_files: BTreeMap::from([
+                (
+                    "X-Api-Key".to_owned(),
+                    PathBuf::from("/nonexistent/ignored"),
+                ),
+                (
+                    "Authorization".to_owned(),
+                    auth_header_file.path().to_path_buf(),
+                ),
+            ]),
+            bearer_token_file: Some(PathBuf::from("/nonexistent/ignored-bearer")),
+            auth_command: Some(auth_cmd),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        let precedence_headers = resolve_http_headers(&precedence_cfg)
+            .await
+            .expect("resolve with precedence");
+        assert_eq!(
+            precedence_headers
+                .get(&HeaderName::from_static("x-api-key"))
+                .expect("X-Api-Key")
+                .to_str()
+                .expect("utf8"),
+            "inline-key"
+        );
+        assert_eq!(
+            precedence_headers
+                .get(&AUTHORIZATION)
+                .expect("Authorization")
+                .to_str()
+                .expect("utf8"),
+            "Bearer from-header-file"
+        );
+        assert!(precedence_headers.values().all(HeaderValue::is_sensitive));
+    }
+
+    #[tokio::test]
+    async fn resolve_http_headers_reports_secret_file_and_auth_command_errors() {
+        let mut blank_file = NamedTempFile::new().expect("temp blank file");
+        writeln!(blank_file, "   \t ").expect("write blank");
+
+        let missing_cfg = HttpServerConfig {
+            bearer_token_file: Some(PathBuf::from("/nonexistent/ox-plugin-mcp-secret")),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        assert!(matches!(
+            resolve_http_headers(&missing_cfg).await,
+            Err(McpError::SecretFile { ref key, .. }) if key == "bearer_token_file"
+        ));
+
+        let blank_cfg = HttpServerConfig {
+            header_files: BTreeMap::from([(
+                "X-Api-Key".to_owned(),
+                blank_file.path().to_path_buf(),
+            )]),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        assert!(matches!(
+            resolve_http_headers(&blank_cfg).await,
+            Err(McpError::SecretFile { ref key, .. }) if key == "X-Api-Key"
+        ));
+
+        let failing_cmd_cfg = HttpServerConfig {
+            auth_command: Some(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "printf 'leaked-stdout-secret'; printf 'auth denied' >&2; exit 2".to_owned(),
+            ]),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        let err = resolve_http_headers(&failing_cmd_cfg)
+            .await
+            .expect_err("non-zero auth_command should fail");
+        match err {
+            McpError::AuthCommand { ref reason } => {
+                assert!(reason.contains("auth denied"), "got `{reason}`");
+                assert!(
+                    !reason.contains("leaked-stdout-secret"),
+                    "stdout leaked into error: `{reason}`"
+                );
+            }
+            other => panic!("expected AuthCommand error, got {other:?}"),
+        }
+
+        let empty_cmd_cfg = HttpServerConfig {
+            auth_command: Some(vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                "printf '   \\n'".to_owned(),
+            ]),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        assert!(matches!(
+            resolve_http_headers(&empty_cmd_cfg).await,
+            Err(McpError::AuthCommand { .. })
+        ));
+
+        let timeout_cmd_cfg = HttpServerConfig {
+            auth_command: Some(vec!["sh".to_owned(), "-c".to_owned(), "sleep 5".to_owned()]),
+            timeout_ms: Some(100),
+            ..test_http_config("https://mcp.example.com/rpc")
+        };
+        assert!(matches!(
+            resolve_http_headers(&timeout_cmd_cfg).await,
+            Err(McpError::Timeout { ref method, .. }) if method == "auth_command"
+        ));
+    }
+
+    #[tokio::test]
+    async fn resolve_stdio_env_and_clear_proxy_apply_precedence() {
+        let mut token_file = NamedTempFile::new().expect("temp token file");
+        writeln!(token_file, "  secret-from-file  ").expect("write token");
+
+        let cfg = StdioServerConfig {
+            env: BTreeMap::from([
+                ("OVERRIDE_KEY".to_owned(), "from-env".to_owned()),
+                (
+                    "HTTP_PROXY".to_owned(),
+                    "http://explicit-proxy:8080".to_owned(),
+                ),
+            ]),
+            env_files: BTreeMap::from([
+                ("FILE_KEY".to_owned(), token_file.path().to_path_buf()),
+                (
+                    "OVERRIDE_KEY".to_owned(),
+                    PathBuf::from("/nonexistent/ignored"),
+                ),
+            ]),
+            clear_proxy: true,
+            ..test_stdio_config(CommandSpec::Single("echo".to_owned()))
+        };
+
+        let resolved = resolve_stdio_env(&cfg).await.expect("resolve stdio env");
+        assert_eq!(
+            resolved.get("FILE_KEY").map(String::as_str),
+            Some("secret-from-file")
+        );
+        assert_eq!(
+            resolved.get("OVERRIDE_KEY").map(String::as_str),
+            Some("from-env")
+        );
+
+        let cmd = build_stdio_command("echo", &[], &cfg, resolved);
+        let envs: BTreeMap<&OsStr, Option<&OsStr>> = cmd.as_std().get_envs().collect();
+        for var in PROXY_ENV_VARS {
+            if var == "HTTP_PROXY" {
+                assert_eq!(
+                    envs.get(OsStr::new(var)),
+                    Some(&Some(OsStr::new("http://explicit-proxy:8080")))
+                );
+            } else {
+                assert_eq!(
+                    envs.get(OsStr::new(var)),
+                    Some(&None),
+                    "expected `{var}` to be removed"
+                );
+            }
+        }
+        assert_eq!(
+            envs.get(OsStr::new("FILE_KEY")),
+            Some(&Some(OsStr::new("secret-from-file")))
+        );
+    }
+
+    #[tokio::test]
     async fn stdio_client_ignores_notifications_and_blank_lines() {
         let mock_mcp = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/mock_mcp.sh")
             .to_string_lossy()
             .into_owned();
-        let noisy_cfg = McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec!["sh".into(), mock_mcp, "noisy".into()]),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            timeout_ms: Some(5_000),
-            defer_tools: None,
-        });
+        let noisy_cfg = McpServerConfig::Stdio(test_stdio_config(CommandSpec::List(vec![
+            "sh".into(),
+            mock_mcp,
+            "noisy".into(),
+        ])));
 
         let client = McpClient::connect(&noisy_cfg)
             .await
@@ -474,13 +1052,11 @@ mod tests {
 
     #[tokio::test]
     async fn stdio_client_fails_on_premature_eof() {
-        let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
-            args: Vec::new(),
-            env: BTreeMap::new(),
-            timeout_ms: Some(5_000),
-            defer_tools: None,
-        });
+        let eof_cfg = McpServerConfig::Stdio(test_stdio_config(CommandSpec::List(vec![
+            "sh".into(),
+            "-c".into(),
+            "exit 0".into(),
+        ])));
 
         let err = McpClient::connect(&eof_cfg)
             .await
@@ -492,11 +1068,12 @@ mod tests {
     #[tokio::test]
     async fn stdio_client_times_out_on_stalled_server() {
         let timeout_cfg = McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
-            args: Vec::new(),
-            env: BTreeMap::new(),
             timeout_ms: Some(50),
-            defer_tools: None,
+            ..test_stdio_config(CommandSpec::List(vec![
+                "sh".into(),
+                "-c".into(),
+                "sleep 5".into(),
+            ]))
         });
 
         let err = McpClient::connect(&timeout_cfg)

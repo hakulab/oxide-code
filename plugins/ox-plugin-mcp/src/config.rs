@@ -1,7 +1,8 @@
 //! Configuration loading for `ox-plugin-mcp`.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::fmt;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -87,20 +88,47 @@ impl McpServerConfig {
 }
 
 /// Configuration for a stdio MCP server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StdioServerConfig {
     /// Executable and optional inline arguments, or a single executable when `args` is used.
     pub command: CommandSpec,
     /// Additional arguments appended after `command`.
     #[serde(default)]
     pub args: Vec<String>,
-    /// Extra environment variables passed to the server process.
+    /// Extra environment variables passed to the server process (values redacted in [`fmt::Debug`]).
     #[serde(default)]
     pub env: BTreeMap<String, String>,
+    /// Environment variables loaded from secret files whose trimmed UTF-8 contents provide values.
+    #[serde(default)]
+    pub env_files: BTreeMap<String, PathBuf>,
+    /// Strip `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`, and their lowercase
+    /// counterparts from the child process environment before applying `env` and `env_files`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clear_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
+}
+
+impl fmt::Debug for StdioServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_env: BTreeMap<&str, &str> = self
+            .env
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+
+        f.debug_struct("StdioServerConfig")
+            .field("command", &self.command)
+            .field("args", &self.args)
+            .field("env", &redacted_env)
+            .field("env_files", &self.env_files)
+            .field("clear_proxy", &self.clear_proxy)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("defer_tools", &self.defer_tools)
+            .finish()
+    }
 }
 
 /// Command specification accepting either a single executable string or an argv array.
@@ -131,17 +159,64 @@ impl StdioServerConfig {
 }
 
 /// Configuration for a Streamable HTTP MCP server.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HttpServerConfig {
     /// HTTP(S) endpoint URL for JSON-RPC POST requests.
     pub url: String,
-    /// Optional HTTP headers attached to every request.
+    /// Optional HTTP headers attached to every request (values redacted in [`fmt::Debug`]).
     #[serde(default)]
     pub headers: BTreeMap<String, String>,
+    /// HTTP headers loaded from secret files whose trimmed UTF-8 contents provide header values.
+    #[serde(default)]
+    pub header_files: BTreeMap<String, PathBuf>,
+    /// Path to a secret file whose trimmed UTF-8 contents set `Authorization: Bearer <token>`.
+    pub bearer_token_file: Option<PathBuf>,
+    /// Command whose trimmed UTF-8 stdout sets `Authorization: Bearer <token>` (args redacted in
+    /// [`fmt::Debug`]).
+    pub auth_command: Option<Vec<String>>,
+    /// Additional PEM CA certificate bundles merged into the rustls root store.
+    #[serde(default)]
+    pub extra_ca_certs: Vec<PathBuf>,
+    /// Disable system and environment HTTP proxies for this server.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
+}
+
+impl fmt::Debug for HttpServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        let redacted_auth_command = self.auth_command.as_ref().map(|cmd| {
+            if let Some((program, args)) = cmd.split_first() {
+                if args.is_empty() {
+                    vec![program.as_str()]
+                } else {
+                    vec![program.as_str(), "[REDACTED]"]
+                }
+            } else {
+                Vec::new()
+            }
+        });
+
+        f.debug_struct("HttpServerConfig")
+            .field("url", &self.url)
+            .field("headers", &redacted_headers)
+            .field("header_files", &self.header_files)
+            .field("bearer_token_file", &self.bearer_token_file)
+            .field("auth_command", &redacted_auth_command)
+            .field("extra_ca_certs", &self.extra_ca_certs)
+            .field("no_proxy", &self.no_proxy)
+            .field("timeout_ms", &self.timeout_ms)
+            .field("defer_tools", &self.defer_tools)
+            .finish()
+    }
 }
 
 impl HttpServerConfig {
@@ -181,6 +256,8 @@ impl McpConfig {
             command: CommandSpec::List(parts),
             args: Vec::new(),
             env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
             timeout_ms: None,
             defer_tools: None,
         });
@@ -195,6 +272,11 @@ impl McpConfig {
         let server = McpServerConfig::Http(HttpServerConfig {
             url: url.trim().to_owned(),
             headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
             timeout_ms: None,
             defer_tools: None,
         });
@@ -230,26 +312,94 @@ fn validate_server(name: &str, server: &McpServerConfig) -> Result<(), ConfigErr
         });
     }
     match server {
-        McpServerConfig::Stdio(stdio) => {
-            let argv = stdio.argv();
-            if argv.first().is_none_or(String::is_empty) {
-                return Err(ConfigError::InvalidServer {
-                    name: name.to_owned(),
-                    reason: "stdio command must contain an executable".to_owned(),
-                });
-            }
-        }
+        McpServerConfig::Stdio(stdio) => validate_stdio_server(name, stdio),
+        McpServerConfig::Http(http) => validate_http_server(name, http),
+    }
+}
 
-        McpServerConfig::Http(http) => {
-            if !(http.url.starts_with("http://") || http.url.starts_with("https://")) {
-                return Err(ConfigError::InvalidServer {
-                    name: name.to_owned(),
-                    reason: "HTTP server URL must start with http:// or https://".to_owned(),
-                });
-            }
+fn validate_stdio_server(name: &str, stdio: &StdioServerConfig) -> Result<(), ConfigError> {
+    let argv = stdio.argv();
+    if argv.first().is_none_or(String::is_empty) {
+        return Err(invalid_server(
+            name,
+            "stdio command must contain an executable",
+        ));
+    }
+
+    for (key, path) in &stdio.env_files {
+        if key.trim().is_empty() {
+            return Err(invalid_server(name, "env_files keys must be non-empty"));
+        }
+        if is_empty_path(path) {
+            return Err(invalid_server(
+                name,
+                format!("env_files path for `{key}` must be non-empty"),
+            ));
         }
     }
+
     Ok(())
+}
+
+fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), ConfigError> {
+    if !(http.url.starts_with("http://") || http.url.starts_with("https://")) {
+        return Err(invalid_server(
+            name,
+            "HTTP server URL must start with http:// or https://",
+        ));
+    }
+
+    for cert_path in &http.extra_ca_certs {
+        if is_empty_path(cert_path) {
+            return Err(invalid_server(
+                name,
+                "extra_ca_certs entries must be non-empty paths",
+            ));
+        }
+    }
+
+    if let Some(path) = &http.bearer_token_file
+        && is_empty_path(path)
+    {
+        return Err(invalid_server(
+            name,
+            "bearer_token_file path must be non-empty",
+        ));
+    }
+
+    if let Some(argv) = &http.auth_command
+        && argv.first().is_none_or(|program| program.trim().is_empty())
+    {
+        return Err(invalid_server(
+            name,
+            "auth_command must contain a non-empty executable",
+        ));
+    }
+
+    for (key, path) in &http.header_files {
+        if key.trim().is_empty() {
+            return Err(invalid_server(name, "header_files keys must be non-empty"));
+        }
+        if is_empty_path(path) {
+            return Err(invalid_server(
+                name,
+                format!("header_files path for `{key}` must be non-empty"),
+            ));
+        }
+    }
+
+    Ok(())
+}
+
+fn invalid_server(name: &str, reason: impl Into<String>) -> ConfigError {
+    ConfigError::InvalidServer {
+        name: name.to_owned(),
+        reason: reason.into(),
+    }
+}
+
+fn is_empty_path(path: &Path) -> bool {
+    path.as_os_str().is_empty() || path.to_str().is_some_and(|s| s.trim().is_empty())
 }
 
 fn split_cli_spec(spec: &str) -> Result<(&str, &str), ConfigError> {
@@ -277,6 +427,8 @@ mod tests {
             command: CommandSpec::Single("npx".to_owned()),
             args: vec!["-y".to_owned(), "mcp-server".to_owned()],
             env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
             timeout_ms: None,
             defer_tools: None,
         };
@@ -287,6 +439,8 @@ mod tests {
             command: CommandSpec::List(vec!["python3".to_owned(), "-m".to_owned()]),
             args: vec!["server".to_owned()],
             env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
             timeout_ms: Some(5_000),
             defer_tools: None,
         };
@@ -410,37 +564,63 @@ mod tests {
     }
 
     #[test]
-    fn validate_rejects_invalid_server_configs() {
-        let stdio = |command: CommandSpec| {
-            McpServerConfig::Stdio(StdioServerConfig {
-                command,
-                args: Vec::new(),
-                env: BTreeMap::new(),
-                timeout_ms: None,
-                defer_tools: None,
-            })
-        };
-        let http = |url: &str| {
-            McpServerConfig::Http(HttpServerConfig {
-                url: url.to_owned(),
-                headers: BTreeMap::new(),
-                timeout_ms: None,
-                defer_tools: None,
-            })
-        };
+    fn from_file_parses_enterprise_tls_secret_files_and_proxy_fields() {
+        let toml_file = NamedTempFile::with_suffix(".toml").expect("temp toml");
+        std::fs::write(
+            toml_file.path(),
+            indoc! {r#"
+                [servers.internal_http]
+                url = "https://mcp.corp.internal/rpc"
+                extra_ca_certs = ["/etc/ssl/corp-root.pem"]
+                no_proxy = true
+                bearer_token_file = "/run/secrets/mcp-token"
+                header_files = { X-Api-Key = "/run/secrets/mcp-api-key" }
+                auth_command = ["corp-auth", "token"]
 
-        let cases = [
-            ("", stdio(CommandSpec::Single("echo".to_owned()))),
-            ("bad__name", stdio(CommandSpec::Single("echo".to_owned()))),
-            ("bad:name", stdio(CommandSpec::Single("echo".to_owned()))),
-            ("empty_list", stdio(CommandSpec::List(Vec::new()))),
-            ("empty_exec", stdio(CommandSpec::Single(String::new()))),
-            ("bad_scheme", http("ftp://example.com")),
-        ];
+                [servers.internal_stdio]
+                command = ["mcp-local"]
+                env_files = { API_TOKEN = "/run/secrets/stdio-token" }
+                clear_proxy = true
+            "#},
+        )
+        .expect("write toml");
 
+        let config = McpConfig::from_file(toml_file.path()).expect("parse toml");
+        let McpServerConfig::Http(http) = &config.servers["internal_http"] else {
+            panic!("expected Http server config");
+        };
+        assert_eq!(
+            http.extra_ca_certs,
+            vec![PathBuf::from("/etc/ssl/corp-root.pem")]
+        );
+        assert!(http.no_proxy);
+        assert_eq!(
+            http.bearer_token_file,
+            Some(PathBuf::from("/run/secrets/mcp-token"))
+        );
+        assert_eq!(
+            http.header_files.get("X-Api-Key"),
+            Some(&PathBuf::from("/run/secrets/mcp-api-key"))
+        );
+        assert_eq!(
+            http.auth_command,
+            Some(vec!["corp-auth".to_owned(), "token".to_owned()])
+        );
+
+        let McpServerConfig::Stdio(stdio) = &config.servers["internal_stdio"] else {
+            panic!("expected Stdio server config");
+        };
+        assert_eq!(
+            stdio.env_files.get("API_TOKEN"),
+            Some(&PathBuf::from("/run/secrets/stdio-token"))
+        );
+        assert!(stdio.clear_proxy);
+    }
+
+    fn assert_invalid_servers(cases: &[(&str, McpServerConfig)]) {
         for (name, server) in cases {
             let mut servers = BTreeMap::new();
-            servers.insert(name.to_owned(), server);
+            servers.insert((*name).to_owned(), server.clone());
             let config = McpConfig {
                 servers,
                 ..McpConfig::default()
@@ -451,6 +631,183 @@ mod tests {
                 "unexpected error for `{name}`: {err:?}"
             );
         }
+    }
+
+    #[test]
+    fn validate_rejects_invalid_stdio_configs() {
+        let base_stdio = StdioServerConfig {
+            command: CommandSpec::Single("echo".to_owned()),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: None,
+            defer_tools: None,
+        };
+
+        assert_invalid_servers(&[
+            ("", McpServerConfig::Stdio(base_stdio.clone())),
+            ("bad__name", McpServerConfig::Stdio(base_stdio.clone())),
+            ("bad:name", McpServerConfig::Stdio(base_stdio.clone())),
+            (
+                "empty_list",
+                McpServerConfig::Stdio(StdioServerConfig {
+                    command: CommandSpec::List(Vec::new()),
+                    ..base_stdio.clone()
+                }),
+            ),
+            (
+                "empty_exec",
+                McpServerConfig::Stdio(StdioServerConfig {
+                    command: CommandSpec::Single(String::new()),
+                    ..base_stdio.clone()
+                }),
+            ),
+            (
+                "empty_env_file_key",
+                McpServerConfig::Stdio(StdioServerConfig {
+                    env_files: BTreeMap::from([(" ".to_owned(), PathBuf::from("/tmp/secret"))]),
+                    ..base_stdio.clone()
+                }),
+            ),
+            (
+                "empty_env_file_path",
+                McpServerConfig::Stdio(StdioServerConfig {
+                    env_files: BTreeMap::from([("TOKEN".to_owned(), PathBuf::new())]),
+                    ..base_stdio
+                }),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn validate_rejects_invalid_http_configs() {
+        let base_http = HttpServerConfig {
+            url: "https://mcp.example.com/rpc".to_owned(),
+            headers: BTreeMap::new(),
+            header_files: BTreeMap::new(),
+            bearer_token_file: None,
+            auth_command: None,
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            defer_tools: None,
+        };
+
+        assert_invalid_servers(&[
+            (
+                "bad_scheme",
+                McpServerConfig::Http(HttpServerConfig {
+                    url: "ftp://example.com".to_owned(),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "empty_ca_cert_path",
+                McpServerConfig::Http(HttpServerConfig {
+                    extra_ca_certs: vec![PathBuf::new()],
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "empty_bearer_token_file",
+                McpServerConfig::Http(HttpServerConfig {
+                    bearer_token_file: Some(PathBuf::from("  ")),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "empty_auth_command",
+                McpServerConfig::Http(HttpServerConfig {
+                    auth_command: Some(Vec::new()),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "blank_auth_command_exec",
+                McpServerConfig::Http(HttpServerConfig {
+                    auth_command: Some(vec!["  ".to_owned()]),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "empty_header_file_key",
+                McpServerConfig::Http(HttpServerConfig {
+                    header_files: BTreeMap::from([(String::new(), PathBuf::from("/tmp/secret"))]),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "empty_header_file_path",
+                McpServerConfig::Http(HttpServerConfig {
+                    header_files: BTreeMap::from([("X-Key".to_owned(), PathBuf::new())]),
+                    ..base_http
+                }),
+            ),
+        ]);
+    }
+
+    #[test]
+    fn debug_redacts_inline_secrets_and_auth_command_args() {
+        let stdio = StdioServerConfig {
+            command: CommandSpec::Single("mcp-server".to_owned()),
+            args: Vec::new(),
+            env: BTreeMap::from([("API_TOKEN".to_owned(), "super-secret-env".to_owned())]),
+            env_files: BTreeMap::from([(
+                "OTHER_TOKEN".to_owned(),
+                PathBuf::from("/run/secrets/other"),
+            )]),
+            clear_proxy: true,
+            timeout_ms: None,
+            defer_tools: None,
+        };
+        let stdio_rendered = format!("{stdio:?}");
+        assert!(!stdio_rendered.contains("super-secret-env"));
+        assert!(stdio_rendered.contains("API_TOKEN"));
+        assert!(stdio_rendered.contains("[REDACTED]"));
+        assert!(stdio_rendered.contains("/run/secrets/other"));
+        assert!(stdio_rendered.contains("clear_proxy: true"));
+
+        let http = HttpServerConfig {
+            url: "https://mcp.example.com/rpc".to_owned(),
+            headers: BTreeMap::from([(
+                "Authorization".to_owned(),
+                "Bearer super-secret-header".to_owned(),
+            )]),
+            header_files: BTreeMap::from([(
+                "X-Api-Key".to_owned(),
+                PathBuf::from("/run/secrets/header"),
+            )]),
+            bearer_token_file: Some(PathBuf::from("/run/secrets/bearer")),
+            auth_command: Some(vec![
+                "my-auth-helper".to_owned(),
+                "--secret-arg".to_owned(),
+                "super-secret-arg".to_owned(),
+            ]),
+            extra_ca_certs: vec![PathBuf::from("/etc/ssl/corp.pem")],
+            no_proxy: true,
+            timeout_ms: None,
+            defer_tools: None,
+        };
+        let http_rendered = format!("{http:?}");
+        assert!(!http_rendered.contains("super-secret-header"));
+        assert!(!http_rendered.contains("super-secret-arg"));
+        assert!(http_rendered.contains("Authorization"));
+        assert!(http_rendered.contains("my-auth-helper"));
+        assert!(http_rendered.contains("[REDACTED]"));
+        assert!(http_rendered.contains("/run/secrets/header"));
+        assert!(http_rendered.contains("/run/secrets/bearer"));
+        assert!(http_rendered.contains("/etc/ssl/corp.pem"));
+        assert!(http_rendered.contains("no_proxy: true"));
+
+        let prog_only_http = HttpServerConfig {
+            headers: BTreeMap::new(),
+            auth_command: Some(vec!["auth-helper".to_owned()]),
+            ..http
+        };
+        let prog_only_rendered = format!("{prog_only_http:?}");
+        assert!(prog_only_rendered.contains("auth-helper"));
+        assert!(!prog_only_rendered.contains("[REDACTED]"));
     }
 
     #[test]
