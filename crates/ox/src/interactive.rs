@@ -7,6 +7,7 @@ use anyhow::{Context as _, Result, bail};
 use ox_acp::AcpSession;
 use ox_core::agent::Agent;
 use ox_core::client::ReasoningEffort;
+use ox_core::hooks::HookEvent;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -178,7 +179,7 @@ async fn build_chat_agent_with_default_config(
         }
     };
 
-    let (app, agent) = match attach_chat_session(
+    let (mut app, mut agent) = match attach_chat_session(
         app,
         agent,
         chat.session,
@@ -192,6 +193,12 @@ async fn build_chat_agent_with_default_config(
             return Err(err);
         }
     };
+
+    if agent.hooks().has_hooks_for(HookEvent::PermissionRequest) {
+        let (handler, rx) = ox_tui::permission_channel();
+        agent = agent.with_permission_handler(handler);
+        app = app.with_permission_receiver(rx);
+    }
 
     Ok((agent, app, plugins))
 }

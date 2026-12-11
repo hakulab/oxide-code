@@ -6,7 +6,7 @@ use tempfile::tempdir;
 
 use super::{
     HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision,
-    PermissionHookOutcome,
+    PermissionHookOutcome, PromptWaitKind,
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
 use crate::test_support::{
@@ -824,6 +824,99 @@ fn hook_input_builders_serialize_optional_context_fields() {
     assert!(bare.get("session_id").is_none());
     assert!(bare.get("last_assistant_message").is_none());
     assert!(bare.get("stop_block_count").is_none());
+}
+
+#[test]
+fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
+    let config: HookConfig = toml::from_str(indoc! {r#"
+        event = "PromptWait"
+        matchers = ["bash"]
+        command = ["/usr/bin/notify"]
+        on_error = "block"
+    "#})
+    .expect("parse PromptWait HookConfig");
+    assert_eq!(config.event, HookEvent::PromptWait);
+    assert_eq!(config.matchers, vec!["bash"]);
+    assert_eq!(config.on_error, HookErrorPolicy::Block);
+
+    let idle = HookInput::prompt_wait("/workspace", PromptWaitKind::IdlePrompt, Some("s1".into()));
+    let idle_json = serde_json::to_value(&idle).expect("serialize idle PromptWait");
+    assert_eq!(idle_json["event"], "PromptWait");
+    assert_eq!(idle_json["wait_kind"], "idle_prompt");
+    assert_eq!(idle_json["session_id"], "s1");
+    assert!(idle_json.get("tool_name").is_none());
+
+    let perm = HookInput::prompt_wait_permission(
+        "/workspace",
+        Some("s2".into()),
+        "bash",
+        json!({ "command": "rm -rf /tmp/x" }),
+        Some("requires confirmation".into()),
+    );
+    let perm_json = serde_json::to_value(&perm).expect("serialize permission PromptWait");
+    assert_eq!(perm_json["event"], "PromptWait");
+    assert_eq!(perm_json["wait_kind"], "permission_confirm");
+    assert_eq!(perm_json["session_id"], "s2");
+    assert_eq!(perm_json["tool_name"], "bash");
+    assert_eq!(
+        perm_json["tool_input"],
+        json!({ "command": "rm -rf /tmp/x" })
+    );
+    assert_eq!(perm_json["reason"], "requires confirmation");
+
+    let stop_json = serde_json::to_value(HookInput::stop("/workspace")).expect("serialize Stop");
+    assert!(stop_json.get("wait_kind").is_none());
+}
+
+#[tokio::test]
+async fn has_hooks_for_checks_command_and_plugin_hooks() {
+    let empty = HookRunner::default();
+    assert!(!empty.has_hooks_for(HookEvent::PromptWait));
+
+    let with_cmd = HookRunner::new(vec![sh_hook(HookEvent::PromptWait, None, "exit 0")]);
+    assert!(with_cmd.has_hooks_for(HookEvent::PromptWait));
+    assert!(!with_cmd.has_hooks_for(HookEvent::PermissionRequest));
+
+    let manifest = hook_plugin_manifest(
+        "wait-notifier",
+        vec![PluginHookSubscription {
+            event: HookEvent::PromptWait,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+        }],
+    );
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect plugin"),
+    );
+    let with_plugin = HookRunner::default().with_plugins(vec![plugin]);
+    assert!(with_plugin.has_hooks_for(HookEvent::PromptWait));
+    assert!(!with_plugin.has_hooks_for(HookEvent::PreToolUse));
+}
+
+#[tokio::test]
+async fn prompt_wait_is_non_blocking_even_with_on_error_block() {
+    let mut hook = sh_hook(
+        HookEvent::PromptWait,
+        None,
+        "printf 'failed\\n' >&2; exit 1",
+    );
+    hook.on_error = HookErrorPolicy::Block;
+    let runner = HookRunner::new(vec![hook]);
+
+    let outcome = runner
+        .run(&HookInput::prompt_wait(
+            "/workspace",
+            PromptWaitKind::IdlePrompt,
+            None,
+        ))
+        .await;
+    assert!(
+        matches!(outcome, HookOutcome::Error { ref message } if message.contains("failed")),
+        "expected HookOutcome::Error, got {outcome:?}"
+    );
 }
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {

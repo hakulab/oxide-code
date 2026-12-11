@@ -128,6 +128,18 @@ pub enum HookEvent {
     TurnEnd,
     /// Fired when the agent loop finishes.
     Stop,
+    /// Fired when the interactive UI transitions to waiting for user input.
+    PromptWait,
+}
+
+/// Kind of interactive input wait reported on [`HookEvent::PromptWait`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptWaitKind {
+    /// Agent finished a turn and the composer is idle awaiting the next user prompt.
+    IdlePrompt,
+    /// Interactive tool permission confirmation dialog is open awaiting user approval.
+    PermissionConfirm,
 }
 
 /// Decision returned by a permission hook or fallback permission handler.

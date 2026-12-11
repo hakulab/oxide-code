@@ -7,6 +7,7 @@ mod terminal;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::Poll;
@@ -22,6 +23,7 @@ use ox_core::agent::{
 };
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
@@ -45,6 +47,7 @@ use self::actions::{
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
 use crate::app::{App, FullscreenMode};
+use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::render;
 
@@ -123,6 +126,8 @@ trait RunnerHost<B: Backend> {
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
 
     fn on_resume(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
+
+    fn on_prompt_wait(&mut self, input: HookInput);
 }
 
 struct AgentHost {
@@ -192,6 +197,25 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     fn on_resume(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
         resume_terminal(terminal, self.mouse_capture, self.keyboard_enhancement)
     }
+
+    fn on_prompt_wait(&mut self, input: HookInput) {
+        spawn_prompt_wait_hooks(self.agent.hooks(), input);
+    }
+}
+
+fn spawn_prompt_wait_hooks(hooks: &HookRunner, input: HookInput) {
+    if !hooks.has_hooks_for(HookEvent::PromptWait) {
+        return;
+    }
+    let hooks = hooks.clone();
+    tokio::spawn(async move {
+        match hooks.run(&input).await {
+            HookOutcome::Allow { .. } | HookOutcome::Block { .. } => {}
+            HookOutcome::Error { message } => {
+                tracing::warn!(error = %message, "PromptWait hook failed");
+            }
+        }
+    });
 }
 
 /// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
@@ -413,6 +437,8 @@ where
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
+    let mut permission_rx = app.take_permission_receiver();
+    let mut prompt_wait = PromptWaitTracker::new(app);
     let mut spinner_tick: Option<tokio::time::Interval> = None;
     let mut signals_closed = false;
 
@@ -432,6 +458,7 @@ where
         if app.should_quit() {
             break;
         }
+        prompt_wait.sync(app, &mut host);
 
         let statusline_debounce = refresher.debounce_deadline();
         let quit_confirm_deadline = quit_confirm_deadline(app);
@@ -506,6 +533,18 @@ where
                 redraw.needs_redraw = true;
             }
 
+            maybe_permission = next_permission_request(&mut permission_rx), if permission_rx.is_some() => {
+                match maybe_permission {
+                    Some(request) => {
+                        app.enqueue_permission_request(request);
+                        redraw.needs_redraw = true;
+                    }
+                    None => {
+                        permission_rx = None;
+                    }
+                }
+            }
+
             Some(lines) = refresher.result_rx.recv(), if refresher.in_flight => {
                 redraw.needs_redraw |= apply_statusline_result(app, &mut refresher, lines);
             }
@@ -526,7 +565,56 @@ where
         }
     }
 
+    app.cancel_pending_permissions();
     Ok(())
+}
+
+struct PromptWaitTracker {
+    was_busy: bool,
+    last_permission_id: Option<u64>,
+}
+
+impl PromptWaitTracker {
+    const fn new(app: &App) -> Self {
+        Self {
+            was_busy: app.is_busy(),
+            last_permission_id: None,
+        }
+    }
+
+    fn sync<B: Backend, H: RunnerHost<B>>(&mut self, app: &App, host: &mut H) {
+        let is_busy = app.is_busy();
+        if self.was_busy && !is_busy {
+            host.on_prompt_wait(HookInput::prompt_wait(
+                prompt_wait_cwd(app),
+                PromptWaitKind::IdlePrompt,
+                app.session_id().map(str::to_owned),
+            ));
+        }
+        self.was_busy = is_busy;
+
+        if let Some((id, tool_name, arguments, reason)) = app.active_permission_prompt() {
+            if self.last_permission_id != Some(id) {
+                self.last_permission_id = Some(id);
+                host.on_prompt_wait(HookInput::prompt_wait_permission(
+                    prompt_wait_cwd(app),
+                    app.session_id().map(str::to_owned),
+                    tool_name,
+                    arguments.clone(),
+                    reason.map(str::to_owned),
+                ));
+            }
+        } else {
+            self.last_permission_id = None;
+        }
+    }
+}
+
+fn prompt_wait_cwd(app: &App) -> PathBuf {
+    app.cwd()
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default()
 }
 
 struct RedrawState {
@@ -914,6 +1002,15 @@ fn record_tool_event(
     };
     if let Ok(guard) = store.lock() {
         _ = guard.record_tool_event(&event);
+    }
+}
+
+async fn next_permission_request(
+    rx: &mut Option<PermissionRequestReceiver>,
+) -> Option<PendingPermissionRequest> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.recv().await,
+        None => None,
     }
 }
 

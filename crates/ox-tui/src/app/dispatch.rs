@@ -6,6 +6,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
+use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
 
 use super::{
@@ -324,16 +325,28 @@ impl App {
                     .get(*index)
                     .map(|block| AppAction::CopyToClipboard(block.code.clone()))
             }
+            (OverlayKind::PermissionConfirm, outcome) => {
+                let decision = match outcome {
+                    OverlayOutcome::Confirmed(true) => PermissionDecision::Allow,
+                    _ => PermissionDecision::Deny,
+                };
+                self.resolve_active_permission(decision);
+                None
+            }
             _ => None,
         };
         self.last_overlay_outcome = Some(outcome);
-        if action.is_some() {
-            return action;
+        let result = if action.is_some() {
+            action
+        } else if let Some(target) = palette_target {
+            self.execute_palette_target(target, now)
+        } else {
+            None
+        };
+        if self.overlay.is_none() && self.active_permission.is_none() {
+            self.promote_next_permission();
         }
-        if let Some(target) = palette_target {
-            return self.execute_palette_target(target, now);
-        }
-        None
+        result
     }
 
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {

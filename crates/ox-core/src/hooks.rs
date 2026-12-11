@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use globset::Glob;
 use ox_protocol::plugin::PluginHookSubscription;
-pub use ox_protocol::plugin::{HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision};
+pub use ox_protocol::plugin::{
+    HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision, PromptWaitKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -83,9 +85,13 @@ pub struct HookInput {
     /// Whether the tool execution reported an error, when firing [`HookEvent::PostToolUse`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_is_error: Option<bool>,
-    /// Optional reason or context attached to [`HookEvent::PermissionRequest`].
+    /// Optional reason or context attached to [`HookEvent::PermissionRequest`] or
+    /// [`HookEvent::PromptWait`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    /// Kind of interactive input wait, when firing [`HookEvent::PromptWait`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_kind: Option<PromptWaitKind>,
     /// Active session identifier, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -201,6 +207,37 @@ impl HookInput {
         Self::bare(HookEvent::Stop, cwd)
     }
 
+    /// Constructs a [`HookEvent::PromptWait`] payload.
+    pub fn prompt_wait(
+        cwd: impl Into<PathBuf>,
+        wait_kind: PromptWaitKind,
+        session_id: Option<String>,
+    ) -> Self {
+        Self {
+            wait_kind: Some(wait_kind),
+            session_id,
+            ..Self::bare(HookEvent::PromptWait, cwd)
+        }
+    }
+
+    /// Constructs a [`HookEvent::PromptWait`] payload for a permission confirmation prompt.
+    pub fn prompt_wait_permission(
+        cwd: impl Into<PathBuf>,
+        session_id: Option<String>,
+        tool_name: impl Into<String>,
+        tool_input: Value,
+        reason: Option<String>,
+    ) -> Self {
+        Self {
+            wait_kind: Some(PromptWaitKind::PermissionConfirm),
+            session_id,
+            tool_name: Some(tool_name.into()),
+            tool_input: Some(tool_input),
+            reason,
+            ..Self::bare(HookEvent::PromptWait, cwd)
+        }
+    }
+
     /// Attaches an active session identifier to this hook payload.
     #[must_use]
     pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
@@ -233,6 +270,7 @@ impl HookInput {
             tool_output: None,
             tool_is_error: None,
             reason: None,
+            wait_kind: None,
             session_id: None,
             trigger: None,
             custom_instructions: None,
@@ -359,6 +397,15 @@ impl HookRunner {
                 .plugins
                 .iter()
                 .all(|plugin| plugin.manifest().hooks.is_empty())
+    }
+
+    /// Returns `true` when at least one command hook or plugin subscription handles `event`.
+    pub fn has_hooks_for(&self, event: HookEvent) -> bool {
+        self.hooks.iter().any(|hook| hook.event == event)
+            || self
+                .plugins
+                .iter()
+                .any(|plugin| plugin.manifest().hooks.iter().any(|sub| sub.event == event))
     }
 
     /// Runs all hooks matching `input` in order (command hooks first, then plugin hooks).

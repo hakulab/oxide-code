@@ -5,6 +5,7 @@ use crossterm::event::Event;
 use futures_util::{Stream, stream};
 use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::compaction::CompactionError;
+use ox_core::hooks::HookInput;
 use ox_core::message::Message;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
@@ -69,6 +70,7 @@ macro_rules! delegate_test_backend_methods {
 
 mod commands;
 mod loop_events;
+mod prompt_wait;
 mod sessions;
 
 const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
@@ -83,6 +85,7 @@ type BoxedFork<'a> =
 type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
 type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
+type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
 
 struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
@@ -93,6 +96,7 @@ struct TestHost<'a, B: Backend> {
     on_compact: BoxedCompact<'a>,
     on_suspend: BoxedTerminalHook<'a, B>,
     on_resume: BoxedTerminalHook<'a, B>,
+    on_prompt_wait: BoxedPromptWait<'a>,
 }
 
 impl<B: Backend> Default for TestHost<'_, B> {
@@ -106,6 +110,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
             on_suspend: Box::new(|_| Ok(())),
             on_resume: Box::new(|_| Ok(())),
+            on_prompt_wait: Box::new(|_| {}),
         }
     }
 }
@@ -153,6 +158,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn on_resume(&mut self, terminal: &mut Terminal<B>) -> anyhow::Result<()> {
         (self.on_resume)(terminal)
+    }
+
+    fn on_prompt_wait(&mut self, input: HookInput) {
+        (self.on_prompt_wait)(input);
     }
 }
 

@@ -323,6 +323,7 @@ pub(super) enum OverlayKind {
     Generic,
     ReverseSearch,
     CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
+    PermissionConfirm,
 }
 
 /// Active inline overlay paired with its completion handler metadata.

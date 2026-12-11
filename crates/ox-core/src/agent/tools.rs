@@ -252,6 +252,10 @@ async fn check_tool_permission(
             .then(|| denied_output(reason.as_deref(), true));
     };
 
+    if decision.is_none() && !handler.handles_unspecified() {
+        return None;
+    }
+
     match handler.check(tool_name, arguments, reason.as_deref()).await {
         PermissionDecision::Allow => None,
         PermissionDecision::Deny => Some(denied_output(None, false)),
