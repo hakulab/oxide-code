@@ -23,6 +23,8 @@ description: Workspace layout, dependency boundaries, and out-of-process extensi
 
 ## Dependency Boundaries
 
+### Core and Frontends
+
 ```mermaid
 ---
 config:
@@ -30,49 +32,40 @@ config:
     wrappingWidth: 360
 ---
 flowchart TB
-  subgraph frontends["Frontends & CLI"]
-    direction LR
-    ox["crates/ox"]
-    ox_tui["crates/ox-tui"]
-    ox_acp["crates/ox-acp"]
-    ox_tui_previews["crates/ox-tui-previews"]
-  end
-
-  subgraph core["Core"]
-    ox_core["crates/ox-core"]
-  end
-
-  subgraph leaves["Shared Leaf Crates"]
-    direction LR
-    ox_protocol["crates/ox-protocol"]
-    ox_jsonrpc["crates/ox-jsonrpc"]
-    ox_sys["crates/ox-sys"]
-    ox_tui_ansi["crates/ox-tui-ansi"]
-    ox_tui_svg["crates/ox-tui-svg"]
-  end
-
-  subgraph plugins["Official Plugins"]
-    direction LR
-    core_plugins["plugins/* (core)"]
-    tui_plugins["plugins/* (TUI)"]
-  end
-
-  ox --> ox_tui
-  ox --> ox_acp
-  ox --> ox_core
+  ox["crates/ox"] --> ox_tui["crates/ox-tui"]
+  ox --> ox_acp["crates/ox-acp"]
+  ox --> ox_core["crates/ox-core"]
   ox_tui --> ox_core
   ox_acp --> ox_core
-  ox_tui_previews --> ox_tui
-  ox_tui_previews --> ox_core
-  ox_tui_previews --> core_plugins
 
+  ox_tui_previews["crates/ox-tui-previews"] --> ox_tui
+  ox_tui_previews --> ox_tui_svg["crates/ox-tui-svg"]
+  ox_tui -. "dev" .-> ox_tui_svg
+```
+
+### Official Plugins and Shared Leaf Crates
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 360
+---
+flowchart TB
+  ox_core["crates/ox-core"] -. "stdio JSON-RPC" .-> core_plugins["plugins/* (core)"]
+  ox_tui["crates/ox-tui"] -. "Unix socket / stdio JSON-RPC" .-> tui_plugins["plugins/* (TUI)"]
+
+  subgraph leaves["Shared Leaf Crates (zero ox-core dependency)"]
+    direction LR
+    ox_protocol["crates/ox-protocol"] --> ox_jsonrpc["crates/ox-jsonrpc"]
+    ox_sys["crates/ox-sys"]
+    ox_tui_ansi["crates/ox-tui-ansi"]
+  end
+
+  core_plugins --> leaves
+  tui_plugins --> leaves
   ox_core --> leaves
-  frontends --> leaves
-  ox_protocol --> ox_jsonrpc
-
-  ox_core -. "stdio JSON-RPC" .-> core_plugins
-  ox_tui -. "Unix socket / stdio JSON-RPC" .-> tui_plugins
-  plugins --> leaves
+  ox_tui --> leaves
 ```
 
 - `ox` is the only crate that parses CLI flags and bootstraps the runtime.
