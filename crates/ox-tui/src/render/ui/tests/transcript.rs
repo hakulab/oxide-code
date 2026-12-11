@@ -10,8 +10,7 @@ use super::{
 };
 use crate::app::{SubagentState, SubagentStatus};
 use crate::style::config::{
-    Density, GlyphFrames, MessagePrefix, TuiConfig, TuiConfigPatch, load_builtin_tui_preset,
-    resolve_tui_config,
+    Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
 };
 
 #[test]
@@ -199,8 +198,9 @@ fn render_prefixes_match_builtin_presets_for_all_roles() {
         ("ascii", "> ", "| ", "- "),
         ("nerd", "❯ ", "▎ ", "· "),
     ] {
-        let patch = load_builtin_tui_preset(preset_name).expect("preset should load");
-        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let preset = load_builtin_tui_preset(preset_name).expect("preset should load");
+        let cfg =
+            resolve_tui_config(None, Some(&preset), &toml::Table::new()).expect("resolve preset");
         let mut app = test_app().with_tui_config(cfg);
         app.submit_user_message("u1\nu2".into(), Vec::new());
         app.apply_agent_event(AgentEvent::ThinkingDelta("t1\nt2".into()));
@@ -571,8 +571,9 @@ fn render_running_tool_call_animates_spinner_for_builtin_presets() {
     for &(name, preset, marker, expected_frames) in cases {
         let mut app = test_app();
         if let Some(preset_name) = preset {
-            let patch = load_builtin_tui_preset(preset_name).expect("built-in preset");
-            let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+            let preset_table = load_builtin_tui_preset(preset_name).expect("built-in preset");
+            let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
+                .expect("resolve built-in preset");
             app = app.with_tui_config(cfg);
         }
         app.apply_agent_event(AgentEvent::ToolCallStart {

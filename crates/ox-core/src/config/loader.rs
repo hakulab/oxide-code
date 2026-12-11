@@ -6,14 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::compaction::RawCompactionConfig;
-use super::{
-    AttachmentPolicy, Config, ConfigError, DEFAULT_MAX_ATTACHMENT_BYTES, ModelConfig,
-    ProviderConfig,
-};
-use crate::hooks::HookConfig;
-use crate::memory::MemoryMode;
-use crate::plugin::PluginConfig;
+use super::{Config, ConfigError, deep_merge_table};
 
 /// Optional `package.toml` manifest inside a package root directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,97 +92,6 @@ impl LoadedConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct RawMemoryConfig {
-    pub(super) mode: Option<MemoryMode>,
-    pub(super) dir: Option<PathBuf>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawAttachmentsConfig {
-    pub(super) policy: Option<AttachmentPolicy>,
-    pub(super) max_bytes: Option<usize>,
-    #[serde(default)]
-    pub(super) converters: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-pub(super) struct RawConfig {
-    #[serde(default)]
-    pub(super) providers: BTreeMap<String, ProviderConfig>,
-    #[serde(default)]
-    pub(super) models: BTreeMap<String, ModelConfig>,
-    #[serde(default)]
-    pub(super) profiles: BTreeMap<String, String>,
-    pub(super) default_model: Option<String>,
-    pub(super) theme: Option<String>,
-    #[serde(default)]
-    pub(super) tui: toml::Table,
-    #[serde(default)]
-    pub(super) statusline: toml::Table,
-    #[serde(default)]
-    pub(super) keybindings: toml::Table,
-    #[serde(default)]
-    pub(super) hooks: Vec<HookConfig>,
-    #[serde(default)]
-    pub(super) plugins: Vec<PluginConfig>,
-    pub(super) memory: Option<RawMemoryConfig>,
-    pub(super) attachments: Option<RawAttachmentsConfig>,
-    pub(super) compaction: Option<RawCompactionConfig>,
-    #[serde(default)]
-    pub(super) package_roots: Vec<PathBuf>,
-}
-
-impl From<Config> for RawConfig {
-    fn from(cfg: Config) -> Self {
-        let memory =
-            (cfg.memory.dir.is_some() || cfg.memory.mode != MemoryMode::default()).then(|| {
-                RawMemoryConfig {
-                    mode: (cfg.memory.mode != MemoryMode::default()).then_some(cfg.memory.mode),
-                    dir: cfg.memory.dir,
-                }
-            });
-        let attachments = (cfg.attachments.policy != AttachmentPolicy::default()
-            || cfg.attachments.max_bytes != DEFAULT_MAX_ATTACHMENT_BYTES
-            || !cfg.attachments.converters.is_empty())
-        .then(|| RawAttachmentsConfig {
-            policy: (cfg.attachments.policy != AttachmentPolicy::default())
-                .then_some(cfg.attachments.policy),
-            max_bytes: (cfg.attachments.max_bytes != DEFAULT_MAX_ATTACHMENT_BYTES)
-                .then_some(cfg.attachments.max_bytes),
-            converters: cfg.attachments.converters,
-        });
-        let compaction = cfg.compaction.into_raw();
-
-        Self {
-            providers: cfg.providers,
-            models: cfg.models,
-            profiles: cfg.profiles,
-            default_model: cfg.default_model,
-            theme: cfg.theme,
-            tui: cfg.tui,
-            statusline: cfg.statusline,
-            keybindings: cfg.keybindings,
-            hooks: cfg.hooks,
-            plugins: cfg.plugins,
-            memory,
-            attachments,
-            compaction,
-            package_roots: cfg.package_roots,
-        }
-    }
-}
-
-enum ConfigLayer {
-    Raw(Box<RawConfig>),
-    Provider(String, ProviderConfig),
-    Model(String, ModelConfig),
-    Profile(String, String),
-    Hook(HookConfig),
-    Plugin(PluginConfig),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 struct ProfileFile {
     model: String,
@@ -210,38 +112,29 @@ fn load_layered_root(
     root_dir: &Path,
     config_file: Option<&Path>,
 ) -> Result<LoadedConfig, ConfigError> {
-    let mut user_layers = Vec::new();
+    let mut user_table = toml::Table::new();
     let mut user_sources = Vec::new();
     let mut user_themes = BTreeMap::new();
     let mut user_tui_presets = BTreeMap::new();
 
     if let Some(path) = config_file {
-        let parsed: RawConfig = read_toml_file(path)?;
-        user_layers.push(ConfigLayer::Raw(Box::new(parsed)));
+        let parsed: toml::Table = read_toml_file(path)?;
+        merge_config_table(&mut user_table, parsed);
         user_sources.push(path.to_path_buf());
     }
 
     load_root_fragments(
         root_dir,
         None,
-        &mut user_layers,
+        &mut user_table,
         &mut user_sources,
         &mut user_themes,
         &mut user_tui_presets,
     )?;
 
-    let mut user_package_roots = Vec::new();
-    for layer in &user_layers {
-        if let ConfigLayer::Raw(raw) = layer {
-            for root in &raw.package_roots {
-                if !user_package_roots.contains(root) {
-                    user_package_roots.push(root.clone());
-                }
-            }
-        }
-    }
+    let user_package_roots = extract_package_roots(&user_table);
 
-    let mut final_cfg = Config::default();
+    let mut final_table = toml::Table::new();
     let mut all_sources = Vec::new();
     let mut all_themes = BTreeMap::new();
     let mut all_tui_presets = BTreeMap::new();
@@ -262,21 +155,18 @@ fn load_layered_root(
             continue;
         }
 
-        let pkg = load_package_root(&resolved, canonical, &mut final_cfg, &mut all_sources)?;
+        let pkg = load_package_root(&resolved, canonical, &mut final_table, &mut all_sources)?;
         all_themes.extend(pkg.themes.clone());
         all_tui_presets.extend(pkg.tui_presets.clone());
         discovered_packages.push(pkg);
     }
 
-    // Apply user layers directly onto package defaults without round-tripping through `Config`
-    // so explicit user fields equal to `Default` (e.g. `[compaction] enabled = true`) still
-    // override package settings.
-    for layer in user_layers {
-        apply_layer(&mut final_cfg, layer);
-    }
+    merge_config_table(&mut final_table, user_table);
     all_sources.extend(user_sources);
     all_themes.extend(user_themes);
     all_tui_presets.extend(user_tui_presets);
+
+    let final_cfg: Config = toml::Value::Table(final_table).try_into()?;
 
     Ok(LoadedConfig {
         config: final_cfg,
@@ -287,27 +177,10 @@ fn load_layered_root(
     })
 }
 
-fn apply_layer(target_cfg: &mut Config, layer: ConfigLayer) {
-    match layer {
-        ConfigLayer::Raw(raw) => target_cfg.apply_raw(*raw),
-        ConfigLayer::Provider(stem, provider) => {
-            target_cfg.providers.insert(stem, provider);
-        }
-        ConfigLayer::Model(stem, model) => {
-            target_cfg.models.insert(stem, model);
-        }
-        ConfigLayer::Profile(stem, model) => {
-            target_cfg.profiles.insert(stem, model);
-        }
-        ConfigLayer::Hook(hook) => target_cfg.hooks.push(hook),
-        ConfigLayer::Plugin(plugin) => target_cfg.plugins.push(plugin),
-    }
-}
-
 fn load_package_root(
     root: &Path,
     canonical_root: PathBuf,
-    target_cfg: &mut Config,
+    target_table: &mut toml::Table,
     sources: &mut Vec<PathBuf>,
 ) -> Result<PackageRoot, ConfigError> {
     let manifest_path = root.join("package.toml");
@@ -326,12 +199,11 @@ fn load_package_root(
         })
         .unwrap_or_else(|| root.display().to_string());
 
-    let mut layers = Vec::new();
     let pkg_config_path = root.join("config.toml");
     if path_entry_exists(&pkg_config_path) {
-        let parsed: RawConfig = read_toml_file(&pkg_config_path)?;
+        let parsed: toml::Table = read_toml_file(&pkg_config_path)?;
         reject_package_scalars(&name, &pkg_config_path, &parsed)?;
-        layers.push(ConfigLayer::Raw(Box::new(parsed)));
+        merge_config_table(target_table, parsed);
         sources.push(pkg_config_path);
     }
 
@@ -340,15 +212,11 @@ fn load_package_root(
     load_root_fragments(
         root,
         Some(&name),
-        &mut layers,
+        target_table,
         sources,
         &mut themes,
         &mut tui_presets,
     )?;
-
-    for layer in layers {
-        apply_layer(target_cfg, layer);
-    }
 
     let skills_dir = existing_dir(root.join("skills"));
     let prompts_dir = existing_dir(root.join("prompts"));
@@ -369,47 +237,47 @@ fn load_package_root(
 fn load_root_fragments(
     root_dir: &Path,
     package_name: Option<&str>,
-    layers: &mut Vec<ConfigLayer>,
+    target: &mut toml::Table,
     sources: &mut Vec<PathBuf>,
     themes: &mut BTreeMap<String, PathBuf>,
     tui_presets: &mut BTreeMap<String, PathBuf>,
 ) -> Result<(), ConfigError> {
     for path in list_toml_files(&root_dir.join("config.d"))? {
-        let parsed: RawConfig = read_toml_file(&path)?;
+        let parsed: toml::Table = read_toml_file(&path)?;
         if let Some(pkg) = package_name {
             reject_package_scalars(pkg, &path, &parsed)?;
         }
-        layers.push(ConfigLayer::Raw(Box::new(parsed)));
+        merge_config_table(target, parsed);
         sources.push(path);
     }
 
     for (stem, path) in list_named_toml_files(&root_dir.join("providers"))? {
-        let provider: ProviderConfig = read_toml_file(&path)?;
-        layers.push(ConfigLayer::Provider(stem, provider));
+        let provider: toml::Table = read_toml_file(&path)?;
+        insert_named_entry(target, "providers", stem, toml::Value::Table(provider));
         sources.push(path);
     }
 
     for (stem, path) in list_named_toml_files(&root_dir.join("models"))? {
-        let model: ModelConfig = read_toml_file(&path)?;
-        layers.push(ConfigLayer::Model(stem, model));
+        let model: toml::Table = read_toml_file(&path)?;
+        insert_named_entry(target, "models", stem, toml::Value::Table(model));
         sources.push(path);
     }
 
     for (stem, path) in list_named_toml_files(&root_dir.join("profiles"))? {
         let profile: ProfileFile = read_toml_file(&path)?;
-        layers.push(ConfigLayer::Profile(stem, profile.model));
+        insert_named_entry(target, "profiles", stem, toml::Value::String(profile.model));
         sources.push(path);
     }
 
     for path in list_toml_files(&root_dir.join("hooks"))? {
-        let hook: HookConfig = read_toml_file(&path)?;
-        layers.push(ConfigLayer::Hook(hook));
+        let hook: toml::Table = read_toml_file(&path)?;
+        push_array_entry(target, "hooks", toml::Value::Table(hook));
         sources.push(path);
     }
 
     for path in list_toml_files(&root_dir.join("plugins"))? {
-        let plugin: PluginConfig = read_toml_file(&path)?;
-        layers.push(ConfigLayer::Plugin(plugin));
+        let plugin: toml::Table = read_toml_file(&path)?;
+        push_array_entry(target, "plugins", toml::Value::Table(plugin));
         sources.push(path);
     }
 
@@ -424,27 +292,122 @@ fn load_root_fragments(
     Ok(())
 }
 
+fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
+    for (key, value) in overlay {
+        match key.as_str() {
+            "default_model" | "theme" => {
+                if value.as_str().is_some_and(|s| s.trim().is_empty()) {
+                    continue;
+                }
+                base.insert(key, value);
+            }
+            "providers" | "models" => match (base.get_mut(&key), value) {
+                (Some(toml::Value::Table(base_map)), toml::Value::Table(overlay_map)) => {
+                    base_map.extend(overlay_map);
+                }
+                (_, value) => {
+                    base.insert(key, value);
+                }
+            },
+            "hooks" | "plugins" => match (base.get_mut(&key), value) {
+                (Some(toml::Value::Array(base_items)), toml::Value::Array(overlay_items)) => {
+                    base_items.extend(overlay_items);
+                }
+                (_, value) => {
+                    base.insert(key, value);
+                }
+            },
+            "package_roots" => match (base.get_mut(&key), value) {
+                (Some(toml::Value::Array(base_items)), toml::Value::Array(overlay_items)) => {
+                    for item in overlay_items {
+                        if !base_items.contains(&item) {
+                            base_items.push(item);
+                        }
+                    }
+                }
+                (_, value) => {
+                    base.insert(key, value);
+                }
+            },
+            _ => match (base.get_mut(&key), value) {
+                (Some(toml::Value::Table(base_table)), toml::Value::Table(overlay_table)) => {
+                    deep_merge_table(base_table, overlay_table);
+                }
+                (_, value) => {
+                    base.insert(key, value);
+                }
+            },
+        }
+    }
+}
+
+fn insert_named_entry(target: &mut toml::Table, section: &str, key: String, value: toml::Value) {
+    let entry = target
+        .entry(section.to_owned())
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()));
+    if let toml::Value::Table(map) = entry {
+        map.insert(key, value);
+    } else {
+        let mut map = toml::Table::new();
+        map.insert(key, value);
+        *entry = toml::Value::Table(map);
+    }
+}
+
+fn push_array_entry(target: &mut toml::Table, section: &str, value: toml::Value) {
+    let entry = target
+        .entry(section.to_owned())
+        .or_insert_with(|| toml::Value::Array(Vec::new()));
+    if let toml::Value::Array(items) = entry {
+        items.push(value);
+    } else {
+        *entry = toml::Value::Array(vec![value]);
+    }
+}
+
+fn extract_package_roots(table: &toml::Table) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    let Some(items) = table.get("package_roots").and_then(toml::Value::as_array) else {
+        return roots;
+    };
+    for item in items {
+        if let Some(raw) = item.as_str() {
+            let path = PathBuf::from(raw);
+            if !roots.contains(&path) {
+                roots.push(path);
+            }
+        }
+    }
+    roots
+}
+
 // Packages may contribute additive / mergeable tables (`providers`, `models`, `profiles`, `hooks`,
 // `plugins`, `tui`, `statusline`, `keybindings`, `compaction`, `attachments.converters`) but must
 // not hijack user-owned top-level scalars or workspace-wide policies.
-fn reject_package_scalars(package: &str, path: &Path, cfg: &RawConfig) -> Result<(), ConfigError> {
+fn reject_package_scalars(
+    package: &str,
+    path: &Path,
+    table: &toml::Table,
+) -> Result<(), ConfigError> {
+    let attachments = table.get("attachments").and_then(toml::Value::as_table);
     let disallowed: [(&'static str, bool); 6] = [
-        ("default_model", cfg.default_model.is_some()),
-        ("theme", cfg.theme.is_some()),
-        ("memory", cfg.memory.is_some()),
+        ("default_model", table.contains_key("default_model")),
+        ("theme", table.contains_key("theme")),
+        ("memory", table.contains_key("memory")),
         (
             "attachments.policy",
-            cfg.attachments
-                .as_ref()
-                .is_some_and(|attachments| attachments.policy.is_some()),
+            attachments.is_some_and(|a| a.contains_key("policy")),
         ),
         (
             "attachments.max_bytes",
-            cfg.attachments
-                .as_ref()
-                .is_some_and(|attachments| attachments.max_bytes.is_some()),
+            attachments.is_some_and(|a| a.contains_key("max_bytes")),
         ),
-        ("package_roots", !cfg.package_roots.is_empty()),
+        (
+            "package_roots",
+            table
+                .get("package_roots")
+                .is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty)),
+        ),
     ];
 
     if let Some((field, _)) = disallowed.into_iter().find(|&(_, present)| present) {

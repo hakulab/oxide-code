@@ -3,16 +3,16 @@ use std::path::{Path, PathBuf};
 use indoc::{formatdoc, indoc};
 
 use super::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiConfig, TuiConfigPatch,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiConfig,
     builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
     load_tui_preset_from_toml, resolve_tui_config,
 };
 
 #[test]
-fn resolve_empty_patches_matches_default_config() {
+fn resolve_empty_tables_matches_default_config() {
     assert_eq!(
         TuiConfig::default(),
-        resolve_tui_config(None, None, &TuiConfigPatch::default())
+        resolve_tui_config(None, None, &toml::Table::new()).expect("resolve default config")
     );
 }
 
@@ -85,8 +85,9 @@ fn builtin_presets_load_and_layer_cleanly() {
         density,
     ) in cases
     {
-        let patch = load_builtin_tui_preset(name).expect("built-in preset should load");
-        let resolved = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let preset = load_builtin_tui_preset(name).expect("built-in preset should load");
+        let resolved =
+            resolve_tui_config(None, Some(&preset), &toml::Table::new()).expect("resolve preset");
         assert_eq!(resolved.input.prompt, prompt, "{name}");
         assert_eq!(resolved.chrome.prefixes.user, user_prefix, "{name}");
         assert_eq!(resolved.chrome.prefixes.thinking, thinking_prefix, "{name}");
@@ -110,13 +111,13 @@ fn builtin_presets_load_and_layer_cleanly() {
 
 #[test]
 fn glyph_frames_parsing_cycling_and_fallbacks() {
-    let single_patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+    let single_table: toml::Table = toml::from_str(indoc! {r#"
         [glyphs]
         spinner = "*"
         tool_running = "⏳"
     "#})
     .expect("single-string glyph frames should parse");
-    let single = resolve_tui_config(None, None, &single_patch);
+    let single = resolve_tui_config(None, None, &single_table).expect("resolve single");
     assert_eq!(single.glyphs.spinner, GlyphFrames::Single("*".into()));
     assert_eq!(
         single.glyphs.tool_running,
@@ -127,13 +128,13 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
         assert_eq!(single.glyphs.tool_running_frame(tick), "⏳");
     }
 
-    let array_patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+    let array_table: toml::Table = toml::from_str(indoc! {r#"
         [glyphs]
         spinner = [".", "..", "..."]
         tool_running = ["◐", "◓", "◑", "◒"]
     "#})
     .expect("array glyph frames should parse");
-    let array = resolve_tui_config(None, None, &array_patch);
+    let array = resolve_tui_config(None, None, &array_table).expect("resolve array");
     for (tick, expected) in [".", "..", "...", "."].into_iter().enumerate() {
         assert_eq!(array.glyphs.spinner_frame(tick), expected);
     }
@@ -150,28 +151,29 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
         assert_eq!(empty.frame(0), None);
     }
 
-    let empty_patch: TuiConfigPatch = toml::from_str(indoc! {r"
+    let empty_table: toml::Table = toml::from_str(indoc! {r"
         [glyphs]
         spinner = []
         tool_running = []
     "})
     .expect("empty glyph frame arrays should parse");
-    let fallback = resolve_tui_config(None, None, &empty_patch);
+    let fallback = resolve_tui_config(None, None, &empty_table).expect("resolve empty");
     assert_eq!(fallback.glyphs.spinner_frame(0), "...");
     assert_eq!(fallback.glyphs.tool_running_frame(0), "...");
 
-    let inherit_patch: TuiConfigPatch = toml::from_str(indoc! {r#"
+    let inherit_table: toml::Table = toml::from_str(indoc! {r#"
         [glyphs]
         spinner = ["a", "b"]
         tool_running = ""
     "#})
     .expect("empty tool_running override should parse");
-    let inherited = resolve_tui_config(None, None, &inherit_patch);
+    let inherited = resolve_tui_config(None, None, &inherit_table).expect("resolve inherit");
     assert_eq!(inherited.glyphs.tool_running_frame(0), "a");
     assert_eq!(inherited.glyphs.tool_running_frame(1), "b");
 
-    let nerd_patch = load_builtin_tui_preset("nerd").expect("nerd preset");
-    let nerd = resolve_tui_config(None, Some(&nerd_patch), &TuiConfigPatch::default());
+    let nerd_table = load_builtin_tui_preset("nerd").expect("nerd preset");
+    let nerd =
+        resolve_tui_config(None, Some(&nerd_table), &toml::Table::new()).expect("resolve nerd");
     assert!(nerd.glyphs.is_nerd());
     assert!(!nerd.glyphs.is_ascii());
     let expected_nerd = [
@@ -182,8 +184,9 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
         assert_eq!(nerd.glyphs.tool_running_frame(tick), expected);
     }
 
-    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
-    let ascii = resolve_tui_config(None, Some(&ascii_patch), &TuiConfigPatch::default());
+    let ascii_table = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii =
+        resolve_tui_config(None, Some(&ascii_table), &toml::Table::new()).expect("resolve ascii");
     assert!(ascii.glyphs.is_ascii());
     assert!(ascii.chrome.prefixes.is_ascii());
     assert!(!ascii.glyphs.is_nerd());
@@ -223,13 +226,13 @@ fn user_overrides_take_precedence_over_preset_and_theme_defaults() {
         tool_ok = "OK"
     "#};
 
-    let theme_patch: TuiConfigPatch =
-        toml::from_str(theme_toml).expect("theme tui patch should parse");
-    let preset_patch = load_builtin_tui_preset("ascii").expect("ascii preset should load");
-    let user_patch: TuiConfigPatch =
-        toml::from_str(user_toml).expect("user tui patch should parse");
+    let theme_table: toml::Table =
+        toml::from_str(theme_toml).expect("theme tui table should parse");
+    let preset_table = load_builtin_tui_preset("ascii").expect("ascii preset should load");
+    let user_table: toml::Table = toml::from_str(user_toml).expect("user tui table should parse");
 
-    let resolved = resolve_tui_config(Some(&theme_patch), Some(&preset_patch), &user_patch);
+    let resolved = resolve_tui_config(Some(&theme_table), Some(&preset_table), &user_table)
+        .expect("resolve layered config");
     assert_eq!(resolved.glyphs.tool_collapsed, ">");
     assert_eq!(
         resolved.layout.slots,
@@ -273,8 +276,9 @@ fn load_tui_preset_file_inherits_relative_parent_chain() {
     let rel_resolved = resolve_tui_config(
         None,
         Some(&load_tui_preset_file(&rel_child).expect("relative inherits should load")),
-        &TuiConfigPatch::default(),
-    );
+        &toml::Table::new(),
+    )
+    .expect("resolve relative preset");
     assert_eq!(
         rel_resolved.chrome.prefixes.thinking,
         MessagePrefix::rail("| ")
@@ -302,8 +306,9 @@ fn load_tui_preset_file_inherits_absolute_parent_path() {
     let abs_resolved = resolve_tui_config(
         None,
         Some(&load_tui_preset_file(&abs_child).expect("absolute inherits should load")),
-        &TuiConfigPatch::default(),
-    );
+        &toml::Table::new(),
+    )
+    .expect("resolve absolute preset");
     assert_eq!(
         abs_resolved.chrome.prefixes.thinking,
         MessagePrefix::rail("| ")
@@ -386,21 +391,21 @@ fn tui_config_rejects_unknown_fields() {
 }
 
 #[test]
-fn hints_overrides_apply_from_preset_and_user_patch() {
+fn hints_overrides_apply_from_preset_and_user_table() {
     let preset = load_tui_preset_from_toml(indoc! {r"
         [hints]
         max_shows_per_hint = 5
         cooldown_secs = 3600
     "})
     .expect("preset with hints should parse");
-    let user: TuiConfigPatch = toml::from_str(indoc! {r"
+    let user: toml::Table = toml::from_str(indoc! {r"
         [hints]
         enabled = false
         min_interval_secs = 60
     "})
-    .expect("user hints patch should parse");
+    .expect("user hints table should parse");
 
-    let resolved = resolve_tui_config(None, Some(&preset), &user);
+    let resolved = resolve_tui_config(None, Some(&preset), &user).expect("resolve hints");
     assert!(!resolved.hints.enabled);
     assert_eq!(resolved.hints.max_shows_per_hint, 5);
     assert_eq!(resolved.hints.cooldown_secs, 3600);
@@ -411,21 +416,42 @@ fn hints_overrides_apply_from_preset_and_user_patch() {
 fn chord_timeout_ms_defaults_overrides_and_clamps_to_minimum() {
     assert_eq!(TuiConfig::default().input.chord_timeout_ms, 500);
 
-    let custom: TuiConfigPatch = toml::from_str(indoc! {r"
+    let custom: toml::Table = toml::from_str(indoc! {r"
         [input]
         chord_timeout_ms = 750
     "})
-    .expect("custom chord_timeout_ms patch should parse");
-    let resolved = resolve_tui_config(None, None, &custom);
+    .expect("custom chord_timeout_ms table should parse");
+    let resolved = resolve_tui_config(None, None, &custom).expect("resolve custom chord timeout");
     assert_eq!(resolved.input.chord_timeout_ms, 750);
 
-    let clamped_patch: TuiConfigPatch = toml::from_str(indoc! {r"
+    let clamped_table: toml::Table = toml::from_str(indoc! {r"
         [input]
         chord_timeout_ms = 10
     "})
-    .expect("small chord_timeout_ms patch should parse");
-    let clamped = resolve_tui_config(None, None, &clamped_patch);
+    .expect("small chord_timeout_ms table should parse");
+    let clamped =
+        resolve_tui_config(None, None, &clamped_table).expect("resolve clamped chord timeout");
     assert_eq!(clamped.input.chord_timeout_ms, 50);
+}
+
+#[test]
+fn prefix_table_override_replaces_role_atomically() {
+    let user: toml::Table = toml::from_str(indoc! {r#"
+        [chrome.prefixes]
+        thinking = { first = "| " }
+    "#})
+    .expect("prefix override table should parse");
+
+    let resolved = resolve_tui_config(None, None, &user).expect("resolve prefix override");
+    assert_eq!(
+        resolved.chrome.prefixes.thinking,
+        MessagePrefix::Detailed {
+            first: "| ".into(),
+            continuation: None,
+        }
+    );
+    assert_eq!(resolved.chrome.prefixes.thinking.continuation(), "  ");
+    assert_eq!(resolved.chrome.prefixes.user, MessagePrefix::simple("❯ "));
 }
 
 fn write_base_preset(dir: &Path) -> PathBuf {

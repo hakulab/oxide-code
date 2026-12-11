@@ -10,9 +10,7 @@ use super::{
     test_app, test_app_with_sessions, type_text,
 };
 use crate::app::{App, FullscreenMode, ResumeState};
-use crate::style::config::{
-    TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
-};
+use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
 fn render_fullscreen_rewind_shows_transcript_and_footer() {
@@ -150,8 +148,9 @@ fn render_fullscreen_resume_updates_list_page_size_for_page_navigation() {
 fn render_fullscreen_resume_aligns_search_query_with_session_rows_across_presets() {
     for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
     {
-        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
-        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let preset_table = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
+            .expect("resolve built-in preset");
         let (mut app, _store) = test_app_with_sessions([
             SessionSeed::new("s-first")
                 .title("First Session")
@@ -233,9 +232,9 @@ fn open_ascii_resume_app() -> (App, String) {
         .unwrap()
         .id;
 
-    let mut ascii_cfg = TuiConfig::default();
-    let ascii_patch = load_builtin_tui_preset("ascii").expect("ascii preset");
-    ascii_cfg.apply(&ascii_patch);
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii preset");
 
     app = app
         .with_tui_config(ascii_cfg)

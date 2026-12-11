@@ -19,8 +19,8 @@ use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
 use ox_tui::{
-    KeybindingsConfig, StatusLineConfig, Theme, TuiConfigPatch, load_builtin_tui_preset,
-    load_tui_preset_file, parse_keybindings_table,
+    KeybindingsConfig, StatusLineConfig, Theme, load_builtin_tui_preset, load_tui_preset_file,
+    parse_keybindings_table, resolve_tui_config,
 };
 
 const CONFIG_DIR_NAME: &str = "ox";
@@ -53,7 +53,7 @@ pub(crate) struct TuiRuntime {
     pub(crate) preset: Option<String>,
     pub(crate) statusline: StatusLineConfig,
     pub(crate) keybindings: KeybindingsConfig,
-    pub(crate) config: TuiConfigPatch,
+    pub(crate) config: toml::Table,
 }
 
 #[derive(Debug)]
@@ -112,7 +112,7 @@ pub(crate) fn resolve_theme(theme: Option<&str>) -> Result<Theme> {
     }
 }
 
-pub(crate) fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<TuiConfigPatch>> {
+pub(crate) fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {
     match preset {
         Some(spec) => {
             if let Some(builtin) = load_builtin_tui_preset(spec) {
@@ -247,18 +247,27 @@ fn resolve_runtime_from_config(
             .resolve_theme(theme)
             .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
     });
-    let tui_config = TuiConfigPatch::from_toml_table(std::mem::take(&mut loaded.config.tui))
+    let mut tui_config = std::mem::take(&mut loaded.config.tui);
+    let resolved_tui_preset = match tui_config.remove("preset") {
+        Some(toml::Value::String(preset)) => {
+            let trimmed = preset.trim();
+            (!trimmed.is_empty()).then(|| {
+                loaded
+                    .resolve_tui_preset(trimmed)
+                    .map_or_else(|| trimmed.to_owned(), |p| p.display().to_string())
+            })
+        }
+        Some(other) => {
+            bail!(
+                "invalid `[tui]` configuration in {}: `preset` must be a string, got {}",
+                path.display(),
+                other.type_str()
+            );
+        }
+        None => None,
+    };
+    _ = resolve_tui_config(None, None, &tui_config)
         .with_context(|| format!("invalid `[tui]` configuration in {}", path.display()))?;
-    let resolved_tui_preset = tui_config
-        .preset
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|preset| {
-            loaded
-                .resolve_tui_preset(preset)
-                .map_or_else(|| preset.to_owned(), |p| p.display().to_string())
-        });
     let cfg = loaded.config;
 
     let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
@@ -505,11 +514,14 @@ mod tests {
             "#},
         )
         .expect("write preset file");
-        let file_patch = resolve_tui_preset(Some(file.path().to_str().expect("utf8 path")))
+        let file_preset = resolve_tui_preset(Some(file.path().to_str().expect("utf8 path")))
             .expect("file preset")
-            .expect("file preset patch");
+            .expect("file preset table");
         assert_eq!(
-            file_patch.input.as_ref().and_then(|i| i.prompt.as_deref()),
+            file_preset
+                .get("input")
+                .and_then(|v| v.get("prompt"))
+                .and_then(toml::Value::as_str),
             Some("$ ")
         );
 
@@ -848,14 +860,14 @@ mod tests {
             runtime.tui.preset.as_deref(),
             Some(root.join("tui/custom.toml").to_string_lossy().as_ref())
         );
-        let discovered_patch = resolve_tui_preset(runtime.tui.preset.as_deref())
+        let discovered_preset = resolve_tui_preset(runtime.tui.preset.as_deref())
             .expect("discovered preset")
-            .expect("discovered preset patch");
+            .expect("discovered preset table");
         assert_eq!(
-            discovered_patch
-                .glyphs
-                .as_ref()
-                .and_then(|g| g.tool_ok.as_deref()),
+            discovered_preset
+                .get("glyphs")
+                .and_then(|v| v.get("tool_ok"))
+                .and_then(toml::Value::as_str),
             Some("DONE")
         );
     }

@@ -247,12 +247,9 @@ struct ChatAppParams<'a> {
 
 fn build_chat_app(params: ChatAppParams<'_>) -> Result<App> {
     let theme = resolve_theme(params.tui.theme.as_deref())?;
-    let preset_patch = resolve_tui_preset(params.tui.preset.as_deref())?;
-    let tui_config = resolve_tui_config(
-        theme.tui_overrides(),
-        preset_patch.as_ref(),
-        &params.tui.config,
-    );
+    let preset = resolve_tui_preset(params.tui.preset.as_deref())?;
+    let tui_config =
+        resolve_tui_config(theme.tui_overrides(), preset.as_ref(), &params.tui.config)?;
     let keymap = Keymap::from_config(&params.tui.keybindings)?;
     let provider_name = format!("{:?}", params.model.provider.wire).to_ascii_lowercase();
     let app = apply_optional_app_metadata(

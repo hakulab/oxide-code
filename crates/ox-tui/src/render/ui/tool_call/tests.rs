@@ -12,9 +12,7 @@ use super::{
     expand_tabs, format_duration, render_tool_call, strip_ansi_and_controls, summarize_args,
 };
 use crate::app::ToolCallStatus;
-use crate::style::config::{
-    TuiConfigPatch, TuiGlyphsConfig, load_builtin_tui_preset, resolve_tui_config,
-};
+use crate::style::config::{TuiGlyphsConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::{RenderCtx, Theme};
 use crate::test_support::line_text;
 
@@ -551,7 +549,7 @@ fn code_block_line_numbers_align_across_digit_width_transitions() {
 fn fields_block_handles_empty_and_overlong_keys_safely() {
     let theme = Theme::default();
     let preset = load_builtin_tui_preset("ascii").expect("ascii preset exists");
-    let cfg = resolve_tui_config(None, Some(&preset), &TuiConfigPatch::default());
+    let cfg = resolve_tui_config(None, Some(&preset), &toml::Table::new()).expect("resolve ascii");
     let ctx = ToolCallCtx {
         render: RenderCtx {
             width: 40,
@@ -614,8 +612,9 @@ fn expanded_gutter_rail_aligns_directly_under_status_icon_across_presets_and_cus
     let mut glyph_cases: Vec<(String, TuiGlyphsConfig, bool)> = presets
         .into_iter()
         .map(|name| {
-            let patch = load_builtin_tui_preset(name).expect("built-in preset exists");
-            let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+            let preset = load_builtin_tui_preset(name).expect("built-in preset exists");
+            let cfg = resolve_tui_config(None, Some(&preset), &toml::Table::new())
+                .expect("resolve built-in preset");
             let ascii = cfg.glyphs.is_ascii();
             (name.to_owned(), cfg.glyphs, ascii)
         })

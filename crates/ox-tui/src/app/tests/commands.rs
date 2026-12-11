@@ -11,7 +11,7 @@ use tempfile::TempDir;
 use super::super::{AppAction, TranscriptEntry};
 use super::{key, test_app, type_text};
 use crate::input::overlay::Overlay;
-use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiTriggerPatch, resolve_tui_config};
+use crate::style::config::TuiConfig;
 
 #[test]
 fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
@@ -70,17 +70,8 @@ fn fork_command_emits_action() {
 
 #[test]
 fn shell_prefix_dispatches_commands_and_records_results() {
-    let inverted_patch = TuiConfigPatch {
-        input: Some(TuiInputPatch {
-            triggers: Some(TuiTriggerPatch {
-                shell_inject_default: Some(false),
-                ..TuiTriggerPatch::default()
-            }),
-            ..TuiInputPatch::default()
-        }),
-        ..TuiConfigPatch::default()
-    };
-    let inverted_cfg = resolve_tui_config(None, None, &inverted_patch);
+    let mut inverted_cfg = TuiConfig::default();
+    inverted_cfg.input.triggers.shell_inject_default = false;
 
     let cases = [
         (

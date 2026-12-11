@@ -55,18 +55,14 @@ pub use render::statusline::{
 pub use render::ui::render;
 pub use runner::run_tui;
 pub use style::config::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig,
-    TuiChromePatch, TuiConfig, TuiConfigPatch, TuiGlyphsConfig, TuiGlyphsPatch, TuiHintsConfig,
-    TuiHintsPatch, TuiInputConfig, TuiInputPatch, TuiLayoutConfig, TuiLayoutPatch, TuiMouseConfig,
-    TuiMousePatch, TuiPasteConfig, TuiPastePatch, TuiPrefixesConfig, TuiPrefixesPatch,
-    TuiPresetFile, TuiTriggerConfig, TuiTriggerPatch, builtin_tui_preset_names,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig, TuiConfig,
+    TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig, TuiMouseConfig,
+    TuiPasteConfig, TuiPrefixesConfig, TuiTriggerConfig, builtin_tui_preset_names,
     load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{
-    ChromeTheme, ChromeThemePatch, CodeTheme, CodeThemePatch, DiffTheme, DiffThemePatch,
-    MarkdownTheme, MarkdownThemePatch, MessageTheme, MessageThemePatch, OverlayTheme,
-    OverlayThemePatch, RenderCtx, StatusLineTheme, StatusLineThemePatch, StyleSpec, Theme,
-    ThemePatch, ToolTheme, ToolThemePatch,
+    ChromeTheme, CodeTheme, DiffTheme, MarkdownTheme, MessageTheme, OverlayTheme, RenderCtx,
+    StatusLineTheme, StyleSpec, Theme, ToolTheme,
 };
 
 /// Returns the crate version.

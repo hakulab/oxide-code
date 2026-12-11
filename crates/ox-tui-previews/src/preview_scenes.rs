@@ -18,8 +18,8 @@ use ox_plugin_stats::{
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::{
     ActiveTrigger, App, CachedPluginView, HintContext, Overlay, PendingAttachment,
-    StatusLineConfig, Theme, TriggerCandidate, TuiConfigPatch, load_builtin_tui_preset, render,
-    render_statusline, resolve_tui_config,
+    StatusLineConfig, Theme, TriggerCandidate, load_builtin_tui_preset, render, render_statusline,
+    resolve_tui_config,
 };
 use ox_tui_svg::{CanvasPalette, SvgOptions, render_buffer_to_svg};
 use ratatui::Terminal;
@@ -835,7 +835,8 @@ fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {
 
 pub(crate) fn base_app(theme: Theme, hints_enabled: bool) -> App {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd TUI preset must load");
-    let mut tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
+    let mut tui_config = resolve_tui_config(None, Some(&nerd), &toml::Table::new())
+        .expect("nerd TUI config must resolve");
     tui_config.hints.enabled = hints_enabled;
     let anthropic = showcase_model(SHOWCASE_MODEL_ANTHROPIC);
     App::new(&anthropic.id)

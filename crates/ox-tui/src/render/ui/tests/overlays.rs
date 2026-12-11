@@ -10,9 +10,7 @@ use super::{
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
-use crate::style::config::{
-    TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
-};
+use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
 fn render_displays_inline_overlays_between_transcript_and_input() {
@@ -125,8 +123,9 @@ fn render_palette_overlay_and_markdown_help_entry() {
 fn render_overlays_align_search_query_with_list_items_across_presets() {
     for (preset, expected_prefix) in [("default", "⌕  "), ("nerd", "\u{f002}  "), ("ascii", "? ")]
     {
-        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
-        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let preset_table = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
+            .expect("resolve built-in preset");
 
         let mut select_app = test_app().with_tui_config(cfg.clone());
         select_app.open_overlay(Overlay::select(
@@ -405,8 +404,9 @@ fn render_completion_popup_highlights_selected_row_source_tag() {
 #[test]
 fn render_completion_popup_renders_top_divider_above_candidates() {
     for (preset, divider) in [("default", "────"), ("ascii", "----")] {
-        let patch = load_builtin_tui_preset(preset).expect("built-in preset");
-        let cfg = resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default());
+        let preset_table = load_builtin_tui_preset(preset).expect("built-in preset");
+        let cfg = resolve_tui_config(None, Some(&preset_table), &toml::Table::new())
+            .expect("resolve built-in preset");
         let mut app = test_app().with_tui_config(cfg);
         type_text(&mut app, "/he");
 

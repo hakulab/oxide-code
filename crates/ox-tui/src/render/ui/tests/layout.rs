@@ -21,6 +21,7 @@ use crate::input::overlay::Overlay;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
     GlyphFrames, InputBorderStyle, LayoutSlot, TuiConfig, load_builtin_tui_preset,
+    resolve_tui_config,
 };
 
 #[test]
@@ -836,10 +837,8 @@ fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
 }
 
 fn preset_config(name: &str) -> TuiConfig {
-    let mut cfg = TuiConfig::default();
-    let patch = load_builtin_tui_preset(name).expect("load built-in preset");
-    cfg.apply(&patch);
-    cfg
+    let table = load_builtin_tui_preset(name).expect("load built-in preset");
+    resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve built-in preset")
 }
 
 fn find_row(screen: &str, needle: &str) -> usize {

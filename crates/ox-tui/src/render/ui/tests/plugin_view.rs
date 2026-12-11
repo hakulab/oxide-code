@@ -7,9 +7,7 @@ use super::{key, render_buffer};
 use crate::app::{App, AppAction, FullscreenMode};
 use crate::render::hit_map::{HitTarget, PluginViewFooterAction};
 use crate::render::plugin_view_types::CachedPluginView;
-use crate::style::config::{
-    TuiConfig, TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config,
-};
+use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 use crate::test_support::buffer_snapshot;
 
 #[test]
@@ -126,8 +124,8 @@ fn render_plugin_view_single_tab_shorthand_hides_tab_bar_and_shows_scroll_indica
 }
 
 fn config_for_preset(preset: &str) -> TuiConfig {
-    let patch = load_builtin_tui_preset(preset).expect("load builtin preset");
-    resolve_tui_config(None, Some(&patch), &TuiConfigPatch::default())
+    let table = load_builtin_tui_preset(preset).expect("load builtin preset");
+    resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve builtin preset")
 }
 
 fn sample_multi_tab_view() -> CachedPluginView {

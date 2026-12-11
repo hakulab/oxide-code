@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::hooks::HookConfig;
-use crate::memory::MemoryConfig;
+use crate::memory::{MemoryConfig, MemoryMode};
 use crate::plugin::PluginConfig;
 
 pub use compaction::{
@@ -221,10 +221,6 @@ impl Config {
     /// - `memory`, `attachments`, and `compaction` override individual fields when explicitly set,
     ///   and `attachments.converters` merges by key.
     pub fn merge(&mut self, overlay: Self) {
-        self.apply_raw(loader::RawConfig::from(overlay));
-    }
-
-    fn apply_raw(&mut self, overlay: loader::RawConfig) {
         self.providers.extend(overlay.providers);
         self.models.extend(overlay.models);
         self.profiles.extend(overlay.profiles);
@@ -239,29 +235,46 @@ impl Config {
         self.hooks.extend(overlay.hooks);
         self.plugins.extend(overlay.plugins);
 
-        if let Some(memory) = overlay.memory {
-            if let Some(mode) = memory.mode {
-                self.memory.mode = mode;
-            }
-            if memory.dir.is_some() {
-                self.memory.dir = memory.dir;
-            }
+        if overlay.memory.mode != MemoryMode::default() {
+            self.memory.mode = overlay.memory.mode;
         }
-        if let Some(attachments) = overlay.attachments {
-            if let Some(policy) = attachments.policy {
-                self.attachments.policy = policy;
-            }
-            if let Some(max_bytes) = attachments.max_bytes {
-                self.attachments.max_bytes = max_bytes;
-            }
-            self.attachments.converters.extend(attachments.converters);
+        if overlay.memory.dir.is_some() {
+            self.memory.dir = overlay.memory.dir;
         }
-        if let Some(compaction) = overlay.compaction {
-            self.compaction.apply_raw(compaction);
+
+        if overlay.attachments.policy != AttachmentPolicy::default() {
+            self.attachments.policy = overlay.attachments.policy;
         }
-        merge_toml_table(&mut self.statusline, overlay.statusline);
-        merge_toml_table(&mut self.keybindings, overlay.keybindings);
-        merge_toml_table(&mut self.tui, overlay.tui);
+        if overlay.attachments.max_bytes != DEFAULT_MAX_ATTACHMENT_BYTES {
+            self.attachments.max_bytes = overlay.attachments.max_bytes;
+        }
+        self.attachments
+            .converters
+            .extend(overlay.attachments.converters);
+
+        let default_compaction = CompactionConfig::default();
+        if overlay.compaction.enabled != default_compaction.enabled {
+            self.compaction.enabled = overlay.compaction.enabled;
+        }
+        if overlay.compaction.auto_compact_pct != default_compaction.auto_compact_pct {
+            self.compaction.auto_compact_pct = overlay.compaction.auto_compact_pct;
+        }
+        if overlay.compaction.reserve_tokens != default_compaction.reserve_tokens {
+            self.compaction.reserve_tokens = overlay.compaction.reserve_tokens;
+        }
+        if overlay.compaction.keep_recent_tokens != default_compaction.keep_recent_tokens {
+            self.compaction.keep_recent_tokens = overlay.compaction.keep_recent_tokens;
+        }
+        if overlay.compaction.prompt.is_some() {
+            self.compaction.prompt = overlay.compaction.prompt;
+        }
+        if overlay.compaction.prompt_file.is_some() {
+            self.compaction.prompt_file = overlay.compaction.prompt_file;
+        }
+
+        deep_merge_table(&mut self.statusline, overlay.statusline);
+        deep_merge_table(&mut self.keybindings, overlay.keybindings);
+        deep_merge_table(&mut self.tui, overlay.tui);
 
         for root in overlay.package_roots {
             if !self.package_roots.contains(&root) {
@@ -299,11 +312,15 @@ impl Config {
     }
 }
 
-fn merge_toml_table(base: &mut toml::Table, overlay: toml::Table) {
+/// Recursively merges `overlay` into `base`.
+///
+/// Nested tables are merged key-by-key; all other values (scalars and arrays) in `overlay` replace
+/// any existing entry for the same key in `base`.
+pub fn deep_merge_table(base: &mut toml::Table, overlay: toml::Table) {
     for (key, value) in overlay {
         match (base.get_mut(&key), value) {
             (Some(toml::Value::Table(base_table)), toml::Value::Table(overlay_table)) => {
-                merge_toml_table(base_table, overlay_table);
+                deep_merge_table(base_table, overlay_table);
             }
             (_, value) => {
                 base.insert(key, value);

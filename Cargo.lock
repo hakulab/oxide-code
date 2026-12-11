@@ -1804,6 +1804,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "wiremock",
@@ -1992,6 +1993,7 @@ dependencies = [
  "ox-jsonrpc",
  "ox-protocol",
  "ox-sys",
+ "ox-tui-ansi",
  "ox-tui-svg",
  "pulldown-cmark",
  "ratatui",
@@ -2033,6 +2035,7 @@ dependencies = [
  "serde_json",
  "sha2 0.11.3",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

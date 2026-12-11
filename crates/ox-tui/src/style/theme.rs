@@ -3,11 +3,12 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, anyhow};
+use ox_core::config::deep_merge_table;
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, Serialize};
 
-use crate::style::config::TuiConfigPatch;
+use crate::style::config::{merge_tui_table, resolve_tui_config};
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
 
 const BUILTIN_THEME_NAMES: &[&str] = &[
@@ -21,269 +22,224 @@ const CATPPUCCIN_LATTE_TOML: &str = include_str!("../../themes/catppuccin-latte.
 const MATERIAL_DARK_TOML: &str = include_str!("../../themes/material-dark.toml");
 const ANSI_TOML: &str = include_str!("../../themes/ansi.toml");
 
-static CATPPUCCIN_MOCHA_THEME: LazyLock<Theme> =
-    LazyLock::new(|| Theme::load_builtin_root(CATPPUCCIN_MOCHA_TOML));
-static CATPPUCCIN_LATTE_THEME: LazyLock<Theme> =
-    LazyLock::new(|| Theme::load_builtin_root(CATPPUCCIN_LATTE_TOML));
-static MATERIAL_DARK_THEME: LazyLock<Theme> =
-    LazyLock::new(|| Theme::load_builtin_root(MATERIAL_DARK_TOML));
-static ANSI_THEME: LazyLock<Theme> = LazyLock::new(|| Theme::load_builtin_root(ANSI_TOML));
+static CATPPUCCIN_MOCHA_TABLE: LazyLock<toml::Table> =
+    LazyLock::new(|| parse_builtin_table(CATPPUCCIN_MOCHA_TOML));
+static CATPPUCCIN_LATTE_TABLE: LazyLock<toml::Table> =
+    LazyLock::new(|| parse_builtin_table(CATPPUCCIN_LATTE_TOML));
+static MATERIAL_DARK_TABLE: LazyLock<toml::Table> =
+    LazyLock::new(|| parse_builtin_table(MATERIAL_DARK_TOML));
+static ANSI_TABLE: LazyLock<toml::Table> = LazyLock::new(|| parse_builtin_table(ANSI_TOML));
+
+static CATPPUCCIN_MOCHA_THEME: LazyLock<Theme> = LazyLock::new(|| {
+    Theme::from_merged_table(CATPPUCCIN_MOCHA_TABLE.clone())
+        .expect("bundled catppuccin-mocha theme must resolve cleanly")
+});
+static CATPPUCCIN_LATTE_THEME: LazyLock<Theme> = LazyLock::new(|| {
+    Theme::from_merged_table(CATPPUCCIN_LATTE_TABLE.clone())
+        .expect("bundled catppuccin-latte theme must resolve cleanly")
+});
+static MATERIAL_DARK_THEME: LazyLock<Theme> = LazyLock::new(|| {
+    Theme::from_merged_table(MATERIAL_DARK_TABLE.clone())
+        .expect("bundled material-dark theme must resolve cleanly")
+});
+static ANSI_THEME: LazyLock<Theme> = LazyLock::new(|| {
+    Theme::from_merged_table(ANSI_TABLE.clone()).expect("bundled ansi theme must resolve cleanly")
+});
 
 /// Semantic styles used across the TUI transcript, overlays, input box, and status bar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Theme {
     /// Window chrome, borders, muted labels, and status bar styles.
+    #[serde(default)]
     pub chrome: ChromeTheme,
     /// User, thinking, assistant, and system message styles.
+    #[serde(default)]
     pub message: MessageTheme,
     /// Tool execution status and body styles.
+    #[serde(default)]
     pub tool: ToolTheme,
     /// Markdown block and inline formatting styles.
+    #[serde(default)]
     pub markdown: MarkdownTheme,
     /// Syntax highlighting token styles for fenced code blocks.
+    #[serde(default)]
     pub code: CodeTheme,
     /// Unified diff added and removed line styles.
+    #[serde(default)]
     pub diff: DiffTheme,
     /// Overlay dialog and selection list styles.
+    #[serde(default)]
     pub overlay: OverlayTheme,
     /// Optional statusline segment style overrides.
+    #[serde(default)]
     pub statusline: StatusLineTheme,
     /// Optional TUI layout, input, and chrome defaults bundled with the theme.
-    pub tui: Option<TuiConfigPatch>,
-}
-
-macro_rules! apply_style_fields {
-    ($self:expr, $patch:expr, $apply_fn:ident, [$($field:ident),+ $(,)?]) => {
-        $(
-            $apply_fn(&mut $self.$field, $patch.$field.as_ref())?;
-        )+
-    };
+    pub tui: Option<toml::Table>,
 }
 
 /// Window chrome, borders, muted labels, and status bar styles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ChromeTheme {
     /// Border style for unfocused panes and dividers.
+    #[serde(deserialize_with = "deserialize_style")]
     pub border: Style,
     /// Focused border style for active input or overlay panes.
+    #[serde(deserialize_with = "deserialize_style")]
     pub border_focused: Style,
     /// Muted placeholder or secondary metadata text.
+    #[serde(deserialize_with = "deserialize_style")]
     pub muted: Style,
     /// Status bar background and foreground.
+    #[serde(deserialize_with = "deserialize_style")]
     pub status_bar: Style,
 }
 
-impl ChromeTheme {
-    /// Applies a partial chrome patch onto this section.
-    pub fn apply(&mut self, patch: &ChromeThemePatch) -> Result<()> {
-        apply_style_fields!(
-            self,
-            patch,
-            apply_optional_style,
-            [border, border_focused, muted, status_bar]
-        );
-        Ok(())
-    }
-}
-
 /// User, thinking, assistant, and system message styles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MessageTheme {
     /// Prefix label for user prompts.
+    #[serde(deserialize_with = "deserialize_style")]
     pub user_prefix: Style,
     /// Body text for user prompts.
+    #[serde(deserialize_with = "deserialize_style")]
     pub user_body: Style,
     /// Prefix label for model reasoning.
+    #[serde(deserialize_with = "deserialize_style")]
     pub thinking_prefix: Style,
     /// Body text for model reasoning.
+    #[serde(deserialize_with = "deserialize_style")]
     pub thinking_body: Style,
     /// Prefix label for assistant responses.
+    #[serde(deserialize_with = "deserialize_style")]
     pub assistant_prefix: Style,
     /// Body text for assistant responses.
+    #[serde(deserialize_with = "deserialize_style")]
     pub assistant_body: Style,
     /// System notice or harness error text.
+    #[serde(deserialize_with = "deserialize_style")]
     pub system: Style,
 }
 
-impl MessageTheme {
-    /// Applies a partial message patch onto this section.
-    pub fn apply(&mut self, patch: &MessageThemePatch) -> Result<()> {
-        apply_style_fields!(
-            self,
-            patch,
-            apply_optional_style,
-            [
-                user_prefix,
-                user_body,
-                thinking_prefix,
-                thinking_body,
-                assistant_prefix,
-                assistant_body,
-                system,
-            ]
-        );
-        Ok(())
-    }
-}
-
 /// Tool execution status and body styles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ToolTheme {
     /// Running tool status label.
+    #[serde(deserialize_with = "deserialize_style")]
     pub running: Style,
     /// Successful tool status label.
+    #[serde(deserialize_with = "deserialize_style")]
     pub ok: Style,
     /// Failed tool status label.
+    #[serde(deserialize_with = "deserialize_style")]
     pub error: Style,
     /// Indented tool arguments and output body.
+    #[serde(deserialize_with = "deserialize_style")]
     pub body: Style,
 }
 
-impl ToolTheme {
-    /// Applies a partial tool patch onto this section.
-    pub fn apply(&mut self, patch: &ToolThemePatch) -> Result<()> {
-        apply_style_fields!(
-            self,
-            patch,
-            apply_optional_style,
-            [running, ok, error, body]
-        );
-        Ok(())
-    }
-}
-
 /// Markdown block and inline formatting styles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct MarkdownTheme {
     /// Markdown heading lines.
+    #[serde(deserialize_with = "deserialize_style")]
     pub heading: Style,
     /// Markdown list bullet markers.
+    #[serde(deserialize_with = "deserialize_style")]
     pub bullet: Style,
     /// Markdown inline code spans.
+    #[serde(deserialize_with = "deserialize_style")]
     pub inline_code: Style,
     /// Markdown links, bare URLs, and issue references.
+    #[serde(deserialize_with = "deserialize_style")]
     pub link: Style,
     /// Markdown fenced code block body.
+    #[serde(deserialize_with = "deserialize_style")]
     pub code_block: Style,
     /// Markdown fenced code block border and language tag.
+    #[serde(deserialize_with = "deserialize_style")]
     pub code_fence: Style,
     /// Markdown blockquote prefix and body.
+    #[serde(deserialize_with = "deserialize_style")]
     pub blockquote: Style,
     /// Markdown thematic break horizontal rule.
+    #[serde(deserialize_with = "deserialize_style")]
     pub rule: Style,
     /// Markdown table box-drawing borders.
+    #[serde(deserialize_with = "deserialize_style")]
     pub table_border: Style,
     /// Markdown table header cells.
+    #[serde(deserialize_with = "deserialize_style")]
     pub table_header: Style,
 }
 
-impl MarkdownTheme {
-    /// Applies a partial markdown patch onto this section.
-    pub fn apply(&mut self, patch: &MarkdownThemePatch) -> Result<()> {
-        apply_style_fields!(
-            self,
-            patch,
-            apply_optional_style,
-            [
-                heading,
-                bullet,
-                inline_code,
-                link,
-                code_block,
-                code_fence,
-                blockquote,
-                rule,
-                table_border,
-                table_header,
-            ]
-        );
-        Ok(())
-    }
-}
-
 /// Syntax highlighting token styles for fenced code blocks.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct CodeTheme {
     /// Syntax-highlighted keywords in fenced code blocks.
+    #[serde(deserialize_with = "deserialize_style")]
     pub keyword: Style,
     /// Syntax-highlighted strings in fenced code blocks.
+    #[serde(deserialize_with = "deserialize_style")]
     pub string: Style,
     /// Syntax-highlighted comments in fenced code blocks.
+    #[serde(deserialize_with = "deserialize_style")]
     pub comment: Style,
     /// Syntax-highlighted numbers in fenced code blocks.
+    #[serde(deserialize_with = "deserialize_style")]
     pub number: Style,
     /// Syntax-highlighted types in fenced code blocks.
+    #[serde(rename = "type", deserialize_with = "deserialize_style")]
     pub type_name: Style,
 }
 
-impl CodeTheme {
-    /// Applies a partial code-highlighting patch onto this section.
-    pub fn apply(&mut self, patch: &CodeThemePatch) -> Result<()> {
-        apply_style_fields!(
-            self,
-            patch,
-            apply_optional_style,
-            [keyword, string, comment, number, type_name]
-        );
-        Ok(())
-    }
-}
-
 /// Unified diff added and removed line styles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct DiffTheme {
     /// Added diff lines and header `+N` stats.
+    #[serde(deserialize_with = "deserialize_style")]
     pub added: Style,
     /// Removed diff lines and header `-M` stats.
+    #[serde(deserialize_with = "deserialize_style")]
     pub removed: Style,
 }
 
-impl DiffTheme {
-    /// Applies a partial diff patch onto this section.
-    pub fn apply(&mut self, patch: &DiffThemePatch) -> Result<()> {
-        apply_style_fields!(self, patch, apply_optional_style, [added, removed]);
-        Ok(())
-    }
-}
-
 /// Overlay dialog and selection list styles.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct OverlayTheme {
     /// Overlay title and prompt text.
+    #[serde(deserialize_with = "deserialize_style")]
     pub title: Style,
     /// Highlighted item in an overlay list or confirmation bar.
+    #[serde(deserialize_with = "deserialize_style")]
     pub selected: Style,
     /// Unselected item in an overlay list or confirmation bar.
+    #[serde(deserialize_with = "deserialize_style")]
     pub item: Style,
-}
-
-impl OverlayTheme {
-    /// Applies a partial overlay patch onto this section.
-    pub fn apply(&mut self, patch: &OverlayThemePatch) -> Result<()> {
-        apply_style_fields!(self, patch, apply_optional_style, [title, selected, item]);
-        Ok(())
-    }
 }
 
 /// Optional statusline segment style overrides.
 ///
 /// Unspecified slots (`None`) fall back to each statusline layout's built-in theme defaults.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct StatusLineTheme {
     /// Optional override for the `model` segment.
+    #[serde(deserialize_with = "deserialize_optional_style")]
     pub model: Option<Style>,
     /// Optional override for the `expanded` segment.
+    #[serde(deserialize_with = "deserialize_optional_style")]
     pub expanded: Option<Style>,
     /// Optional override for `{ command = [...] }` segments.
+    #[serde(deserialize_with = "deserialize_optional_style")]
     pub command: Option<Style>,
-}
-
-impl StatusLineTheme {
-    /// Applies a partial statusline patch onto this section.
-    pub fn apply(&mut self, patch: &StatusLineThemePatch) -> Result<()> {
-        apply_style_fields!(self, patch, apply_optional_slot, [model, expanded, command]);
-        Ok(())
-    }
 }
 
 impl Default for Theme {
@@ -293,24 +249,9 @@ impl Default for Theme {
 }
 
 impl Theme {
-    /// Returns an empty theme with unstyled slots, used as the root when loading built-in themes.
-    fn empty() -> Self {
-        Self {
-            chrome: ChromeTheme::default(),
-            message: MessageTheme::default(),
-            tool: ToolTheme::default(),
-            markdown: MarkdownTheme::default(),
-            code: CodeTheme::default(),
-            diff: DiffTheme::default(),
-            overlay: OverlayTheme::default(),
-            statusline: StatusLineTheme::default(),
-            tui: None,
-        }
-    }
-
     /// Returns the optional `[tui]` defaults declared by this theme.
     #[must_use]
-    pub const fn tui_overrides(&self) -> Option<&TuiConfigPatch> {
+    pub const fn tui_overrides(&self) -> Option<&toml::Table> {
         self.tui.as_ref()
     }
 
@@ -331,87 +272,59 @@ impl Theme {
         Some(cached.clone())
     }
 
-    fn load_builtin_root(toml: &str) -> Self {
-        let patch: ThemePatch =
-            toml::from_str(toml).expect("bundled built-in theme TOML must be valid");
-        let mut theme = Self::empty();
-        theme
-            .apply(&patch)
-            .expect("bundled built-in theme TOML must resolve cleanly");
-        theme
-    }
-
     /// Parses a TOML theme document, applying optional partial overrides onto a base palette.
     pub fn from_toml(input: &str) -> Result<Self> {
-        load_inherited_toml::<ThemeLoader>(input)
+        let merged = load_inherited_toml::<ThemeLoader>(input)?;
+        Self::from_merged_table(merged)
     }
 
     /// Loads a TOML theme file from disk, resolving `inherits` against built-in palettes or
     /// relative / absolute theme file paths with cycle detection.
     pub fn load_file(path: impl AsRef<Path>) -> Result<Self> {
-        load_inherited_file::<ThemeLoader>(path.as_ref())
+        let merged = load_inherited_file::<ThemeLoader>(path.as_ref())?;
+        Self::from_merged_table(merged)
     }
 
-    /// Applies a partial [`ThemePatch`] onto this theme in place.
-    pub fn apply(&mut self, patch: &ThemePatch) -> Result<()> {
-        if let Some(chrome) = &patch.chrome {
-            self.chrome.apply(chrome)?;
+    fn from_merged_table(table: toml::Table) -> Result<Self> {
+        let theme: Self = toml::Value::Table(table).try_into()?;
+        if let Some(tui) = &theme.tui {
+            _ = resolve_tui_config(Some(tui), None, &toml::Table::new())
+                .context("invalid `[tui]` section in theme")?;
         }
-        if let Some(message) = &patch.message {
-            self.message.apply(message)?;
-        }
-        if let Some(tool) = &patch.tool {
-            self.tool.apply(tool)?;
-        }
-        if let Some(markdown) = &patch.markdown {
-            self.markdown.apply(markdown)?;
-        }
-        if let Some(code) = &patch.code {
-            self.code.apply(code)?;
-        }
-        if let Some(diff) = &patch.diff {
-            self.diff.apply(diff)?;
-        }
-        if let Some(overlay) = &patch.overlay {
-            self.overlay.apply(overlay)?;
-        }
-        if let Some(statusline) = &patch.statusline {
-            self.statusline.apply(statusline)?;
-        }
-
-        if let Some(tui_patch) = &patch.tui {
-            match &mut self.tui {
-                Some(existing) => existing.merge(tui_patch.clone()),
-                None => self.tui = Some(tui_patch.clone()),
-            }
-        }
-
-        Ok(())
+        Ok(theme)
     }
 }
 
 struct ThemeLoader;
 
 impl InheritedToml for ThemeLoader {
-    type Spec = ThemePatch;
-    type Output = Theme;
     const KIND: &'static str = "theme";
 
-    fn parent_ref(spec: &Self::Spec) -> Option<&str> {
-        spec.inherits.as_deref()
+    fn load_builtin(name: &str) -> Option<toml::Table> {
+        let cached = match name.trim().to_ascii_lowercase().as_str() {
+            "catppuccin-mocha" => &*CATPPUCCIN_MOCHA_TABLE,
+            "catppuccin-latte" => &*CATPPUCCIN_LATTE_TABLE,
+            "material-dark" => &*MATERIAL_DARK_TABLE,
+            "ansi" => &*ANSI_TABLE,
+            _ => return None,
+        };
+        Some(cached.clone())
     }
 
-    fn load_builtin(name: &str) -> Option<Self::Output> {
-        Theme::by_name(name)
+    fn default_base() -> toml::Table {
+        CATPPUCCIN_MOCHA_TABLE.clone()
     }
 
-    fn default_base() -> Self::Output {
-        Theme::default()
-    }
-
-    fn apply(mut base: Self::Output, spec: Self::Spec) -> Result<Self::Output> {
-        base.apply(&spec)?;
-        Ok(base)
+    fn merge(base: &mut toml::Table, mut overlay: toml::Table) {
+        if let Some(toml::Value::Table(overlay_tui)) = overlay.remove("tui") {
+            match base.get_mut("tui") {
+                Some(toml::Value::Table(base_tui)) => merge_tui_table(base_tui, overlay_tui),
+                _ => {
+                    base.insert("tui".to_owned(), toml::Value::Table(overlay_tui));
+                }
+            }
+        }
+        deep_merge_table(base, overlay);
     }
 }
 
@@ -433,157 +346,21 @@ pub struct StyleSpec {
     pub underlined: Option<bool>,
 }
 
-/// Partial TOML overrides for [`ChromeTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChromeThemePatch {
-    /// Border style override.
-    pub border: Option<StyleSpec>,
-    /// Focused border style override.
-    pub border_focused: Option<StyleSpec>,
-    /// Muted text style override.
-    pub muted: Option<StyleSpec>,
-    /// Status bar style override.
-    pub status_bar: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`MessageTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MessageThemePatch {
-    /// User prefix style override.
-    pub user_prefix: Option<StyleSpec>,
-    /// User body style override.
-    pub user_body: Option<StyleSpec>,
-    /// Thinking prefix style override.
-    pub thinking_prefix: Option<StyleSpec>,
-    /// Thinking body style override.
-    pub thinking_body: Option<StyleSpec>,
-    /// Assistant prefix style override.
-    pub assistant_prefix: Option<StyleSpec>,
-    /// Assistant body style override.
-    pub assistant_body: Option<StyleSpec>,
-    /// System notice style override.
-    pub system: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`ToolTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolThemePatch {
-    /// Running tool style override.
-    pub running: Option<StyleSpec>,
-    /// Successful tool style override.
-    pub ok: Option<StyleSpec>,
-    /// Failed tool style override.
-    pub error: Option<StyleSpec>,
-    /// Tool body style override.
-    pub body: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`MarkdownTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MarkdownThemePatch {
-    /// Markdown heading style override.
-    pub heading: Option<StyleSpec>,
-    /// Markdown bullet style override.
-    pub bullet: Option<StyleSpec>,
-    /// Markdown inline code style override.
-    pub inline_code: Option<StyleSpec>,
-    /// Markdown link style override.
-    pub link: Option<StyleSpec>,
-    /// Markdown fenced code block body style override.
-    pub code_block: Option<StyleSpec>,
-    /// Markdown fenced code block border style override.
-    pub code_fence: Option<StyleSpec>,
-    /// Markdown blockquote style override.
-    pub blockquote: Option<StyleSpec>,
-    /// Markdown thematic break style override.
-    pub rule: Option<StyleSpec>,
-    /// Markdown table border style override.
-    pub table_border: Option<StyleSpec>,
-    /// Markdown table header style override.
-    pub table_header: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`CodeTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CodeThemePatch {
-    /// Syntax-highlighted code keyword style override.
-    pub keyword: Option<StyleSpec>,
-    /// Syntax-highlighted code string style override.
-    pub string: Option<StyleSpec>,
-    /// Syntax-highlighted code comment style override.
-    pub comment: Option<StyleSpec>,
-    /// Syntax-highlighted code number style override.
-    pub number: Option<StyleSpec>,
-    /// Syntax-highlighted code type style override.
-    #[serde(rename = "type")]
-    pub type_name: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`DiffTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DiffThemePatch {
-    /// Added diff line style override.
-    pub added: Option<StyleSpec>,
-    /// Removed diff line style override.
-    pub removed: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`OverlayTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OverlayThemePatch {
-    /// Overlay title style override.
-    pub title: Option<StyleSpec>,
-    /// Highlighted overlay item style override.
-    pub selected: Option<StyleSpec>,
-    /// Unselected overlay item style override.
-    pub item: Option<StyleSpec>,
-}
-
-/// Partial TOML overrides for [`StatusLineTheme`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StatusLineThemePatch {
-    /// Model segment style override.
-    pub model: Option<StyleSpec>,
-    /// Expanded indicator segment style override.
-    pub expanded: Option<StyleSpec>,
-    /// Command segment style override.
-    pub command: Option<StyleSpec>,
-}
-
-/// Serializable TOML theme definition supporting partial overrides on top of a built-in palette.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ThemePatch {
-    /// Optional parent built-in theme name (see [`Theme::builtin_names`]) or file path inherited
-    /// for both colors and `[tui]` defaults.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inherits: Option<String>,
-    /// Window chrome and status bar overrides.
-    pub chrome: Option<ChromeThemePatch>,
-    /// User, thinking, assistant, and system message overrides.
-    pub message: Option<MessageThemePatch>,
-    /// Tool execution status and body overrides.
-    pub tool: Option<ToolThemePatch>,
-    /// Markdown block and inline formatting overrides.
-    pub markdown: Option<MarkdownThemePatch>,
-    /// Syntax highlighting token overrides.
-    pub code: Option<CodeThemePatch>,
-    /// Unified diff line overrides.
-    pub diff: Option<DiffThemePatch>,
-    /// Overlay dialog and selection list overrides.
-    pub overlay: Option<OverlayThemePatch>,
-    /// Optional statusline segment overrides.
-    pub statusline: Option<StatusLineThemePatch>,
-    /// Optional TUI layout, input, and chrome defaults bundled with the theme.
-    pub tui: Option<TuiConfigPatch>,
+impl StyleSpec {
+    fn into_style(self) -> Result<Style> {
+        let mut style = Style::default();
+        if let Some(fg) = &self.fg {
+            style = style.fg(parse_color(fg)?);
+        }
+        if let Some(bg) = &self.bg {
+            style = style.bg(parse_color(bg)?);
+        }
+        style = apply_modifier(style, Modifier::BOLD, self.bold);
+        style = apply_modifier(style, Modifier::ITALIC, self.italic);
+        style = apply_modifier(style, Modifier::DIM, self.dim);
+        style = apply_modifier(style, Modifier::UNDERLINED, self.underlined);
+        Ok(style)
+    }
 }
 
 /// Read-only rendering parameters passed down to transcript and widget builders.
@@ -597,33 +374,28 @@ pub struct RenderCtx<'a> {
     pub expanded: bool,
 }
 
-fn apply_optional_style(target: &mut Style, spec: Option<&StyleSpec>) -> Result<()> {
-    if let Some(spec) = spec {
-        *target = apply_style_spec(*target, spec)?;
-    }
-    Ok(())
+fn parse_builtin_table(raw: &str) -> toml::Table {
+    toml::from_str(raw).expect("bundled built-in theme TOML must be valid")
 }
 
-fn apply_optional_slot(target: &mut Option<Style>, spec: Option<&StyleSpec>) -> Result<()> {
-    if let Some(spec) = spec {
-        let base = target.unwrap_or_default();
-        *target = Some(apply_style_spec(base, spec)?);
-    }
-    Ok(())
+fn deserialize_style<'de, D>(deserializer: D) -> std::result::Result<Style, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let spec = StyleSpec::deserialize(deserializer)?;
+    spec.into_style().map_err(serde::de::Error::custom)
 }
 
-fn apply_style_spec(mut style: Style, spec: &StyleSpec) -> Result<Style> {
-    if let Some(fg) = &spec.fg {
-        style = style.fg(parse_color(fg)?);
-    }
-    if let Some(bg) = &spec.bg {
-        style = style.bg(parse_color(bg)?);
-    }
-    style = apply_modifier(style, Modifier::BOLD, spec.bold);
-    style = apply_modifier(style, Modifier::ITALIC, spec.italic);
-    style = apply_modifier(style, Modifier::DIM, spec.dim);
-    style = apply_modifier(style, Modifier::UNDERLINED, spec.underlined);
-    Ok(style)
+fn deserialize_optional_style<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<Style>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let spec = Option::<StyleSpec>::deserialize(deserializer)?;
+    spec.map(StyleSpec::into_style)
+        .transpose()
+        .map_err(serde::de::Error::custom)
 }
 
 fn apply_modifier(style: Style, modifier: Modifier, enabled: Option<bool>) -> Style {
@@ -635,40 +407,13 @@ fn apply_modifier(style: Style, modifier: Modifier, enabled: Option<bool>) -> St
 }
 
 fn parse_color(raw: &str) -> Result<Color> {
-    let trimmed = raw.trim();
-    if let Some(hex) = trimmed.strip_prefix('#') {
-        if hex.len() != 6 || !hex.is_ascii() {
-            bail!("invalid hex color `{raw}`: expected `#RRGGBB`");
+    ox_tui_ansi::parse_color(raw).ok_or_else(|| {
+        if raw.trim().starts_with('#') {
+            anyhow!("invalid hex color `{raw}`: expected `#RRGGBB`")
+        } else {
+            anyhow!("unknown color `{raw}`: expected `#RRGGBB` hex or ANSI color name")
         }
-        let r = u8::from_str_radix(&hex[0..2], 16)
-            .with_context(|| format!("invalid hex color `{raw}`: expected `#RRGGBB`"))?;
-        let g = u8::from_str_radix(&hex[2..4], 16)
-            .with_context(|| format!("invalid hex color `{raw}`: expected `#RRGGBB`"))?;
-        let b = u8::from_str_radix(&hex[4..6], 16)
-            .with_context(|| format!("invalid hex color `{raw}`: expected `#RRGGBB`"))?;
-        return Ok(Color::Rgb(r, g, b));
-    }
-
-    match trimmed.to_ascii_lowercase().as_str() {
-        "black" => Ok(Color::Black),
-        "red" => Ok(Color::Red),
-        "green" => Ok(Color::Green),
-        "yellow" => Ok(Color::Yellow),
-        "blue" => Ok(Color::Blue),
-        "magenta" => Ok(Color::Magenta),
-        "cyan" => Ok(Color::Cyan),
-        "gray" | "grey" => Ok(Color::Gray),
-        "dark_gray" | "dark-gray" | "darkgray" => Ok(Color::DarkGray),
-        "light_red" | "light-red" => Ok(Color::LightRed),
-        "light_green" | "light-green" => Ok(Color::LightGreen),
-        "light_yellow" | "light-yellow" => Ok(Color::LightYellow),
-        "light_blue" | "light-blue" => Ok(Color::LightBlue),
-        "light_magenta" | "light-magenta" => Ok(Color::LightMagenta),
-        "light_cyan" | "light-cyan" => Ok(Color::LightCyan),
-        "white" => Ok(Color::White),
-        "reset" => Ok(Color::Reset),
-        _ => bail!("unknown color `{raw}`: expected `#RRGGBB` hex or ANSI color name"),
-    }
+    })
 }
 
 #[cfg(test)]
