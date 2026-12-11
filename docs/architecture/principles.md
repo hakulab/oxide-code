@@ -63,7 +63,7 @@ Coding-agent harnesses often introduce separate subsystems for rules, skills, wo
 | Statusline and custom UI       | Pi custom UI, statusline scripts                                                       | **Plugin Protocol**: live footer via `ox-plugin-statusline` and interactive [Plugin UI] views                                                     |
 | Packages and extensions        | Claude Code plugins / marketplaces, Pi extensions and packages, DSH / OpenCode plugins | **Plugin Protocol + Config**: out-of-process `ox-protocol` v1 `[[plugins]]` and declarative `package_roots`                                       |
 
-[^planned]: Tracked in [#1474][Issue 1474] as compositions of the existing session and profile primitives.
+[^planned]: Planned compositions of the existing session and profile primitives, tracked in [#1474][Issue 1474].
 
 ## Plugin Boundary
 
