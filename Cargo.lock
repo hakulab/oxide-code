@@ -1886,6 +1886,7 @@ dependencies = [
  "ox-core",
  "ox-jsonrpc",
  "ox-plugin-compaction",
+ "ox-plugin-guard",
  "ox-sys",
  "ox-tui",
  "regex",
@@ -1972,6 +1973,23 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "ox-plugin-guard"
+version = "0.2.0-alpha.2"
+dependencies = [
+ "anyhow",
+ "clap",
+ "globset",
+ "indoc",
+ "ox-jsonrpc",
+ "ox-protocol",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml",
 ]
 
 [[package]]

@@ -108,7 +108,7 @@ pub(super) async fn run_session_end_hook(ctx: &RunContext) {
     }
 }
 
-fn last_role_text(messages: &[Message], role: Role) -> Option<String> {
+pub(super) fn last_role_text(messages: &[Message], role: Role) -> Option<String> {
     let msg = messages.iter().rev().find(|m| m.role == role)?;
     let parts: Vec<&str> = msg
         .content

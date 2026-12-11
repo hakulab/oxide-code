@@ -21,6 +21,7 @@ pub(super) async fn execute_tools(
     active_deferred_tools: &mut BTreeMap<String, usize>,
     current_turn: usize,
     tool_calls: Vec<(String, String, Value)>,
+    last_assistant_message: Option<&str>,
     cancel: Option<&CancellationToken>,
 ) -> Option<Vec<ContentBlock>> {
     let mut tool_results = Vec::with_capacity(tool_calls.len());
@@ -67,6 +68,7 @@ pub(super) async fn execute_tools(
                 current_turn,
                 &name,
                 &mut arguments,
+                last_assistant_message,
                 cancel,
             ) => output,
         };
@@ -108,6 +110,10 @@ fn emit_tool_result(
     true
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal helper forwards per-turn state from execute_tools"
+)]
 async fn run_single_tool(
     ctx: &RunContext,
     loaded_skills: &mut HashSet<String>,
@@ -115,6 +121,7 @@ async fn run_single_tool(
     current_turn: usize,
     name: &str,
     arguments: &mut Value,
+    last_assistant_message: Option<&str>,
     cancel: Option<&CancellationToken>,
 ) -> ToolOutput {
     let (blocked, pre_context) = run_pre_tool_hooks(ctx, name, arguments).await;
@@ -169,7 +176,8 @@ async fn run_single_tool(
             &out.content,
             out.is_error,
         )
-        .with_session_id(ctx.session_id());
+        .with_session_id(ctx.session_id())
+        .with_last_assistant_message(last_assistant_message.map(str::to_owned));
         match ctx.runtime.hooks.run(&post_input).await {
             HookOutcome::Allow { system_message, .. } => system_message,
             HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,

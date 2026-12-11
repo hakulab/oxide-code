@@ -729,6 +729,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_host_callback_drives_ox_plugin_guard_end_to_end() {
+        use ox_core::hooks::HookInput;
+        use ox_core::subagent::AgentSpawner;
+
+        let dir = TempDir::new().expect("create temp dir");
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn(r#"{"ok": false, "reason": "Blocked dangerous bash command"}"#),
+            text_turn(r#"{"ok": true, "systemMessage": "Agent check passed."}"#),
+        ]));
+        let callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        callback.set_base_spawner(AgentSpawner::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            TEST_MODEL,
+        ));
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let plugin_task = tokio::spawn(async move {
+            ox_plugin_guard::serve(
+                plugin_rx,
+                plugin_tx,
+                ox_plugin_guard::GuardConfig::default(),
+            )
+            .await
+        });
+
+        let host_callback: Arc<dyn HostCallback> = callback;
+        let client = PluginClient::from_io(
+            host_rx,
+            host_tx,
+            json!({
+                "rules": [
+                    {
+                        "name": "bash-guard",
+                        "event": "PreToolUse",
+                        "kind": "prompt",
+                        "matchers": ["bash"],
+                        "prompt": "Check {{tool_name}}: {{tool_input}}"
+                    },
+                    {
+                        "name": "stop-verifier",
+                        "event": "Stop",
+                        "kind": "agent",
+                        "max_turns": 2,
+                        "prompt": "Verify {{last_assistant_message}}"
+                    }
+                ]
+            }),
+            Duration::from_secs(5),
+            host_callback,
+        )
+        .await
+        .expect("initialize guard plugin");
+        assert_eq!(client.manifest().name, "ox-plugin-guard");
+        assert_eq!(client.manifest().hooks.len(), 2);
+
+        let pre_res = client
+            .invoke_hook(&HookInput::pre_tool_use(
+                dir.path(),
+                "bash",
+                json!({ "command": "rm -rf /" }),
+            ))
+            .await
+            .expect("PreToolUse hook/invoke should succeed");
+        assert!(pre_res.block);
+        assert_eq!(
+            pre_res.reason.as_deref(),
+            Some("Blocked dangerous bash command")
+        );
+
+        let stop_res = client
+            .invoke_hook(
+                &HookInput::stop(dir.path())
+                    .with_last_assistant_message(Some("All tests pass.".into())),
+            )
+            .await
+            .expect("Stop hook/invoke should succeed");
+        assert!(!stop_res.block);
+        assert_eq!(
+            stop_res.system_message.as_deref(),
+            Some("Agent check passed.")
+        );
+
+        client.shutdown().await.expect("shutdown guard plugin");
+        plugin_task
+            .await
+            .expect("join guard plugin")
+            .expect("guard plugin exits cleanly");
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_complete_propagates_wire_and_stream_errors() {
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([
