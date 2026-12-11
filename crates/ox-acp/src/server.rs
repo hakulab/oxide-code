@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
-use ox_core::agent::{Agent, AgentEvent, AgentStopReason, CancellationToken, RunOptions};
+use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken, RunOptions};
 use ox_core::client::StopReason;
 use ox_core::message::{Message, Role};
 use ox_jsonrpc::{
@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 
+use crate::AcpSession;
 use crate::prompt::PromptInput;
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
@@ -27,7 +28,7 @@ pub(crate) async fn serve_stdio<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: FnMut(Option<PathBuf>) -> Result<Agent>,
+    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
 {
     let mut server = Server {
         reader: BufReader::new(reader),
@@ -42,7 +43,7 @@ where
 }
 
 struct SessionState {
-    agent: Agent,
+    session: AcpSession,
     messages: Vec<Message>,
 }
 
@@ -60,7 +61,7 @@ impl<R, W, F> Server<R, W, F>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: FnMut(Option<PathBuf>) -> Result<Agent>,
+    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
 {
     async fn run(&mut self) -> Result<()> {
         while let Some(line) =
@@ -141,8 +142,8 @@ where
                 }
             };
 
-        let agent = match (self.factory)(parsed.cwd) {
-            Ok(agent) => agent,
+        let session = match (self.factory)(parsed.cwd) {
+            Ok(session) => session,
 
             Err(err) => {
                 self.write_error(
@@ -159,7 +160,7 @@ where
         self.sessions.insert(
             session_id.clone(),
             SessionState {
-                agent,
+                session,
                 messages: Vec::new(),
             },
         );
@@ -183,12 +184,14 @@ where
 
         let cancel = CancellationToken::new();
         let stream = {
-            let session = self
+            let state = self
                 .sessions
-                .get(&session_id)
+                .get_mut(&session_id)
                 .expect("session verified by prepare_prompt_turn");
-            session
-                .agent
+            state.session.activate();
+            state
+                .session
+                .agent()
                 .run(messages, RunOptions::default().with_cancel(cancel.clone()))
         };
 

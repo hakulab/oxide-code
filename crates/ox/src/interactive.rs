@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
+use ox_acp::AcpSession;
 use ox_core::agent::Agent;
 use ox_core::client::ReasoningEffort;
 use ox_core::plugin::{PluginClient, PluginHint};
@@ -41,7 +42,7 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     };
 
     let result = ox_acp::run_stdio(attachment_max_bytes, move |session_cwd| {
-        factory.create_agent(session_cwd)
+        factory.create_session(session_cwd)
     })
     .await;
 
@@ -59,7 +60,7 @@ struct AcpSessionFactory {
 }
 
 impl AcpSessionFactory {
-    fn create_agent(&self, session_cwd: Option<PathBuf>) -> Result<Agent> {
+    fn create_session(&self, session_cwd: Option<PathBuf>) -> Result<AcpSession> {
         let workdir = match session_cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => self.ws.workdir.clone(),
@@ -88,14 +89,19 @@ impl AcpSessionFactory {
             .runtime
             .agent_config(self.explicit_system.clone(), self.max_turns);
         agent_cfg.reasoning_effort = reasoning_effort;
-        self.ws.build_agent(
-            workdir,
+        let agent = self.ws.build_agent(
+            workdir.clone(),
             trust_decision,
             agent_cfg,
-            tools,
+            Arc::clone(&tools),
             skills,
             &self.plugins,
-        )
+        )?;
+        let host_callback = Arc::clone(&self.plugins.host_callback);
+        Ok(AcpSession::new(agent).with_on_prompt(move || {
+            host_callback.set_workdir(workdir.clone());
+            host_callback.set_tools(Arc::clone(&tools));
+        }))
     }
 }
 
@@ -316,9 +322,8 @@ mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
-    use futures_util::StreamExt as _;
     use indoc::{formatdoc, indoc};
-    use ox_core::agent::{DEFAULT_MAX_TURNS, RunOptions};
+    use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ReasoningEffort, Wire};
     use ox_core::config::{ProviderConfig, ProviderWire};
@@ -378,11 +383,10 @@ mod tests {
                 trust_flag,
             };
 
-            let agent = factory
-                .create_agent(Some(session_dir.path().to_path_buf()))
-                .expect("create agent");
-            let mut stream = agent.run(vec![Message::user("hi")], RunOptions::default());
-            while stream.next().await.is_some() {}
+            let mut client = AcpTestClient::spawn(factory);
+            let session_id = client.new_session(1, session_dir.path()).await;
+            client.prompt(2, &session_id, "hi").await;
+            client.finish().await;
 
             let requests = wire.recorded_requests();
             assert_eq!(requests.len(), 1);
@@ -397,6 +401,151 @@ mod tests {
                 !expect_override,
                 "trust_flag={trust_flag}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn acp_session_factory_syncs_host_callback_across_alternating_sessions() {
+        use ox_core::plugin::{HOST_METHOD_INVOKE_TOOL, HostCallback as _};
+
+        let dir_a = TempDir::new().expect("dir a");
+        let dir_b = TempDir::new().expect("dir b");
+        let skill_dir = dir_a.path().join(".ox").join("skills").join("only-a");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: only-a
+                description: Skill only in session A
+                ---
+                Body.
+            "},
+        )
+        .expect("write SKILL.md");
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("a1"),
+            text_turn("b1"),
+            text_turn("a2"),
+        ]));
+        let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir_a.path().to_path_buf(),
+            Arc::clone(&wire_dyn),
+            TEST_MODEL.to_owned(),
+            None,
+        ));
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir_a.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                runtime: test_resolved_runtime(),
+                wire: wire_dyn,
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&host_callback),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: DEFAULT_MAX_TURNS,
+            trust_flag: true,
+        };
+
+        let mut client = AcpTestClient::spawn(factory);
+        let session_a = client.new_session(1, dir_a.path()).await;
+        let session_b = client.new_session(2, dir_b.path()).await;
+
+        for (id, sid, expect_skill) in [
+            (3, session_a.as_str(), true),
+            (4, session_b.as_str(), false),
+            (5, session_a.as_str(), true),
+        ] {
+            client.prompt(id, sid, "hi").await;
+            let res = host_callback
+                .handle_request(
+                    HOST_METHOD_INVOKE_TOOL,
+                    serde_json::json!({ "name": "load_skill", "arguments": { "name": "only-a" } }),
+                )
+                .await;
+            assert_eq!(res.is_ok(), expect_skill, "turn {id} ({sid})");
+        }
+
+        client.finish().await;
+    }
+
+    struct AcpTestClient {
+        tx: tokio::io::DuplexStream,
+        rx: tokio::io::BufReader<tokio::io::DuplexStream>,
+        server: tokio::task::JoinHandle<anyhow::Result<()>>,
+    }
+
+    impl AcpTestClient {
+        fn spawn(factory: AcpSessionFactory) -> Self {
+            let (tx, server_rx) = tokio::io::duplex(16 * 1024);
+            let (server_tx, client_rx) = tokio::io::duplex(16 * 1024);
+            let server = tokio::spawn(async move {
+                ox_acp::serve_stdio(server_rx, server_tx, 1024, move |cwd| {
+                    factory.create_session(cwd)
+                })
+                .await
+            });
+            Self {
+                tx,
+                rx: tokio::io::BufReader::new(client_rx),
+                server,
+            }
+        }
+
+        async fn new_session(&mut self, id: u64, cwd: &Path) -> String {
+            ox_jsonrpc::write_message(
+                &mut self.tx,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/new",
+                    "params": { "cwd": cwd },
+                }),
+            )
+            .await
+            .expect("send session/new");
+            let line = ox_jsonrpc::read_line(&mut self.rx)
+                .await
+                .expect("read")
+                .expect("response");
+            serde_json::from_str::<serde_json::Value>(&line).expect("json")["result"]["sessionId"]
+                .as_str()
+                .expect("sessionId")
+                .to_owned()
+        }
+
+        async fn prompt(&mut self, id: u64, session_id: &str, text: &str) {
+            ox_jsonrpc::write_message(
+                &mut self.tx,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/prompt",
+                    "params": { "sessionId": session_id, "prompt": text },
+                }),
+            )
+            .await
+            .expect("send prompt");
+            while let Some(line) = ox_jsonrpc::read_line(&mut self.rx).await.expect("read") {
+                let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
+                if msg.get("id") == Some(&serde_json::json!(id)) {
+                    break;
+                }
+            }
+        }
+
+        async fn finish(self) {
+            drop(self.tx);
+            self.server.await.expect("join server").expect("server ok");
         }
     }
 

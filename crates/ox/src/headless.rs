@@ -53,8 +53,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
 }
 
 pub(crate) async fn run_complete(wire: &dyn Wire, req: Request) -> Result<()> {
-    let stdout = std::io::stdout().lock();
-    run_complete_to(wire, req, stdout).await
+    run_complete_to(wire, req, std::io::stdout()).await
 }
 
 async fn run_complete_to(

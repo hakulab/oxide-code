@@ -9,7 +9,7 @@ use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use futures_util::stream;
 use insta::assert_json_snapshot;
-use ox_acp::serve_stdio;
+use ox_acp::{AcpSession, serve_stdio};
 use ox_core::agent::Agent;
 use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
 use ox_core::config::AttachmentsConfig;
@@ -141,10 +141,10 @@ async fn session_new_caches_agent_setup_forwards_cwd_and_preserves_history() -> 
 
     let mut harness = TestHarness::spawn_with_factory(move |cwd| {
         seen_dirs_clone.lock().expect("lock dirs").push(cwd.clone());
-        Ok(make_agent(
+        Ok(AcpSession::new(make_agent(
             Arc::clone(&wire_clone),
             cwd.unwrap_or_else(|| default_cwd.clone()),
-        ))
+        )))
     });
 
     harness
@@ -204,6 +204,73 @@ async fn session_new_caches_agent_setup_forwards_cwd_and_preserves_history() -> 
         vec![ContentBlock::Text {
             text: "turn 2".to_owned(),
         }]
+    );
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn alternating_prompts_across_sessions_runs_session_activation_hook() -> Result<()> {
+    let dir_a = TempDir::new()?;
+    let dir_b = TempDir::new()?;
+    let active_dirs = Arc::new(Mutex::new(Vec::new()));
+    let active_dirs_clone = Arc::clone(&active_dirs);
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("a1"),
+        text_turn("b1"),
+        text_turn("a2"),
+    ]));
+    let wire_clone = Arc::clone(&wire) as Arc<dyn Wire>;
+    let default_cwd = dir_a.path().to_path_buf();
+
+    let mut harness = TestHarness::spawn_with_factory(move |cwd| {
+        let resolved = cwd.unwrap_or_else(|| default_cwd.clone());
+        let recorded = Arc::clone(&active_dirs_clone);
+        let hook_dir = resolved.clone();
+        Ok(
+            AcpSession::new(make_agent(Arc::clone(&wire_clone), resolved)).with_on_prompt(
+                move || {
+                    recorded.lock().expect("lock dirs").push(hook_dir.clone());
+                },
+            ),
+        )
+    });
+
+    harness
+        .send_rpc(1, "session/new", Some(json!({ "cwd": dir_a.path() })))
+        .await?;
+    let session_a = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("session_a")
+        .to_owned();
+
+    harness
+        .send_rpc(2, "session/new", Some(json!({ "cwd": dir_b.path() })))
+        .await?;
+    let session_b = harness.read().await?["result"]["sessionId"]
+        .as_str()
+        .expect("session_b")
+        .to_owned();
+
+    for (id, sid, prompt) in [
+        (3, session_a.as_str(), "from a"),
+        (4, session_b.as_str(), "from b"),
+        (5, session_a.as_str(), "back to a"),
+    ] {
+        harness.send_prompt(id, sid, json!(prompt)).await?;
+        _ = harness.read().await?;
+        let done = harness.read().await?;
+        assert_eq!(done["id"], id);
+        assert_eq!(done["result"]["stopReason"], "end_turn");
+    }
+
+    assert_eq!(
+        *active_dirs.lock().expect("lock dirs"),
+        vec![
+            dir_a.path().to_path_buf(),
+            dir_b.path().to_path_buf(),
+            dir_a.path().to_path_buf(),
+        ]
     );
 
     harness.finish().await
@@ -308,13 +375,13 @@ async fn streams_tool_error_as_failed_and_reports_max_turn_requests() -> Result<
     let mut harness = TestHarness::spawn_with_factory(move |cwd| {
         let mut tools = ToolRegistry::new();
         tools.register(Arc::new(StubReadTool));
-        Ok(
+        Ok(AcpSession::new(
             AgentTestBuilder::new(cwd.unwrap_or_else(|| default_cwd.clone()))
                 .wire(Arc::clone(&wire))
                 .tools(tools)
                 .max_turns(1)
                 .build(),
-        )
+        ))
     });
 
     let session_id = harness.new_session(1).await?;
@@ -464,10 +531,10 @@ async fn resource_link_enforces_configured_attachment_max_bytes() -> Result<()> 
     let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([text_turn("unreachable")]));
     let default_cwd = dir.path().to_path_buf();
     let mut harness = TestHarness::spawn_with_limit(4, move |cwd| {
-        Ok(make_agent(
+        Ok(AcpSession::new(make_agent(
             Arc::clone(&wire),
             cwd.unwrap_or_else(|| default_cwd.clone()),
-        ))
+        )))
     });
 
     let session_id = harness.new_session(1).await?;
@@ -518,12 +585,12 @@ async fn session_cancel_cancels_in_flight_tool_execution() -> Result<()> {
     let mut harness = TestHarness::spawn_with_factory(move |cwd| {
         let mut tools = ToolRegistry::new();
         tools.register(Arc::clone(&tool));
-        Ok(
+        Ok(AcpSession::new(
             AgentTestBuilder::new(cwd.unwrap_or_else(|| default_cwd.clone()))
                 .turns([tool_call_turn("call_1", "block_forever", json!({}))])
                 .tools(tools)
                 .build(),
-        )
+        ))
     });
 
     let session_id = harness.new_session(1).await?;
@@ -731,10 +798,10 @@ async fn handles_jsonrpc_and_agent_errors() -> Result<()> {
     let mut harness = TestHarness::spawn_with_factory(move |cwd| {
         calls += 1;
         if calls == 1 {
-            Ok(make_agent(
+            Ok(AcpSession::new(make_agent(
                 Arc::new(BlockingWire),
                 cwd.unwrap_or_else(|| default_cwd.clone()),
-            ))
+            )))
         } else {
             Err(anyhow!("boom"))
         }
@@ -808,14 +875,14 @@ struct TestHarness {
 impl TestHarness {
     fn spawn_with_factory<F>(factory: F) -> Self
     where
-        F: FnMut(Option<PathBuf>) -> Result<Agent> + Send + 'static,
+        F: FnMut(Option<PathBuf>) -> Result<AcpSession> + Send + 'static,
     {
         Self::spawn_with_limit(AttachmentsConfig::default().max_bytes, factory)
     }
 
     fn spawn_with_limit<F>(attachment_max_bytes: usize, factory: F) -> Self
     where
-        F: FnMut(Option<PathBuf>) -> Result<Agent> + Send + 'static,
+        F: FnMut(Option<PathBuf>) -> Result<AcpSession> + Send + 'static,
     {
         let (client_tx, server_rx) = duplex(16 * 1024);
         let (server_tx, client_rx) = duplex(16 * 1024);
@@ -831,10 +898,10 @@ impl TestHarness {
 
     fn spawn_with_wire(wire: Arc<dyn Wire>, default_cwd: PathBuf) -> Self {
         Self::spawn_with_factory(move |cwd| {
-            Ok(make_agent(
+            Ok(AcpSession::new(make_agent(
                 Arc::clone(&wire),
                 cwd.unwrap_or_else(|| default_cwd.clone()),
-            ))
+            )))
         })
     }
 
@@ -853,10 +920,10 @@ impl TestHarness {
         let max_bytes = AttachmentsConfig::default().max_bytes;
         let server_task = tokio::spawn(async move {
             serve_stdio(counting_rx, server_tx, max_bytes, move |cwd| {
-                Ok(make_agent(
+                Ok(AcpSession::new(make_agent(
                     Arc::clone(&wire),
                     cwd.unwrap_or_else(|| default_cwd.clone()),
-                ))
+                )))
             })
             .await
         });

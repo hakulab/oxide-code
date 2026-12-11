@@ -55,7 +55,7 @@ impl WorkspaceHostCallback {
         *guard = workdir;
     }
 
-    pub(crate) fn set_hooks(&self, hooks: HookRunner) {
+    pub(super) fn set_hooks(&self, hooks: HookRunner) {
         _ = self.hooks.set(hooks);
     }
 

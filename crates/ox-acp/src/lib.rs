@@ -12,13 +12,49 @@ use anyhow::Result;
 use ox_core::agent::Agent;
 use tokio::io::{AsyncRead, AsyncWrite};
 
+/// Cached per-session [`Agent`] and optional pre-prompt activation callback.
+pub struct AcpSession {
+    agent: Agent,
+    on_prompt: Option<Box<dyn FnMut() + Send>>,
+}
+
+impl AcpSession {
+    /// Creates a session backed by `agent` with no per-prompt activation callback.
+    pub fn new(agent: Agent) -> Self {
+        Self {
+            agent,
+            on_prompt: None,
+        }
+    }
+
+    /// Sets a callback invoked before the agent runs on each `session/prompt` turn.
+    #[must_use]
+    pub fn with_on_prompt<F>(mut self, on_prompt: F) -> Self
+    where
+        F: FnMut() + Send + 'static,
+    {
+        self.on_prompt = Some(Box::new(on_prompt));
+        self
+    }
+
+    pub(crate) fn activate(&mut self) {
+        if let Some(hook) = &mut self.on_prompt {
+            hook();
+        }
+    }
+
+    pub(crate) const fn agent(&self) -> &Agent {
+        &self.agent
+    }
+}
+
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
-/// The `factory` closure builds an [`Agent`] once per `session/new` request, receiving the
+/// The `factory` closure builds an [`AcpSession`] once per `session/new` request, receiving the
 /// session's optional working directory override.
 pub async fn run_stdio<F>(attachment_max_bytes: usize, factory: F) -> Result<()>
 where
-    F: FnMut(Option<PathBuf>) -> Result<Agent>,
+    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
 {
     serve_stdio(
         tokio::io::stdin(),
@@ -42,7 +78,7 @@ pub async fn serve_stdio<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: FnMut(Option<PathBuf>) -> Result<Agent>,
+    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
 {
     server::serve_stdio(reader, writer, attachment_max_bytes, factory).await
 }
