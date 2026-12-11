@@ -2,7 +2,9 @@
 
 use std::path::PathBuf;
 
-use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec};
+use super::{
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, SideChatCmd,
+};
 use crate::app::TranscriptEntry;
 use crate::transcript::{
     ExportMetadata, default_export_filename, format_transcript_markdown, last_assistant_message,
@@ -11,6 +13,15 @@ use crate::transcript::{
 
 /// Registers all built-in slash commands and default aliases on `registry`.
 pub(super) fn register_builtins(registry: &mut CommandRegistry) {
+    registry.register_with_context(
+        CommandSpec {
+            name: "btw".into(),
+            description: "Ask an ephemeral read-only side question without changing history".into(),
+            usage: Some("<question>".into()),
+            source: CommandSource::BuiltIn,
+        },
+        handle_btw_command,
+    );
     registry.register("clear", "Clear transcript and conversation history", |_| {
         CommandEffect::ClearTranscript
     });
@@ -73,9 +84,26 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
         "Rewind conversation to an earlier user turn",
         handle_rewind_command,
     );
+    registry.register_with_context(
+        CommandSpec {
+            name: "side".into(),
+            description: "Open, list, or return from a side-chat branch".into(),
+            usage: Some("[topic | back | list]".into()),
+            source: CommandSource::BuiltIn,
+        },
+        handle_side_command,
+    );
     registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
     registry.register_alias("exit", "quit");
     registry.register_alias("q", "quit");
+}
+
+fn handle_btw_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    if args.is_empty() {
+        CommandEffect::SystemMessage("usage: /btw <question>".into())
+    } else {
+        CommandEffect::AskSideQuestion(args.to_owned())
+    }
 }
 
 fn handle_clear_screen_command(args: &str) -> CommandEffect {
@@ -186,5 +214,14 @@ fn handle_rewind_command(args: &str) -> CommandEffect {
         other => CommandEffect::SystemMessage(format!(
             "unknown option for /rewind: {other} (usage: /rewind [--no-prefill])"
         )),
+    }
+}
+
+fn handle_side_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    match args {
+        "" => CommandEffect::SideChat(SideChatCmd::Open(None)),
+        "back" => CommandEffect::SideChat(SideChatCmd::Back),
+        "list" => CommandEffect::SideChat(SideChatCmd::List),
+        topic => CommandEffect::SideChat(SideChatCmd::Open(Some(topic.to_owned()))),
     }
 }

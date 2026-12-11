@@ -27,6 +27,7 @@ use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKi
 use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
+use ox_core::subagent::{AgentSpawner, SpawnSpec};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -110,6 +111,13 @@ trait RunnerHost<B: Backend> {
         cancel: CancellationToken,
     ) -> AgentEventStream;
 
+    fn start_ephemeral_fork(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String>;
+
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
 
     fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
@@ -132,6 +140,7 @@ trait RunnerHost<B: Backend> {
 
 struct AgentHost {
     agent: Agent,
+    cwd: PathBuf,
     mouse_capture: bool,
     keyboard_enhancement: bool,
 }
@@ -149,6 +158,19 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
                 .with_steering(steering)
                 .with_cancel(cancel),
         )
+    }
+
+    fn start_ephemeral_fork(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String> {
+        let spec = SpawnSpec::ephemeral_fork(prompt, self.cwd.clone(), history);
+        AgentSpawner::from_agent(&self.agent)
+            .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
+            .map(|run| run.stream)
+            .map_err(|err| err.to_string())
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String> {
@@ -233,6 +255,7 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let mut signals = unix_signal_stream()?;
     let host = AgentHost {
         agent,
+        cwd: prompt_wait_cwd(&app),
         mouse_capture,
         keyboard_enhancement,
     };
@@ -337,6 +360,27 @@ impl Drop for ActiveTurn {
     }
 }
 
+#[derive(Default)]
+struct ActiveBtw {
+    stream: Option<AgentEventStream>,
+    cancel: Option<CancellationToken>,
+}
+
+impl ActiveBtw {
+    fn cancel_and_clear(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.stream = None;
+    }
+}
+
+impl Drop for ActiveBtw {
+    fn drop(&mut self) {
+        self.cancel_and_clear();
+    }
+}
+
 struct ShellCommandOutcome {
     command: String,
     output: String,
@@ -406,6 +450,7 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     plugin_view_resize_deadline: &'ctx mut Option<Instant>,
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
+    active_btw: &'ctx mut ActiveBtw,
     host: &'ctx mut H,
     background_tx: &'ctx BackgroundSenders,
     shell_cancel: &'ctx CancelOnDrop,
@@ -433,6 +478,7 @@ where
     let mut terminal_size = (initial_size.width, initial_size.height);
     let mut plugin_view_resize_deadline: Option<Instant> = None;
     let mut active_turn = ActiveTurn::default();
+    let mut active_btw = ActiveBtw::default();
     let shell_cancel = CancelOnDrop::new();
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
@@ -466,6 +512,7 @@ where
             maybe_signal = signals.next(), if !signals_closed => match maybe_signal {
                 Some(SignalEvent::Terminate) => {
                     active_turn.cancel_and_clear();
+                    active_btw.cancel_and_clear();
                     shell_cancel.cancel();
                     break;
                 }
@@ -485,6 +532,7 @@ where
                     plugin_view_resize_deadline: &mut plugin_view_resize_deadline,
                     app,
                     active_turn: &mut active_turn,
+                    active_btw: &mut active_btw,
                     host: &mut host,
                     background_tx: &background_tx,
                     shell_cancel: &shell_cancel,
@@ -500,6 +548,11 @@ where
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
                 let immediate = drain_agent_events(maybe_agent, app, &mut active_turn);
+                schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
+            }
+
+            maybe_btw = next_agent_event(&mut active_btw.stream), if active_btw.stream.is_some() => {
+                let immediate = drain_btw_events(maybe_btw, app, &mut active_btw);
                 schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
             }
 
@@ -785,6 +838,55 @@ fn drain_agent_events(
         }
     }
     immediate
+}
+
+fn drain_btw_events(first: Option<AgentEvent>, app: &mut App, active_btw: &mut ActiveBtw) -> bool {
+    let mut immediate = handle_btw_event(first, app, active_btw);
+    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
+        let Some(stream) = active_btw.stream.as_mut() else {
+            break;
+        };
+        let Some(next) = stream.next().now_or_never() else {
+            break;
+        };
+        if handle_btw_event(next, app, active_btw) {
+            immediate = true;
+        }
+    }
+    immediate
+}
+
+fn handle_btw_event(
+    maybe_event: Option<AgentEvent>,
+    app: &mut App,
+    active_btw: &mut ActiveBtw,
+) -> bool {
+    if !app.has_side_question_overlay() {
+        active_btw.cancel_and_clear();
+        return false;
+    }
+    match maybe_event {
+        None | Some(AgentEvent::Done { .. }) => {
+            active_btw.stream = None;
+            active_btw.cancel = None;
+            app.finish_side_question(None);
+            true
+        }
+
+        Some(AgentEvent::TextDelta(text)) => {
+            app.append_side_question_delta(&text);
+            false
+        }
+
+        Some(AgentEvent::Error(err)) => {
+            active_btw.stream = None;
+            active_btw.cancel = None;
+            app.finish_side_question(Some(&err));
+            true
+        }
+
+        Some(_) => false,
+    }
 }
 
 fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::Interval>) {

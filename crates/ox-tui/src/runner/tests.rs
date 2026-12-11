@@ -68,6 +68,7 @@ macro_rules! delegate_test_backend_methods {
     };
 }
 
+mod btw_side;
 mod commands;
 mod loop_events;
 mod prompt_wait;
@@ -77,6 +78,9 @@ const RUN_LOOP_TEST_TIMEOUT: Duration = Duration::from_secs(5);
 
 type BoxedStartTurn<'a> =
     Box<dyn FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream + 'a>;
+type BoxedEphemeralFork<'a> = Box<
+    dyn FnMut(Vec<Message>, String, CancellationToken) -> Result<AgentEventStream, String> + 'a,
+>;
 type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
 type BoxedEditor<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome> + 'a>;
@@ -89,6 +93,7 @@ type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
 
 struct TestHost<'a, B: Backend> {
     start_turn: BoxedStartTurn<'a>,
+    start_ephemeral_fork: BoxedEphemeralFork<'a>,
     on_rewind: BoxedRewind<'a>,
     open_editor: BoxedEditor<'a, B>,
     fork_session: BoxedFork<'a>,
@@ -103,6 +108,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
     fn default() -> Self {
         Self {
             start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
+            start_ephemeral_fork: Box::new(|_, _, _| Ok(Box::pin(stream::empty()))),
             on_rewind: Box::new(|_| Ok(())),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_| Ok(None)),
@@ -123,6 +129,15 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         cancel: CancellationToken,
     ) -> AgentEventStream {
         (self.start_turn)(messages, steering, cancel)
+    }
+
+    fn start_ephemeral_fork(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> Result<AgentEventStream, String> {
+        (self.start_ephemeral_fork)(history, prompt, cancel)
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> Result<(), String> {

@@ -9,7 +9,7 @@ use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
-use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource};
+use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, SideChatCmd};
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
@@ -25,6 +25,18 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
 
     let cases = [
         ("hello", None),
+        (
+            "/btw",
+            Some(CommandEffect::SystemMessage(
+                "usage: /btw <question>".into(),
+            )),
+        ),
+        (
+            "/btw   why does this borrow fail?  ",
+            Some(CommandEffect::AskSideQuestion(
+                "why does this borrow fail?".into(),
+            )),
+        ),
         ("/palette", Some(CommandEffect::OpenPalette)),
         ("/rewind", Some(CommandEffect::OpenRewind { prefill: true })),
         (
@@ -63,6 +75,24 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
             Some(CommandEffect::SystemMessage(
                 "invalid turn index for /fork: nope".into(),
             )),
+        ),
+        (
+            "/side",
+            Some(CommandEffect::SideChat(SideChatCmd::Open(None))),
+        ),
+        (
+            "/side   explore cache layout ",
+            Some(CommandEffect::SideChat(SideChatCmd::Open(Some(
+                "explore cache layout".into(),
+            )))),
+        ),
+        (
+            "/side back",
+            Some(CommandEffect::SideChat(SideChatCmd::Back)),
+        ),
+        (
+            "/side list",
+            Some(CommandEffect::SideChat(SideChatCmd::List)),
         ),
         (
             "/nope",

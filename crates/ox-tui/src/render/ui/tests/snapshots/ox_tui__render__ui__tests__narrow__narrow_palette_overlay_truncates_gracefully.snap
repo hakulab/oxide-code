@@ -13,12 +13,12 @@ commands).
 ╭ Command Palette ─╮
 │ ⌕  Type to filt… │
 │ ──────────────── │
-│ >  /clear        │
+│ >  /btw          │
+│    /clear        │
 │    /clear-screen │
 │    /compact      │
 │    /copy         │
 │    /export       │
-│    /fork         │
 ╰──────────────────╯
 ────────────────────
 ❯ Ask anything...
@@ -35,12 +35,12 @@ begin (/help for commands).
 ╭ Command Palette ─────────────────────╮
 │ ⌕  Type to filter...                 │
 │ ──────────────────────────────────── │
-│ >  /clear         Clear transcript … │
+│ >  /btw           Ask an ephemeral … │
+│    /clear         Clear transcript … │
 │    /clear-screen  Redraw screen and… │
 │    /compact       Compact conversat… │
 │    /copy          Copy last assista… │
 │    /export        Export conversati… │
-│    /fork          Fork the active s… │
 ╰──────────────────────────────────────╯
 ────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -57,12 +57,12 @@ Type a prompt below and press Enter to begin
 ╭ Command Palette (Enter run, Esc cancel) ───────╮
 │ ⌕  Type to filter...                           │
 │ ────────────────────────────────────────────── │
-│ >  /clear         Clear transcript and conver… │
+│ >  /btw           Ask an ephemeral read-only … │
+│    /clear         Clear transcript and conver… │
 │    /clear-screen  Redraw screen and hide earl… │
 │    /compact       Compact conversation histor… │
 │    /copy          Copy last assistant message… │
 │    /export        Export conversation transcr… │
-│    /fork          Fork the active session (op… │
 ╰────────────────────────────────────────────────╯
 ──────────────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -79,12 +79,12 @@ commands).
 ╭ Command Palette (Enter run, Esc cancel) ─────────────────╮
 │ ⌕  Type to filter...                                     │
 │ ──────────────────────────────────────────────────────── │
-│ >  /clear         Clear transcript and conversation his… │
+│ >  /btw           Ask an ephemeral read-only side quest… │
+│    /clear         Clear transcript and conversation his… │
 │    /clear-screen  Redraw screen and hide earlier turns … │
 │    /compact       Compact conversation history ([focus]) │
 │    /copy          Copy last assistant message or a code… │
 │    /export        Export conversation transcript to a M… │
-│    /fork          Fork the active session (optionally u… │
 ╰──────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -101,12 +101,12 @@ Type a prompt below and press Enter to begin (/help for commands).
 ╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────╮
 │ ⌕  Type to filter...                                                         │
 │ ──────────────────────────────────────────────────────────────────────────── │
-│ >  /clear         Clear transcript and conversation history                  │
+│ >  /btw           Ask an ephemeral read-only side question without changing… │
+│    /clear         Clear transcript and conversation history                  │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │
 │    /compact       Compact conversation history ([focus])                     │
 │    /copy          Copy last assistant message or a code block to clipboard   │
 │    /export        Export conversation transcript to a Markdown file          │
-│    /fork          Fork the active session (optionally up to a user turn ind… │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -123,12 +123,12 @@ Type a prompt below and press Enter to begin (/help for commands).
 ╭ Command Palette (Enter run, Esc cancel) ─────────────────────────────────────────────────────────╮
 │ ⌕  Type to filter...                                                                             │
 │ ──────────────────────────────────────────────────────────────────────────────────────────────── │
-│ >  /clear         Clear transcript and conversation history                                      │
+│ >  /btw           Ask an ephemeral read-only side question without changing history              │
+│    /clear         Clear transcript and conversation history                                      │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                           │
 │    /compact       Compact conversation history ([focus])                                         │
 │    /copy          Copy last assistant message or a code block to clipboard                       │
 │    /export        Export conversation transcript to a Markdown file                              │
-│    /fork          Fork the active session (optionally up to a user turn index)                   │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
