@@ -10,6 +10,7 @@ extract_id() {
   case "$1" in
     *"$id_key"*)
       rest=${1#*"$id_key"}
+      rest=${rest#"${rest%%[![:space:]]*}"}
       printf '%s' "${rest%%[!0-9]*}"
       ;;
   esac
