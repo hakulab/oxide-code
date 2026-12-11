@@ -192,6 +192,15 @@ pub type AgentEventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 /// [`HookEvent::PermissionRequest`]: crate::hooks::HookEvent::PermissionRequest
 #[async_trait]
 pub trait PermissionHandler: Send + Sync {
+    /// Whether this handler is consulted when no `PermissionRequest` hook matched or rendered a
+    /// decision (`true` by default).
+    ///
+    /// Interactive confirmation handlers return `false` so unmatched tools proceed without
+    /// prompting while explicit [`PermissionDecision::Ask`] outcomes still require approval.
+    fn handles_unspecified(&self) -> bool {
+        true
+    }
+
     /// Decides whether `tool_name` with `arguments` may execute.
     async fn check(
         &self,

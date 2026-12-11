@@ -215,6 +215,7 @@ impl App {
     /// stop cleanly, appends an `"Interrupted."` system notice, and re-evaluates contextual hints.
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
+        self.cancel_pending_permissions();
         for entry in &mut self.transcript.entries {
             if let TranscriptEntry::ToolCall {
                 status,

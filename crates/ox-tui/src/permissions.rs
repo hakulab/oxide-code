@@ -21,6 +21,11 @@ pub struct PendingPermissionRequest {
 }
 
 impl PendingPermissionRequest {
+    /// Returns `true` when the awaiting tool call has already dropped its reply channel.
+    pub fn is_cancelled(&self) -> bool {
+        self.reply_tx.is_closed()
+    }
+
     /// Sends the user's [`PermissionDecision`] back to the awaiting tool call.
     pub fn respond(self, decision: PermissionDecision) {
         _ = self.reply_tx.send(decision);
@@ -38,6 +43,10 @@ pub struct TuiPermissionHandler {
 
 #[async_trait]
 impl PermissionHandler for TuiPermissionHandler {
+    fn handles_unspecified(&self) -> bool {
+        false
+    }
+
     async fn check(
         &self,
         tool_name: &str,

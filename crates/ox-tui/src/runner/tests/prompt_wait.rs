@@ -461,9 +461,12 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
         "slow PromptWait hook must not delay run_loop exit (elapsed: {:?})",
         started.elapsed()
     );
+}
 
+#[tokio::test]
+async fn run_loop_exit_denies_pending_permission_request() {
     let (handler, permission_rx) = permission_channel();
-    let mut app2 = test_app().with_permission_receiver(permission_rx);
+    let mut app = test_app().with_permission_receiver(permission_rx);
     let check_handle = tokio::spawn(async move {
         ox_core::agent::PermissionHandler::check(
             handler.as_ref(),
@@ -473,17 +476,17 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
         )
         .await
     });
-    let mut term2 = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
-    let mut events2 = Box::pin(stream::iter(vec![
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Key(ctrl('c'))),
         Ok(Event::Key(ctrl('c'))),
     ]));
-    let mut signals2 = stream::pending();
+    let mut signals = stream::pending();
     run_loop(
-        &mut term2,
-        &mut app2,
-        &mut events2,
-        &mut signals2,
+        &mut terminal,
+        &mut app,
+        &mut events,
+        &mut signals,
         TestHost::default(),
     )
     .await
@@ -493,4 +496,216 @@ async fn slow_prompt_wait_hook_does_not_block_or_delay_loop_exit() {
         .expect("permission check should resolve on exit")
         .expect("join permission check");
     assert_eq!(decision, ox_core::hooks::PermissionDecision::Deny);
+}
+
+#[tokio::test]
+async fn unmatched_tool_runs_without_prompt_when_matcher_scoped_permission_hook_installed() {
+    let (handler, permission_rx) = permission_channel();
+    let mut app = test_app().with_permission_receiver(permission_rx);
+
+    let hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::PermissionRequest,
+        Some("bash"),
+        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
+    )]);
+    let agent = AgentTestBuilder::new(".")
+        .turns([
+            tool_call_turn("c1", "echo_tool", json!({ "msg": "unmatched" })),
+            text_turn("done unmatched"),
+        ])
+        .tools(echo_tool_registry("echo_tool"))
+        .build()
+        .with_hooks(hooks)
+        .with_permission_handler(handler);
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let saw_dialog = Arc::new(Mutex::new(false));
+    let saw_dialog_render = Arc::clone(&saw_dialog);
+
+    let backend = QuitOnRenderBackend::new(80, 16, tx.clone(), move |text| {
+        if text.contains("Permission Required") {
+            *saw_dialog_render.lock().expect("lock saw_dialog") = true;
+        }
+        text.contains("done unmatched") && !text.contains("Thinking...")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    tx.send(Ok(Event::Key(key('u')))).expect("send key");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let mut signals = stream::pending();
+    let host = TestHost {
+        start_turn: Box::new(move |messages, steering, cancel| {
+            agent.run(
+                messages,
+                RunOptions::default()
+                    .with_steering(steering)
+                    .with_cancel(cancel),
+            )
+        }),
+        on_prompt_wait: Box::new(move |input| {
+            recorded_cb.lock().expect("lock recorded").push(input);
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop timed out")
+    .expect("run_loop failed");
+
+    assert!(!*saw_dialog.lock().expect("lock saw_dialog"));
+    assert!(app.entries().iter().any(|entry| matches!(
+        entry,
+        TranscriptEntry::ToolCall {
+            name,
+            status: ToolCallStatus::Ok(_),
+            ..
+        } if name == "echo_tool"
+    )));
+    let fired = recorded.lock().expect("lock recorded");
+    assert_eq!(fired.len(), 1);
+    assert_eq!(fired[0].wait_kind, Some(PromptWaitKind::IdlePrompt));
+}
+
+#[tokio::test]
+async fn permission_request_queues_behind_open_overlay_and_promotes_on_dismiss() {
+    let (handler, mut permission_rx) = permission_channel();
+    let mut app = test_app();
+    app.open_palette();
+
+    let check_handle = tokio::spawn(async move {
+        ox_core::agent::PermissionHandler::check(
+            handler.as_ref(),
+            "bash",
+            &json!({ "command": "echo hi" }),
+            Some("check"),
+        )
+        .await
+    });
+    let req = tokio::time::timeout(Duration::from_secs(1), permission_rx.recv())
+        .await
+        .expect("recv permission request")
+        .expect("permission request");
+
+    app.enqueue_permission_request(req);
+    assert!(app.active_permission_prompt().is_none());
+    assert!(matches!(
+        app.overlay(),
+        Some(crate::input::overlay::Overlay::Palette { .. })
+    ));
+
+    _ = app.handle_key(key(KeyCode::Esc));
+    let (_, tool_name, _, reason) = app
+        .active_permission_prompt()
+        .expect("queued permission should promote after palette dismiss");
+    assert_eq!(tool_name, "bash");
+    assert_eq!(reason, Some("check"));
+
+    _ = app.handle_key(key('y'));
+    let decision = tokio::time::timeout(Duration::from_secs(1), check_handle)
+        .await
+        .expect("permission check should resolve")
+        .expect("join permission check");
+    assert_eq!(decision, ox_core::hooks::PermissionDecision::Allow);
+}
+
+#[tokio::test]
+async fn queued_permission_requests_fire_prompt_wait_once_each() {
+    let (handler, permission_rx) = permission_channel();
+
+    let h1 = Arc::clone(&handler);
+    let check1 = tokio::spawn(async move {
+        ox_core::agent::PermissionHandler::check(
+            h1.as_ref(),
+            "bash",
+            &json!({ "command": "first" }),
+            Some("first reason"),
+        )
+        .await
+    });
+    while permission_rx.is_empty() {
+        tokio::task::yield_now().await;
+    }
+
+    let check2 = tokio::spawn(async move {
+        ox_core::agent::PermissionHandler::check(
+            handler.as_ref(),
+            "write",
+            &json!({ "path": "second.txt" }),
+            Some("second reason"),
+        )
+        .await
+    });
+    while permission_rx.len() < 2 {
+        tokio::task::yield_now().await;
+    }
+
+    let mut app = test_app().with_permission_receiver(permission_rx);
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let recorded = Arc::new(Mutex::new(Vec::<HookInput>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let stage = Arc::new(Mutex::new(0u8));
+    let tx_render = tx.clone();
+
+    let backend = QuitOnRenderBackend::new(80, 16, tx.clone(), move |text| {
+        let mut s = stage.lock().expect("lock stage");
+        if *s == 0 && text.contains("first reason") {
+            *s = 1;
+            _ = tx_render.send(Ok(Event::Key(key('y'))));
+            return false;
+        }
+        if *s == 1 && text.contains("second reason") {
+            *s = 2;
+            _ = tx_render.send(Ok(Event::Key(key('n'))));
+            return false;
+        }
+        *s == 2 && !text.contains("Permission Required")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let mut signals = stream::pending();
+    let host = TestHost {
+        on_prompt_wait: Box::new(move |input| {
+            recorded_cb.lock().expect("lock recorded").push(input);
+        }),
+        ..TestHost::default()
+    };
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+    )
+    .await
+    .expect("run_loop timed out")
+    .expect("run_loop failed");
+
+    assert_eq!(
+        check1.await.expect("join check1"),
+        ox_core::hooks::PermissionDecision::Allow
+    );
+    assert_eq!(
+        check2.await.expect("join check2"),
+        ox_core::hooks::PermissionDecision::Deny
+    );
+
+    let fired = recorded.lock().expect("lock recorded");
+    assert_eq!(
+        fired.len(),
+        2,
+        "expected one PromptWait per queued request: {fired:?}"
+    );
+    assert_eq!(fired[0].wait_kind, Some(PromptWaitKind::PermissionConfirm));
+    assert_eq!(fired[0].tool_name.as_deref(), Some("bash"));
+    assert_eq!(fired[1].wait_kind, Some(PromptWaitKind::PermissionConfirm));
+    assert_eq!(fired[1].tool_name.as_deref(), Some("write"));
 }

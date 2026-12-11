@@ -855,9 +855,12 @@ impl App {
     }
 
     /// Queues an interactive tool permission request, opening its confirmation overlay immediately
-    /// when no other permission prompt is active.
+    /// when no other overlay or permission prompt is active.
     pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
-        if self.active_permission.is_some() {
+        if request.is_cancelled() {
+            return;
+        }
+        if self.active_permission.is_some() || self.overlay.is_some() {
             self.queued_permissions.push_back(request);
         } else {
             self.activate_permission_request(request);
@@ -894,8 +897,15 @@ impl App {
         if let Some((_, active)) = self.active_permission.take() {
             active.respond(decision);
         }
-        if let Some(next) = self.queued_permissions.pop_front() {
-            self.activate_permission_request(next);
+        self.promote_next_permission();
+    }
+
+    pub(super) fn promote_next_permission(&mut self) {
+        while let Some(next) = self.queued_permissions.pop_front() {
+            if !next.is_cancelled() {
+                self.activate_permission_request(next);
+                return;
+            }
         }
     }
 

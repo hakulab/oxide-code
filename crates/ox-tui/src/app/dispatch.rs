@@ -336,13 +336,17 @@ impl App {
             _ => None,
         };
         self.last_overlay_outcome = Some(outcome);
-        if action.is_some() {
-            return action;
+        let result = if action.is_some() {
+            action
+        } else if let Some(target) = palette_target {
+            self.execute_palette_target(target, now)
+        } else {
+            None
+        };
+        if self.overlay.is_none() && self.active_permission.is_none() {
+            self.promote_next_permission();
         }
-        if let Some(target) = palette_target {
-            return self.execute_palette_target(target, now);
-        }
-        None
+        result
     }
 
     fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
