@@ -11,12 +11,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use ox_core::agent::{Agent, AgentConfig};
 use ox_core::attachments::AttachmentResolver;
-use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
-use ox_core::config::AttachmentsConfig;
-use ox_core::hooks::{HookConfig, HookRunner};
-use ox_core::memory::MemoryConfig;
-use ox_core::plugin::{PluginClient, PluginConfig, PluginHint};
+use ox_core::hooks::HookRunner;
+use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::{ToolContext, ToolRegistry};
@@ -24,32 +21,22 @@ use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
-pub(crate) use self::plugins::{
-    ToolRegistryParams, ToolsAndPluginsParams, build_attachment_resolver, build_tool_registry,
-    build_tools_and_plugins, collect_plugin_prompt_sections, shutdown_plugins,
-    spawn_plugins_and_hooks,
+use self::plugins::{
+    attach_optional_plugins, build_attachment_resolver, collect_plugin_prompt_sections,
+    resolve_effective_plugins, spawn_plugins_and_hooks,
 };
-use self::plugins::{attach_optional_plugins, resolve_effective_plugins};
-pub(crate) use self::prompt::{
-    SystemPromptInputs, build_system_prompt, discover_skills, make_system_refresher,
-};
+pub(crate) use self::plugins::{build_tool_registry, shutdown_plugins};
+use self::prompt::build_system_prompt_and_refresher;
+pub(crate) use self::prompt::discover_skills;
 use crate::WorkspaceArgs;
-use crate::runtime::{
-    ResolvedRuntime, build_wire, resolve_default_config_path, resolve_provider, resolve_workdir,
-};
+use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
 
-#[derive(Default)]
-pub(crate) enum DefaultConfigResolution {
-    #[default]
-    Standard,
-    WithDefault(Option<PathBuf>),
-}
-
-#[derive(Default)]
-pub(crate) struct WorkspaceResolveOptions {
-    pub(crate) default_config: DefaultConfigResolution,
-    pub(crate) interactive: bool,
-    pub(crate) clear_reasoning_effort: bool,
+pub(crate) struct WorkspacePlugins {
+    pub(crate) host_callback: Arc<WorkspaceHostCallback>,
+    pub(crate) hook_runner: HookRunner,
+    pub(crate) clients: Vec<Arc<PluginClient>>,
+    pub(crate) prompt_sections: Vec<PromptSection>,
+    pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -62,19 +49,18 @@ pub(crate) struct WorkspaceRuntime {
 impl WorkspaceRuntime {
     pub(crate) async fn resolve(
         workspace: &WorkspaceArgs,
-        options: WorkspaceResolveOptions,
+        default_config_path: Option<PathBuf>,
+        interactive: bool,
+        clear_reasoning_effort: bool,
     ) -> Result<Self> {
         let workdir = resolve_workdir(workspace.cwd.clone())?;
-        let trust = resolve_workspace_trust(&workdir, workspace.trust, options.interactive);
+        let trust = resolve_workspace_trust(&workdir, workspace.trust, interactive);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
         let mut lookup = workspace.provider.to_lookup(project_root);
-        if options.clear_reasoning_effort {
+        if clear_reasoning_effort {
             lookup.reasoning_effort_arg = None;
         }
-        lookup.default_config_path = match options.default_config {
-            DefaultConfigResolution::Standard => resolve_default_config_path(),
-            DefaultConfigResolution::WithDefault(default_config_path) => default_config_path,
-        };
+        lookup.default_config_path = default_config_path;
         let mut runtime = resolve_provider(lookup).await?;
         runtime.extensions.plugins =
             resolve_effective_plugins(&runtime.extensions.plugins, &workdir, trust);
@@ -86,132 +72,110 @@ impl WorkspaceRuntime {
             wire,
         })
     }
-}
 
-pub(crate) struct AssembleAgentParams {
-    pub(crate) wire: Arc<dyn Wire>,
-    pub(crate) workdir: PathBuf,
-    pub(crate) agent_cfg: AgentConfig,
-    pub(crate) hooks: Vec<HookConfig>,
-    pub(crate) plugins: Vec<PluginConfig>,
-    pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) memory_cfg: MemoryConfig,
-    pub(crate) trust: TrustDecision,
-    pub(crate) attachments_cfg: AttachmentsConfig,
-    pub(crate) catalog_model: Option<CatalogModel>,
-    pub(crate) state_db_path: Option<PathBuf>,
-    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-}
+    pub(crate) async fn start_plugins(
+        &self,
+        state_db_path: Option<&Path>,
+        hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    ) -> Result<WorkspacePlugins> {
+        let (host_callback, hook_runner, clients) = spawn_plugins_and_hooks(
+            &self.workdir,
+            &self.runtime.extensions.plugins,
+            self.runtime.extensions.hooks.clone(),
+            state_db_path,
+            &self.wire,
+            &self.runtime.model.wire_model,
+            hint_tx,
+        )
+        .await?;
+        let prompt_sections = collect_plugin_prompt_sections(&clients, &self.workdir).await;
+        let attachment_resolver = build_attachment_resolver(
+            self.runtime.extensions.attachments.clone(),
+            self.runtime.model.catalog_model.clone(),
+            &clients,
+        );
+        Ok(WorkspacePlugins {
+            host_callback,
+            hook_runner,
+            clients,
+            prompt_sections,
+            attachment_resolver,
+        })
+    }
 
-pub(crate) struct PreloadedAgentParams<'a> {
-    pub(crate) wire: Arc<dyn Wire>,
-    pub(crate) workdir: PathBuf,
-    pub(crate) agent_cfg: AgentConfig,
-    pub(crate) tools: Arc<ToolRegistry>,
-    pub(crate) hook_runner: HookRunner,
-    pub(crate) plugins: &'a [Arc<PluginClient>],
-    pub(crate) plugin_sections: Vec<PromptSection>,
-    pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) memory_cfg: MemoryConfig,
-    pub(crate) trust: TrustDecision,
-    pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
-}
+    pub(crate) async fn assemble_agent(
+        &self,
+        agent_cfg: AgentConfig,
+        skills: Arc<SkillRegistry>,
+        state_db_path: Option<&Path>,
+        hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
+        let plugins = self.start_plugins(state_db_path, hint_tx).await?;
+        let tools = build_tool_registry(
+            &plugins.clients,
+            &skills,
+            &self.wire,
+            &agent_cfg.model,
+            agent_cfg.max_turns,
+            &plugins.hook_runner,
+        );
+        plugins.host_callback.set_tools(Arc::clone(&tools));
 
-pub(crate) async fn assemble_agent(
-    params: AssembleAgentParams,
-) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
-    let AssembleAgentParams {
-        wire,
-        workdir,
-        agent_cfg,
-        hooks,
-        plugins,
-        skills,
-        memory_cfg,
-        trust,
-        attachments_cfg,
-        catalog_model,
-        state_db_path,
-        hint_tx,
-    } = params;
+        let agent = match self.build_agent(
+            self.workdir.clone(),
+            self.trust,
+            agent_cfg,
+            tools,
+            skills,
+            &plugins,
+        ) {
+            Ok(agent) => agent,
 
-    let (tools, hook_runner, plugin_clients) = build_tools_and_plugins(ToolsAndPluginsParams {
-        workdir: &workdir,
-        plugins: &plugins,
-        skills: &skills,
-        wire: &wire,
-        wire_model: &agent_cfg.model,
-        max_turns: agent_cfg.max_turns,
-        hooks,
-        state_db_path: state_db_path.as_deref(),
-        hint_tx,
-    })
-    .await?;
-    let plugin_sections = collect_plugin_prompt_sections(&plugin_clients, &workdir).await;
-    let attachment_resolver =
-        build_attachment_resolver(attachments_cfg, catalog_model, &plugin_clients);
+            Err(err) => {
+                shutdown_plugins(&plugins.clients).await;
+                return Err(err);
+            }
+        };
 
-    let agent = match assemble_agent_with_plugins(PreloadedAgentParams {
-        wire,
-        workdir,
-        agent_cfg,
-        tools,
-        hook_runner,
-        plugins: &plugin_clients,
-        plugin_sections,
-        skills,
-        memory_cfg,
-        trust,
-        attachment_resolver,
-    }) {
-        Ok(agent) => agent,
+        Ok((agent, plugins.clients))
+    }
 
-        Err(err) => {
-            shutdown_plugins(&plugin_clients).await;
-            return Err(err);
-        }
-    };
-
-    Ok((agent, plugin_clients))
-}
-
-pub(crate) fn assemble_agent_with_plugins(params: PreloadedAgentParams<'_>) -> Result<Agent> {
-    let PreloadedAgentParams {
-        wire,
-        workdir,
-        mut agent_cfg,
-        tools,
-        hook_runner,
-        plugins,
-        plugin_sections,
-        skills,
-        memory_cfg,
-        trust,
-        attachment_resolver,
-    } = params;
-
-    let prompt_inputs = SystemPromptInputs {
-        explicit_system: agent_cfg.system.clone(),
-        workdir: workdir.clone(),
-        model: Some(agent_cfg.model.clone()),
-        memory_cfg,
-        skills: Arc::clone(&skills),
-        plugin_sections,
-        trust,
-    };
-    agent_cfg.system = build_system_prompt(&prompt_inputs)?;
-    let system_refresher = make_system_refresher(prompt_inputs);
-    let mut agent = attach_optional_plugins(
-        Agent::new(wire, tools, ToolContext::new(workdir), agent_cfg)
-            .with_hooks(hook_runner)
+    pub(crate) fn build_agent(
+        &self,
+        workdir: PathBuf,
+        trust: TrustDecision,
+        mut agent_cfg: AgentConfig,
+        tools: Arc<ToolRegistry>,
+        skills: Arc<SkillRegistry>,
+        plugins: &WorkspacePlugins,
+    ) -> Result<Agent> {
+        let (system, system_refresher) = build_system_prompt_and_refresher(
+            agent_cfg.system.clone(),
+            workdir.clone(),
+            Some(agent_cfg.model.clone()),
+            self.runtime.extensions.memory.clone(),
+            Arc::clone(&skills),
+            plugins.prompt_sections.clone(),
+            trust,
+        )?;
+        agent_cfg.system = system;
+        let mut agent = attach_optional_plugins(
+            Agent::new(
+                Arc::clone(&self.wire),
+                tools,
+                ToolContext::new(workdir),
+                agent_cfg,
+            )
+            .with_hooks(plugins.hook_runner.clone())
             .with_skills(skills)
             .with_system_refresher(system_refresher),
-        plugins,
-    );
-    if let Some(resolver) = attachment_resolver {
-        agent = agent.with_attachment_resolver(resolver);
+            &plugins.clients,
+        );
+        if let Some(resolver) = plugins.attachment_resolver.clone() {
+            agent = agent.with_attachment_resolver(resolver);
+        }
+        Ok(agent)
     }
-    Ok(agent)
 }
 
 pub(crate) fn resolve_workspace_trust(

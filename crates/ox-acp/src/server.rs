@@ -18,7 +18,12 @@ use crate::prompt::PromptInput;
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
 
-pub(crate) async fn serve_stdio<R, W, F>(reader: R, writer: W, factory: F) -> Result<()>
+pub(crate) async fn serve_stdio<R, W, F>(
+    reader: R,
+    writer: W,
+    attachment_max_bytes: usize,
+    factory: F,
+) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -28,6 +33,7 @@ where
         reader: BufReader::new(reader),
         line_buf: Vec::new(),
         writer,
+        attachment_max_bytes,
         factory,
         sessions: HashMap::new(),
         next_session_id: 1,
@@ -36,7 +42,7 @@ where
 }
 
 struct SessionState {
-    cwd: Option<PathBuf>,
+    agent: Agent,
     messages: Vec<Message>,
 }
 
@@ -44,6 +50,7 @@ struct Server<R, W, F> {
     reader: BufReader<R>,
     line_buf: Vec<u8>,
     writer: W,
+    attachment_max_bytes: usize,
     factory: F,
     sessions: HashMap<String, SessionState>,
     next_session_id: u64,
@@ -134,12 +141,25 @@ where
                 }
             };
 
+        let agent = match (self.factory)(parsed.cwd) {
+            Ok(agent) => agent,
+
+            Err(err) => {
+                self.write_error(
+                    id,
+                    RpcError::internal_error(format!("failed to create agent: {err}")),
+                )
+                .await?;
+                return Ok(());
+            }
+        };
+
         let session_id = format!("session-{}", self.next_session_id);
         self.next_session_id += 1;
         self.sessions.insert(
             session_id.clone(),
             SessionState {
-                cwd: parsed.cwd,
+                agent,
                 messages: Vec::new(),
             },
         );
@@ -156,43 +176,59 @@ where
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<bool> {
-        let Some(turn) = self.prepare_prompt_turn(id.as_ref(), params).await? else {
+        let Some((session_id, messages)) = self.prepare_prompt_turn(id.as_ref(), params).await?
+        else {
             return Ok(false);
         };
 
         let cancel = CancellationToken::new();
-        let stream = turn.agent.run(
-            turn.messages,
-            RunOptions::default().with_cancel(cancel.clone()),
-        );
-        let outcome = match self
-            .drive_prompt_stream(&turn.session_id, stream, cancel)
-            .await?
-        {
-            PromptStreamOutcome::Completed(outcome) => outcome,
-
-            PromptStreamOutcome::Error(err) => {
-                self.write_error(id, RpcError::internal_error(err)).await?;
-                return Ok(false);
-            }
+        let stream = {
+            let session = self
+                .sessions
+                .get(&session_id)
+                .expect("session verified by prepare_prompt_turn");
+            session
+                .agent
+                .run(messages, RunOptions::default().with_cancel(cancel.clone()))
         };
 
-        if let Some(updated) = outcome.final_messages
-            && let Some(session) = self.sessions.get_mut(&turn.session_id)
+        match self
+            .drive_prompt_stream(&session_id, stream, cancel)
+            .await?
         {
-            session.messages = updated;
-        }
+            PromptOutcome::Error(err) => {
+                self.write_error(id, RpcError::internal_error(err)).await?;
+                Ok(false)
+            }
 
-        if let Some(id) = id {
-            self.write_result(id, json!({ "stopReason": outcome.stop_reason }))
-                .await?;
+            PromptOutcome::Done {
+                stop_reason,
+                final_messages,
+                control,
+            } => {
+                if let Some(updated) = final_messages
+                    && let Some(session) = self.sessions.get_mut(&session_id)
+                {
+                    session.messages = updated;
+                }
+
+                if let Some(id) = id {
+                    self.write_result(id, json!({ "stopReason": stop_reason }))
+                        .await?;
+                }
+
+                match control {
+                    LoopControl::Continue => Ok(false),
+
+                    LoopControl::Shutdown(shutdown_id) => {
+                        if let Some(sid) = shutdown_id {
+                            self.write_result(sid, json!({})).await?;
+                        }
+                        Ok(true)
+                    }
+                }
+            }
         }
-        if outcome.should_exit
-            && let Some(sid) = outcome.shutdown_id
-        {
-            self.write_result(sid, json!({})).await?;
-        }
-        Ok(outcome.should_exit)
     }
 
     async fn handle_session_cancel(
@@ -233,7 +269,7 @@ where
         &mut self,
         id: Option<&Value>,
         params: Option<Value>,
-    ) -> Result<Option<PreparedPromptTurn>> {
+    ) -> Result<Option<(String, Vec<Message>)>> {
         let Some(parsed) = self.parse_params::<SessionPromptParams>(id, params).await? else {
             return Ok(None);
         };
@@ -247,7 +283,7 @@ where
             return Ok(None);
         };
 
-        let content = match parsed.prompt.into_content_blocks() {
+        let content = match parsed.prompt.into_content_blocks(self.attachment_max_bytes) {
             Ok(content) => content,
 
             Err(err) => {
@@ -262,26 +298,8 @@ where
             role: Role::User,
             content,
         });
-        let cwd = session.cwd.clone();
 
-        let agent = match (self.factory)(cwd) {
-            Ok(agent) => agent,
-
-            Err(err) => {
-                self.write_error(
-                    id.cloned(),
-                    RpcError::internal_error(format!("failed to create agent: {err}")),
-                )
-                .await?;
-                return Ok(None);
-            }
-        };
-
-        Ok(Some(PreparedPromptTurn {
-            session_id: parsed.session_id,
-            messages,
-            agent,
-        }))
+        Ok(Some((parsed.session_id, messages)))
     }
 
     async fn drive_prompt_stream(
@@ -289,39 +307,41 @@ where
         session_id: &str,
         mut stream: ox_core::agent::AgentEventStream,
         cancel: CancellationToken,
-    ) -> Result<PromptStreamOutcome> {
-        let mut stop_reason = "end_turn";
-        let mut final_messages = None;
-        let mut should_exit = false;
-        let mut shutdown_id = None;
-
+    ) -> Result<PromptOutcome> {
         loop {
             tokio::select! {
                 event = stream.next() => {
                     let Some(event) = event else {
-                        break;
+                        return Ok(PromptOutcome::Done {
+                            stop_reason: "end_turn",
+                            final_messages: None,
+                            control: LoopControl::Continue,
+                        });
                     };
 
-                    match self.handle_agent_event(session_id, event).await? {
-                        EventOutcome::Continue => {}
-
-                        EventOutcome::Done { reason, messages } => {
-                            stop_reason = reason;
-                            final_messages = Some(messages);
-                            break;
+                    match event {
+                        AgentEvent::Done { reason, messages, .. } => {
+                            return Ok(PromptOutcome::Done {
+                                stop_reason: map_stop_reason(&reason),
+                                final_messages: Some(messages),
+                                control: LoopControl::Continue,
+                            });
                         }
 
-                        EventOutcome::Error(err) => {
-                            return Ok(PromptStreamOutcome::Error(err));
-                        }
+                        AgentEvent::Error(err) => return Ok(PromptOutcome::Error(err)),
+
+                        other => self.write_agent_update(session_id, other).await?,
                     }
                 }
 
                 line = ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf) => {
                     let Some(line) = line? else {
                         cancel.cancel();
-                        stop_reason = "cancelled";
-                        break;
+                        return Ok(PromptOutcome::Done {
+                            stop_reason: "cancelled",
+                            final_messages: None,
+                            control: LoopControl::Continue,
+                        });
                     };
 
                     match self.handle_in_flight_line(&line, session_id).await? {
@@ -329,46 +349,37 @@ where
 
                         InFlightAction::Cancel => {
                             cancel.cancel();
-                            stop_reason = "cancelled";
-                            break;
+                            return Ok(PromptOutcome::Done {
+                                stop_reason: "cancelled",
+                                final_messages: None,
+                                control: LoopControl::Continue,
+                            });
                         }
 
                         InFlightAction::Shutdown(sid) => {
                             cancel.cancel();
-                            shutdown_id = sid;
-                            should_exit = true;
-                            stop_reason = "cancelled";
-                            break;
+                            return Ok(PromptOutcome::Done {
+                                stop_reason: "cancelled",
+                                final_messages: None,
+                                control: LoopControl::Shutdown(sid),
+                            });
                         }
                     }
                 }
             }
         }
-
-        Ok(PromptStreamOutcome::Completed(PromptCompletion {
-            stop_reason,
-            final_messages,
-            should_exit,
-            shutdown_id,
-        }))
     }
 
-    async fn handle_agent_event(
-        &mut self,
-        session_id: &str,
-        event: AgentEvent,
-    ) -> Result<EventOutcome> {
+    async fn write_agent_update(&mut self, session_id: &str, event: AgentEvent) -> Result<()> {
         match event {
             AgentEvent::TextDelta(text) => {
                 self.write_text_chunk(session_id, "agent_message_chunk", &text)
-                    .await?;
-                Ok(EventOutcome::Continue)
+                    .await
             }
 
             AgentEvent::ThinkingDelta(text) => {
                 self.write_text_chunk(session_id, "agent_thought_chunk", &text)
-                    .await?;
-                Ok(EventOutcome::Continue)
+                    .await
             }
 
             AgentEvent::ToolCallStart {
@@ -378,8 +389,7 @@ where
                 ..
             } => {
                 self.write_tool_call_start(session_id, &call_id, &name, arguments)
-                    .await?;
-                Ok(EventOutcome::Continue)
+                    .await
             }
 
             AgentEvent::ToolResult {
@@ -390,22 +400,14 @@ where
                 ..
             } => {
                 self.write_tool_call_result(session_id, &call_id, &name, &content, is_error)
-                    .await?;
-                Ok(EventOutcome::Continue)
+                    .await
             }
-
-            AgentEvent::Done {
-                reason, messages, ..
-            } => Ok(EventOutcome::Done {
-                reason: map_stop_reason(&reason),
-                messages,
-            }),
-
-            AgentEvent::Error(err) => Ok(EventOutcome::Error(err)),
 
             AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringInjected { .. }
-            | AgentEvent::Compacted { .. } => Ok(EventOutcome::Continue),
+            | AgentEvent::Compacted { .. }
+            | AgentEvent::Done { .. }
+            | AgentEvent::Error(_) => Ok(()),
         }
     }
 
@@ -566,36 +568,23 @@ where
     }
 }
 
-struct PreparedPromptTurn {
-    session_id: String,
-    messages: Vec<Message>,
-    agent: Agent,
-}
-
 enum InFlightAction {
     Continue,
     Cancel,
     Shutdown(Option<Value>),
 }
 
-enum EventOutcome {
+enum LoopControl {
     Continue,
+    Shutdown(Option<Value>),
+}
+
+enum PromptOutcome {
     Done {
-        reason: &'static str,
-        messages: Vec<Message>,
+        stop_reason: &'static str,
+        final_messages: Option<Vec<Message>>,
+        control: LoopControl,
     },
-    Error(String),
-}
-
-struct PromptCompletion {
-    stop_reason: &'static str,
-    final_messages: Option<Vec<Message>>,
-    should_exit: bool,
-    shutdown_id: Option<Value>,
-}
-
-enum PromptStreamOutcome {
-    Completed(PromptCompletion),
     Error(String),
 }
 

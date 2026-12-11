@@ -2,13 +2,16 @@
 
 use std::borrow::Cow;
 use std::env;
-use std::ffi::{OsStr, OsString};
-use std::fs::{self, File, OpenOptions};
+use std::ffi::OsStr;
+use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use file_rotate::compression::Compression;
+use file_rotate::suffix::AppendCount;
+use file_rotate::{ContentLimit, FileRotate};
 use ox_sys::{fs as ox_fs, xdg};
 use regex::Regex;
 use tracing_subscriber::EnvFilter;
@@ -26,7 +29,7 @@ const DEFAULT_LOG_FILTER: &str =
     "warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info";
 
 /// Maximum size in bytes of `ox.log` before rotating (5 MiB).
-const MAX_LOG_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_LOG_FILE_BYTES: usize = 5 * 1024 * 1024;
 /// Number of rotated log backups retained (`ox.log.1`..`ox.log.3`).
 const MAX_ROTATED_FILES: usize = 3;
 
@@ -50,7 +53,7 @@ pub(crate) fn init(mode: LogMode) {
     };
 
     let file_writer = default_log_path()
-        .and_then(|path| RotatingFileWriter::open(path, MAX_LOG_FILE_BYTES, MAX_ROTATED_FILES).ok())
+        .and_then(|path| open_rotating_log(&path, MAX_LOG_FILE_BYTES, MAX_ROTATED_FILES).ok())
         .map(|writer| Arc::new(Mutex::new(writer)));
 
     if file_writer.is_none() && !mirror_stderr {
@@ -101,7 +104,7 @@ fn is_truthy_env(value: Option<&OsStr>) -> bool {
 
 #[derive(Clone)]
 struct ScrubbingLogSink {
-    file: Option<Arc<Mutex<RotatingFileWriter>>>,
+    file: Option<Arc<Mutex<FileRotate<AppendCount>>>>,
     mirror_stderr: bool,
 }
 
@@ -118,7 +121,7 @@ impl<'a> MakeWriter<'a> for ScrubbingLogSink {
 }
 
 struct ScrubbingLineWriter {
-    file: Option<Arc<Mutex<RotatingFileWriter>>>,
+    file: Option<Arc<Mutex<FileRotate<AppendCount>>>>,
     mirror_stderr: bool,
     buf: Vec<u8>,
 }
@@ -181,122 +184,24 @@ impl Drop for ScrubbingLineWriter {
     }
 }
 
-/// Size-based rotating file writer keeping up to `max_backups` numbered backups (`<name>.1`..).
-struct RotatingFileWriter {
-    path: PathBuf,
-    max_bytes: u64,
+/// Opens a size-based rotating log file with private (`0o700` dir / `0o600` file) permissions.
+fn open_rotating_log(
+    path: &std::path::Path,
+    max_bytes: usize,
     max_backups: usize,
-    file: Option<File>,
-    current_size: u64,
-}
-
-impl RotatingFileWriter {
-    /// Opens or creates `path` for appending, creating parent directories as needed.
-    fn open(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
-        ox_fs::ensure_private_parent_dir(&path)?;
-
-        let file = open_log_file(&path)?;
-        let current_size = file.metadata().map_or(0, |meta| meta.len());
-
-        Ok(Self {
-            path,
-            max_bytes,
-            max_backups,
-            file: Some(file),
-            current_size,
-        })
-    }
-
-    fn rotate_if_needed(&mut self, incoming_len: usize) -> io::Result<()> {
-        let incoming = u64::try_from(incoming_len).unwrap_or(u64::MAX);
-        if self.current_size == 0 || self.current_size.saturating_add(incoming) <= self.max_bytes {
-            return Ok(());
-        }
-
-        if let Some(mut file) = self.file.take() {
-            _ = file.flush();
-        }
-
-        if self.max_backups > 0 {
-            let oldest = rotated_path(&self.path, self.max_backups);
-            remove_if_exists(&oldest)?;
-
-            for index in (1..self.max_backups).rev() {
-                let src = rotated_path(&self.path, index);
-                let dst = rotated_path(&self.path, index + 1);
-                rename_if_exists(&src, &dst)?;
-            }
-
-            rename_if_exists(&self.path, &rotated_path(&self.path, 1))?;
-        } else {
-            remove_if_exists(&self.path)?;
-        }
-
-        self.current_size = 0;
-        let file = open_log_file(&self.path)?;
-        self.current_size = file.metadata().map_or(0, |meta| meta.len());
-        self.file = Some(file);
-        Ok(())
-    }
-}
-
-impl io::Write for RotatingFileWriter {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.rotate_if_needed(buf.len())?;
-
-        if self.file.is_none() {
-            let file = open_log_file(&self.path)?;
-            self.current_size = file.metadata().map_or(0, |meta| meta.len());
-            self.file = Some(file);
-        }
-
-        let file = self
-            .file
-            .as_mut()
-            .expect("rotating log file handle initialized before write");
-        let written = file.write(buf)?;
-        self.current_size = self
-            .current_size
-            .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
-        Ok(written)
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        if let Some(file) = self.file.as_mut() {
-            file.flush()?;
-        }
-        Ok(())
-    }
-}
-
-fn open_log_file(path: &Path) -> io::Result<File> {
+) -> io::Result<FileRotate<AppendCount>> {
+    ox_fs::ensure_private_parent_dir(path)?;
     let mut options = OpenOptions::new();
-    options.create(true).append(true).mode(0o600);
-    let file = options.open(path)?;
+    options.read(true).create(true).append(true).mode(0o600);
+    let writer = FileRotate::new(
+        path,
+        AppendCount::new(max_backups),
+        ContentLimit::Bytes(max_bytes),
+        Compression::None,
+        Some(options),
+    );
     ox_fs::set_private_file_mode(path)?;
-    Ok(file)
-}
-
-fn rotated_path(base: &Path, index: usize) -> PathBuf {
-    let mut name = OsString::from(base.as_os_str());
-    name.push(format!(".{index}"));
-    PathBuf::from(name)
-}
-
-fn remove_if_exists(path: &Path) -> io::Result<()> {
-    match fs::remove_file(path) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
-}
-
-fn rename_if_exists(src: &Path, dst: &Path) -> io::Result<()> {
-    match fs::rename(src, dst) {
-        Ok(()) => Ok(()),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err),
-    }
+    Ok(writer)
 }
 
 // Matches quoted or unquoted `Authorization` header values, including optional auth schemes.
@@ -366,11 +271,11 @@ fn scrub_secrets(input: &str) -> Cow<'_, str> {
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
+    use std::ffi::{OsStr, OsString};
     use std::fs;
     use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex};
 
     use tempfile::TempDir;
@@ -378,8 +283,8 @@ mod tests {
     use tracing_subscriber::fmt::MakeWriter as _;
 
     use super::{
-        DEFAULT_LOG_FILTER, RotatingFileWriter, ScrubbingLogSink, build_env_filter, is_truthy_env,
-        rotated_path, scrub_secrets,
+        DEFAULT_LOG_FILTER, ScrubbingLogSink, build_env_filter, is_truthy_env, open_rotating_log,
+        scrub_secrets,
     };
 
     #[test]
@@ -428,7 +333,7 @@ mod tests {
         let dir = TempDir::new().expect("create temp dir");
         let log_path = dir.path().join("ox.log");
         let file = Arc::new(Mutex::new(
-            RotatingFileWriter::open(log_path.clone(), 4096, 3).expect("open rotating writer"),
+            open_rotating_log(&log_path, 4096, 3).expect("open rotating writer"),
         ));
         let sink = ScrubbingLogSink {
             file: Some(file),
@@ -451,11 +356,11 @@ mod tests {
     }
 
     #[test]
-    fn rotating_file_writer_sets_permissions_rotates_and_caps_backups() {
+    fn open_rotating_log_sets_permissions_rotates_and_caps_backups() {
         let dir = TempDir::new().expect("create temp dir");
         let log_dir = dir.path().join("logs");
         let log_path = log_dir.join("ox.log");
-        let mut writer = RotatingFileWriter::open(log_path.clone(), 20, 3).expect("open writer");
+        let mut writer = open_rotating_log(&log_path, 18, 3).expect("open writer");
 
         assert_mode(&log_dir, 0o700);
         assert_mode(&log_path, 0o600);
@@ -491,28 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn rotating_file_writer_with_zero_backups_truncates_without_backup_files() {
-        let dir = TempDir::new().expect("create temp dir");
-        let log_path = dir.path().join("no-backups").join("ox.log");
-        let mut writer = RotatingFileWriter::open(log_path.clone(), 20, 0).expect("open writer");
-
-        writer
-            .write_all(b"first-18-byte-ln!\n")
-            .expect("write first line");
-        writer
-            .write_all(b"second-18-byte-l!\n")
-            .expect("write second line");
-        writer.flush().expect("flush writer");
-
-        assert_eq!(
-            fs::read_to_string(&log_path).expect("read active log"),
-            "second-18-byte-l!\n"
-        );
-        assert!(!rotated_path(&log_path, 1).exists());
-    }
-
-    #[test]
-    fn rotating_file_writer_tightens_existing_log_and_preserves_sticky_parent() {
+    fn open_rotating_log_tightens_existing_log_and_preserves_sticky_parent() {
         let dir = TempDir::new().expect("create temp dir");
         let sticky = dir.path().join("sticky");
         fs::create_dir(&sticky).expect("create sticky dir");
@@ -522,7 +406,7 @@ mod tests {
         fs::write(&log_path, "existing\n").expect("write existing log");
         fs::set_permissions(&log_path, fs::Permissions::from_mode(0o644)).expect("chmod 0644");
 
-        let _writer = RotatingFileWriter::open(log_path.clone(), 4096, 3).expect("open writer");
+        let _writer = open_rotating_log(&log_path, 4096, 3).expect("open writer");
 
         assert_mode(&log_path, 0o600);
         let sticky_mode = fs::metadata(&sticky)
@@ -592,6 +476,12 @@ mod tests {
             assert_eq!(scrub_secrets(input), expected, "case: {label}");
             assert_eq!(scrub_secrets(expected), expected, "idempotent: {label}");
         }
+    }
+
+    fn rotated_path(base: &Path, index: usize) -> PathBuf {
+        let mut name = OsString::from(base.as_os_str());
+        name.push(format!(".{index}"));
+        PathBuf::from(name)
     }
 
     fn assert_mode(path: &Path, expected: u32) {

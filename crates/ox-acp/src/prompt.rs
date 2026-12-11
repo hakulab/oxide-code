@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 
 use ox_core::attachments::load_attachment_from_path;
-use ox_core::config::AttachmentsConfig;
 use ox_core::message::{AttachmentSource, ContentBlock};
 use serde::Deserialize;
 
@@ -13,13 +12,16 @@ pub(crate) enum PromptInput {
 }
 
 impl PromptInput {
-    pub(crate) fn into_content_blocks(self) -> Result<Vec<ContentBlock>, String> {
+    pub(crate) fn into_content_blocks(
+        self,
+        attachment_max_bytes: usize,
+    ) -> Result<Vec<ContentBlock>, String> {
         match self {
             Self::Text(text) => Ok(vec![ContentBlock::Text { text }]),
 
             Self::Blocks(blocks) => blocks
                 .into_iter()
-                .map(PromptBlock::into_content_block)
+                .map(|block| block.into_content_block(attachment_max_bytes))
                 .collect(),
         }
     }
@@ -62,7 +64,7 @@ pub(crate) struct EmbeddedResource {
 }
 
 impl PromptBlock {
-    fn into_content_block(self) -> Result<ContentBlock, String> {
+    fn into_content_block(self, attachment_max_bytes: usize) -> Result<ContentBlock, String> {
         match self {
             Self::Text { text } => Ok(ContentBlock::Text { text }),
 
@@ -96,9 +98,8 @@ impl PromptBlock {
                 name,
             } => {
                 let path = parse_file_uri(&uri)?;
-                let mut block =
-                    load_attachment_from_path(&path, AttachmentsConfig::default().max_bytes)
-                        .map_err(|err| err.to_string())?;
+                let mut block = load_attachment_from_path(&path, attachment_max_bytes)
+                    .map_err(|err| err.to_string())?;
                 if let ContentBlock::Attachment {
                     media_type,
                     filename,
@@ -194,7 +195,7 @@ mod tests {
         ]))
         .expect("valid prompt input");
 
-        let blocks = fallback.into_content_blocks().expect("valid block");
+        let blocks = fallback.into_content_blocks(1024).expect("valid block");
         assert_eq!(
             blocks,
             vec![ContentBlock::Attachment {
@@ -232,7 +233,7 @@ mod tests {
         for (name, payload) in invalid_cases {
             let block: PromptBlock = serde_json::from_value(payload).expect("valid prompt block");
             let err = block
-                .into_content_block()
+                .into_content_block(1024)
                 .expect_err("invalid embedded resource must fail");
             assert!(
                 err.contains("exactly one of `text` or `blob`"),
@@ -257,7 +258,7 @@ mod tests {
         .expect("valid resource_link");
 
         let block = with_overrides
-            .into_content_block()
+            .into_content_block(1024)
             .expect("resource_link loads");
         assert!(matches!(
             block,
@@ -270,6 +271,21 @@ mod tests {
                 && !data.is_empty()
         ));
 
+        let oversized: PromptBlock = serde_json::from_value(json!({
+            "type": "resource_link",
+            "uri": uri,
+        }))
+        .expect("valid resource_link");
+        let size_err = oversized
+            .into_content_block(4)
+            .expect_err("attachment exceeding configured max_bytes must fail");
+        assert!(
+            size_err.contains("exceeds")
+                || size_err.contains("too large")
+                || size_err.contains('4'),
+            "unexpected size error: {size_err}"
+        );
+
         let missing_uri = format!("file://{}", dir.path().join("missing.png").display());
         let missing: PromptBlock = serde_json::from_value(json!({
             "type": "resource_link",
@@ -278,7 +294,7 @@ mod tests {
         .expect("valid resource_link");
 
         let err = missing
-            .into_content_block()
+            .into_content_block(1024)
             .expect_err("missing file must error");
         assert!(err.contains("missing.png"));
     }

@@ -10,14 +10,14 @@ use ox_core::prompt::{PromptSection, SystemPromptBuilder};
 use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
-pub(crate) struct SystemPromptInputs {
-    pub(crate) explicit_system: Option<String>,
-    pub(crate) workdir: PathBuf,
-    pub(crate) model: Option<String>,
-    pub(crate) memory_cfg: MemoryConfig,
-    pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) plugin_sections: Vec<PromptSection>,
-    pub(crate) trust: TrustDecision,
+struct SystemPromptInputs {
+    explicit_system: Option<String>,
+    workdir: PathBuf,
+    model: Option<String>,
+    memory_cfg: MemoryConfig,
+    skills: Arc<SkillRegistry>,
+    plugin_sections: Vec<PromptSection>,
+    trust: TrustDecision,
 }
 
 pub(crate) fn discover_skills(workdir: &Path, trust: TrustDecision) -> Arc<SkillRegistry> {
@@ -31,7 +31,30 @@ pub(crate) fn discover_skills(workdir: &Path, trust: TrustDecision) -> Arc<Skill
     Arc::new(SkillRegistry::discover(&roots))
 }
 
-pub(crate) fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<String>> {
+pub(super) fn build_system_prompt_and_refresher(
+    explicit_system: Option<String>,
+    workdir: PathBuf,
+    model: Option<String>,
+    memory_cfg: MemoryConfig,
+    skills: Arc<SkillRegistry>,
+    plugin_sections: Vec<PromptSection>,
+    trust: TrustDecision,
+) -> Result<(Option<String>, SystemPromptRefresher)> {
+    let inputs = SystemPromptInputs {
+        explicit_system,
+        workdir,
+        model,
+        memory_cfg,
+        skills,
+        plugin_sections,
+        trust,
+    };
+    let system = build_system_prompt(&inputs)?;
+    let refresher = Arc::new(move || build_system_prompt(&inputs).ok().flatten());
+    Ok((system, refresher))
+}
+
+fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<String>> {
     let mut builder = SystemPromptBuilder::new();
 
     if let Some(instructions) = inputs.explicit_system.as_deref()
@@ -68,10 +91,6 @@ pub(crate) fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<
     } else {
         Ok(Some(rendered))
     }
-}
-
-pub(crate) fn make_system_refresher(inputs: SystemPromptInputs) -> SystemPromptRefresher {
-    Arc::new(move || build_system_prompt(&inputs).ok().flatten())
 }
 
 #[cfg(test)]

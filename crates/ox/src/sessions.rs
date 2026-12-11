@@ -1,6 +1,5 @@
 //! Session persistence helpers and `ox sessions` subcommand handlers.
 
-use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -59,17 +58,7 @@ pub(crate) fn resolve_session_db_path(override_path: Option<PathBuf>) -> Result<
         return Ok(path);
     }
 
-    default_session_db_path_from(
-        std::env::var_os("XDG_DATA_HOME").as_deref(),
-        std::env::var_os("HOME").as_deref(),
-    )
-}
-
-fn default_session_db_path_from(
-    xdg_data_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Result<PathBuf> {
-    let Some(dir) = ox_sys::xdg::data_home_from(xdg_data_home, home) else {
+    let Some(dir) = ox_sys::xdg::data_home() else {
         bail!("cannot determine session database path. Set --session-db, XDG_DATA_HOME, or HOME");
     };
 
@@ -203,16 +192,30 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
         return Ok(());
     }
 
+    let id_width = sessions
+        .iter()
+        .map(|session| session.id.len())
+        .max()
+        .unwrap_or(0)
+        .max("ID".len());
+    let model_width = sessions
+        .iter()
+        .map(|session| session.model.len())
+        .max()
+        .unwrap_or(0)
+        .max("MODEL".len());
+    let updated_width = 20;
+
     writeln!(
         stdout,
-        "{:<24}  {:<20}  {:<20}  TITLE",
+        "{:<id_width$}  {:<model_width$}  {:<updated_width$}  TITLE",
         "ID", "MODEL", "UPDATED"
     )?;
     for session in sessions {
         let updated = format_timestamp_millis(session.updated_at);
         writeln!(
             stdout,
-            "{:<24}  {:<20}  {:<20}  {}",
+            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {}",
             session.id, session.model, updated, session.title
         )?;
     }
@@ -384,7 +387,6 @@ pub(crate) fn run_sessions_delete(
 
 #[cfg(test)]
 mod tests {
-    use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
     use indoc::indoc;
@@ -393,9 +395,9 @@ mod tests {
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     use super::{
-        ActiveSession, SessionContext, SessionMode, default_session_db_path_from,
-        derive_session_title, format_timestamp_millis, persist_new_messages, prepare_session,
-        resolve_session_db_path, run_sessions_delete, run_sessions_list, run_sessions_show,
+        ActiveSession, SessionContext, SessionMode, derive_session_title, format_timestamp_millis,
+        persist_new_messages, prepare_session, resolve_session_db_path, run_sessions_delete,
+        run_sessions_list, run_sessions_show,
     };
     use crate::SessionShowArgs;
 
@@ -408,43 +410,6 @@ mod tests {
 
         let default_path = resolve_session_db_path(None).expect("default path should resolve");
         assert!(default_path.ends_with("ox/sessions.db"));
-    }
-
-    #[test]
-    fn default_session_db_path_from_uses_xdg_then_home() {
-        let valid_cases = [
-            (
-                "xdg set",
-                Some("/xdg/data"),
-                Some("/home/user"),
-                "/xdg/data/ox/sessions.db",
-            ),
-            (
-                "empty xdg falls back to home",
-                Some(""),
-                Some("/home/user"),
-                "/home/user/.local/share/ox/sessions.db",
-            ),
-            (
-                "unset xdg falls back to home",
-                None,
-                Some("/home/user"),
-                "/home/user/.local/share/ox/sessions.db",
-            ),
-        ];
-
-        for (label, xdg, home, expected) in valid_cases {
-            let resolved = default_session_db_path_from(xdg.map(OsStr::new), home.map(OsStr::new))
-                .expect("path should resolve");
-            assert_eq!(resolved, PathBuf::from(expected), "case: {label}");
-        }
-
-        let err = default_session_db_path_from(None, None)
-            .expect_err("missing XDG_DATA_HOME and HOME must fail");
-        assert!(
-            err.to_string()
-                .contains("cannot determine session database path")
-        );
     }
 
     #[test]
@@ -669,8 +634,9 @@ mod tests {
             "No sessions found.\n"
         );
 
+        let long_model = "test-model-very-long-identifier-v1";
         store
-            .create_session("session-1", "First task", TEST_MODEL, "/tmp")
+            .create_session("session-1", "First task", long_model, "/tmp")
             .expect("create session-1");
         store
             .create_session("session-2", "Second task", TEST_MODEL_ALT, "/tmp")
@@ -679,13 +645,27 @@ mod tests {
         let mut stdout = Vec::new();
         run_sessions_list(&store, &mut stdout).expect("list sessions");
         let output = String::from_utf8(stdout).expect("utf8");
-        assert!(output.contains("ID"));
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 3);
+        let title_col = lines[0].find("TITLE").expect("TITLE header column");
+        assert_eq!(
+            lines[1]
+                .find("First task")
+                .or_else(|| lines[1].find("Second task")),
+            Some(title_col),
+            "row 1 title should align with TITLE header:\n{output}"
+        );
+        assert_eq!(
+            lines[2]
+                .find("First task")
+                .or_else(|| lines[2].find("Second task")),
+            Some(title_col),
+            "row 2 title should align with TITLE header:\n{output}"
+        );
         assert!(output.contains("session-1"));
-        assert!(output.contains(TEST_MODEL));
-        assert!(output.contains("First task"));
+        assert!(output.contains(long_model));
         assert!(output.contains("session-2"));
         assert!(output.contains(TEST_MODEL_ALT));
-        assert!(output.contains("Second task"));
     }
 
     #[test]

@@ -76,7 +76,7 @@ struct PluginDiscoveryContext<'a> {
     xdg_config_home: Option<&'a Path>,
 }
 
-pub(crate) fn resolve_effective_plugins(
+pub(super) fn resolve_effective_plugins(
     configured: &[PluginConfig],
     workdir: &Path,
     trust: TrustDecision,
@@ -245,76 +245,32 @@ fn is_non_empty_config(value: &Value) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct ToolRegistryParams<'a> {
-    pub(crate) plugins: &'a [Arc<PluginClient>],
-    pub(crate) skills: &'a Arc<SkillRegistry>,
-    pub(crate) wire: &'a Arc<dyn Wire>,
-    pub(crate) wire_model: &'a str,
-    pub(crate) max_turns: usize,
-    pub(crate) hooks: &'a HookRunner,
-}
-
-pub(crate) struct ToolsAndPluginsParams<'a> {
-    pub(crate) workdir: &'a Path,
-    pub(crate) plugins: &'a [PluginConfig],
-    pub(crate) skills: &'a Arc<SkillRegistry>,
-    pub(crate) wire: &'a Arc<dyn Wire>,
-    pub(crate) wire_model: &'a str,
-    pub(crate) max_turns: usize,
-    pub(crate) hooks: Vec<HookConfig>,
-    pub(crate) state_db_path: Option<&'a Path>,
-    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-}
-
-pub(crate) async fn build_tools_and_plugins(
-    params: ToolsAndPluginsParams<'_>,
-) -> Result<(Arc<ToolRegistry>, HookRunner, Vec<Arc<PluginClient>>)> {
-    let (callback, hook_runner, clients) = spawn_plugins_and_hooks(
-        params.workdir,
-        params.plugins,
-        params.hooks,
-        params.state_db_path,
-        params.wire,
-        params.wire_model,
-    )
-    .await?;
-    if let Some(tx) = params.hint_tx {
-        callback.set_hint_sender(tx);
-    }
-    let tools = build_tool_registry(ToolRegistryParams {
-        plugins: &clients,
-        skills: params.skills,
-        wire: params.wire,
-        wire_model: params.wire_model,
-        max_turns: params.max_turns,
-        hooks: &hook_runner,
-    });
-    callback.set_tools(Arc::clone(&tools));
-    Ok((tools, hook_runner, clients))
-}
-
-pub(crate) async fn spawn_plugins_and_hooks(
+pub(super) async fn spawn_plugins_and_hooks(
     workdir: &Path,
     plugins: &[PluginConfig],
     hooks: Vec<HookConfig>,
     state_db_path: Option<&Path>,
     wire: &Arc<dyn Wire>,
     wire_model: &str,
+    hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
 ) -> Result<(
     Arc<WorkspaceHostCallback>,
     HookRunner,
     Vec<Arc<PluginClient>>,
 )> {
-    let callback = Arc::new(WorkspaceHostCallback::new(workdir.to_path_buf()));
-    callback.set_completion(Arc::clone(wire), wire_model.to_owned());
+    let callback = Arc::new(WorkspaceHostCallback::new(
+        workdir.to_path_buf(),
+        Arc::clone(wire),
+        wire_model.to_owned(),
+        hint_tx,
+    ));
     let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
     let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
     Ok((callback, hook_runner, clients))
 }
 
-pub(crate) async fn spawn_plugins(
+async fn spawn_plugins(
     plugins: &[PluginConfig],
     callback: Arc<WorkspaceHostCallback>,
     state_db_path: Option<&Path>,
@@ -349,24 +305,27 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
     }
 }
 
-pub(crate) fn build_tool_registry(params: ToolRegistryParams<'_>) -> Arc<ToolRegistry> {
+pub(crate) fn build_tool_registry(
+    plugins: &[Arc<PluginClient>],
+    skills: &Arc<SkillRegistry>,
+    wire: &Arc<dyn Wire>,
+    wire_model: &str,
+    max_turns: usize,
+    hooks: &HookRunner,
+) -> Arc<ToolRegistry> {
     let mut base_registry = ToolRegistry::new();
-    for client in params.plugins {
+    for client in plugins {
         register_plugin_tools(&mut base_registry, client);
     }
 
-    if !params.skills.is_empty() {
-        base_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(params.skills))));
+    if !skills.is_empty() {
+        base_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(skills))));
     }
 
     let base_tools = Arc::new(base_registry);
-    let spawner = AgentSpawner::new(
-        Arc::clone(params.wire),
-        Arc::clone(&base_tools),
-        params.wire_model,
-    )
-    .with_max_turns(params.max_turns)
-    .with_hooks(params.hooks.clone());
+    let spawner = AgentSpawner::new(Arc::clone(wire), Arc::clone(&base_tools), wire_model)
+        .with_max_turns(max_turns)
+        .with_hooks(hooks.clone());
 
     let mut root_registry = (*base_tools).clone();
     root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
@@ -374,7 +333,7 @@ pub(crate) fn build_tool_registry(params: ToolRegistryParams<'_>) -> Arc<ToolReg
     Arc::new(root_registry)
 }
 
-pub(crate) fn build_attachment_resolver(
+pub(super) fn build_attachment_resolver(
     attachments_cfg: AttachmentsConfig,
     catalog_model: Option<CatalogModel>,
     plugins: &[Arc<PluginClient>],
@@ -387,7 +346,7 @@ pub(crate) fn build_attachment_resolver(
     Some(Arc::new(resolver))
 }
 
-pub(crate) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
+pub(super) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>]) -> Agent {
     if plugins.is_empty() {
         agent
     } else {
@@ -395,7 +354,7 @@ pub(crate) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>
     }
 }
 
-pub(crate) async fn collect_plugin_prompt_sections(
+pub(super) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
 ) -> Vec<PromptSection> {
@@ -432,6 +391,7 @@ mod tests {
     use indoc::indoc;
     use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::{ClientError, EventStream, Request, Wire};
+    use ox_core::hooks::HookRunner;
     use ox_core::memory::MemoryConfig;
     use ox_core::plugin::{HostCallback, PluginConfig, PluginManifest};
     use ox_core::prompt::PromptSection;
@@ -441,11 +401,11 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        ToolsAndPluginsParams, build_tools_and_plugins, collect_plugin_prompt_sections,
-        shutdown_plugins, spawn_plugins,
+        build_tool_registry, collect_plugin_prompt_sections, shutdown_plugins, spawn_plugins,
     };
+    use crate::test_support::mock_plugin_command;
     use crate::workspace::callback::WorkspaceHostCallback;
-    use crate::workspace::prompt::{SystemPromptInputs, build_system_prompt, discover_skills};
+    use crate::workspace::prompt::{build_system_prompt_and_refresher, discover_skills};
 
     #[test]
     fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing() {
@@ -760,21 +720,10 @@ mod tests {
                 Arc::new(ox_core::skills::SkillRegistry::default())
             };
 
-            let (tools, _hooks, plugins) = build_tools_and_plugins(ToolsAndPluginsParams {
-                workdir: dir.path(),
-                plugins: &[],
-                skills: &skills,
-                wire: &wire,
-                wire_model: TEST_MODEL,
-                max_turns: DEFAULT_MAX_TURNS,
-                hooks: Vec::new(),
-                state_db_path: None,
-                hint_tx: None,
-            })
-            .await
-            .expect("build tools");
+            let hooks = HookRunner::new(Vec::new());
+            let tools =
+                build_tool_registry(&[], &skills, &wire, TEST_MODEL, DEFAULT_MAX_TURNS, &hooks);
 
-            assert!(plugins.is_empty(), "has_skills={has_skills}");
             assert!(
                 tools.get("invoke_subagent").is_some(),
                 "has_skills={has_skills}"
@@ -790,7 +739,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let callback = test_callback(dir.path());
         let disabled = vec![PluginConfig {
             enabled: Some(false),
             ..plugin_entry("disabled-plugin")
@@ -804,7 +753,7 @@ mod tests {
     #[tokio::test]
     async fn spawn_plugins_reports_plugin_name_context_on_failure() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let callback = test_callback(dir.path());
         let bad = vec![plugin_entry("broken-plugin")];
         let err = spawn_plugins(&bad, callback, None)
             .await
@@ -819,17 +768,11 @@ mod tests {
     async fn spawn_plugins_shuts_down_started_plugins_on_partial_failure() {
         let dir = TempDir::new().expect("create temp dir");
         let shutdown_marker = dir.path().join("first-plugin-shutdown");
-        let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
-        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let callback = test_callback(dir.path());
 
         let plugins = vec![
             PluginConfig {
-                command: vec![
-                    "sh".to_owned(),
-                    script.to_string_lossy().into_owned(),
-                    "echo_shutdown".to_owned(),
-                    shutdown_marker.to_string_lossy().into_owned(),
-                ],
+                command: mock_plugin_command("echo_shutdown", &[&shutdown_marker]),
                 timeout_ms: Some(5_000),
                 ..plugin_entry("healthy-first")
             },
@@ -852,8 +795,7 @@ mod tests {
     #[tokio::test]
     async fn collect_plugin_prompt_sections_returns_dynamic_fallback_and_respects_overrides() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback: Arc<dyn HostCallback> =
-            Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let callback: Arc<dyn HostCallback> = test_callback(dir.path());
 
         let dyn_client = Arc::new(
             ScriptedPlugin::new(PluginManifest {
@@ -915,35 +857,44 @@ mod tests {
             .expect("write override");
 
         let skills = discover_skills(dir.path(), TrustDecision::Untrusted);
-        let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
-            explicit_system: None,
-            workdir: dir.path().to_path_buf(),
-            model: None,
-            memory_cfg: MemoryConfig::default(),
-            skills: Arc::clone(&skills),
-            plugin_sections: sections.clone(),
-            trust: TrustDecision::Untrusted,
-        })
-        .expect("build untrusted prompt")
-        .expect("non-empty prompt");
+        let (untrusted_prompt, _) = build_system_prompt_and_refresher(
+            None,
+            dir.path().to_path_buf(),
+            None,
+            MemoryConfig::default(),
+            Arc::clone(&skills),
+            sections.clone(),
+            TrustDecision::Untrusted,
+        )
+        .expect("build untrusted prompt");
+        let untrusted_prompt = untrusted_prompt.expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Dynamic plugin section"));
         assert!(untrusted_prompt.contains("Manifest fallback section"));
         assert!(!untrusted_prompt.contains("Workspace override"));
 
-        let trusted_prompt = build_system_prompt(&SystemPromptInputs {
-            explicit_system: None,
-            workdir: dir.path().to_path_buf(),
-            model: None,
-            memory_cfg: MemoryConfig::default(),
+        let (trusted_prompt, _) = build_system_prompt_and_refresher(
+            None,
+            dir.path().to_path_buf(),
+            None,
+            MemoryConfig::default(),
             skills,
-            plugin_sections: sections,
-            trust: TrustDecision::Allowed,
-        })
-        .expect("build trusted prompt")
-        .expect("non-empty prompt");
+            sections,
+            TrustDecision::Allowed,
+        )
+        .expect("build trusted prompt");
+        let trusted_prompt = trusted_prompt.expect("non-empty prompt");
         assert!(trusted_prompt.contains("Workspace override"));
         assert!(!trusted_prompt.contains("Dynamic plugin section"));
         assert!(trusted_prompt.contains("Manifest fallback section"));
+    }
+
+    fn test_callback(workdir: &Path) -> Arc<WorkspaceHostCallback> {
+        Arc::new(WorkspaceHostCallback::new(
+            workdir.to_path_buf(),
+            Arc::new(EmptyWire),
+            TEST_MODEL.to_owned(),
+            None,
+        ))
     }
 
     struct EmptyWire;

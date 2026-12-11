@@ -21,18 +21,25 @@ pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
-    completion: RwLock<Option<(Arc<dyn Wire>, String)>>,
-    hint_tx: OnceLock<mpsc::UnboundedSender<(String, PluginHint)>>,
+    wire: Arc<dyn Wire>,
+    model: String,
+    hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
 }
 
 impl WorkspaceHostCallback {
-    pub(crate) fn new(workdir: PathBuf) -> Self {
+    pub(crate) fn new(
+        workdir: PathBuf,
+        wire: Arc<dyn Wire>,
+        model: String,
+        hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    ) -> Self {
         Self {
             workdir: RwLock::new(workdir),
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
-            completion: RwLock::new(None),
-            hint_tx: OnceLock::new(),
+            wire,
+            model,
+            hint_tx,
         }
     }
 
@@ -55,18 +62,6 @@ impl WorkspaceHostCallback {
     pub(crate) fn set_tools(&self, tools: Arc<ToolRegistry>) {
         let mut guard = self.tools.write().unwrap_or_else(PoisonError::into_inner);
         *guard = Some(tools);
-    }
-
-    pub(crate) fn set_completion(&self, wire: Arc<dyn Wire>, model: String) {
-        let mut guard = self
-            .completion
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *guard = Some((wire, model));
-    }
-
-    pub(crate) fn set_hint_sender(&self, tx: mpsc::UnboundedSender<(String, PluginHint)>) {
-        _ = self.hint_tx.set(tx);
     }
 
     async fn handle_request_for(
@@ -155,28 +150,18 @@ impl WorkspaceHostCallback {
     }
 
     async fn handle_complete(&self, complete: HostCompleteParams) -> Result<Value, RpcError> {
-        let completion = self
-            .completion
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some((wire, model)) = completion else {
-            return Err(RpcError::internal_error(
-                "completion wire is not initialized",
-            ));
-        };
         let req = Request {
-            model,
+            model: self.model.clone(),
             system: complete.system,
             messages: vec![Message::user(complete.prompt)],
             tools: Vec::new(),
             max_output_tokens: complete.max_tokens,
             reasoning_effort: None,
         };
-        let mut stream = wire
-            .stream(req)
-            .await
-            .map_err(|err| RpcError::internal_error(format!("completion request failed: {err}")))?;
+        let mut stream =
+            self.wire.stream(req).await.map_err(|err| {
+                RpcError::internal_error(format!("completion request failed: {err}"))
+            })?;
         let mut content = String::new();
         while let Some(event) = stream.next().await {
             let event = event.map_err(|err| {
@@ -198,7 +183,7 @@ impl WorkspaceHostCallback {
         {
             return json!({ "accepted": false, "reason": "invalid hint" });
         }
-        if let Some(tx) = self.hint_tx.get()
+        if let Some(tx) = &self.hint_tx
             && tx.send((plugin_name.to_owned(), hint)).is_ok()
         {
             json!({ "accepted": true })
@@ -281,7 +266,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_handles_log_requests_for_all_levels() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
 
         for level in ["trace", "debug", "info", "warn", "error"] {
             let result = callback
@@ -302,7 +287,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_rejects_invalid_log_params() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
 
         let err = callback
             .handle_request(HOST_METHOD_LOG, json!({ "level": "bogus", "message": "x" }))
@@ -314,7 +299,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_ask_permission_defaults_to_ask_without_hooks() {
         let dir = TempDir::new().expect("create temp dir");
-        let unset = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let unset = test_callback(dir.path());
         let unset_val = unset
             .handle_request(
                 HOST_METHOD_ASK_PERMISSION,
@@ -334,7 +319,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_ask_permission_delegates_to_hooks() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
         let hooks = HookRunner::new(vec![
             HookConfig {
                 event: HookEvent::PermissionRequest,
@@ -399,7 +384,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_invoke_tool_executes_registered_tools() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
 
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool {
@@ -440,7 +425,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_set_tools_replaces_earlier_registry() {
         let dir = TempDir::new().expect("create temp workspace");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
 
         let mut first = ToolRegistry::new();
         first.register(Arc::new(StubTool {
@@ -487,7 +472,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_invoke_tool_errors_when_registry_uninitialized() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
 
         let uninit_err = callback
             .handle_request(
@@ -502,7 +487,7 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_invoke_tool_rejects_missing_tool_and_bad_params() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
         callback.set_tools(Arc::new(ToolRegistry::new()));
 
         let missing_err = callback
@@ -524,7 +509,6 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_complete_forwards_request_and_concatenates_deltas() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
         let wire = Arc::new(ScriptedWire::from_turns([events_turn([
             ResponseEvent::ReasoningDelta {
                 text: "ignored".into(),
@@ -534,7 +518,12 @@ mod tests {
             ResponseEvent::TextDelta("world!".into()),
             ResponseEvent::Done(StopReason::EndTurn),
         ])]));
-        callback.set_completion(Arc::clone(&wire) as Arc<dyn Wire>, TEST_MODEL.to_owned());
+        let callback = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+        );
 
         let val = callback
             .handle_request(
@@ -563,14 +552,18 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_drives_ox_plugin_compaction_end_to_end() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
         let wire = Arc::new(ScriptedWire::from_turns([text_turn(indoc! {"
             <compaction-summary>
             ## Goal
             Ship fixes.
             </compaction-summary>"
         })]));
-        callback.set_completion(Arc::clone(&wire) as Arc<dyn Wire>, TEST_MODEL.to_owned());
+        let callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+        ));
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
         let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
@@ -623,21 +616,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_complete_errors_when_wire_uninitialized() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
-
-        let err = callback
-            .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "hi" }))
-            .await
-            .expect_err("uninitialized completion wire should fail");
-        assert_eq!(err.code, INTERNAL_ERROR);
-    }
-
-    #[tokio::test]
     async fn workspace_host_callback_complete_propagates_wire_and_stream_errors() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
         let wire = Arc::new(ScriptedWire::from_turns([
             error_turn(ClientError::StreamParse("connect boom".into())),
             stream_events_turn([
@@ -645,7 +625,8 @@ mod tests {
                 Err(ClientError::StreamParse("mid-stream boom".into())),
             ]),
         ]));
-        callback.set_completion(wire, TEST_MODEL.to_owned());
+        let callback =
+            WorkspaceHostCallback::new(dir.path().to_path_buf(), wire, TEST_MODEL.to_owned(), None);
 
         let wire_err = callback
             .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "one" }))
@@ -665,9 +646,13 @@ mod tests {
     #[tokio::test]
     async fn scoped_host_callback_emit_hint_forwards_valid_hint_with_plugin_name() {
         let dir = TempDir::new().expect("create temp workspace");
-        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        inner.set_hint_sender(tx);
+        let inner = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::new(ScriptedWire::from_turns([])),
+            TEST_MODEL.to_owned(),
+            Some(tx),
+        ));
         let scoped = ScopedHostCallback {
             plugin_name: "git-helper".to_owned(),
             inner,
@@ -692,7 +677,7 @@ mod tests {
     #[tokio::test]
     async fn scoped_host_callback_emit_hint_rejects_when_channel_unavailable() {
         let dir = TempDir::new().expect("create temp workspace");
-        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
+        let inner = Arc::new(test_callback(dir.path()));
         let scoped = ScopedHostCallback {
             plugin_name: "git-helper".to_owned(),
             inner,
@@ -712,9 +697,13 @@ mod tests {
     #[tokio::test]
     async fn scoped_host_callback_emit_hint_rejects_invalid_hints() {
         let dir = TempDir::new().expect("create temp workspace");
-        let inner = Arc::new(WorkspaceHostCallback::new(dir.path().to_path_buf()));
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        inner.set_hint_sender(tx);
+        let inner = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::new(ScriptedWire::from_turns([])),
+            TEST_MODEL.to_owned(),
+            Some(tx),
+        ));
         let scoped = ScopedHostCallback {
             plugin_name: "git-helper".to_owned(),
             inner,
@@ -745,13 +734,22 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_rejects_unknown_methods() {
         let dir = TempDir::new().expect("create temp dir");
-        let callback = WorkspaceHostCallback::new(dir.path().to_path_buf());
+        let callback = test_callback(dir.path());
 
         let unknown_err = callback
             .handle_request("host/does_not_exist", json!({}))
             .await
             .expect_err("unknown method should return method not found");
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
+    }
+
+    fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
+        WorkspaceHostCallback::new(
+            workdir.to_path_buf(),
+            Arc::new(ScriptedWire::from_turns([])),
+            TEST_MODEL.to_owned(),
+            None,
+        )
     }
 
     struct StubTool {

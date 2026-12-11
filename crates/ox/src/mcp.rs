@@ -22,10 +22,7 @@ pub(crate) async fn run_mcp_list(
     json_output: bool,
     mut stdout: impl Write,
 ) -> Result<()> {
-    let mut stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("failed to connect to MCP socket {}", socket.display()))?;
-    let result = send_rpc_request(&mut stream, "tools/list", json!({})).await?;
+    let result = call_mcp(socket, "tools/list", json!({})).await?;
     let tools = result
         .get("tools")
         .and_then(Value::as_array)
@@ -61,11 +58,8 @@ pub(crate) async fn run_mcp_call(
     mut stdout: impl Write,
 ) -> Result<()> {
     let args = parse_tool_arguments(arguments, stdin)?;
-    let mut stream = UnixStream::connect(socket)
-        .await
-        .with_context(|| format!("failed to connect to MCP socket {}", socket.display()))?;
-    let result = send_rpc_request(
-        &mut stream,
+    let result = call_mcp(
+        socket,
         "tool/call",
         json!({
             "name": tool,
@@ -122,6 +116,14 @@ fn parse_tool_arguments(raw: Option<&str>, mut stdin: impl Read) -> Result<Value
         bail!("MCP tool arguments must be a JSON object");
     }
     Ok(value)
+}
+
+/// Connects to the MCP Unix socket and invokes a single JSON-RPC 2.0 method.
+async fn call_mcp(socket: &Path, method: &str, params: Value) -> Result<Value> {
+    let mut stream = UnixStream::connect(socket)
+        .await
+        .with_context(|| format!("failed to connect to MCP socket {}", socket.display()))?;
+    send_rpc_request(&mut stream, method, params).await
 }
 
 /// Sends a single NDJSON JSON-RPC 2.0 request and returns the `result` payload.
@@ -332,42 +334,36 @@ mod tests {
         tokio::spawn(async move {
             for _ in 0..requests {
                 let (mut stream, _) = listener.accept().await.expect("accept");
-                let mut reader = BufReader::new(&mut stream);
-                let mut line = String::new();
-                reader.read_line(&mut line).await.expect("read");
-                let req: Value = serde_json::from_str(line.trim()).expect("parse");
-                let resp = match req["method"].as_str() {
-                    Some("tools/list") => json!({
-                        "jsonrpc": "2.0",
-                        "id": req["id"],
-                        "result": {
-                            "tools": [
-                                {"name": "demo__echo", "description": "Echo input", "input_schema": {}}
-                            ]
-                        }
+                let (read_half, mut write_half) = tokio::io::split(&mut stream);
+                let mut reader = BufReader::new(read_half);
+                let line = ox_jsonrpc::read_line(&mut reader)
+                    .await
+                    .expect("read")
+                    .expect("request line");
+                let req = ox_jsonrpc::parse_request(&line).expect("parse request");
+                let id = req.id.expect("request id");
+                let params = req.params.unwrap_or(Value::Null);
+                let result = match req.method.as_str() {
+                    "tools/list" => json!({
+                        "tools": [
+                            {"name": "demo__echo", "description": "Echo input", "input_schema": {}}
+                        ]
                     }),
 
-                    Some("tool/call") if req["params"]["name"] == "demo__echo" => json!({
-                        "jsonrpc": "2.0",
-                        "id": req["id"],
-                        "result": {
-                            "content": req["params"]["arguments"]["text"].as_str().unwrap_or(""),
-                            "is_error": false
-                        }
+                    "tool/call" if params["name"] == "demo__echo" => json!({
+                        "content": params["arguments"]["text"].as_str().unwrap_or(""),
+                        "is_error": false
                     }),
 
                     _ => json!({
-                        "jsonrpc": "2.0",
-                        "id": req["id"],
-                        "result": {
-                            "content": "tool failed",
-                            "is_error": true
-                        }
+                        "content": "tool failed",
+                        "is_error": true
                     }),
                 };
-                let mut out = serde_json::to_string(&resp).expect("serialize");
-                out.push('\n');
-                stream.write_all(out.as_bytes()).await.expect("write");
+                let resp = ox_jsonrpc::Response::ok(id, result);
+                ox_jsonrpc::write_message(&mut write_half, &resp)
+                    .await
+                    .expect("write");
             }
         })
     }
