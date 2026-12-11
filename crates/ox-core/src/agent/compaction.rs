@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use super::tools::preloaded_skills;
+use super::tools::{inject_pinned_skills, preloaded_skills};
 use super::{Agent, AgentConfig, AgentEvent, AgentRuntime, RunContext, SystemPromptRefresher};
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
@@ -95,6 +95,12 @@ pub(super) async fn maybe_auto_compact(
                 MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
             );
             refresh_system_prompt(ctx.runtime.system_refresher.as_ref(), &mut config.system);
+            inject_pinned_skills(
+                &ctx.runtime.skills,
+                &config.pinned_skills,
+                &mut config.system,
+                loaded_skills,
+            );
             *last_context_fill = 0;
             _ = ctx.tx.send(AgentEvent::Compacted {
                 before_messages: outcome.before_messages,

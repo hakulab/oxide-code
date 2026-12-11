@@ -10,7 +10,7 @@ use ox_core::agent::Agent;
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
-use ox_core::config::AttachmentsConfig;
+use ox_core::config::{AgentProfile, AttachmentsConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginManager, PromptSectionsParams,
@@ -18,7 +18,10 @@ use ox_core::plugin::{
 };
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
-use ox_core::subagent::{AgentSpawner, InvokeSubagentTool, ModelResolver, SubagentRoleRegistry};
+use ox_core::subagent::{
+    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver,
+    filter_tool_registry,
+};
 use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
 use ox_sys::xdg;
@@ -329,22 +332,30 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) max_stop_blocks: usize,
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
-    pub(crate) roles: Arc<SubagentRoleRegistry>,
+    pub(crate) profiles: Arc<BTreeMap<String, AgentProfile>>,
 }
 
 pub(crate) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     skills: &Arc<SkillRegistry>,
+    active_profile: Option<&AgentProfile>,
     subagent: SubagentWiring<'_>,
 ) -> (Arc<ToolRegistry>, AgentSpawner) {
-    let mut base_registry = ToolRegistry::new();
+    let mut raw_registry = ToolRegistry::new();
     for client in plugins {
-        register_plugin_tools(&mut base_registry, client);
+        register_plugin_tools(&mut raw_registry, client);
     }
 
     if !skills.is_empty() {
-        base_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(skills))));
+        raw_registry.register(Arc::new(LoadSkillTool::new(Arc::clone(skills))));
     }
+
+    let base_registry = match active_profile {
+        Some(profile) => {
+            filter_tool_registry(&raw_registry, profile.tools.as_deref(), profile.read_only)
+        }
+        None => raw_registry,
+    };
 
     let base_tools = Arc::new(base_registry);
     let spawner = AgentSpawner::new(
@@ -356,10 +367,16 @@ pub(crate) fn build_tool_registry(
     .with_max_stop_blocks(subagent.max_stop_blocks)
     .with_hooks(subagent.hooks.clone())
     .with_model_resolver(subagent.model_resolver)
-    .with_roles(subagent.roles);
+    .with_profiles(subagent.profiles)
+    .with_skills(Arc::clone(skills));
 
     let mut root_registry = (*base_tools).clone();
-    root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
+    let allow_invoke = active_profile
+        .and_then(|profile| profile.tools.as_deref())
+        .is_none_or(|allowed| allowed.iter().any(|name| name == INVOKE_SUBAGENT_TOOL_NAME));
+    if allow_invoke {
+        root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
+    }
 
     (Arc::new(root_registry), spawner)
 }
@@ -862,6 +879,7 @@ mod tests {
             let (tools, _spawner) = build_tool_registry(
                 &[],
                 &skills,
+                None,
                 SubagentWiring {
                     wire: &wire,
                     wire_model: TEST_MODEL,
@@ -869,7 +887,7 @@ mod tests {
                     max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
                     hooks: &hooks,
                     model_resolver: resolver,
-                    roles: Arc::new(ox_core::subagent::SubagentRoleRegistry::new()),
+                    profiles: Arc::new(BTreeMap::new()),
                 },
             );
 
@@ -883,6 +901,89 @@ mod tests {
                 "has_skills={has_skills}"
             );
         }
+    }
+
+    #[test]
+    fn build_tool_registry_enforces_active_profile_tools_and_read_only() {
+        let dir = TempDir::new().expect("create temp dir");
+        let skill_dir = dir.path().join(".ox").join("skills").join("helper");
+        std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+        std::fs::write(
+            skill_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: helper
+                description: Helper skill
+                ---
+                Help body.
+            "},
+        )
+        .expect("write SKILL.md");
+        let skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
+        let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
+        let hooks = HookRunner::new(Vec::new());
+        let make_resolver = || {
+            Arc::new(ox_core::subagent::ConfigModelResolver::new(
+                Arc::clone(&wire),
+                None,
+                ox_core::subagent::ResolvedModelTarget {
+                    wire: Arc::clone(&wire),
+                    model: TEST_MODEL.to_owned(),
+                    max_output_tokens: None,
+                    reasoning_effort: None,
+                    context_window: None,
+                },
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ox_core::catalog::ModelCatalog::default(),
+            ))
+        };
+
+        // Allowlist excluding `invoke_subagent` hides `invoke_subagent` from root tools.
+        let no_invoke_profile = ox_core::config::AgentProfile {
+            tools: Some(vec!["load_skill".to_owned()]),
+            read_only: true,
+            ..ox_core::config::AgentProfile::default()
+        };
+        let (tools, _spawner) = build_tool_registry(
+            &[],
+            &skills,
+            Some(&no_invoke_profile),
+            SubagentWiring {
+                wire: &wire,
+                wire_model: TEST_MODEL,
+                max_turns: DEFAULT_MAX_TURNS,
+                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                hooks: &hooks,
+                model_resolver: make_resolver(),
+                profiles: Arc::new(BTreeMap::new()),
+            },
+        );
+        assert!(tools.get("load_skill").is_some());
+        assert!(tools.get("invoke_subagent").is_none());
+
+        // Allowlist including `invoke_subagent` registers it while keeping base tools filtered.
+        let with_invoke_profile = ox_core::config::AgentProfile {
+            tools: Some(vec!["invoke_subagent".to_owned()]),
+            ..ox_core::config::AgentProfile::default()
+        };
+        let (tools, _spawner) = build_tool_registry(
+            &[],
+            &skills,
+            Some(&with_invoke_profile),
+            SubagentWiring {
+                wire: &wire,
+                wire_model: TEST_MODEL,
+                max_turns: DEFAULT_MAX_TURNS,
+                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                hooks: &hooks,
+                model_resolver: make_resolver(),
+                profiles: Arc::new(BTreeMap::new()),
+            },
+        );
+        assert!(tools.get("load_skill").is_none());
+        assert!(tools.get("invoke_subagent").is_some());
     }
 
     #[tokio::test]

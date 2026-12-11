@@ -30,7 +30,6 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
-use ox_core::agent::DEFAULT_MAX_TURNS;
 use ox_core::client::{ReasoningEffort, Request};
 use ox_core::message::Message;
 use ox_core::trust::TrustDecision;
@@ -65,7 +64,7 @@ pub(crate) struct ProviderArgs {
     /// Model name or key in the configuration file.
     #[arg(short, long)]
     pub(crate) model: Option<String>,
-    /// Named profile from `[profiles]` in the configuration file.
+    /// Named agent profile from configuration or `profiles/`.
     #[arg(long)]
     pub(crate) profile: Option<String>,
     /// Optional system instruction.
@@ -157,10 +156,10 @@ pub(crate) struct WorkspaceArgs {
     #[arg(short = 'C', long)]
     pub(crate) cwd: Option<PathBuf>,
     /// Maximum number of model turns per prompt.
-    #[arg(long, default_value_t = DEFAULT_MAX_TURNS)]
-    pub(crate) max_turns: usize,
-    /// Trust the working directory (enables project-local AGENTS.md, skills, MCP configs, memory,
-    /// models, and prompts).
+    #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
+    pub(crate) max_turns: Option<usize>,
+    /// Trust the working directory (enables project-local AGENTS.md, skills, profiles, MCP
+    /// configs, memory, models, and prompts).
     #[arg(long)]
     pub(crate) trust: bool,
 }
@@ -313,9 +312,15 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
     lookup.default_config_path = resolve_default_config_path();
     let runtime = resolve_provider(lookup).await?;
     let wire = build_wire(runtime.model.provider)?;
+    let system = common.provider.system.or_else(|| {
+        runtime
+            .active_profile
+            .as_ref()
+            .and_then(|profile| profile.system_prompt.clone())
+    });
     let req = Request {
         model: runtime.model.wire_model,
-        system: common.provider.system,
+        system,
         messages: vec![Message::user(common.prompt)],
         tools: Vec::new(),
         max_output_tokens: runtime.model.max_output_tokens,
@@ -360,7 +365,6 @@ mod tests {
     use std::path::PathBuf;
 
     use clap::{CommandFactory as _, Parser as _};
-    use ox_core::agent::DEFAULT_MAX_TURNS;
     use ox_core::client::ReasoningEffort;
     use ox_core::session::SessionStore;
     use ox_core::test_support::TEST_MODEL;
@@ -385,7 +389,7 @@ mod tests {
             cli.chat.workspace.provider.model.as_deref(),
             Some(TEST_MODEL)
         );
-        assert_eq!(cli.chat.workspace.max_turns, DEFAULT_MAX_TURNS);
+        assert_eq!(cli.chat.workspace.max_turns, None);
     }
 
     #[test]
@@ -396,7 +400,7 @@ mod tests {
             default_cli.command,
             Some(Command::Run(RunArgs {
                 workspace: super::WorkspaceArgs {
-                    max_turns: DEFAULT_MAX_TURNS,
+                    max_turns: None,
                     cwd: None,
                     trust: false,
                     ..
@@ -450,7 +454,7 @@ mod tests {
             Some(ReasoningEffort::High)
         );
         assert_eq!(run.workspace.cwd, Some(PathBuf::from("/tmp")));
-        assert_eq!(run.workspace.max_turns, 5);
+        assert_eq!(run.workspace.max_turns, Some(5));
         assert_eq!(run.session.session.as_deref(), Some("session-123"));
         assert_eq!(run.session.session_db, Some(PathBuf::from("/tmp/test.db")));
         assert_eq!(
@@ -547,6 +551,10 @@ mod tests {
         let cases: &[(&str, &[&str])] = &[
             ("acp --fork", &["ox", "acp", "--fork"]),
             ("acp --session", &["ox", "acp", "--session", "abc"]),
+            (
+                "run --max-turns 0",
+                &["ox", "run", "-p", "hi", "--max-turns", "0"],
+            ),
             (
                 "run --session + --continue",
                 &["ox", "run", "-p", "hi", "--session", "s1", "--continue"],

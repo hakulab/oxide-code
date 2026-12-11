@@ -289,6 +289,34 @@ pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
         .collect()
 }
 
+pub(super) fn inject_pinned_skills(
+    skills: &SkillRegistry,
+    pinned: &[String],
+    system: &mut Option<String>,
+    loaded_skills: &mut HashSet<String>,
+) {
+    for raw_name in pinned {
+        let name = raw_name.trim();
+        if name.is_empty() || loaded_skills.contains(name) {
+            continue;
+        }
+        match skills.load_body(name) {
+            Ok(body) => {
+                let formatted = format_loaded_skill(name, &body);
+                append_system_context(system, &formatted);
+                loaded_skills.insert(name.to_owned());
+            }
+            Err(err) => {
+                tracing::warn!(
+                    skill = name,
+                    error = %err,
+                    "pinned skill not found or unreadable; skipping"
+                );
+            }
+        }
+    }
+}
+
 fn collect_matching_skills(
     skills: &SkillRegistry,
     loaded_skills: &mut HashSet<String>,

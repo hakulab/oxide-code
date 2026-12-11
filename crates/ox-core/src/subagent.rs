@@ -1,9 +1,8 @@
 //! Unified subagent spawning (`Agent` + [`SpawnSpec`]) and the `invoke_subagent` tool.
 
 mod resolver;
-mod roles;
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -14,16 +13,15 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
-pub use self::roles::{
-    SubagentRole, SubagentRoleError, SubagentRoleRegistry, parse_role_content, parse_role_file,
-};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS,
     RunOptions,
 };
 use crate::client::{ReasoningEffort, Usage, Wire};
+use crate::config::AgentProfile;
 use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::skills::SkillRegistry;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 /// Default maximum nesting depth for subagent delegation.
@@ -32,7 +30,39 @@ pub const DEFAULT_MAX_DEPTH: usize = 3;
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
-const MUTATING_TOOLS: &[&str] = &["write", "edit", "bash"];
+/// Mutating tool names stripped when `read_only` is enabled.
+pub const MUTATING_TOOLS: &[&str] = &["write", "edit", "bash"];
+
+/// Returns a cloned [`ToolRegistry`] containing only the tools permitted by `allowed_tools` and
+/// `read_only`.
+///
+/// When `read_only` is `true`, [`MUTATING_TOOLS`] are stripped before `allowed_tools` is applied.
+#[must_use]
+pub fn filter_tool_registry(
+    tools: &ToolRegistry,
+    allowed_tools: Option<&[String]>,
+    read_only: bool,
+) -> ToolRegistry {
+    let allowed_set: Option<HashSet<&str>> =
+        allowed_tools.map(|list| list.iter().map(String::as_str).collect());
+    let mut filtered = ToolRegistry::new();
+
+    for tool_spec in tools.specs() {
+        if read_only && MUTATING_TOOLS.contains(&tool_spec.name.as_str()) {
+            continue;
+        }
+        if let Some(allowed) = &allowed_set
+            && !allowed.contains(tool_spec.name.as_str())
+        {
+            continue;
+        }
+        if let Some(tool) = tools.get(&tool_spec.name) {
+            filtered.register(tool);
+        }
+    }
+
+    filtered
+}
 
 /// Initial conversation context for a spawned [`Agent`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -83,6 +113,8 @@ pub struct SpawnSpec {
     pub max_depth: Option<usize>,
     /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
     pub read_only: bool,
+    /// Skill names pinned at session start from the spawner's [`SkillRegistry`].
+    pub pinned_skills: Vec<String>,
 }
 
 impl SpawnSpec {
@@ -102,6 +134,7 @@ impl SpawnSpec {
             max_stop_blocks: None,
             max_depth: None,
             read_only: false,
+            pinned_skills: Vec::new(),
         }
     }
 }
@@ -171,7 +204,8 @@ pub struct AgentSpawner {
     current_depth: usize,
     hooks: HookRunner,
     model_resolver: Option<Arc<dyn ModelResolver>>,
-    roles: Option<Arc<SubagentRoleRegistry>>,
+    profiles: Arc<BTreeMap<String, AgentProfile>>,
+    skills: Arc<SkillRegistry>,
 }
 
 impl AgentSpawner {
@@ -191,7 +225,8 @@ impl AgentSpawner {
             current_depth: 0,
             hooks: HookRunner::default(),
             model_resolver: None,
-            roles: None,
+            profiles: Arc::new(BTreeMap::new()),
+            skills: Arc::new(SkillRegistry::new()),
         }
     }
 
@@ -237,10 +272,18 @@ impl AgentSpawner {
         self
     }
 
-    /// Attaches a [`SubagentRoleRegistry`] for named subagent roles.
+    /// Attaches named [`AgentProfile`] definitions for subagent delegation.
     #[must_use]
-    pub fn with_roles(mut self, roles: Arc<SubagentRoleRegistry>) -> Self {
-        self.roles = Some(roles);
+    pub fn with_profiles(mut self, profiles: Arc<BTreeMap<String, AgentProfile>>) -> Self {
+        self.profiles = profiles;
+        self
+    }
+
+    /// Attaches a [`SkillRegistry`] used to resolve always-active and pinned skills for spawned
+    /// agents.
+    #[must_use]
+    pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
+        self.skills = skills;
         self
     }
 
@@ -272,9 +315,11 @@ impl AgentSpawner {
         config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
         config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
         config.context_window = target.context_window;
+        config.pinned_skills = spec.pinned_skills;
 
-        let agent =
-            Agent::new(target.wire, child_tools, tool_ctx, config).with_hooks(self.hooks.clone());
+        let agent = Agent::new(target.wire, child_tools, tool_ctx, config)
+            .with_hooks(self.hooks.clone())
+            .with_skills(Arc::clone(&self.skills));
 
         let mut messages = match spec.context {
             SpawnContext::Fresh => Vec::new(),
@@ -354,17 +399,25 @@ impl AgentSpawner {
             return resolver.resolve(profile, model, reasoning_effort);
         }
 
+        let mut resolved_model = model;
+        let mut resolved_effort = reasoning_effort;
+
         if model.is_none()
             && let Some(profile_name) = profile
         {
-            return Err(SpawnError::UnknownProfile(profile_name.to_owned()));
+            let agent_profile = self
+                .profiles
+                .get(profile_name)
+                .ok_or_else(|| SpawnError::UnknownProfile(profile_name.to_owned()))?;
+            resolved_model = agent_profile.model.as_deref();
+            resolved_effort = reasoning_effort.or(agent_profile.reasoning_effort);
         }
 
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
-            model: model.map_or_else(|| self.default_model.clone(), str::to_owned),
+            model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
             max_output_tokens: None,
-            reasoning_effort,
+            reasoning_effort: resolved_effort,
             context_window: None,
         })
     }
@@ -375,39 +428,14 @@ impl AgentSpawner {
         read_only: bool,
         max_depth: usize,
     ) -> Arc<ToolRegistry> {
-        let allowed_set: Option<HashSet<&str>> =
-            allowed_tools.map(|list| list.iter().map(String::as_str).collect());
-        let mut child = ToolRegistry::new();
-        let mut include_invoke = false;
+        let mut child = filter_tool_registry(&self.tools, allowed_tools, read_only);
 
-        for tool_spec in self.tools.specs() {
-            if read_only && MUTATING_TOOLS.contains(&tool_spec.name.as_str()) {
-                continue;
-            }
-            if let Some(allowed) = &allowed_set
-                && !allowed.contains(tool_spec.name.as_str())
-            {
-                continue;
-            }
-
-            if tool_spec.name == INVOKE_SUBAGENT_TOOL_NAME {
-                include_invoke = true;
-            } else if let Some(tool) = self.tools.get(&tool_spec.name) {
-                child.register(tool);
-            }
-        }
-
-        if include_invoke {
-            let mut narrowed = child.clone();
-            if let Some(parent_invoke) = self.tools.get(INVOKE_SUBAGENT_TOOL_NAME) {
-                narrowed.register(parent_invoke);
-            }
-
+        if child.get(INVOKE_SUBAGENT_TOOL_NAME).is_some() {
             let mut child_spawner = self
                 .clone()
                 .with_depth(self.current_depth + 1)
                 .with_max_depth(max_depth);
-            child_spawner.tools = Arc::new(narrowed);
+            child_spawner.tools = Arc::new(child.clone());
             child.register(Arc::new(InvokeSubagentTool::new(child_spawner)));
         }
 
@@ -431,7 +459,6 @@ impl InvokeSubagentTool {
 #[serde(deny_unknown_fields)]
 struct InvokeSubagentArgs {
     prompt: String,
-    role: Option<String>,
     profile: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
@@ -446,15 +473,24 @@ impl Tool for InvokeSubagentTool {
         let mut description =
             "Delegate a self-contained task to a fresh subagent and return its final response."
                 .to_owned();
-        if let Some(roles) = &self.spawner.roles
-            && !roles.is_empty()
-        {
-            description.push_str("\n\nAvailable roles:");
-            for role in roles.list() {
+        let described: Vec<(&str, &str)> = self
+            .spawner
+            .profiles
+            .iter()
+            .filter_map(|(name, profile)| {
+                profile
+                    .description
+                    .as_deref()
+                    .map(|desc| (name.as_str(), desc))
+            })
+            .collect();
+        if !described.is_empty() {
+            description.push_str("\n\nAvailable profiles:");
+            for (name, desc) in described {
                 description.push_str("\n- ");
-                description.push_str(&role.name);
+                description.push_str(name);
                 description.push_str(": ");
-                description.push_str(&role.description);
+                description.push_str(desc);
             }
         }
 
@@ -468,13 +504,9 @@ impl Tool for InvokeSubagentTool {
                         "type": "string",
                         "description": "Self-contained task instructions for the subagent."
                     },
-                    "role": {
-                        "type": "string",
-                        "description": "Optional named subagent role providing default model, prompt, and tool constraints."
-                    },
                     "profile": {
                         "type": "string",
-                        "description": "Optional named model profile from [profiles] in configuration."
+                        "description": "Optional named agent profile providing default model, prompt, skills, and tool constraints."
                     },
                     "model": {
                         "type": "string",
@@ -524,49 +556,48 @@ impl Tool for InvokeSubagentTool {
             ));
         }
 
-        let role = match parsed.role.as_deref() {
-            Some(raw_role) => {
-                let role_name = raw_role.trim();
-                if role_name.is_empty() {
-                    return Err(ToolError::InvalidArgs("role must not be empty".to_owned()));
+        let (profile_name, profile) = match parsed.profile.as_deref() {
+            Some(raw_profile) => {
+                let name = raw_profile.trim();
+                if name.is_empty() {
+                    return Err(ToolError::InvalidArgs(
+                        "profile must not be empty".to_owned(),
+                    ));
                 }
-                match self
-                    .spawner
-                    .roles
-                    .as_deref()
-                    .and_then(|registry| registry.get(role_name))
-                {
-                    Some(found) => Some(found),
+                match self.spawner.profiles.get(name) {
+                    Some(found) => (Some(name.to_owned()), Some(found)),
                     None => {
-                        return Ok(ToolOutput::error(format_unknown_role_error(
-                            role_name,
-                            self.spawner.roles.as_deref(),
+                        return Ok(ToolOutput::error(format_unknown_profile_error(
+                            name,
+                            &self.spawner.profiles,
                         )));
                     }
                 }
             }
-            None => None,
+            None => (None, None),
         };
 
         let mut spec = SpawnSpec::new(parsed.prompt, ctx.cwd.clone());
         if let Some(model) = parsed.model {
             spec.model = Some(model);
-        } else if let Some(profile) = parsed.profile {
-            spec.profile = Some(profile);
-        } else if let Some(role) = role {
-            spec.profile = role.profile.clone();
-            spec.model = role.model.clone();
+        } else {
+            spec.profile = profile_name;
         }
         spec.reasoning_effort = parsed
             .reasoning_effort
-            .or_else(|| role.and_then(|r| r.reasoning_effort));
+            .or_else(|| profile.and_then(|p| p.reasoning_effort));
         spec.system_prompt = parsed
             .system_prompt
-            .or_else(|| role.and_then(|r| r.system_prompt.clone()));
-        spec.allowed_tools =
-            intersect_allowed_tools(role.and_then(|r| r.tools.as_deref()), parsed.allowed_tools);
-        spec.max_turns = parsed.max_turns.or_else(|| role.and_then(|r| r.max_turns));
-        spec.read_only = role.is_some_and(|r| r.read_only);
+            .or_else(|| profile.and_then(|p| p.system_prompt.clone()));
+        spec.allowed_tools = intersect_allowed_tools(
+            profile.and_then(|p| p.tools.as_deref()),
+            parsed.allowed_tools,
+        );
+        spec.max_turns = parsed
+            .max_turns
+            .or_else(|| profile.and_then(|p| p.max_turns));
+        spec.read_only = profile.is_some_and(|p| p.read_only);
+        spec.pinned_skills = profile.map(|p| p.skills.clone()).unwrap_or_default();
 
         match self.spawner.spawn(spec).await {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
@@ -575,30 +606,25 @@ impl Tool for InvokeSubagentTool {
     }
 }
 
-fn format_unknown_role_error(name: &str, roles: Option<&SubagentRoleRegistry>) -> String {
-    match roles.filter(|registry| !registry.is_empty()) {
-        Some(registry) => {
-            let available: Vec<&str> = registry
-                .list()
-                .into_iter()
-                .map(|role| role.name.as_str())
-                .collect();
-            format!(
-                "unknown subagent role `{name}` (available roles: {})",
-                available.join(", ")
-            )
-        }
-        None => format!("unknown subagent role `{name}` (no subagent roles configured)"),
+fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {
+    if profiles.is_empty() {
+        format!("unknown profile `{name}` (no profiles configured)")
+    } else {
+        let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
+        format!(
+            "unknown profile `{name}` (available profiles: {})",
+            available.join(", ")
+        )
     }
 }
 
 fn intersect_allowed_tools(
-    role_tools: Option<&[String]>,
+    profile_tools: Option<&[String]>,
     call_tools: Option<Vec<String>>,
 ) -> Option<Vec<String>> {
-    match (role_tools, call_tools) {
-        (Some(role_list), Some(call_list)) => {
-            let allowed: HashSet<&str> = role_list.iter().map(String::as_str).collect();
+    match (profile_tools, call_tools) {
+        (Some(profile_list), Some(call_list)) => {
+            let allowed: HashSet<&str> = profile_list.iter().map(String::as_str).collect();
             Some(
                 call_list
                     .into_iter()
@@ -606,7 +632,7 @@ fn intersect_allowed_tools(
                     .collect(),
             )
         }
-        (Some(role_list), None) => Some(role_list.to_vec()),
+        (Some(profile_list), None) => Some(profile_list.to_vec()),
         (None, call_list) => call_list,
     }
 }

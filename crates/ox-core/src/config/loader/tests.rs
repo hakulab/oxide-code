@@ -104,7 +104,13 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
     );
     assert_eq!(loaded.config.providers["corp"].wire, ProviderWire::OpenAi);
     assert_eq!(loaded.config.models["fast"].model, "corp-fast-1");
-    assert_eq!(loaded.config.resolve_profile("daily"), Some("fast"));
+    assert_eq!(
+        loaded
+            .config
+            .profile("daily")
+            .and_then(|p| p.model.as_deref()),
+        Some("fast")
+    );
     assert_eq!(loaded.config.hooks.len(), 1);
     assert_eq!(loaded.config.plugins.len(), 1);
     assert_eq!(
@@ -780,29 +786,106 @@ fn load_reports_missing_and_malformed_files() {
 }
 
 #[test]
-fn load_discovers_package_agent_dirs_in_precedence_order() {
+fn load_merges_toml_and_markdown_profiles_with_whole_key_replacement() {
     let dir = tempfile::tempdir().unwrap();
     let pkg_a = dir.path().join("pkg-a");
     let pkg_b = dir.path().join("pkg-b");
     let user_root = dir.path().join("user");
-    fs::create_dir_all(pkg_a.join("agents")).unwrap();
-    fs::create_dir_all(&pkg_b).unwrap();
-    fs::create_dir_all(user_root.join("agents")).unwrap();
+    fs::create_dir_all(pkg_a.join("profiles")).unwrap();
+    fs::create_dir_all(pkg_b.join("profiles")).unwrap();
+    fs::create_dir_all(user_root.join("profiles")).unwrap();
+
+    fs::write(
+        pkg_a.join("profiles/shared.toml"),
+        indoc! {r#"
+            description = "from pkg_a toml"
+            model = "pkg-a-model"
+            read_only = true
+            tools = ["read", "grep"]
+        "#},
+    )
+    .unwrap();
+    fs::write(
+        pkg_a.join("profiles/shared.md"),
+        indoc! {"
+            ---
+            description: from pkg_a md
+            model: pkg-a-md-model
+            ---
+            Markdown body from pkg_a.
+        "},
+    )
+    .unwrap();
+    fs::write(
+        pkg_b.join("profiles/reviewer.md"),
+        indoc! {"
+            ---
+            name: reviewer
+            description: pkg_b reviewer
+            read_only: true
+            max_turns: 4
+            skills:
+              - rust
+            ---
+            Review from pkg_b.
+        "},
+    )
+    .unwrap();
 
     fs::write(
         user_root.join("config.toml"),
         formatdoc! {r#"
             package_roots = ["{}", "{}"]
+
+            [profiles]
+            shared = "user-shorthand"
         "#, pkg_a.display(), pkg_b.display()},
+    )
+    .unwrap();
+    fs::write(
+        user_root.join("profiles/local.md"),
+        indoc! {"
+            ---
+            description: local profile
+            ---
+            Local system prompt.
+        "},
     )
     .unwrap();
 
     let loaded = Config::load_from_dir(&user_root).unwrap();
-    assert_eq!(loaded.user_agents_dir, Some(user_root.join("agents")));
-    assert_eq!(loaded.agent_dirs(), vec![pkg_a.join("agents")]);
+
+    // User shorthand replaces pkg_a's full profile as a whole key without leaking old fields.
+    let shared = loaded.config.profile("shared").expect("shared profile");
+    assert_eq!(shared.model.as_deref(), Some("user-shorthand"));
+    assert_eq!(shared.description, None);
+    assert!(!shared.read_only);
+    assert_eq!(shared.tools, None);
+    assert_eq!(shared.system_prompt, None);
+
+    let reviewer = loaded.config.profile("reviewer").expect("reviewer profile");
+    assert_eq!(reviewer.description.as_deref(), Some("pkg_b reviewer"));
+    assert!(reviewer.read_only);
+    assert_eq!(reviewer.max_turns, Some(4));
+    assert_eq!(reviewer.skills, vec!["rust".to_owned()]);
     assert_eq!(
-        loaded.package_roots[0].agents_dir,
-        Some(pkg_a.join("agents"))
+        reviewer.system_prompt.as_deref(),
+        Some("Review from pkg_b.")
     );
-    assert_eq!(loaded.package_roots[1].agents_dir, None);
+
+    let local = loaded.config.profile("local").expect("local profile");
+    assert_eq!(local.description.as_deref(), Some("local profile"));
+    assert_eq!(local.model, None);
+    assert_eq!(local.system_prompt.as_deref(), Some("Local system prompt."));
+
+    // Within pkg_a alone, profiles/*.md overrides profiles/*.toml for the same key.
+    let pkg_a_only = Config::load_from_dir(&pkg_a).unwrap();
+    let pkg_a_shared = pkg_a_only.config.profile("shared").expect("pkg_a shared");
+    assert_eq!(pkg_a_shared.model.as_deref(), Some("pkg-a-md-model"));
+    assert_eq!(pkg_a_shared.description.as_deref(), Some("from pkg_a md"));
+    assert!(!pkg_a_shared.read_only);
+    assert_eq!(
+        pkg_a_shared.system_prompt.as_deref(),
+        Some("Markdown body from pkg_a.")
+    );
 }

@@ -25,7 +25,7 @@ use self::steering::inject_steering;
 pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
 };
-use self::tools::{execute_tools, preloaded_skills};
+use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
 use self::turn::run_turn;
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
@@ -66,6 +66,8 @@ pub struct AgentConfig {
     pub context_window: Option<u64>,
     /// Conversation compaction settings.
     pub compaction: CompactionConfig,
+    /// Skill names pinned at session start from the attached [`SkillRegistry`].
+    pub pinned_skills: Vec<String>,
 }
 
 impl AgentConfig {
@@ -81,6 +83,7 @@ impl AgentConfig {
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             context_window: None,
             compaction: CompactionConfig::default(),
+            pinned_skills: Vec::new(),
         }
     }
 }
@@ -429,6 +432,13 @@ impl LoopState {
         if is_cancelled(self.external_cancel.as_ref()) {
             return;
         }
+
+        inject_pinned_skills(
+            &self.ctx.runtime.skills,
+            &self.config.pinned_skills,
+            &mut self.config.system,
+            &mut self.loaded_skills,
+        );
 
         if !run_session_start_hooks(&self.ctx, &mut self.config, &mut self.messages).await {
             return;

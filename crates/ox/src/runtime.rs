@@ -5,12 +5,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS};
+use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    AttachmentsConfig, CompactionConfig, Config, LoadedConfig, ModelConfig, ProviderConfig,
-    ProviderWire,
+    AgentProfile, AttachmentsConfig, CompactionConfig, Config, LoadedConfig, ModelConfig,
+    ProviderConfig, ProviderWire, discover_profiles_in_dir,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
@@ -61,35 +61,52 @@ pub(crate) struct RawTuiConfig {
 pub(crate) struct SubagentRuntimeConfig {
     pub(crate) providers: BTreeMap<String, ProviderConfig>,
     pub(crate) models: BTreeMap<String, ModelConfig>,
-    pub(crate) profiles: BTreeMap<String, String>,
+    pub(crate) base_profiles: BTreeMap<String, AgentProfile>,
+    pub(crate) profiles: BTreeMap<String, AgentProfile>,
     pub(crate) active_provider: Option<String>,
     pub(crate) catalog: ModelCatalog,
-    pub(crate) user_agents_dir: Option<PathBuf>,
-    pub(crate) package_agent_dirs: Vec<PathBuf>,
+}
+
+impl SubagentRuntimeConfig {
+    pub(crate) fn profiles_for_workdir(
+        &self,
+        project_root: Option<&Path>,
+    ) -> BTreeMap<String, AgentProfile> {
+        overlay_project_profiles(&self.base_profiles, project_root)
+    }
 }
 
 #[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
+    pub(crate) active_profile: Option<AgentProfile>,
     pub(crate) extensions: WorkspaceExtensions,
     pub(crate) tui: RawTuiConfig,
     pub(crate) subagent: SubagentRuntimeConfig,
 }
 
 impl ResolvedRuntime {
-    pub(crate) fn agent_config(&self, system: Option<String>, max_turns: usize) -> AgentConfig {
+    pub(crate) fn agent_config(
+        &self,
+        system: Option<String>,
+        max_turns: Option<usize>,
+    ) -> AgentConfig {
+        let profile = self.active_profile.as_ref();
         AgentConfig {
             model: self.model.wire_model.clone(),
-            system,
+            system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
-            max_turns,
+            max_turns: max_turns
+                .or_else(|| profile.and_then(|p| p.max_turns))
+                .unwrap_or(DEFAULT_MAX_TURNS),
             max_stop_blocks: self
                 .extensions
                 .max_stop_blocks
                 .unwrap_or(DEFAULT_MAX_STOP_BLOCKS),
             context_window: self.model.context_window,
             compaction: self.extensions.compaction.clone(),
+            pinned_skills: profile.map(|p| p.skills.clone()).unwrap_or_default(),
         }
     }
 
@@ -97,6 +114,19 @@ impl ResolvedRuntime {
         &self,
         parent_wire: Arc<dyn Wire>,
         default_reasoning_effort: Option<ReasoningEffort>,
+    ) -> Arc<dyn ModelResolver> {
+        self.build_model_resolver_with_profiles(
+            parent_wire,
+            default_reasoning_effort,
+            self.subagent.profiles.clone(),
+        )
+    }
+
+    pub(crate) fn build_model_resolver_with_profiles(
+        &self,
+        parent_wire: Arc<dyn Wire>,
+        default_reasoning_effort: Option<ReasoningEffort>,
+        profiles: BTreeMap<String, AgentProfile>,
     ) -> Arc<dyn ModelResolver> {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
@@ -111,7 +141,7 @@ impl ResolvedRuntime {
             default_target,
             self.subagent.providers.clone(),
             self.subagent.models.clone(),
-            self.subagent.profiles.clone(),
+            profiles,
             self.subagent.catalog.clone(),
         ))
     }
@@ -201,12 +231,19 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         }
     }
 
+    let base_profiles = BTreeMap::new();
+    let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
+    let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
     let model = lookup
         .model_arg
+        .or_else(|| active_profile.as_ref().and_then(|p| p.model.as_deref()))
         .context("pass --model <id>, --config <path>, or configure ~/.config/ox/config.toml with default_model")?
         .to_owned();
     let catalog_entry = catalog.get(&model);
-    let reasoning_effort = catalog.clamp_reasoning_effort(&model, lookup.reasoning_effort_arg);
+    let requested_effort = lookup
+        .reasoning_effort_arg
+        .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort));
+    let reasoning_effort = catalog.clamp_reasoning_effort(&model, requested_effort);
     let mut extensions = WorkspaceExtensions::default();
     if let Some(dir) = default_config_dir {
         let prompts_dir = dir.join("prompts");
@@ -241,29 +278,27 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },
+        active_profile,
         extensions,
         tui: RawTuiConfig::default(),
         subagent: SubagentRuntimeConfig {
+            base_profiles,
+            profiles,
             catalog,
             ..SubagentRuntimeConfig::default()
         },
     })
 }
 
-fn resolve_runtime_from_config(
-    mut loaded: LoadedConfig,
-    path: &Path,
-    lookup: ProviderLookup<'_>,
-    catalog: &ModelCatalog,
-) -> Result<ResolvedRuntime> {
-    let resolved_theme = loaded.config.theme.as_deref().map(|theme| {
+fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: &Path) -> RawTuiConfig {
+    let theme = loaded.config.theme.as_deref().map(|theme| {
         loaded
             .resolve_theme(theme)
             .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
     });
-    let mut tui_config = std::mem::take(&mut loaded.config.tui);
-    let resolved_tui_preset = if matches!(tui_config.get("preset"), Some(toml::Value::String(_))) {
-        let Some(toml::Value::String(preset)) = tui_config.remove("preset") else {
+    let mut tui = std::mem::take(&mut loaded.config.tui);
+    let preset = if matches!(tui.get("preset"), Some(toml::Value::String(_))) {
+        let Some(toml::Value::String(preset)) = tui.remove("preset") else {
             unreachable!();
         };
         let trimmed = preset.trim();
@@ -275,6 +310,24 @@ fn resolve_runtime_from_config(
     } else {
         None
     };
+
+    RawTuiConfig {
+        source_path: Some(path.to_path_buf()),
+        theme,
+        preset,
+        tui,
+        statusline: std::mem::take(&mut loaded.config.statusline),
+        keybindings: std::mem::take(&mut loaded.config.keybindings),
+    }
+}
+
+fn resolve_runtime_from_config(
+    mut loaded: LoadedConfig,
+    path: &Path,
+    lookup: ProviderLookup<'_>,
+    catalog: &ModelCatalog,
+) -> Result<ResolvedRuntime> {
+    let tui = resolve_tui_from_loaded(&mut loaded, path);
     let user_skills_dir = loaded.skills_dir.clone();
     let package_skill_dirs = loaded
         .package_roots
@@ -283,11 +336,18 @@ fn resolve_runtime_from_config(
         .collect();
     let prompt_dirs = loaded.prompt_dirs();
     let instruction_files = loaded.instruction_files();
-    let user_agents_dir = loaded.user_agents_dir.clone();
-    let package_agent_dirs = loaded.agent_dirs();
     let cfg = loaded.config;
 
-    let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
+    let base_profiles = cfg.profiles;
+    let profiles = overlay_project_profiles(&base_profiles, lookup.project_root);
+    let active_profile = resolve_active_profile(lookup.profile_arg, &profiles)?;
+
+    let model_key = select_model_key(
+        cfg.default_model.as_deref(),
+        path,
+        lookup.model_arg,
+        active_profile.as_ref().and_then(|p| p.model.as_deref()),
+    )?;
     let model_cfg = cfg
         .models
         .get(model_key)
@@ -310,10 +370,11 @@ fn resolve_runtime_from_config(
         .max_output_tokens
         .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
     let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
-    let reasoning_effort = catalog.clamp_reasoning_effort(
-        &model_cfg.model,
-        lookup.reasoning_effort_arg.or(model_cfg.reasoning_effort),
-    );
+    let requested_effort = lookup
+        .reasoning_effort_arg
+        .or_else(|| active_profile.as_ref().and_then(|p| p.reasoning_effort))
+        .or(model_cfg.reasoning_effort);
+    let reasoning_effort = catalog.clamp_reasoning_effort(&model_cfg.model, requested_effort);
     let wire_model = model_cfg.model.clone();
 
     Ok(ResolvedRuntime {
@@ -326,6 +387,7 @@ fn resolve_runtime_from_config(
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },
+        active_profile,
         extensions: WorkspaceExtensions {
             hooks: cfg.hooks,
             max_stop_blocks: cfg.max_stop_blocks,
@@ -338,55 +400,71 @@ fn resolve_runtime_from_config(
             prompt_dirs,
             instruction_files,
         },
-        tui: RawTuiConfig {
-            source_path: Some(path.to_path_buf()),
-            theme: resolved_theme,
-            preset: resolved_tui_preset,
-            tui: tui_config,
-            statusline: cfg.statusline,
-            keybindings: cfg.keybindings,
-        },
+        tui,
         subagent: SubagentRuntimeConfig {
             providers: cfg.providers,
             models: cfg.models,
-            profiles: cfg.profiles,
+            base_profiles,
+            profiles,
             active_provider: Some(active_provider),
             catalog: catalog.clone(),
-            user_agents_dir,
-            package_agent_dirs,
         },
     })
 }
 
+fn overlay_project_profiles(
+    base: &BTreeMap<String, AgentProfile>,
+    project_root: Option<&Path>,
+) -> BTreeMap<String, AgentProfile> {
+    let mut merged = base.clone();
+    if let Some(root) = project_root {
+        merged.extend(discover_profiles_in_dir(&root.join(".ox").join("profiles")));
+    }
+    merged
+}
+
+fn resolve_active_profile(
+    profile_arg: Option<&str>,
+    profiles: &BTreeMap<String, AgentProfile>,
+) -> Result<Option<AgentProfile>> {
+    let Some(raw_name) = profile_arg else {
+        return Ok(None);
+    };
+    let name = raw_name.trim();
+    if name.is_empty() {
+        bail!("--profile must not be empty");
+    }
+    if let Some(found) = profiles.get(name) {
+        return Ok(Some(found.clone()));
+    }
+    if profiles.is_empty() {
+        bail!("profile `{name}` not found (no profiles configured)");
+    }
+    let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
+    bail!(
+        "profile `{name}` not found (available profiles: {})",
+        available.join(", ")
+    );
+}
+
 fn select_model_key<'a>(
-    cfg: &'a Config,
+    default_model: Option<&'a str>,
     path: &Path,
     model_arg: Option<&'a str>,
-    profile_arg: Option<&'a str>,
+    profile_model: Option<&'a str>,
 ) -> Result<&'a str> {
-    match (model_arg, profile_arg) {
-        (Some(name), _) => {
-            if cfg.models.contains_key(name) {
-                Ok(name)
-            } else {
-                Ok(cfg.profiles.get(name).map_or(name, String::as_str))
-            }
-        }
-
-        (None, Some(profile)) => cfg.resolve_profile(profile).with_context(|| {
-            format!(
-                "profile `{profile}` not found and no default_model set in {}",
-                path.display()
-            )
-        }),
-
-        (None, None) => cfg.default_model.as_deref().with_context(|| {
-            format!(
-                "no --model specified and no default_model set in {}",
-                path.display()
-            )
-        }),
+    if let Some(name) = model_arg {
+        return Ok(name);
     }
+    if let Some(name) = profile_model {
+        return Ok(name);
+    }
+    default_model.with_context(|| {
+        format!(
+            "no --model specified and no default_model set in {}",
+            path.display()
+        )
+    })
 }
 
 fn apply_provider_overrides(
@@ -1066,7 +1144,7 @@ mod tests {
             Some(vec!["echo", "custom-status"])
         );
 
-        let by_model_alias = resolve_provider_from_toml(
+        let err_model_alias = resolve_provider_from_toml(
             &toml,
             ProviderLookup {
                 model_arg: Some("flagship"),
@@ -1074,10 +1152,15 @@ mod tests {
             },
         )
         .await
-        .expect("resolve profile name via --model");
-        assert_eq!(by_model_alias.model.wire_model, smart_model);
+        .expect_err("--model must not silently fall back to profiles");
+        assert!(
+            err_model_alias
+                .to_string()
+                .contains("model `flagship` not found"),
+            "unexpected error: {err_model_alias:#}"
+        );
 
-        let fallback_profile = resolve_provider_from_toml(
+        let err_unknown_profile = resolve_provider_from_toml(
             &toml,
             ProviderLookup {
                 profile_arg: Some("unknown-profile"),
@@ -1085,8 +1168,10 @@ mod tests {
             },
         )
         .await
-        .expect("unknown profile falls back to default_model");
-        assert_eq!(fallback_profile.model.wire_model, TEST_MODEL);
+        .expect_err("unknown --profile must fail fast");
+        let msg = err_unknown_profile.to_string();
+        assert!(msg.contains("profile `unknown-profile` not found"), "{msg}");
+        assert!(msg.contains("available profiles: flagship"), "{msg}");
 
         let toml_no_default = formatdoc! {r#"
             [providers.google]
@@ -1106,10 +1191,10 @@ mod tests {
             },
         )
         .await
-        .expect_err("unknown profile without default_model should error");
+        .expect_err("unknown profile without profiles configured should error");
         assert!(
             err.to_string()
-                .contains("profile `missing-profile` not found"),
+                .contains("profile `missing-profile` not found (no profiles configured)"),
             "unexpected error: {err:#}"
         );
     }
@@ -1236,12 +1321,109 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolved_runtime_builds_cross_provider_model_resolver() {
+    async fn resolved_runtime_builds_cross_provider_model_resolver_and_overlays_trusted_profiles() {
         let dir = TempDir::new().expect("tempdir");
-        let pkg = dir.path().join("pkg");
-        std::fs::create_dir_all(pkg.join("agents")).expect("create pkg agents");
-        std::fs::create_dir_all(dir.path().join("agents")).expect("create config agents");
-        let cfg_path = dir.path().join("config.toml");
+        let (cfg_path, project_dir) = write_layered_profile_fixture(dir.path());
+
+        let untrusted = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path.clone()),
+            profile_arg: Some("reviewer"),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve untrusted runtime");
+        let untrusted_cfg = untrusted.agent_config(None, None);
+        assert_eq!(
+            untrusted_cfg.system.as_deref(),
+            Some("Package reviewer prompt.")
+        );
+        assert_eq!(untrusted_cfg.max_turns, 6);
+        assert_eq!(untrusted_cfg.pinned_skills, vec!["rust".to_owned()]);
+        assert_eq!(
+            untrusted.subagent.profiles["reviewer"]
+                .description
+                .as_deref(),
+            Some("Package reviewer")
+        );
+
+        let trusted = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            project_root: Some(project_dir.as_path()),
+            profile_arg: Some("reviewer"),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve trusted runtime");
+        let trusted_cfg = trusted.agent_config(None, None);
+        assert_eq!(
+            trusted_cfg.system.as_deref(),
+            Some("Project reviewer prompt.")
+        );
+        assert_eq!(trusted_cfg.max_turns, 4);
+        assert_eq!(trusted_cfg.pinned_skills, vec!["security".to_owned()]);
+        assert_eq!(
+            trusted.subagent.profiles["reviewer"].description.as_deref(),
+            Some("Project reviewer")
+        );
+
+        let overridden_cfg = trusted.agent_config(Some("CLI system".to_owned()), Some(12));
+        assert_eq!(overridden_cfg.system.as_deref(), Some("CLI system"));
+        assert_eq!(overridden_cfg.max_turns, 12);
+
+        let parent_wire = build_wire(trusted.model.provider.clone()).expect("parent wire");
+        let resolver =
+            trusted.build_model_resolver(Arc::clone(&parent_wire), Some(ReasoningEffort::Medium));
+        let default_target = resolver
+            .resolve(None, None, None)
+            .expect("resolve default target");
+        assert_eq!(
+            default_target.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
+        let fast = resolver
+            .resolve(Some("fast"), None, None)
+            .expect("resolve cross-provider fast profile");
+        assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
+        assert_eq!(fast.model, TEST_MODEL_ALT);
+        assert_eq!(fast.max_output_tokens, Some(2048));
+    }
+
+    fn write_layered_profile_fixture(root: &std::path::Path) -> (PathBuf, PathBuf) {
+        let pkg = root.join("pkg");
+        let project_dir = root.join("project");
+        std::fs::create_dir_all(pkg.join("profiles")).expect("create pkg profiles");
+        std::fs::create_dir_all(project_dir.join(".ox").join("profiles"))
+            .expect("create project profiles");
+        std::fs::write(
+            pkg.join("profiles").join("reviewer.md"),
+            indoc! {"
+                ---
+                description: Package reviewer
+                read_only: true
+                max_turns: 6
+                reasoning_effort: low
+                skills:
+                  - rust
+                ---
+                Package reviewer prompt.
+            "},
+        )
+        .expect("write pkg profile");
+        std::fs::write(
+            project_dir.join(".ox").join("profiles").join("reviewer.md"),
+            indoc! {"
+                ---
+                description: Project reviewer
+                read_only: true
+                max_turns: 4
+                skills:
+                  - security
+                ---
+                Project reviewer prompt.
+            "},
+        )
+        .expect("write project profile");
+        let cfg_path = root.join("config.toml");
         std::fs::write(
             &cfg_path,
             formatdoc! {r#"
@@ -1270,38 +1452,57 @@ mod tests {
             "#, pkg.display()},
         )
         .expect("write config");
+        (cfg_path, project_dir)
+    }
 
-        let runtime = resolve_provider(ProviderLookup {
-            config_path: Some(cfg_path),
+    #[tokio::test]
+    async fn resolve_provider_no_config_fallback_overlays_trusted_project_profiles() {
+        let dir = TempDir::new().expect("tempdir");
+        let project_dir = dir.path().join("project");
+        std::fs::create_dir_all(project_dir.join(".ox").join("profiles"))
+            .expect("create project profiles");
+        std::fs::write(
+            project_dir.join(".ox").join("profiles").join("reviewer.md"),
+            indoc! {"
+                ---
+                description: Project reviewer
+                read_only: true
+                ---
+                Project reviewer prompt.
+            "},
+        )
+        .expect("write project profile");
+
+        let fallback_trusted = resolve_provider(ProviderLookup {
+            project_root: Some(project_dir.as_path()),
+            model_arg: Some(TEST_MODEL),
+            profile_arg: Some("reviewer"),
+            api_key: Some("cli-key".into()),
             ..ProviderLookup::default()
         })
         .await
-        .expect("resolve runtime");
+        .expect("no-config fallback loads trusted project profile");
         assert_eq!(
-            runtime.subagent.user_agents_dir,
-            Some(dir.path().join("agents"))
-        );
-        assert_eq!(
-            runtime.subagent.package_agent_dirs,
-            vec![pkg.join("agents")]
+            fallback_trusted
+                .active_profile
+                .as_ref()
+                .and_then(|p| p.description.as_deref()),
+            Some("Project reviewer")
         );
 
-        let parent_wire = build_wire(runtime.model.provider.clone()).expect("parent wire");
-        let resolver =
-            runtime.build_model_resolver(Arc::clone(&parent_wire), Some(ReasoningEffort::Medium));
-        let default_target = resolver
-            .resolve(None, None, None)
-            .expect("resolve default target");
-        assert_eq!(
-            default_target.reasoning_effort,
-            Some(ReasoningEffort::Medium)
+        let fallback_untrusted_err = resolve_provider(ProviderLookup {
+            model_arg: Some(TEST_MODEL),
+            profile_arg: Some("reviewer"),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect_err("untrusted no-config fallback must not load .ox/profiles/");
+        assert!(
+            fallback_untrusted_err
+                .to_string()
+                .contains("profile `reviewer` not found")
         );
-        let fast = resolver
-            .resolve(Some("fast"), None, None)
-            .expect("resolve cross-provider fast profile");
-        assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
-        assert_eq!(fast.model, TEST_MODEL_ALT);
-        assert_eq!(fast.max_output_tokens, Some(2048));
     }
 
     fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {

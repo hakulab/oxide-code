@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use super::SpawnError;
 use crate::catalog::ModelCatalog;
 use crate::client::{ReasoningEffort, Wire, build_wire};
-use crate::config::{ModelConfig, ProviderConfig};
+use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 use crate::lock_unpoisoned;
 
 /// Resolved streaming wire and model parameters for a spawned subagent.
@@ -42,7 +42,7 @@ pub struct ConfigModelResolver {
     default_target: ResolvedModelTarget,
     providers: BTreeMap<String, ProviderConfig>,
     models: BTreeMap<String, ModelConfig>,
-    profiles: BTreeMap<String, String>,
+    profiles: BTreeMap<String, AgentProfile>,
     catalog: ModelCatalog,
     wire_cache: Mutex<BTreeMap<String, Arc<dyn Wire>>>,
 }
@@ -55,7 +55,7 @@ impl ConfigModelResolver {
         default_target: ResolvedModelTarget,
         providers: BTreeMap<String, ProviderConfig>,
         models: BTreeMap<String, ModelConfig>,
-        profiles: BTreeMap<String, String>,
+        profiles: BTreeMap<String, AgentProfile>,
         catalog: ModelCatalog,
     ) -> Self {
         Self {
@@ -68,6 +68,19 @@ impl ConfigModelResolver {
             catalog,
             wire_cache: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn resolve_inherited_target(
+        &self,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> ResolvedModelTarget {
+        let mut target = self.default_target.clone();
+        if reasoning_effort.is_some() {
+            target.reasoning_effort = self
+                .catalog
+                .clamp_reasoning_effort(&target.model, reasoning_effort);
+        }
+        target
     }
 
     fn resolve_model_or_raw(
@@ -164,33 +177,21 @@ impl ModelResolver for ConfigModelResolver {
         reasoning_effort: Option<ReasoningEffort>,
     ) -> Result<ResolvedModelTarget, SpawnError> {
         match (profile, model) {
-            (None, None) => {
-                let mut target = self.default_target.clone();
-                if reasoning_effort.is_some() {
-                    target.reasoning_effort = self
-                        .catalog
-                        .clamp_reasoning_effort(&target.model, reasoning_effort);
-                }
-                Ok(target)
-            }
+            (None, None) => Ok(self.resolve_inherited_target(reasoning_effort)),
 
             (Some(profile_name), None) => {
-                let target_key = self
+                let agent_profile = self
                     .profiles
                     .get(profile_name)
                     .ok_or_else(|| SpawnError::UnknownProfile(profile_name.to_owned()))?;
-                self.resolve_model_or_raw(target_key, reasoning_effort)
-            }
-
-            (_, Some(model_name)) => {
-                if let Some(model_cfg) = self.models.get(model_name) {
-                    self.resolve_model_config(model_name, model_cfg, reasoning_effort)
-                } else if let Some(profile_target) = self.profiles.get(model_name) {
-                    self.resolve_model_or_raw(profile_target, reasoning_effort)
-                } else {
-                    Ok(self.resolve_raw_model(model_name, reasoning_effort))
+                let effective_effort = reasoning_effort.or(agent_profile.reasoning_effort);
+                match agent_profile.model.as_deref() {
+                    Some(target_key) => self.resolve_model_or_raw(target_key, effective_effort),
+                    None => Ok(self.resolve_inherited_target(effective_effort)),
                 }
             }
+
+            (_, Some(model_name)) => self.resolve_model_or_raw(model_name, reasoning_effort),
         }
     }
 }

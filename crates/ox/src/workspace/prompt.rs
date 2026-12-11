@@ -1,7 +1,6 @@
 //! Skill discovery and system prompt assembly.
 
 use std::collections::BTreeSet;
-use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,9 +8,7 @@ use ox_core::agent::SystemPromptRefresher;
 use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::prompt::{AGENTS_FILENAME, PromptSection, SystemPromptBuilder, load_instructions};
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::SubagentRoleRegistry;
 use ox_core::trust::TrustDecision;
-use ox_sys::xdg;
 
 pub(super) struct SystemPromptInputs {
     pub(super) explicit_system: Option<String>,
@@ -39,62 +36,6 @@ pub(crate) fn discover_skills(
         package_skill_dirs,
     );
     Arc::new(SkillRegistry::discover(&roots))
-}
-
-pub(crate) fn discover_subagent_roles(
-    workdir: &Path,
-    trust: TrustDecision,
-    user_agents_dir: Option<&Path>,
-    package_agent_dirs: &[PathBuf],
-) -> Arc<SubagentRoleRegistry> {
-    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
-    let home = std::env::var_os("HOME");
-    discover_subagent_roles_from_env(
-        workdir,
-        trust,
-        user_agents_dir,
-        package_agent_dirs,
-        xdg_config_home.as_deref(),
-        home.as_deref(),
-    )
-}
-
-fn discover_subagent_roles_from_env(
-    workdir: &Path,
-    trust: TrustDecision,
-    user_agents_dir: Option<&Path>,
-    package_agent_dirs: &[PathBuf],
-    xdg_config_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Arc<SubagentRoleRegistry> {
-    let mut roots = Vec::new();
-    if trust == TrustDecision::Allowed {
-        roots.push(workdir.join(".ox").join("agents"));
-    }
-    if let Some(dir) = user_agents_dir {
-        let dir = dir.to_path_buf();
-        if !roots.contains(&dir) {
-            roots.push(dir);
-        }
-    }
-    if let Some(config_dir) = xdg::config_home_from(xdg_config_home, home) {
-        let xdg_agents = config_dir.join("ox").join("agents");
-        if !roots.contains(&xdg_agents) {
-            roots.push(xdg_agents);
-        }
-    }
-    if let Some(home_config_dir) = xdg::config_home_from(None, home) {
-        let fallback = home_config_dir.join("ox").join("agents");
-        if !roots.contains(&fallback) {
-            roots.push(fallback);
-        }
-    }
-    for dir in package_agent_dirs.iter().rev() {
-        if !roots.contains(dir) {
-            roots.push(dir.clone());
-        }
-    }
-    Arc::new(SubagentRoleRegistry::discover(&roots))
 }
 
 fn assemble_skill_roots(
@@ -231,10 +172,7 @@ mod tests {
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
-    use super::{
-        SystemPromptInputs, assemble_skill_roots, build_system_prompt, discover_skills,
-        discover_subagent_roles_from_env,
-    };
+    use super::{SystemPromptInputs, assemble_skill_roots, build_system_prompt, discover_skills};
 
     #[test]
     fn build_system_prompt_assembles_instructions_memory_skills_and_trust_gated_overrides() {
@@ -690,101 +628,5 @@ mod tests {
             instruction_files,
             trust,
         }
-    }
-
-    #[test]
-    fn discover_subagent_roles_respects_trust_and_precedence() {
-        let dir = TempDir::new().expect("create temp dir");
-        let workdir = dir.path().join("repo");
-        let custom_config_agents = dir.path().join("custom-config").join("agents");
-        let xdg_dir = dir.path().join("xdg");
-        let home_dir = dir.path().join("home");
-        let pkg_low = dir.path().join("pkg-low").join("agents");
-        let pkg_high = dir.path().join("pkg-high").join("agents");
-
-        for path in [
-            workdir.join(".ox").join("agents"),
-            custom_config_agents.clone(),
-            xdg_dir.join("ox").join("agents"),
-            home_dir.join(".config").join("ox").join("agents"),
-            pkg_low.clone(),
-            pkg_high.clone(),
-        ] {
-            std::fs::create_dir_all(&path).expect("create agents dir");
-        }
-
-        write_role(&workdir.join(".ox/agents"), "shared", "project");
-        write_role(&custom_config_agents, "shared", "custom config");
-        write_role(&custom_config_agents, "custom-only", "custom config only");
-        write_role(&xdg_dir.join("ox/agents"), "shared", "xdg");
-        write_role(&xdg_dir.join("ox/agents"), "user-only", "xdg user");
-        write_role(
-            &home_dir.join(".config/ox/agents"),
-            "home-only",
-            "home fallback",
-        );
-        write_role(&pkg_low, "pkg-role", "low pkg");
-        write_role(&pkg_high, "pkg-role", "high pkg");
-
-        let pkg_dirs = [pkg_low, pkg_high];
-        let trusted = discover_subagent_roles_from_env(
-            &workdir,
-            TrustDecision::Allowed,
-            Some(&custom_config_agents),
-            &pkg_dirs,
-            Some(xdg_dir.as_os_str()),
-            Some(home_dir.as_os_str()),
-        );
-        assert_eq!(trusted.get("shared").unwrap().description, "project");
-        assert_eq!(
-            trusted.get("custom-only").unwrap().description,
-            "custom config only"
-        );
-        assert_eq!(trusted.get("user-only").unwrap().description, "xdg user");
-        assert_eq!(
-            trusted.get("home-only").unwrap().description,
-            "home fallback"
-        );
-        assert_eq!(trusted.get("pkg-role").unwrap().description, "high pkg");
-
-        let untrusted = discover_subagent_roles_from_env(
-            &workdir,
-            TrustDecision::Untrusted,
-            Some(&custom_config_agents),
-            &pkg_dirs,
-            Some(xdg_dir.as_os_str()),
-            Some(home_dir.as_os_str()),
-        );
-        assert_eq!(
-            untrusted.get("shared").unwrap().description,
-            "custom config"
-        );
-        assert_eq!(untrusted.get("pkg-role").unwrap().description, "high pkg");
-
-        let untrusted_no_custom = discover_subagent_roles_from_env(
-            &workdir,
-            TrustDecision::Untrusted,
-            None,
-            &pkg_dirs,
-            Some(xdg_dir.as_os_str()),
-            Some(home_dir.as_os_str()),
-        );
-        assert_eq!(
-            untrusted_no_custom.get("shared").unwrap().description,
-            "xdg"
-        );
-    }
-
-    fn write_role(dir: &std::path::Path, name: &str, description: &str) {
-        std::fs::write(
-            dir.join(format!("{name}.md")),
-            formatdoc! {"
-                ---
-                name: {name}
-                description: {description}
-                ---
-            "},
-        )
-        .expect("write role file");
     }
 }

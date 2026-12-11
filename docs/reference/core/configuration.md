@@ -21,10 +21,10 @@ $XDG_CONFIG_HOME/ox/
 ├── config.d/*.toml        # Preference drop-ins, merged in filename order
 ├── providers/<name>.toml  # One ProviderConfig per file (stem = provider name)
 ├── models/<name>.toml     # One ModelConfig per file (stem = model key)
-├── profiles/<name>.toml   # One profile per file (`model = "<key>"`)
+├── profiles/<name>.toml   # One AgentProfile per file (stem = profile name)
+├── profiles/<name>.md     # Markdown AgentProfile with YAML frontmatter and prompt body
 ├── hooks/<name>.toml      # One HookConfig per file, appended in filename order
 ├── plugins/<name>.toml    # One PluginConfig per file, appended in filename order
-├── agents/<name>.md       # Named subagent role definitions
 ├── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
 ├── tui/<name>.toml        # Custom TUI preset files, resolvable by bare stem name
 ├── skills/                # User-scoped skill directories (`SKILL.md`)
@@ -32,7 +32,7 @@ $XDG_CONFIG_HOME/ox/
 └── AGENTS.md              # User-scoped instructions
 ```
 
-Hidden files (leading `.`) are ignored. `agents/` loads `.md` role files, while the other directories load `.toml` files. Layers merge deterministically from lowest to highest precedence:
+Hidden files (leading `.`) are ignored. `profiles/` loads `.toml` files first and `.md` files second (so Markdown overrides TOML on key collisions within the same directory), while the other per-kind directories load `.toml` files. Layers merge deterministically from lowest to highest precedence:
 
 1. Declared `package_roots` (in list order, deduplicated by canonical path)
 2. `config.toml`
@@ -42,7 +42,7 @@ Hidden files (leading `.`) are ignored. `agents/` loads `.md` role files, while 
 
 Merge behavior depends on value kind:
 
-- **Maps** (`providers`, `models`, `profiles`): override by key.
+- **Maps** (`providers`, `models`, `profiles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order.
 - **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
 
@@ -57,14 +57,14 @@ Merge behavior depends on value kind:
 ├── config.d/*.toml        # Additional drop-in entries
 ├── providers/<name>.toml  # Reusable provider definitions
 ├── models/<name>.toml     # Reusable model definitions
-├── profiles/<name>.toml   # Reusable profile definitions
+├── profiles/<name>.toml   # Reusable TOML profile definitions
+├── profiles/<name>.md     # Reusable Markdown profile definitions
 ├── hooks/<name>.toml      # Reusable hooks
 ├── plugins/<name>.toml    # Reusable plugins
 ├── themes/<name>.toml     # Themes selectable by bare name
 ├── tui/<name>.toml        # TUI presets selectable by bare name
 ├── skills/                # Skill directories (`SKILL.md`)
 ├── prompts/               # Prompt section overrides
-├── agents/                # Named subagent role definitions (`<name>.md`)
 └── AGENTS.md              # Package-level instructions
 ```
 
@@ -180,7 +180,20 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 ### `[profiles]`
 
-An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested CLI profile is not found, `ox` falls back to `default_model`. Subagent delegations via `invoke_subagent` resolve profiles strictly (supporting cross-provider targets) and return an error when a profile is missing. See [Models] and [Subagents] for catalog, profile, and role details.
+An optional table mapping user-defined profile names to either a model string shorthand (`fast = "gemini-fast"`) or a full `[profiles.<name>]` `AgentProfile` table. Profiles can also be defined as standalone `profiles/<name>.toml` or Markdown `profiles/<name>.md` files in package roots, the user configuration root, and trusted project `<workdir>/.ox/profiles/` directories.
+
+| Field              | Type              | Default | Description                                                                                   |
+| ------------------ | ----------------- | ------- | --------------------------------------------------------------------------------------------- |
+| `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                        |
+| `model`            | `string`          | None    | Key in `[models.<name>]` or raw wire model ID (inherits `default_model` or parent when unset) |
+| `reasoning_effort` | `string`          | None    | Default reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`        |
+| `tools`            | `string[]` or CSV | None    | Optional tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)           |
+| `read_only`        | `boolean`         | `false` | Strip mutating tools (`write`, `edit`, `bash`) before applying allowlists                     |
+| `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                               |
+| `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)     |
+| `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                   |
+
+Both top-level CLI (`--profile <name>`) and `invoke_subagent` resolve profiles strictly and report available profile names when a requested profile is missing. See [Models] and [Subagents] for catalog, profile discovery, and delegation details.
 
 ## Agent Behavior
 
