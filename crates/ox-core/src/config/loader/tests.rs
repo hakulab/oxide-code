@@ -75,7 +75,7 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
         root.join("hooks/01-gate.toml"),
         indoc! {r#"
             event = "PreToolUse"
-            matcher = "bash"
+            matchers = ["bash"]
             command = ["/bin/true"]
         "#},
     )
@@ -576,6 +576,7 @@ fn package_root_rejects_scalar_overrides() {
             "config.toml",
             r#"default_model = "hijack""#,
         ),
+        ("max_stop_blocks", "config.toml", "max_stop_blocks = 10"),
         ("theme", "config.toml", r#"theme = "hijack""#),
         (
             "memory",

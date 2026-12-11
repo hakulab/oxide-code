@@ -4,12 +4,13 @@ use futures_util::StreamExt as _;
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::super::{AgentEvent, AgentStopReason, RunOptions};
+use super::super::{Agent, AgentConfig, AgentEvent, AgentStopReason, RunOptions};
 use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
-use crate::message::{ContentBlock, Message};
+use crate::message::{ContentBlock, Message, Role};
 use crate::test_support::{AgentTestBuilder, ScriptedWire, text_turn, tool_call_turn};
+use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
 async fn lifecycle_hooks_fire_and_inject_context() {
@@ -422,6 +423,176 @@ async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
 
     let log = std::fs::read_to_string(&log_file).expect("read hook log");
     assert_eq!(log.trim(), "SessionEnd");
+}
+
+#[tokio::test]
+async fn stop_hook_blocks_and_continues_with_session_and_assistant_context() {
+    let dir = tempdir().expect("create tempdir");
+    let payloads_file = dir.path().join("stop-payloads.jsonl");
+    let end_log = dir.path().join("session-end.log");
+    let store = Arc::new(std::sync::Mutex::new(
+        crate::session::SessionStore::open_in_memory().expect("open session store"),
+    ));
+    let session_id = "session-stop-test";
+    store
+        .lock()
+        .expect("lock store")
+        .create_session(
+            session_id,
+            "stop test",
+            crate::test_support::TEST_MODEL,
+            &dir.path().display().to_string(),
+        )
+        .expect("create session");
+
+    let stop_script = format!(
+        concat!(
+            "payload=$(cat); ",
+            "printf '%s\\n' \"$payload\" >> '{}'; ",
+            "case \"$payload\" in *'\"stop_block_count\":0'*) ",
+            "printf 'run cargo test before stopping\\n' >&2; exit 2 ;; ",
+            "*) exit 0 ;; esac"
+        ),
+        payloads_file.display()
+    );
+    let hooks = HookRunner::new(vec![
+        sh_hook(HookEvent::Stop, None, stop_script),
+        sh_hook(
+            HookEvent::SessionEnd,
+            None,
+            format!(
+                "cat >> '{}'; printf '\\n' >> '{}'",
+                end_log.display(),
+                end_log.display()
+            ),
+        ),
+    ]);
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("first draft"),
+        text_turn("tests pass now"),
+    ]));
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_hooks(hooks)
+        .with_session(store, session_id);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![Message::user("implement feature")],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    let done = events.iter().find_map(|event| match event {
+        AgentEvent::Done {
+            reason,
+            turns,
+            messages,
+        } => Some((reason, *turns, messages)),
+        _ => None,
+    });
+    let (reason, turns, messages) = done.expect("Done event");
+    assert_eq!(reason, &AgentStopReason::Completed(StopReason::EndTurn));
+    assert_eq!(turns, 2);
+    assert!(messages.iter().any(|msg| {
+        msg.role == Role::User
+            && msg.content.iter().any(|block| matches!(
+                block,
+                ContentBlock::Text { text } if text == "Stop blocked by hook: run cargo test before stopping"
+            ))
+    }));
+
+    let stop_lines: Vec<crate::hooks::HookInput> = std::fs::read_to_string(&payloads_file)
+        .expect("read stop payloads")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse stop payload"))
+        .collect();
+    assert_eq!(stop_lines.len(), 2);
+    assert_eq!(stop_lines[0].session_id.as_deref(), Some(session_id));
+    assert_eq!(
+        stop_lines[0].last_assistant_message.as_deref(),
+        Some("first draft")
+    );
+    assert_eq!(stop_lines[0].stop_block_count, Some(0));
+    assert_eq!(
+        stop_lines[1].last_assistant_message.as_deref(),
+        Some("tests pass now")
+    );
+    assert_eq!(stop_lines[1].stop_block_count, Some(1));
+
+    let end_lines: Vec<crate::hooks::HookInput> = std::fs::read_to_string(&end_log)
+        .expect("read session end log")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse session end payload"))
+        .collect();
+    assert_eq!(end_lines.len(), 1);
+    assert_eq!(end_lines[0].session_id.as_deref(), Some(session_id));
+}
+
+#[tokio::test]
+async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
+    let dir = tempdir().expect("create tempdir");
+    let cases = [
+        ("max_stop_blocks cap", 2, 10, 3),
+        ("max_turns cap", 5, 2, 2),
+        ("disabled stop blocks", 0, 10, 1),
+    ];
+
+    for (label, max_stop_blocks, max_turns, expected_turns) in cases {
+        let end_log = dir.path().join(format!("{label}.end"));
+        let hooks = HookRunner::new(vec![
+            sh_hook(
+                HookEvent::Stop,
+                None,
+                "printf 'still incomplete\\n' >&2; exit 2",
+            ),
+            sh_hook(
+                HookEvent::SessionEnd,
+                None,
+                format!("echo end >> '{}'", end_log.display()),
+            ),
+        ]);
+        let turns_script: Vec<_> = (0..=expected_turns)
+            .map(|idx| text_turn(format!("attempt {idx}")))
+            .collect();
+        let wire = Arc::new(ScriptedWire::from_turns(turns_script));
+        let mut config = AgentConfig::new(crate::test_support::TEST_MODEL);
+        config.max_turns = max_turns;
+        config.max_stop_blocks = max_stop_blocks;
+
+        let agent = Agent::new(
+            wire,
+            Arc::new(ToolRegistry::new()),
+            ToolContext::new(dir.path()),
+            config,
+        )
+        .with_hooks(hooks);
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("work")], RunOptions::default())
+            .collect()
+            .await;
+
+        let turns = events
+            .iter()
+            .find_map(|event| match event {
+                AgentEvent::Done { turns, .. } => Some(*turns),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("case `{label}` expected Done"));
+        assert_eq!(turns, expected_turns, "case `{label}`");
+        assert_eq!(
+            std::fs::read_to_string(&end_log)
+                .expect("read end log")
+                .lines()
+                .count(),
+            1,
+            "case `{label}` should fire SessionEnd once"
+        );
+    }
 }
 
 fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {

@@ -21,11 +21,11 @@ use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
-pub(crate) use self::plugins::{SubagentWiring, build_tool_registry, shutdown_plugins};
 use self::plugins::{
-    attach_optional_plugins, build_attachment_resolver, collect_plugin_prompt_sections,
-    resolve_effective_plugins, spawn_plugins_and_hooks,
+    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver,
+    collect_plugin_prompt_sections, resolve_effective_plugins, spawn_plugins_and_hooks,
 };
+pub(crate) use self::plugins::{SubagentWiring, build_tool_registry, shutdown_plugins};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{discover_skills, discover_subagent_roles};
 use crate::WorkspaceArgs;
@@ -78,15 +78,19 @@ impl WorkspaceRuntime {
         state_db_path: Option<&Path>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     ) -> Result<WorkspacePlugins> {
-        let (host_callback, hook_runner, clients) = spawn_plugins_and_hooks(
-            &self.workdir,
-            &self.runtime.extensions.plugins,
-            self.runtime.extensions.hooks.clone(),
+        let model_resolver = self
+            .runtime
+            .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort);
+        let (host_callback, hook_runner, clients) = spawn_plugins_and_hooks(PluginSpawnInputs {
+            workdir: &self.workdir,
+            plugins: &self.runtime.extensions.plugins,
+            hooks: self.runtime.extensions.hooks.clone(),
             state_db_path,
-            &self.wire,
-            &self.runtime.model.wire_model,
+            wire: &self.wire,
+            wire_model: &self.runtime.model.wire_model,
+            model_resolver: Some(model_resolver),
             hint_tx,
-        )
+        })
         .await?;
         let prompt_sections = collect_plugin_prompt_sections(&clients, &self.workdir).await;
         let attachment_resolver = build_attachment_resolver(
@@ -120,19 +124,21 @@ impl WorkspaceRuntime {
         let model_resolver = self
             .runtime
             .build_model_resolver(Arc::clone(&self.wire), agent_cfg.reasoning_effort);
-        let tools = build_tool_registry(
+        let (tools, spawner) = build_tool_registry(
             &plugins.clients,
             &skills,
             SubagentWiring {
                 wire: &self.wire,
                 wire_model: &agent_cfg.model,
                 max_turns: agent_cfg.max_turns,
+                max_stop_blocks: agent_cfg.max_stop_blocks,
                 hooks: &plugins.hook_runner,
                 model_resolver,
                 roles,
             },
         );
         plugins.host_callback.set_tools(Arc::clone(&tools));
+        plugins.host_callback.set_base_spawner(spawner);
 
         let agent = self.build_agent(
             self.workdir.clone(),

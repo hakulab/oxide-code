@@ -30,7 +30,7 @@ pub use self::protocol::{
     OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand, PluginCommandArg, PluginCommandContext,
     PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginError, PluginHint,
     PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
-    REQUEST_CANCELLED, SessionContextSnapshot, ToolCallResult, ToolDefinition,
+    REQUEST_CANCELLED, ReasoningEffort, SessionContextSnapshot, ToolCallResult, ToolDefinition,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;

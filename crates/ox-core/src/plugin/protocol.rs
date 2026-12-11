@@ -8,8 +8,8 @@ pub use ox_protocol::plugin::{
     HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV,
     PROTOCOL_VERSION, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
     PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, SessionContextSnapshot,
-    ToolCallResult, ToolDefinition,
+    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, ReasoningEffort,
+    SessionContextSnapshot, ToolCallResult, ToolDefinition,
 };
 use thiserror::Error;
 
@@ -132,7 +132,7 @@ mod tests {
                 },
             ],
             "hooks": [
-                { "event": "PreToolUse", "matcher": "mcp__*", "on_error": "block" },
+                { "event": "PreToolUse", "matchers": ["mcp__*"], "on_error": "block" },
                 { "event": "Stop" },
             ],
         }))
@@ -193,11 +193,20 @@ mod tests {
             ),
             (
                 HOST_METHOD_COMPLETE,
-                json!({ "prompt": "summarize", "system": "be brief", "max_tokens": 64 }),
+                json!({
+                    "prompt": "summarize",
+                    "system": "be brief",
+                    "max_tokens": 64,
+                    "profile": "fast",
+                    "reasoning_effort": "low",
+                }),
                 HostRequest::Complete(HostCompleteParams {
                     prompt: "summarize".into(),
                     system: Some("be brief".into()),
                     max_tokens: Some(64),
+                    profile: Some("fast".into()),
+                    model: None,
+                    reasoning_effort: Some(ReasoningEffort::Low),
                 }),
             ),
         ];

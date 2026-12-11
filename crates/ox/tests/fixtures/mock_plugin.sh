@@ -45,7 +45,7 @@ run_ext_hook_log() {
     id=$(extract_id "$line")
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"ext","version":"0.1.0","tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}],"hooks":[{"event":"PreToolUse","matcher":"echo_plugin"}]}'
+        reply "$id" '{"name":"ext","version":"0.1.0","tools":[{"name":"echo_plugin","description":"Echo text","input_schema":{"type":"object"}}],"hooks":[{"event":"PreToolUse","matchers":["echo_plugin"]}]}'
         ;;
       *'"method":"prompt/sections"'*)
         reply "$id" '{"sections":[{"name":"plugin_guide","content":"Follow plugin protocol strictly"}]}'

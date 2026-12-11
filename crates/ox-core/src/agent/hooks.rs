@@ -19,28 +19,24 @@ pub(super) async fn run_session_start_hooks(
     } = ctx
         .runtime
         .hooks
-        .run(&HookInput::session_start(&ctx.runtime.tool_ctx.cwd))
+        .run(&HookInput::session_start(&ctx.runtime.tool_ctx.cwd).with_session_id(ctx.session_id()))
         .await
     {
         append_system_context(&mut config.system, &msg);
     }
 
-    if let Some(prompt) = last_user_prompt(messages) {
+    if let Some(prompt) = last_role_text(messages, Role::User) {
         match ctx
             .runtime
             .hooks
-            .run(&HookInput::user_prompt_submit(
-                &ctx.runtime.tool_ctx.cwd,
-                prompt,
-            ))
+            .run(
+                &HookInput::user_prompt_submit(&ctx.runtime.tool_ctx.cwd, prompt)
+                    .with_session_id(ctx.session_id()),
+            )
             .await
         {
             HookOutcome::Block { reason } => {
-                _ = ctx
-                    .runtime
-                    .hooks
-                    .run(&HookInput::session_end(&ctx.runtime.tool_ctx.cwd))
-                    .await;
+                run_session_end_hook(ctx).await;
                 _ = ctx
                     .tx
                     .send(AgentEvent::Error(format!("Blocked by hook: {reason}")));
@@ -72,9 +68,31 @@ pub(super) async fn run_turn_end_hook(ctx: &RunContext, turn: usize) {
         _ = ctx
             .runtime
             .hooks
-            .run(&HookInput::turn_end(&ctx.runtime.tool_ctx.cwd, turn))
+            .run(
+                &HookInput::turn_end(&ctx.runtime.tool_ctx.cwd, turn)
+                    .with_session_id(ctx.session_id()),
+            )
             .await;
     }
+}
+
+pub(super) async fn run_stop_hook(
+    ctx: &RunContext,
+    messages: &[Message],
+    stop_block_count: usize,
+) -> HookOutcome {
+    if ctx.runtime.hooks.is_empty() {
+        return HookOutcome::Allow {
+            system_message: None,
+            updated_input: None,
+        };
+    }
+
+    let input = HookInput::stop(&ctx.runtime.tool_ctx.cwd)
+        .with_session_id(ctx.session_id())
+        .with_last_assistant_message(last_role_text(messages, Role::Assistant))
+        .with_stop_block_count(stop_block_count);
+    ctx.runtime.hooks.run(&input).await
 }
 
 pub(super) async fn run_session_end_hook(ctx: &RunContext) {
@@ -82,33 +100,21 @@ pub(super) async fn run_session_end_hook(ctx: &RunContext) {
         _ = ctx
             .runtime
             .hooks
-            .run(&HookInput::session_end(&ctx.runtime.tool_ctx.cwd))
+            .run(
+                &HookInput::session_end(&ctx.runtime.tool_ctx.cwd)
+                    .with_session_id(ctx.session_id()),
+            )
             .await;
     }
 }
 
-pub(super) async fn finish_run_hooks(ctx: &RunContext) {
-    if !ctx.runtime.hooks.is_empty() {
-        _ = ctx
-            .runtime
-            .hooks
-            .run(&HookInput::stop(&ctx.runtime.tool_ctx.cwd))
-            .await;
-        _ = ctx
-            .runtime
-            .hooks
-            .run(&HookInput::session_end(&ctx.runtime.tool_ctx.cwd))
-            .await;
-    }
-}
-
-fn last_user_prompt(messages: &[Message]) -> Option<String> {
-    let user_msg = messages.iter().rev().find(|m| m.role == Role::User)?;
-    let parts: Vec<&str> = user_msg
+fn last_role_text(messages: &[Message], role: Role) -> Option<String> {
+    let msg = messages.iter().rev().find(|m| m.role == role)?;
+    let parts: Vec<&str> = msg
         .content
         .iter()
         .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
+            ContentBlock::Text { text } if !text.is_empty() => Some(text.as_str()),
             _ => None,
         })
         .collect();

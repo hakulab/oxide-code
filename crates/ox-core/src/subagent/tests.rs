@@ -126,7 +126,7 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
     )]));
     let hooks = HookRunner::new(vec![HookConfig {
         event: HookEvent::SubagentStop,
-        matcher: None,
+        matchers: Vec::new(),
         command: vec![
             "sh".into(),
             "-c".into(),
@@ -147,6 +147,7 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
 
     let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
     assert!(recorded.contains(r#""SubagentStop""#));
+    assert!(recorded.contains(r#""last_assistant_message":"done""#));
 }
 
 #[tokio::test]

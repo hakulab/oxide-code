@@ -168,7 +168,8 @@ async fn run_single_tool(
             arguments.clone(),
             &out.content,
             out.is_error,
-        );
+        )
+        .with_session_id(ctx.session_id());
         match ctx.runtime.hooks.run(&post_input).await {
             HookOutcome::Allow { system_message, .. } => system_message,
             HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
@@ -195,7 +196,8 @@ async fn run_pre_tool_hooks(
     if ctx.runtime.hooks.is_empty() {
         return (None, None);
     }
-    let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone());
+    let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone())
+        .with_session_id(ctx.session_id());
     match ctx.runtime.hooks.run(&pre_input).await {
         HookOutcome::Block { reason } => (
             Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
@@ -229,7 +231,8 @@ async fn check_tool_permission(
             tool_name,
             arguments.clone(),
             None,
-        );
+        )
+        .with_session_id(ctx.session_id());
         ctx.runtime.hooks.evaluate_permission(&perm_input).await
     };
 

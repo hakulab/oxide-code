@@ -90,13 +90,19 @@ impl AcpSessionFactory {
             .ws
             .runtime
             .build_model_resolver(Arc::clone(&self.ws.wire), reasoning_effort);
-        let tools = build_tool_registry(
+        let mut agent_cfg = self
+            .ws
+            .runtime
+            .agent_config(self.explicit_system.clone(), self.max_turns);
+        agent_cfg.reasoning_effort = reasoning_effort;
+        let (tools, spawner) = build_tool_registry(
             &self.plugins.clients,
             &skills,
             SubagentWiring {
                 wire: &self.ws.wire,
                 wire_model: &self.ws.runtime.model.wire_model,
                 max_turns: self.max_turns,
+                max_stop_blocks: agent_cfg.max_stop_blocks,
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
                 roles,
@@ -104,11 +110,7 @@ impl AcpSessionFactory {
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
-        let mut agent_cfg = self
-            .ws
-            .runtime
-            .agent_config(self.explicit_system.clone(), self.max_turns);
-        agent_cfg.reasoning_effort = reasoning_effort;
+        self.plugins.host_callback.set_base_spawner(spawner.clone());
         let agent = self.ws.build_agent(
             workdir.clone(),
             trust_decision,
@@ -121,6 +123,7 @@ impl AcpSessionFactory {
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.set_workdir(workdir.clone());
             host_callback.set_tools(Arc::clone(&tools));
+            host_callback.set_base_spawner(spawner.clone());
         }))
     }
 }
@@ -415,6 +418,7 @@ mod tests {
                         wire_dyn,
                         TEST_MODEL.to_owned(),
                         None,
+                        None,
                     )),
                     hook_runner: HookRunner::new(Vec::new()),
                     clients: Vec::new(),
@@ -486,6 +490,7 @@ mod tests {
             dir_a.path().to_path_buf(),
             Arc::clone(&wire_dyn),
             TEST_MODEL.to_owned(),
+            None,
             None,
         ));
         let factory = AcpSessionFactory {

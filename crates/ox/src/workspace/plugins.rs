@@ -245,27 +245,34 @@ fn is_non_empty_config(value: &Value) -> bool {
     }
 }
 
+pub(super) struct PluginSpawnInputs<'a> {
+    pub(super) workdir: &'a Path,
+    pub(super) plugins: &'a [PluginConfig],
+    pub(super) hooks: Vec<HookConfig>,
+    pub(super) state_db_path: Option<&'a Path>,
+    pub(super) wire: &'a Arc<dyn Wire>,
+    pub(super) wire_model: &'a str,
+    pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
+    pub(super) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+}
+
 pub(super) async fn spawn_plugins_and_hooks(
-    workdir: &Path,
-    plugins: &[PluginConfig],
-    hooks: Vec<HookConfig>,
-    state_db_path: Option<&Path>,
-    wire: &Arc<dyn Wire>,
-    wire_model: &str,
-    hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    inputs: PluginSpawnInputs<'_>,
 ) -> Result<(
     Arc<WorkspaceHostCallback>,
     HookRunner,
     Vec<Arc<PluginClient>>,
 )> {
     let callback = Arc::new(WorkspaceHostCallback::new(
-        workdir.to_path_buf(),
-        Arc::clone(wire),
-        wire_model.to_owned(),
-        hint_tx,
+        inputs.workdir.to_path_buf(),
+        Arc::clone(inputs.wire),
+        inputs.wire_model.to_owned(),
+        inputs.model_resolver,
+        inputs.hint_tx,
     ));
-    let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
-    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
+    let clients =
+        spawn_plugins(inputs.plugins, Arc::clone(&callback), inputs.state_db_path).await?;
+    let hook_runner = HookRunner::new(inputs.hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
     Ok((callback, hook_runner, clients))
 }
@@ -281,12 +288,16 @@ async fn spawn_plugins(
         if !plugin_cfg.is_enabled() {
             continue;
         }
-        let scoped: Arc<dyn HostCallback> = Arc::new(ScopedHostCallback {
-            plugin_name: plugin_cfg.name.clone(),
-            inner: Arc::clone(&callback),
-        });
-        match PluginClient::spawn(plugin_cfg, scoped, state_db_path).await {
-            Ok(client) => clients.push(Arc::new(client)),
+        let scoped = Arc::new(ScopedHostCallback::new(
+            plugin_cfg.name.clone(),
+            Arc::clone(&callback),
+        ));
+        let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
+        match PluginClient::spawn(plugin_cfg, host_callback, state_db_path).await {
+            Ok(client) => {
+                scoped.set_manifest_name(client.manifest().name.clone());
+                clients.push(Arc::new(client));
+            }
 
             Err(err) => {
                 shutdown_plugins(&clients).await;
@@ -309,6 +320,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) wire: &'a Arc<dyn Wire>,
     pub(crate) wire_model: &'a str,
     pub(crate) max_turns: usize,
+    pub(crate) max_stop_blocks: usize,
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) roles: Arc<SubagentRoleRegistry>,
@@ -318,7 +330,7 @@ pub(crate) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     skills: &Arc<SkillRegistry>,
     subagent: SubagentWiring<'_>,
-) -> Arc<ToolRegistry> {
+) -> (Arc<ToolRegistry>, AgentSpawner) {
     let mut base_registry = ToolRegistry::new();
     for client in plugins {
         register_plugin_tools(&mut base_registry, client);
@@ -335,14 +347,15 @@ pub(crate) fn build_tool_registry(
         subagent.wire_model,
     )
     .with_max_turns(subagent.max_turns)
+    .with_max_stop_blocks(subagent.max_stop_blocks)
     .with_hooks(subagent.hooks.clone())
     .with_model_resolver(subagent.model_resolver)
     .with_roles(subagent.roles);
 
     let mut root_registry = (*base_tools).clone();
-    root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
+    root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
 
-    Arc::new(root_registry)
+    (Arc::new(root_registry), spawner)
 }
 
 pub(super) fn build_attachment_resolver(
@@ -401,7 +414,7 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use indoc::indoc;
-    use ox_core::agent::DEFAULT_MAX_TURNS;
+    use ox_core::agent::{DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
     use ox_core::client::{ClientError, EventStream, Request, Wire};
     use ox_core::hooks::HookRunner;
     use ox_core::memory::MemoryConfig;
@@ -751,13 +764,14 @@ mod tests {
                 BTreeMap::new(),
                 ox_core::catalog::ModelCatalog::default(),
             ));
-            let tools = build_tool_registry(
+            let (tools, _spawner) = build_tool_registry(
                 &[],
                 &skills,
                 SubagentWiring {
                     wire: &wire,
                     wire_model: TEST_MODEL,
                     max_turns: DEFAULT_MAX_TURNS,
+                    max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
                     hooks: &hooks,
                     model_resolver: resolver,
                     roles: Arc::new(ox_core::subagent::SubagentRoleRegistry::new()),
@@ -935,6 +949,7 @@ mod tests {
             workdir.to_path_buf(),
             Arc::new(EmptyWire),
             TEST_MODEL.to_owned(),
+            None,
             None,
         ))
     }

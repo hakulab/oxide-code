@@ -152,7 +152,7 @@ The result may also include an optional `view` object carrying an opaque ANSI-re
 
 ## `hook/invoke`
 
-Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks.
+Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks (including optional `session_id`, `last_assistant_message`, and `stop_block_count`).
 
 Request:
 
@@ -164,6 +164,7 @@ Request:
   "params": {
     "event": "PreToolUse",
     "cwd": "/workspace",
+    "session_id": "session-1",
     "tool_name": "bash",
     "tool_input": { "command": "ls" }
   }
@@ -242,9 +243,7 @@ Response:
   "jsonrpc": "2.0",
   "id": 8,
   "result": {
-    "blocks": [
-      { "type": "text", "text": "Extracted document summary..." }
-    ]
+    "blocks": [{ "type": "text", "text": "Extracted document summary..." }]
   }
 }
 ```
@@ -262,12 +261,7 @@ Request:
   "method": "compaction/compact",
   "params": {
     "messages": [
-      {
-        "role": "user",
-        "content": [
-          { "type": "text", "text": "Fix the failing parser test." }
-        ]
-      }
+      { "role": "user", "content": [{ "type": "text", "text": "Fix the failing parser test." }] }
     ],
     "previous_summary": "Optional prior summary for incremental compaction",
     "focus": "Preserve file paths and error messages",

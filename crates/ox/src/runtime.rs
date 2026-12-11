@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
-use ox_core::agent::AgentConfig;
+use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
@@ -36,6 +36,7 @@ pub(crate) struct ModelRuntime {
 #[derive(Debug, Default)]
 pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
+    pub(crate) max_stop_blocks: Option<usize>,
     pub(crate) plugins: Vec<PluginConfig>,
     pub(crate) memory: MemoryConfig,
     pub(crate) attachments: AttachmentsConfig,
@@ -83,6 +84,10 @@ impl ResolvedRuntime {
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
             max_turns,
+            max_stop_blocks: self
+                .extensions
+                .max_stop_blocks
+                .unwrap_or(DEFAULT_MAX_STOP_BLOCKS),
             context_window: self.model.context_window,
             compaction: self.extensions.compaction.clone(),
         }
@@ -323,6 +328,7 @@ fn resolve_runtime_from_config(
         },
         extensions: WorkspaceExtensions {
             hooks: cfg.hooks,
+            max_stop_blocks: cfg.max_stop_blocks,
             plugins: cfg.plugins,
             memory: cfg.memory,
             attachments: cfg.attachments,
@@ -560,7 +566,7 @@ mod tests {
 
             [[hooks]]
             event = "PreToolUse"
-            matcher = "bash"
+            matchers = ["bash"]
             command = ["sh", "-c", "exit 0"]
 
             [[plugins]]

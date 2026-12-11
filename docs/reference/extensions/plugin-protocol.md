@@ -95,7 +95,7 @@ Response:
     "hooks": [
       {
         "event": "PreToolUse",
-        "matcher": "bash",
+        "matchers": ["bash"],
         "on_error": "allow"
       }
     ],
@@ -161,13 +161,15 @@ The host handles each incoming request, writes the JSON-RPC response (`result` o
 
 Standardized `host/*` callback methods:
 
-| Method                | Params                              | Result                           |
-| --------------------- | ----------------------------------- | -------------------------------- |
-| `host/log`            | `{ level, message, target? }`       | `{}` (or sent as a notification) |
-| `host/ask_permission` | `{ tool_name, arguments, reason? }` | `{ decision, reason? }`          |
-| `host/invoke_tool`    | `{ name, arguments }`               | `{ content, is_error? }`         |
-| `host/complete`       | `{ prompt, system?, max_tokens? }`  | `{ content }`                    |
-| `host/emit_hint`      | `{ id, text, priority? }`           | `{ accepted, reason? }`          |
+| Method                | Params                                                                  | Result                           |
+| --------------------- | ----------------------------------------------------------------------- | -------------------------------- |
+| `host/log`            | `{ level, message, target? }`                                           | `{}` (or sent as a notification) |
+| `host/ask_permission` | `{ tool_name, arguments, reason? }`                                     | `{ decision, reason? }`          |
+| `host/invoke_tool`    | `{ name, arguments }`                                                   | `{ content, is_error? }`         |
+| `host/complete`       | `{ prompt, system?, max_tokens?, profile?, model?, reasoning_effort? }` | `{ content }`                    |
+| `host/emit_hint`      | `{ id, text, priority? }`                                               | `{ accepted, reason? }`          |
+
+`host/complete` resolves an optional `profile` or `model` (mutually exclusive) through the host's `[profiles]`, `[models]`, and `[providers]` tables and applies optional `reasoning_effort` (`"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`) and `max_tokens`. When a plugin invokes `invoke_subagent` via `host/invoke_tool`, the host excludes the calling plugin from the child's hook runner and sets `max_stop_blocks = 0` to prevent re-entrant deadlocks and recursive `Stop` loops.
 
 Plugin hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `host/emit_hint` returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
 
