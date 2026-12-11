@@ -259,7 +259,11 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
         Theme::by_name("catppuccin-latte").expect("catppuccin-latte palette should load");
     let mut cache = MarkdownCache::new();
 
-    let first = "---\n\nTwo";
+    let first = indoc! {"
+        ---
+
+        Two"
+    };
     let default_opts = MarkdownOptions::new(&default_theme);
     let lines = render_markdown_incremental(&mut cache, first, &default_opts);
     assert_eq!(lines, render_markdown(first, &default_opts));
@@ -288,7 +292,11 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
     assert_eq!(ascii, render_markdown(first, &ascii_opts));
     assert_ne!(ascii, narrow);
 
-    let diverged = "# Different\n\nBody";
+    let diverged = indoc! {"
+        # Different
+
+        Body"
+    };
     let diverged_lines = render_markdown_incremental(&mut cache, diverged, &latte_opts);
     assert_eq!(diverged_lines, render_markdown(diverged, &latte_opts));
 }

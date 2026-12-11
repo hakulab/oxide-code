@@ -216,17 +216,34 @@ mod tests {
         assert_eq!(parsed.get("name"), Some("demo"));
         assert_eq!(parsed.body, "Body\r\n");
 
-        let ellipsis = "---\nname: demo\n...\n\nBody after ellipsis.\n";
+        let ellipsis = indoc! {"
+            ---
+            name: demo
+            ...
+
+            Body after ellipsis.
+        "};
         let parsed = parse(ellipsis).expect("parse ellipsis delimiter");
         assert_eq!(parsed.get("name"), Some("demo"));
         assert_eq!(parsed.body, "Body after ellipsis.\n");
 
-        let empty = parse("---\n---\nBody\n").expect("parse empty frontmatter");
+        let empty = parse(indoc! {"
+            ---
+            ---
+            Body
+        "})
+        .expect("parse empty frontmatter");
         assert!(empty.fields.is_empty());
         assert!(empty.lists.is_empty());
         assert_eq!(empty.body, "Body\n");
 
-        let comment_only = parse("---\n# only a comment\n...\nBody\n").expect("parse comment-only");
+        let comment_only = parse(indoc! {"
+            ---
+            # only a comment
+            ...
+            Body
+        "})
+        .expect("parse comment-only");
         assert!(comment_only.fields.is_empty());
         assert!(comment_only.lists.is_empty());
         assert_eq!(comment_only.body, "Body\n");

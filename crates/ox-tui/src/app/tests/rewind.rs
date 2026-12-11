@@ -353,7 +353,11 @@ fn apply_rewind_keeps_messages_and_entries_in_sync_with_injected_shell_turns() {
 
     assert_eq!(
         app.apply_rewind(1, false).as_deref(),
-        Some("$ git status\n(exit 0)\nclean")
+        Some(indoc! {"
+            $ git status
+            (exit 0)
+            clean"
+        })
     );
     assert_eq!(app.messages().len(), 2);
     assert_eq!(
