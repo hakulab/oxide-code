@@ -23,8 +23,7 @@ mod blocks;
 /// Maximum number of JSON object keys inlined in a header argument summary.
 const MAX_INLINE_SUMMARY_KEYS: usize = 3;
 
-/// Minimum display width reserved for a truncated target when sharing space with a badge or
-/// duration.
+/// Minimum display width reserved for a target sharing space with a badge or duration.
 const MIN_TARGET_COLS: usize = 4;
 
 /// Borrowed view of a [`crate::app::TranscriptEntry::ToolCall`] passed to [`render_tool_call`].
@@ -217,7 +216,7 @@ pub(super) fn render_tool_call(
 }
 
 /// Returns the vertical rail style for tool and shell body gutters.
-pub(super) const fn rail_style(is_error: bool, theme: &Theme) -> Style {
+const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     if is_error {
         theme.tool.error
     } else {
@@ -226,7 +225,7 @@ pub(super) const fn rail_style(is_error: bool, theme: &Theme) -> Style {
 }
 
 /// Expands horizontal tabs to four spaces so wrapping and highlighting use consistent widths.
-pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
+fn expand_tabs(line: &str) -> Cow<'_, str> {
     if line.contains('\t') {
         Cow::Owned(line.replace('\t', "    "))
     } else {
@@ -236,7 +235,7 @@ pub(super) fn expand_tabs(line: &str) -> Cow<'_, str> {
 
 /// Strips ANSI CSI / OSC escape sequences, stray `\r`, and C0 / C1 control characters while
 /// preserving tabs for subsequent expansion.
-pub(super) fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
+fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     if line.chars().all(|c| !c.is_control() || c == '\t') {
         return Cow::Borrowed(line);
     }
@@ -301,7 +300,7 @@ pub(super) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
 }
 
 /// Formats a duration of at least one second as a compact human-readable label.
-pub(super) fn format_duration(duration: Duration) -> Option<String> {
+fn format_duration(duration: Duration) -> Option<String> {
     let secs = duration.as_secs();
     if secs < 1 {
         return None;
@@ -651,7 +650,7 @@ pub(super) fn build_header_line(
 }
 
 /// Splits raw tool arguments into a concise header target and an optional overflow block.
-pub(super) fn summarize_args(arguments: &str) -> (Option<String>, Option<DisplayBlock>) {
+fn summarize_args(arguments: &str) -> (Option<String>, Option<DisplayBlock>) {
     let trimmed = arguments.trim();
     if trimmed.is_empty() || trimmed == "{}" {
         return (None, None);

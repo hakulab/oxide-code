@@ -149,17 +149,16 @@ impl FromStr for KeyChord {
             });
         }
 
-        let code =
-            parse_key_code(key_trimmed, modifiers).ok_or_else(|| KeymapError::InvalidChord {
-                chord: input.to_owned(),
-                reason: "unknown key name",
-            })?;
+        let code = parse_key_code(key_trimmed).ok_or_else(|| KeymapError::InvalidChord {
+            chord: input.to_owned(),
+            reason: "unknown key name",
+        })?;
 
-        Ok(Self { code, modifiers })
+        Ok(Self::new(code, modifiers))
     }
 }
 
-fn parse_key_code(token: &str, modifiers: KeyModifiers) -> Option<KeyCode> {
+fn parse_key_code(token: &str) -> Option<KeyCode> {
     let lower = token.to_ascii_lowercase();
     match lower.as_str() {
         "enter" | "return" => return Some(KeyCode::Enter),
@@ -195,12 +194,7 @@ fn parse_key_code(token: &str, modifiers: KeyModifiers) -> Option<KeyCode> {
         return None;
     }
 
-    let normalized = if !modifiers.is_empty() && ch.is_ascii_alphabetic() {
-        ch.to_ascii_lowercase()
-    } else {
-        ch
-    };
-    Some(KeyCode::Char(normalized))
+    Some(KeyCode::Char(ch))
 }
 
 impl fmt::Display for KeyChord {

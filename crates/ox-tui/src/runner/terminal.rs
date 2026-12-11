@@ -127,7 +127,7 @@ fn leave_screen(
     execute!(writer, DisableBracketedPaste, LeaveAlternateScreen)
 }
 
-pub(super) fn suspend_terminal(
+fn suspend_terminal(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     mouse_capture: bool,
     keyboard_enhancement: bool,

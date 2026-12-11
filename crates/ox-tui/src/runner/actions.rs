@@ -477,7 +477,7 @@ pub(super) fn spawn_plugin_command(
     args: String,
     viewport: (u16, u16),
 ) {
-    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, false, None);
+    spawn_plugin_command_inner(app, tx, plugin, command, args, viewport, None);
 }
 
 pub(super) fn spawn_plugin_view_resize_refresh(
@@ -487,7 +487,7 @@ pub(super) fn spawn_plugin_view_resize_refresh(
     command: String,
     args: String,
     viewport: (u16, u16),
-    expected_generation: u64,
+    resize_generation: u64,
 ) {
     spawn_plugin_command_inner(
         app,
@@ -496,15 +496,10 @@ pub(super) fn spawn_plugin_view_resize_refresh(
         command,
         args,
         viewport,
-        true,
-        Some(expected_generation),
+        Some(resize_generation),
     );
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "dispatches both interactive and resize-refresh plugin command invocations"
-)]
 fn spawn_plugin_command_inner(
     app: &mut App,
     tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
@@ -512,11 +507,10 @@ fn spawn_plugin_command_inner(
     command: String,
     args: String,
     viewport: (u16, u16),
-    is_resize_refresh: bool,
-    expected_generation: Option<u64>,
+    resize_generation: Option<u64>,
 ) {
     let Some(client) = app.plugin_by_name(&plugin) else {
-        if !is_resize_refresh {
+        if resize_generation.is_none() {
             app.push_system_message(format!("plugin `{plugin}` is not available"));
         }
         return;
@@ -550,8 +544,7 @@ fn spawn_plugin_command_inner(
             command,
             args,
             viewport,
-            is_resize_refresh,
-            expected_generation,
+            resize_generation,
             parsed_view,
             result,
         });
@@ -564,10 +557,9 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     active_turn: &mut ActiveTurn,
     host: &mut H,
 ) {
-    if outcome.is_resize_refresh {
+    if let Some(expected_generation) = outcome.resize_generation {
         if outcome.result.is_ok()
             && let Some(view) = outcome.parsed_view
-            && let Some(expected_generation) = outcome.expected_generation
         {
             _ = app.apply_plugin_view_resize(
                 &outcome.plugin,

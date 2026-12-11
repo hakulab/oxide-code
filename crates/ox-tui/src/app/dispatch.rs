@@ -165,7 +165,7 @@ impl App {
         if self.overlay.is_some() {
             self.pending_chord = None;
             self.pending_quit = None;
-            return self.handle_overlay_key(key);
+            return self.handle_overlay_key(key, now);
         }
 
         if self.composer.active_trigger.is_some() {
@@ -200,7 +200,7 @@ impl App {
 
         if self.overlay.is_some() {
             self.pending_quit = None;
-            return self.complete_overlay(OverlayOutcome::Dismissed);
+            return self.complete_overlay(OverlayOutcome::Dismissed, now);
         }
 
         if self.composer.active_trigger.is_some() {
@@ -298,12 +298,16 @@ impl App {
         }
     }
 
-    fn handle_overlay_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+    fn handle_overlay_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         let outcome = self.overlay.as_mut()?.overlay.handle_key(key)?;
-        self.complete_overlay(outcome)
+        self.complete_overlay(outcome, now)
     }
 
-    pub(super) fn complete_overlay(&mut self, outcome: OverlayOutcome) -> Option<AppAction> {
+    pub(super) fn complete_overlay(
+        &mut self,
+        outcome: OverlayOutcome,
+        now: Instant,
+    ) -> Option<AppAction> {
         self.last_click = None;
         let kind = self.overlay.take()?.kind;
         let palette_target = match &outcome {
@@ -327,12 +331,12 @@ impl App {
             return action;
         }
         if let Some(target) = palette_target {
-            return self.execute_palette_target(target);
+            return self.execute_palette_target(target, now);
         }
         None
     }
 
-    fn execute_palette_target(&mut self, target: PaletteTarget) -> Option<AppAction> {
+    fn execute_palette_target(&mut self, target: PaletteTarget, now: Instant) -> Option<AppAction> {
         match target {
             PaletteTarget::SlashCommand(name) => {
                 let ctx = self.command_context();
@@ -341,7 +345,7 @@ impl App {
                     .and_then(|effect| self.apply_command_effect(effect))
             }
 
-            PaletteTarget::KeyAction(action) => self.execute_command_id(action, Instant::now()),
+            PaletteTarget::KeyAction(action) => self.execute_command_id(action, now),
         }
     }
 

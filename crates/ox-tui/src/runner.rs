@@ -223,7 +223,7 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum SignalEvent {
+enum SignalEvent {
     Terminate,
     Continue,
 }
@@ -265,8 +265,7 @@ struct PluginCommandOutcome {
     command: String,
     args: String,
     viewport: (u16, u16),
-    is_resize_refresh: bool,
-    expected_generation: Option<u64>,
+    resize_generation: Option<u64>,
     parsed_view: Option<CachedPluginView>,
     result: Result<PluginCommandOutput, PluginError>,
 }
