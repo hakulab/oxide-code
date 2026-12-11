@@ -686,6 +686,13 @@ async fn headless_agent_run_never_fires_prompt_wait_hook() {
     );
 }
 
+fn single_read_tool_wire() -> Arc<dyn Wire> {
+    Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "read", json!({ "path": "note.txt" })),
+        text_turn("ok"),
+    ]))
+}
+
 fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
     HookRunner::new(vec![sh_hook(
         HookEvent::PermissionRequest,
@@ -700,11 +707,4 @@ fn read_jsonl_hook_inputs(path: &std::path::Path) -> Vec<crate::hooks::HookInput
         .lines()
         .map(|line| serde_json::from_str(line).expect("parse hook payload"))
         .collect()
-}
-
-fn single_read_tool_wire() -> Arc<dyn Wire> {
-    Arc::new(ScriptedWire::from_turns([
-        tool_call_turn("c1", "read", json!({ "path": "note.txt" })),
-        text_turn("ok"),
-    ]))
 }

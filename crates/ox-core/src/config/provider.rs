@@ -300,7 +300,7 @@ mod tests {
             ),
             (
                 "invalid utf-8",
-                vec!["sh".into(), "-c".into(), "printf '\\377\\376'".into()],
+                vec!["sh".into(), "-c".into(), r"printf '\377\376'".into()],
                 None,
                 |err| matches!(err, ConfigError::AuthCommandUtf8 { .. }),
             ),

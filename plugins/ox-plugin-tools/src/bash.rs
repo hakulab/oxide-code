@@ -770,7 +770,7 @@ mod tests {
 
         let out = execute(
             &ctx,
-            json!({ "command": "awk 'BEGIN { for (i = 0; i < 80000; i++) printf \"a\" }'" }),
+            json!({ "command": r#"awk 'BEGIN { for (i = 0; i < 80000; i++) printf "a" }'"# }),
         )
         .await
         .expect("oversized stdout");
@@ -790,7 +790,7 @@ mod tests {
         let out = execute(
             &ctx,
             json!({
-                "command": "awk 'BEGIN { for (i = 0; i < 80000; i++) printf \"e\" > \"/dev/stderr\"; printf \"TAIL_MARKER\" > \"/dev/stderr\" }'; exit 1"
+                "command": r#"awk 'BEGIN { for (i = 0; i < 80000; i++) printf "e" > "/dev/stderr"; printf "TAIL_MARKER" > "/dev/stderr" }'; exit 1"#
             }),
         )
         .await

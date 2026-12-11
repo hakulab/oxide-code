@@ -1128,7 +1128,7 @@ mod tests {
         let cases = [
             (
                 "valid_json",
-                "{\"a\":1,\"b\":[2,3]}",
+                r#"{"a":1,"b":[2,3]}"#,
                 false,
                 Some(ToolDisplay {
                     summary: None,
