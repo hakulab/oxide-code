@@ -548,7 +548,7 @@ fn render_pending_steering_strip_above_input() {
     app.submit_user_message("initial".into(), Vec::new());
     app.set_turn_started_at(None);
 
-    let (tx, mut rx) = steering_channel();
+    let (tx, rx) = steering_channel();
     app.set_active_steering(Some(tx.clone()));
 
     let empty_screen = render_to_string(&app, 80, 14);
@@ -633,7 +633,7 @@ fn render_pending_steering_strip_above_input() {
     assert!(render_to_string(&app, 80, 14).contains("Queued:"));
     assert!(app.handle_key(ctrl('c')).is_some());
     assert!(!render_to_string(&app, 80, 14).contains("Queued:"));
-    drop(rx.recv());
+    drop(rx);
 }
 
 #[test]

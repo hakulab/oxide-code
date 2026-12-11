@@ -61,6 +61,9 @@ struct RecordingParser {
 }
 
 impl SseParser for RecordingParser {
+    const PROVIDER: &'static str = "test";
+    type Event = ();
+
     fn on_data(
         &mut self,
         payload: &str,
@@ -68,6 +71,13 @@ impl SseParser for RecordingParser {
     ) {
         self.payloads.push(payload.to_owned());
         pending.push_back(Ok(ResponseEvent::TextDelta(payload.to_owned())));
+    }
+
+    fn on_event(
+        &mut self,
+        _event: Self::Event,
+        _pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
     }
 
     fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {

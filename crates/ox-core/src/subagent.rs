@@ -284,12 +284,7 @@ impl AgentSpawner {
         }
 
         if include_invoke {
-            let mut narrowed = ToolRegistry::new();
-            for tool_spec in child.specs() {
-                if let Some(tool) = child.get(&tool_spec.name) {
-                    narrowed.register(tool);
-                }
-            }
+            let mut narrowed = child.clone();
             if let Some(parent_invoke) = self.tools.get(INVOKE_SUBAGENT_TOOL_NAME) {
                 narrowed.register(parent_invoke);
             }

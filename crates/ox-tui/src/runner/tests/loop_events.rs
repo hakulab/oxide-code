@@ -62,7 +62,7 @@ async fn run_loop_submits_prompt_streams_response_and_quits() {
                         .with_cancel(cancel),
                 )
             },
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
     )
@@ -106,7 +106,7 @@ async fn run_loop_recovers_to_idle_on_unexpected_stream_close() {
             &mut app,
             &mut events,
             |_, _, _| Box::pin(stream::empty()),
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
     )
@@ -249,7 +249,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         &mut app,
         &mut ok_events,
         |_, _, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
+        |_| Ok(()),
         |_, initial| Ok(EditorOutcome::Updated(format!("{initial}from editor"))),
     )
     .await
@@ -264,7 +264,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         &mut err_app,
         &mut err_events,
         |_, _, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
+        |_| Ok(()),
         |_, _| Ok(EditorOutcome::Failed(anyhow::anyhow!("editor crashed"))),
     )
     .await
@@ -284,7 +284,7 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         &mut fatal_app,
         &mut fatal_events,
         |_, _, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
+        |_| Ok(()),
         |_, _| anyhow::bail!("failed to restore terminal"),
     )
     .await
@@ -464,15 +464,19 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
             move |_messages, mut steering, _cancel| {
                 let steer_tx = steer_tx.clone();
                 Box::pin(stream::once(async move {
-                    for _ in 0..2 {
-                        if let Some(item) = steering.recv().await {
+                    let mut received = 0;
+                    while received < 2 {
+                        if let Some(item) = steering.try_recv() {
                             _ = steer_tx.send(item);
+                            received += 1;
+                        } else {
+                            tokio::task::yield_now().await;
                         }
                     }
                     AgentEvent::TextDelta("steered ok".into())
                 }))
             },
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
     )
@@ -524,7 +528,7 @@ async fn run_loop_routes_paste_and_expands_chips_for_external_editor() {
         &mut app,
         &mut events,
         |_, _, _| Box::pin(stream::empty()),
-        |_, _| Ok(()),
+        |_| Ok(()),
         |_, initial| {
             editor_seen = Some(initial.to_owned());
             Ok(EditorOutcome::Updated("edited".into()))
@@ -652,7 +656,7 @@ async fn run_loop_coalesces_burst_streaming_events_and_renders_final_state() {
                 });
                 Box::pin(stream::iter(burst))
             },
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
     )
@@ -779,7 +783,7 @@ where
                     poll
                 }))
             },
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
         async {
@@ -888,7 +892,7 @@ async fn run_loop_ticks_spinner_only_while_busy() {
             &mut busy_app,
             &mut busy_events,
             |_, _, _| Box::pin(stream::pending()),
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
     )
@@ -1058,7 +1062,7 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
                 }
                 Box::pin(stream::pending())
             },
-            |_, _| Ok(()),
+            |_| Ok(()),
             |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
         ),
         driver,

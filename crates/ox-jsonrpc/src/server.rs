@@ -125,7 +125,7 @@ impl Drop for InFlightGuard {
 /// `$/cancelRequest` cancellation and graceful shutdown draining.
 ///
 /// Parse and protocol-version errors are answered automatically. `$/cancelRequest` notifications
-/// cancel the [`CancellationToken`] associated with the matching in-flight request ID; other
+/// cancel the [`CancellationToken`] associated with the matching in-flight request ID, while other
 /// notifications are ignored.
 ///
 /// On EOF or [`ConcurrentAction::Shutdown`], all in-flight request tokens are cancelled and tasks

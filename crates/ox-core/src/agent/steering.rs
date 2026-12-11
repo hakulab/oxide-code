@@ -3,7 +3,6 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
 use super::{AgentEvent, RunContext};
@@ -48,13 +47,11 @@ impl SteeringMessage {
     }
 
     /// Returns `true` when the message contains neither non-whitespace text nor attachments.
-    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.text.trim().is_empty() && self.attachments.is_empty()
     }
 
     /// Converts this steering payload into a wire-neutral user [`Message`].
-    #[must_use]
     pub fn to_message(&self) -> Message {
         Message::user_with_attachments(self.text.clone(), self.attachments.clone())
     }
@@ -77,38 +74,13 @@ struct SteeringState {
     queue: VecDeque<(SteeringMessage, SteeringMode)>,
     cancel: CancellationToken,
     closed: bool,
-    senders: usize,
 }
 
 /// Sender half of a mid-stream steering queue passed to frontends while an [`Agent`](super::Agent)
 /// is running.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct SteeringSender {
     state: Arc<Mutex<SteeringState>>,
-    notify: Arc<Notify>,
-}
-
-impl Clone for SteeringSender {
-    fn clone(&self) -> Self {
-        crate::lock_unpoisoned(&self.state).senders += 1;
-        Self {
-            state: Arc::clone(&self.state),
-            notify: Arc::clone(&self.notify),
-        }
-    }
-}
-
-impl Drop for SteeringSender {
-    fn drop(&mut self) {
-        let last_sender = {
-            let mut state = crate::lock_unpoisoned(&self.state);
-            state.senders = state.senders.saturating_sub(1);
-            state.senders == 0
-        };
-        if last_sender {
-            self.notify.notify_waiters();
-        }
-    }
 }
 
 impl SteeringSender {
@@ -128,19 +100,16 @@ impl SteeringSender {
                 state.cancel.cancel();
             }
             state.queue.push_back((message, mode));
-            self.notify.notify_one();
         }
         Ok(())
     }
 
     /// Atomically removes and returns the most recently queued steering message, if any.
-    #[must_use]
     pub fn pop_last(&self) -> Option<(SteeringMessage, SteeringMode)> {
         crate::lock_unpoisoned(&self.state).queue.pop_back()
     }
 
     /// Returns a FIFO snapshot of currently queued steering messages.
-    #[must_use]
     pub fn snapshot(&self) -> Vec<SteeringMessage> {
         crate::lock_unpoisoned(&self.state)
             .queue
@@ -150,19 +119,16 @@ impl SteeringSender {
     }
 
     /// Returns `true` when no steering messages are queued.
-    #[must_use]
     pub fn is_empty(&self) -> bool {
         crate::lock_unpoisoned(&self.state).queue.is_empty()
     }
 
     /// Returns the number of currently queued steering messages.
-    #[must_use]
     pub fn len(&self) -> usize {
         crate::lock_unpoisoned(&self.state).queue.len()
     }
 
     /// Returns `true` when the corresponding [`SteeringReceiver`] has been dropped.
-    #[must_use]
     pub fn is_closed(&self) -> bool {
         crate::lock_unpoisoned(&self.state).closed
     }
@@ -173,7 +139,6 @@ impl SteeringSender {
 #[derive(Debug)]
 pub struct SteeringReceiver {
     state: Arc<Mutex<SteeringState>>,
-    notify: Arc<Notify>,
     parent_cancel: Option<CancellationToken>,
 }
 
@@ -184,23 +149,9 @@ impl Drop for SteeringReceiver {
 }
 
 impl SteeringReceiver {
-    /// Receives the next queued steering message, waiting until one arrives or all senders drop.
-    pub async fn recv(&mut self) -> Option<(SteeringMessage, SteeringMode)> {
-        loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            {
-                let mut state = crate::lock_unpoisoned(&self.state);
-                if let Some(item) = state.queue.pop_front() {
-                    return Some(item);
-                }
-                if state.senders == 0 {
-                    return None;
-                }
-            }
-            notified.await;
-        }
+    /// Removes and returns the next queued steering message, if any.
+    pub fn try_recv(&mut self) -> Option<(SteeringMessage, SteeringMode)> {
+        crate::lock_unpoisoned(&self.state).queue.pop_front()
     }
 
     pub(super) fn attach_parent_cancel(&mut self, parent: CancellationToken) {
@@ -238,17 +189,13 @@ pub fn steering_channel() -> (SteeringSender, SteeringReceiver) {
         queue: VecDeque::new(),
         cancel: CancellationToken::new(),
         closed: false,
-        senders: 1,
     }));
-    let notify = Arc::new(Notify::new());
     (
         SteeringSender {
             state: Arc::clone(&state),
-            notify: Arc::clone(&notify),
         },
         SteeringReceiver {
             state,
-            notify,
             parent_cancel: None,
         },
     )
@@ -284,11 +231,4 @@ pub(super) fn inject_steering(
     }
 
     Ok(count)
-}
-
-pub(super) async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
-    match cancel {
-        Some(token) => token.cancelled().await,
-        None => std::future::pending().await,
-    }
 }

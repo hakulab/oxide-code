@@ -1,32 +1,25 @@
 mod compaction;
 mod core;
 mod hooks;
-mod session;
 mod skills;
 mod steering;
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 
-use super::{Agent, PermissionHandler};
+use super::PermissionHandler;
 use crate::client::{ClientError, ResponseEvent, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
 use crate::message::ToolSpec;
-use crate::test_support::AgentTestBuilder;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
-
-fn empty_agent(cwd: &Path) -> Agent {
-    AgentTestBuilder::new(cwd).build()
-}
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {
     HookConfig {
         event,
         matcher: matcher.map(str::to_owned),
-        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        command: vec!["sh".into(), "-c".into(), script.into()],
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }

@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use super::tools::inject_always_active_skills;
-use super::{Agent, AgentConfig, AgentEvent, RunContext, SystemPromptRefresher};
+use super::{Agent, AgentConfig, AgentEvent, AgentRuntime, RunContext, SystemPromptRefresher};
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
@@ -33,32 +33,23 @@ impl Agent {
         .await
     }
 
-    /// Compacts [`Agent::history`] in place, persisting a non-destructive compaction record when a
+    /// Compacts `messages` in place, persisting a non-destructive compaction record when a
     /// [`SessionStore`] is attached and refreshing [`AgentConfig::system`] when a
     /// [`SystemPromptRefresher`] is configured.
     pub async fn compact(
         &mut self,
+        messages: &mut Vec<Message>,
         trigger: CompactionTrigger,
         focus: Option<&str>,
     ) -> Result<CompactionOutcome, CompactionError> {
-        let hook_guidance = self.run_pre_compact_hooks(trigger, focus).await;
-        let req = CompactRequest {
-            model: &self.config.model,
-            cwd: &self.runtime.tool_ctx.cwd,
-            config: &self.config.compaction,
-            skills: &self.runtime.skills,
-            plugins: self.runtime.plugins.as_deref(),
-            trigger,
-            focus,
-            hook_guidance: hook_guidance.as_deref(),
-        };
-        let (mut next_messages, mut outcome) = compact_messages(&req, &self.history).await?;
+        let (mut next_messages, mut outcome) =
+            run_compaction(&self.runtime, &self.config, messages, trigger, focus).await?;
 
         if let Some((store, session_id)) = &self.runtime.session {
             persist_compaction(store, session_id, &mut outcome, &mut next_messages)?;
         }
 
-        self.history = next_messages;
+        *messages = next_messages;
         refresh_system_prompt(
             self.runtime.system_refresher.as_ref(),
             &mut self.config.system,
@@ -80,27 +71,15 @@ pub(super) async fn maybe_auto_compact(
         return;
     }
 
-    let hook_guidance = run_pre_compact_hooks_inner(
-        &ctx.runtime.hooks,
-        &ctx.runtime.tool_ctx.cwd,
-        ctx.runtime.session.as_ref().map(|(_, id)| id.as_str()),
+    match run_compaction(
+        &ctx.runtime,
+        config,
+        messages,
         CompactionTrigger::Auto,
         None,
     )
-    .await;
-
-    let req = CompactRequest {
-        model: &config.model,
-        cwd: &ctx.runtime.tool_ctx.cwd,
-        config: &config.compaction,
-        skills: &ctx.runtime.skills,
-        plugins: ctx.runtime.plugins.as_deref(),
-        trigger: CompactionTrigger::Auto,
-        focus: None,
-        hook_guidance: hook_guidance.as_deref(),
-    };
-
-    match compact_messages(&req, messages).await {
+    .await
+    {
         Ok((mut next_messages, mut outcome)) => {
             if let Some((store, session_id)) = &ctx.runtime.session
                 && let Err(err) =
@@ -132,6 +111,34 @@ pub(super) async fn maybe_auto_compact(
             tracing::warn!(error = %err, "auto-compaction failed, continuing without compacting");
         }
     }
+}
+
+async fn run_compaction(
+    runtime: &AgentRuntime,
+    config: &AgentConfig,
+    messages: &[Message],
+    trigger: CompactionTrigger,
+    focus: Option<&str>,
+) -> Result<(Vec<Message>, CompactionOutcome), CompactionError> {
+    let hook_guidance = run_pre_compact_hooks_inner(
+        &runtime.hooks,
+        &runtime.tool_ctx.cwd,
+        runtime.session.as_ref().map(|(_, id)| id.as_str()),
+        trigger,
+        focus,
+    )
+    .await;
+    let req = CompactRequest {
+        model: &config.model,
+        cwd: &runtime.tool_ctx.cwd,
+        config: &config.compaction,
+        skills: &runtime.skills,
+        plugins: runtime.plugins.as_deref(),
+        trigger,
+        focus,
+        hook_guidance: hook_guidance.as_deref(),
+    };
+    compact_messages(&req, messages).await
 }
 
 fn should_auto_compact(config: &AgentConfig, last_context_fill: u64) -> bool {

@@ -4,6 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 pub use ox_protocol::plugin::PromptSection;
+use ox_sys::fs as ox_fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -145,31 +146,11 @@ impl SystemPromptBuilder {
         vars: &[(&str, &str)],
     ) -> Result<usize, PromptError> {
         let dir = dir.as_ref();
-        let entries = match fs::read_dir(dir) {
-            Ok(entries) => entries,
-
-            Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(0),
-
-            Err(source) => {
-                return Err(PromptError::ReadDir {
-                    path: dir.to_path_buf(),
-                    source,
-                });
-            }
-        };
-
-        let mut paths = Vec::new();
-        for entry in entries {
-            let entry = entry.map_err(|source| PromptError::ReadDir {
+        let paths =
+            ox_fs::list_files_with_extension(dir, "md").map_err(|source| PromptError::ReadDir {
                 path: dir.to_path_buf(),
                 source,
             })?;
-            let path = entry.path();
-            if path.is_file() && path.extension().and_then(|ext| ext.to_str()) == Some("md") {
-                paths.push(path);
-            }
-        }
-        paths.sort();
 
         let mut applied = 0;
         for path in paths {

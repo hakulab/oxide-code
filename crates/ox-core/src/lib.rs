@@ -2,6 +2,8 @@
 
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use tokio_util::sync::CancellationToken;
+
 pub mod agent;
 pub mod attachments;
 pub mod budget;
@@ -25,7 +27,18 @@ pub mod test_support;
 pub mod tools;
 pub mod trust;
 
+/// Error message emitted when a tool call or turn is cancelled by a user interrupt.
+pub const CANCELLED_BY_USER_MESSAGE: &str = "Cancelled by user interrupt";
+
 /// Acquires `mutex`, recovering the inner value if a previous holder panicked.
 pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Waits for `cancel` to be triggered, or pends forever when no token is provided.
+pub(crate) async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
+    match cancel {
+        Some(token) => token.cancelled().await,
+        None => std::future::pending().await,
+    }
 }

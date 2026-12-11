@@ -4,13 +4,14 @@ use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use futures_util::Stream;
+use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, has_extra_header,
-    resolve_credential, send_with_retry, sse_event_stream, sse_event_stream_from_bytes,
+    Usage, Wire, build_http_client, extract_base64_attachment, has_extra_header, post_sse,
+    resolve_auth_header, sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -59,31 +60,34 @@ impl Wire for AnthropicWire {
         let url = self.endpoint();
         let body = AnthropicRequest::from_request(&req)?;
 
-        let add_version = !has_extra_header(&self.config, "anthropic-version");
-        let has_auth_header = has_extra_header(&self.config, "authorization")
-            || has_extra_header(&self.config, "x-api-key");
-
-        let auth_header = if !has_auth_header
-            && let Some(credential) = resolve_credential(&self.config, "ANTHROPIC_API_KEY").await?
+        let mut headers = Vec::new();
+        if !has_extra_header(&self.config, "anthropic-version") {
+            headers.push((
+                "anthropic-version",
+                HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
+            ));
+        }
+        if let Some(auth) = resolve_auth_header(
+            &self.config,
+            &["authorization", "x-api-key"],
+            "ANTHROPIC_API_KEY",
+            "x-api-key",
+            false,
+        )
+        .await?
         {
-            Some(super::header_value("x-api-key", &credential)?)
-        } else {
-            None
-        };
+            headers.push(auth);
+        }
 
-        let response = send_with_retry(&self.config, || {
-            let mut request = self.http.post(&url).json(&body);
-            if add_version {
-                request = request.header("anthropic-version", DEFAULT_ANTHROPIC_VERSION);
-            }
-            if let Some(value) = &auth_header {
-                request = request.header("x-api-key", value.clone());
-            }
-            request
-        })
-        .await?;
-
-        Ok(sse_event_stream(response, AnthropicSseParser::default()))
+        post_sse(
+            &self.http,
+            &self.config,
+            &url,
+            &body,
+            &headers,
+            AnthropicSseParser::default(),
+        )
+        .await
     }
 }
 
@@ -97,16 +101,11 @@ where
     sse_event_stream_from_bytes(byte_stream, AnthropicSseParser::default())
 }
 
-enum ActiveBlock {
-    Text,
-    Thinking,
-    ToolUse {
-        id: String,
-        name: String,
-        initial_input: Option<Value>,
-        input_buf: String,
-    },
-    Other,
+struct ActiveToolUse {
+    id: String,
+    name: String,
+    initial_input: Option<Value>,
+    input_buf: String,
 }
 
 #[derive(Default)]
@@ -115,36 +114,16 @@ struct AnthropicSseParser {
     cache_read_tokens: u64,
     cache_write_tokens: u64,
     stop_reason: Option<StopReason>,
-    active_block: Option<ActiveBlock>,
+    active_tool_use: Option<ActiveToolUse>,
 }
 
 impl SseParser for AnthropicSseParser {
-    fn on_data(
-        &mut self,
-        payload: &str,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        match serde_json::from_str::<AnthropicSseEvent>(payload) {
-            Ok(event) => self.emit_event(event, pending),
-            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
-                "failed to parse Anthropic SSE event: {err}"
-            )))),
-        }
-    }
+    const PROVIDER: &'static str = "Anthropic";
+    type Event = AnthropicSseEvent;
 
-    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
-        if let Some(ActiveBlock::ToolUse { name, .. }) = self.active_block.take() {
-            pending.push_back(Err(ClientError::StreamParse(format!(
-                "stream ended with unclosed tool_use block `{name}`"
-            ))));
-        }
-    }
-}
-
-impl AnthropicSseParser {
-    fn emit_event(
+    fn on_event(
         &mut self,
-        event: AnthropicSseEvent,
+        event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         match event {
@@ -165,6 +144,16 @@ impl AnthropicSseParser {
         }
     }
 
+    fn on_eof(&mut self, pending: &mut VecDeque<Result<ResponseEvent, ClientError>>) {
+        if let Some(ActiveToolUse { name, .. }) = self.active_tool_use.take() {
+            pending.push_back(Err(ClientError::StreamParse(format!(
+                "stream ended with unclosed tool_use block `{name}`"
+            ))));
+        }
+    }
+}
+
+impl AnthropicSseParser {
     fn handle_message_start(&mut self, message: Option<AnthropicMessageStart>) {
         if let Some(usage) = message.and_then(|m| m.usage) {
             self.input_tokens = usage.input.unwrap_or(0);
@@ -178,9 +167,9 @@ impl AnthropicSseParser {
         content_block: AnthropicStartBlock,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
+        self.active_tool_use = None;
         match content_block {
             AnthropicStartBlock::Text { text } => {
-                self.active_block = Some(ActiveBlock::Text);
                 if let Some(text) = text
                     && !text.is_empty()
                 {
@@ -192,7 +181,6 @@ impl AnthropicSseParser {
                 thinking,
                 signature,
             } => {
-                self.active_block = Some(ActiveBlock::Thinking);
                 let text = thinking.unwrap_or_default();
                 if !text.is_empty() || signature.is_some() {
                     pending.push_back(Ok(ResponseEvent::ReasoningDelta { text, signature }));
@@ -200,14 +188,13 @@ impl AnthropicSseParser {
             }
 
             AnthropicStartBlock::RedactedThinking { data } => {
-                self.active_block = Some(ActiveBlock::Other);
                 if !data.is_empty() {
                     pending.push_back(Ok(ResponseEvent::RedactedReasoning(data)));
                 }
             }
 
             AnthropicStartBlock::ToolUse { id, name, input } => {
-                self.active_block = Some(ActiveBlock::ToolUse {
+                self.active_tool_use = Some(ActiveToolUse {
                     id,
                     name,
                     initial_input: input,
@@ -215,9 +202,7 @@ impl AnthropicSseParser {
                 });
             }
 
-            AnthropicStartBlock::Other => {
-                self.active_block = Some(ActiveBlock::Other);
-            }
+            AnthropicStartBlock::Other => {}
         }
     }
 
@@ -250,8 +235,8 @@ impl AnthropicSseParser {
             }
 
             AnthropicDelta::InputJsonDelta { partial_json } => {
-                if let Some(ActiveBlock::ToolUse { input_buf, .. }) = &mut self.active_block {
-                    input_buf.push_str(&partial_json);
+                if let Some(tool_use) = &mut self.active_tool_use {
+                    tool_use.input_buf.push_str(&partial_json);
                 }
             }
 
@@ -263,12 +248,12 @@ impl AnthropicSseParser {
         &mut self,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
-        if let Some(ActiveBlock::ToolUse {
+        if let Some(ActiveToolUse {
             id,
             name,
             initial_input,
             input_buf,
-        }) = self.active_block.take()
+        }) = self.active_tool_use.take()
         {
             let trimmed = input_buf.trim();
             let arguments = if trimmed.is_empty() {

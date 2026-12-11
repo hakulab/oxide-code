@@ -612,10 +612,11 @@ pub fn test_catalog_model(
     }
 }
 
-/// Minimal eager [`Tool`] stub returning `ToolOutput::ok("ok")` for tests.
+/// Minimal [`Tool`] stub returning `ToolOutput::ok("ok")` for tests.
 pub struct StubTool {
     name: String,
     description: String,
+    deferred: bool,
 }
 
 impl StubTool {
@@ -624,6 +625,7 @@ impl StubTool {
         Self {
             name: name.into(),
             description: "stub tool".into(),
+            deferred: false,
         }
     }
 
@@ -631,6 +633,13 @@ impl StubTool {
     #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = description.into();
+        self
+    }
+
+    /// Marks the stub tool as deferred so its schema is loaded on demand.
+    #[must_use]
+    pub fn deferred(mut self) -> Self {
+        self.deferred = true;
         self
     }
 }
@@ -642,47 +651,7 @@ impl Tool for StubTool {
             name: self.name.clone(),
             description: self.description.clone(),
             input_schema: json!({ "type": "object" }),
-            deferred: false,
-            display_arg: None,
-        }
-    }
-
-    async fn execute(&self, _ctx: &ToolContext, _args: Value) -> Result<ToolOutput, ToolError> {
-        Ok(ToolOutput::ok("ok"))
-    }
-}
-
-/// Minimal deferred [`Tool`] stub returning `ToolOutput::ok("ok")` for tests.
-pub struct StubDeferredTool {
-    name: String,
-    description: String,
-}
-
-impl StubDeferredTool {
-    /// Creates a deferred stub tool named `name`.
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            description: "stub tool".into(),
-        }
-    }
-
-    /// Overrides the tool description.
-    #[must_use]
-    pub fn with_description(mut self, description: impl Into<String>) -> Self {
-        self.description = description.into();
-        self
-    }
-}
-
-#[async_trait]
-impl Tool for StubDeferredTool {
-    fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: self.name.clone(),
-            description: self.description.clone(),
-            input_schema: json!({ "type": "object" }),
-            deferred: true,
+            deferred: self.deferred,
             display_arg: None,
         }
     }

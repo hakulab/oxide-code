@@ -101,21 +101,6 @@ impl SessionStore {
             }
         }
 
-        if compactions.is_empty() {
-            let first = &messages[0];
-            let last = &messages[messages.len() - 1];
-            return Ok(vec![SessionEpoch {
-                epoch_index: 1,
-                start_seq: first.seq,
-                end_seq: last.seq,
-                is_current: true,
-                message_count: messages.len(),
-                created_at: last.created_at,
-                first_user_preview: first_user_turn_preview(&messages),
-                summary_preview: None,
-            }]);
-        }
-
         let mut epochs = Vec::with_capacity(compactions.len() + 1);
         let mut cursor = 0usize;
         let mut prev_end: Option<i64> = None;

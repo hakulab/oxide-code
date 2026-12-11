@@ -2,7 +2,6 @@
 
 mod compaction;
 mod hooks;
-mod session;
 mod steering;
 mod tools;
 mod turn;
@@ -214,7 +213,6 @@ pub(super) struct AgentRuntime {
 pub struct Agent {
     runtime: AgentRuntime,
     config: AgentConfig,
-    history: Vec<Message>,
 }
 
 impl Agent {
@@ -239,7 +237,6 @@ impl Agent {
                 session: None,
             },
             config,
-            history: Vec::new(),
         }
     }
 
@@ -287,7 +284,7 @@ impl Agent {
     }
 
     /// Attaches a persistent [`SessionStore`] and session identifier for steering persistence and
-    /// rewind operations.
+    /// compaction recording.
     #[must_use]
     pub fn with_session(
         mut self,
@@ -298,38 +295,29 @@ impl Agent {
         self
     }
 
-    /// Sets the in-memory conversation history owned by this [`Agent`].
-    #[must_use]
-    pub fn with_history(mut self, history: Vec<Message>) -> Self {
-        self.history = history;
-        self
-    }
-
     /// Returns the active [`AgentConfig`] for this agent.
-    #[must_use]
     pub const fn config(&self) -> &AgentConfig {
         &self.config
     }
 
     /// Returns the [`ToolRegistry`] attached to this agent.
-    #[must_use]
     pub const fn tools(&self) -> &Arc<ToolRegistry> {
         &self.runtime.tools
     }
 
-    /// Returns the in-memory conversation history owned by this [`Agent`].
-    pub fn history(&self) -> &[Message] {
-        &self.history
+    /// Returns the attached [`SessionStore`] and active session identifier, if any.
+    pub fn session(&self) -> Option<(&Arc<Mutex<SessionStore>>, &str)> {
+        self.runtime
+            .session
+            .as_ref()
+            .map(|(store, id)| (store, id.as_str()))
     }
 
-    /// Returns a mutable reference to the in-memory conversation history owned by this [`Agent`].
-    pub fn history_mut(&mut self) -> &mut Vec<Message> {
-        &mut self.history
-    }
-
-    /// Replaces the in-memory conversation history owned by this [`Agent`].
-    pub fn set_history(&mut self, history: Vec<Message>) {
-        self.history = history;
+    /// Updates the active session identifier when a [`SessionStore`] is attached.
+    pub fn set_session_id(&mut self, session_id: impl Into<String>) {
+        if let Some((_, active_id)) = &mut self.runtime.session {
+            *active_id = session_id.into();
+        }
     }
 
     /// Starts the multi-turn agent loop with `messages` and `options`, returning a stream of

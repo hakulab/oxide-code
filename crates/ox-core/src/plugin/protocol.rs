@@ -155,7 +155,7 @@ mod tests {
         ];
         for (event, tool_name, expected) in cases {
             assert_eq!(
-                sub.matches(event, tool_name),
+                crate::hooks::subscription_matches(sub, event, tool_name),
                 expected,
                 "event={event:?} tool_name={tool_name:?}"
             );

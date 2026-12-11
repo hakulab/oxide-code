@@ -349,54 +349,6 @@ pub struct PluginHookSubscription {
     pub on_error: HookErrorPolicy,
 }
 
-impl PluginHookSubscription {
-    /// Returns `true` when this subscription applies to `event` and optional `tool_name`.
-    pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
-        self.event == event && matches_tool_matcher(self.matcher.as_deref(), tool_name)
-    }
-}
-
-/// Matches an optional `*`-wildcard `matcher` pattern against an optional `tool_name`.
-pub fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
-    match (matcher, tool_name) {
-        (None | Some("*"), _) => true,
-        (Some(pattern), Some(name)) => glob_matches(pattern, name),
-        (Some(_), None) => false,
-    }
-}
-
-/// Matches `text` against a `*`-wildcard glob `pattern`.
-pub fn glob_matches(pattern: &str, text: &str) -> bool {
-    let pat_bytes = pattern.as_bytes();
-    let text_bytes = text.as_bytes();
-    let (mut p_idx, mut t_idx) = (0, 0);
-    let mut star_pattern_idx: Option<usize> = None;
-    let mut star_match_end = 0;
-
-    while t_idx < text_bytes.len() {
-        if p_idx < pat_bytes.len() && pat_bytes[p_idx] == text_bytes[t_idx] {
-            p_idx += 1;
-            t_idx += 1;
-        } else if p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
-            star_pattern_idx = Some(p_idx);
-            p_idx += 1;
-            star_match_end = t_idx;
-        } else if let Some(star_idx) = star_pattern_idx {
-            p_idx = star_idx + 1;
-            star_match_end += 1;
-            t_idx = star_match_end;
-        } else {
-            return false;
-        }
-    }
-
-    while p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
-        p_idx += 1;
-    }
-
-    p_idx == pat_bytes.len()
-}
-
 /// Result returned by a plugin in response to `hook/invoke`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -24,10 +24,10 @@ static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// Errors produced while opening or querying a [`SessionStore`].
 #[derive(Debug, Error)]
 pub enum SessionError {
-    /// Failed to create parent directories for the database file.
-    #[error("failed to create session store directory {path}: {source}")]
-    CreateDir {
-        /// Directory path that could not be created.
+    /// Failed to prepare the database directory or file permissions.
+    #[error("failed to prepare store path {path}: {source}")]
+    Io {
+        /// Filesystem path involved in the failed operation.
         path: PathBuf,
         /// Underlying I/O error.
         source: std::io::Error,
@@ -199,7 +199,7 @@ impl SessionStore {
     /// Opens or creates a SQLite session store at `path`, creating missing parent directories,
     /// enabling WAL mode and foreign keys, and applying pending schema migrations.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, SessionError> {
-        let conn = sqlite::open_sqlite(path.as_ref(), |path, source| SessionError::CreateDir {
+        let conn = sqlite::open_sqlite(path.as_ref(), |path, source| SessionError::Io {
             path,
             source,
         })?;

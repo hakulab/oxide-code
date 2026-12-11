@@ -6,8 +6,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use globset::Glob;
+use ox_protocol::plugin::PluginHookSubscription;
 pub use ox_protocol::plugin::{HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision};
-pub(crate) use ox_protocol::plugin::{glob_matches, matches_tool_matcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -336,7 +337,7 @@ impl HookRunner {
 
         for plugin in &self.plugins {
             for sub in &plugin.manifest().hooks {
-                if !sub.matches(acc.input.event, acc.input.tool_name.as_deref()) {
+                if !subscription_matches(sub, acc.input.event, acc.input.tool_name.as_deref()) {
                     continue;
                 }
 
@@ -386,7 +387,7 @@ impl HookRunner {
 
         for plugin in &self.plugins {
             for sub in &plugin.manifest().hooks {
-                if !sub.matches(input.event, input.tool_name.as_deref()) {
+                if !subscription_matches(sub, input.event, input.tool_name.as_deref()) {
                     continue;
                 }
 
@@ -516,6 +517,29 @@ fn extract_permission_outcome(
             }
         }
     }
+}
+
+/// Returns `true` when `sub` applies to `event` and optional `tool_name`.
+pub(crate) fn subscription_matches(
+    sub: &PluginHookSubscription,
+    event: HookEvent,
+    tool_name: Option<&str>,
+) -> bool {
+    sub.event == event && matches_tool_matcher(sub.matcher.as_deref(), tool_name)
+}
+
+/// Matches an optional glob `matcher` pattern against an optional `tool_name`.
+pub(crate) fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
+    match (matcher, tool_name) {
+        (None | Some("*"), _) => true,
+        (Some(pattern), Some(name)) => glob_matches(pattern, name),
+        (Some(_), None) => false,
+    }
+}
+
+/// Matches `text` against a glob `pattern` (`*`, `**`, `?`, `{a,b}`).
+pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
+    Glob::new(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(text))
 }
 
 #[cfg(test)]

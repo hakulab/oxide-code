@@ -17,7 +17,7 @@ use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::skills::SkillRegistry;
-use crate::test_support::{ScriptedPlugin, ScriptedReply, StubDeferredTool, test_manifest};
+use crate::test_support::{ScriptedPlugin, ScriptedReply, StubTool, test_manifest};
 use crate::tools::ToolRegistry;
 
 #[test]
@@ -238,10 +238,14 @@ fn format_active_skills_block_emits_pointer_when_allocation_below_minimum() {
 fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(
-        StubDeferredTool::new("srv__small").with_description("small"),
+        StubTool::new("srv__small")
+            .with_description("small")
+            .deferred(),
     ));
     registry.register(Arc::new(
-        StubDeferredTool::new("srv__huge").with_description("x".repeat(500)),
+        StubTool::new("srv__huge")
+            .with_description("x".repeat(500))
+            .deferred(),
     ));
 
     let mut active = BTreeMap::new();
@@ -259,13 +263,19 @@ fn prune_deferred_tools_selects_most_recent_and_evicts_oversized() {
     // Greedy recency selection: two large schemas competing for a budget that fits only one
     // preserves the more recently used tool instead of evicting both.
     registry.register(Arc::new(
-        StubDeferredTool::new("srv__older").with_description("a".repeat(300)),
+        StubTool::new("srv__older")
+            .with_description("a".repeat(300))
+            .deferred(),
     ));
     registry.register(Arc::new(
-        StubDeferredTool::new("srv__newer").with_description("b".repeat(300)),
+        StubTool::new("srv__newer")
+            .with_description("b".repeat(300))
+            .deferred(),
     ));
     registry.register(Arc::new(
-        StubDeferredTool::new("srv__alpha").with_description("c".repeat(300)),
+        StubTool::new("srv__alpha")
+            .with_description("c".repeat(300))
+            .deferred(),
     ));
 
     let mut recency_active = BTreeMap::new();

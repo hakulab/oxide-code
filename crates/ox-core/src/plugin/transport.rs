@@ -17,6 +17,7 @@ use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
 use super::{HostCallback, OX_STATE_DB_ENV, PluginConfig, PluginError};
+use crate::cancelled_or_pending;
 
 const MAX_CANCELLED_IDS: usize = 1024;
 
@@ -457,13 +458,6 @@ fn frame_message<T: Serialize + ?Sized>(payload: &T) -> Result<Vec<u8>, serde_js
     let mut bytes = serde_json::to_vec(payload)?;
     bytes.push(b'\n');
     Ok(bytes)
-}
-
-async fn cancelled_or_pending(cancel: Option<&CancellationToken>) {
-    match cancel {
-        Some(token) => token.cancelled().await,
-        None => std::future::pending().await,
-    }
 }
 
 async fn sleep_or_pending(timeout: Option<Duration>) -> u64 {

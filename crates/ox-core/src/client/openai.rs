@@ -10,8 +10,8 @@ use serde_json::Value;
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, has_extra_header,
-    resolve_credential, send_with_retry, sse_event_stream, sse_event_stream_from_bytes,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, resolve_auth_header,
+    sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
@@ -49,30 +49,23 @@ impl Wire for OpenAiWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint();
         let body = ResponsesRequest::from_request(&req)?;
-
-        let has_auth_header = has_extra_header(&self.config, "authorization");
-
-        let auth_header = if !has_auth_header
-            && let Some(credential) = resolve_credential(&self.config, "OPENAI_API_KEY").await?
-        {
-            Some(super::header_value(
-                AUTHORIZATION.as_str(),
-                &format!("Bearer {credential}"),
-            )?)
-        } else {
-            None
-        };
-
-        let response = send_with_retry(&self.config, || {
-            let mut request = self.http.post(&url).json(&body);
-            if let Some(value) = &auth_header {
-                request = request.header(AUTHORIZATION, value.clone());
-            }
-            request
-        })
+        let auth = resolve_auth_header(
+            &self.config,
+            &["authorization"],
+            "OPENAI_API_KEY",
+            AUTHORIZATION.as_str(),
+            true,
+        )
         .await?;
-
-        Ok(sse_event_stream(response, OpenAiSseParser::default()))
+        post_sse(
+            &self.http,
+            &self.config,
+            &url,
+            &body,
+            auth.as_slice(),
+            OpenAiSseParser::default(),
+        )
+        .await
     }
 }
 
@@ -92,24 +85,12 @@ struct OpenAiSseParser {
 }
 
 impl SseParser for OpenAiSseParser {
-    fn on_data(
-        &mut self,
-        payload: &str,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        match serde_json::from_str::<ResponsesStreamEvent>(payload) {
-            Ok(event) => self.emit_event(event, pending),
-            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
-                "failed to parse OpenAI SSE event: {err}"
-            )))),
-        }
-    }
-}
+    const PROVIDER: &'static str = "OpenAI";
+    type Event = ResponsesStreamEvent;
 
-impl OpenAiSseParser {
-    fn emit_event(
+    fn on_event(
         &mut self,
-        event: ResponsesStreamEvent,
+        event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         match event.kind.as_str() {
@@ -125,7 +106,9 @@ impl OpenAiSseParser {
             _ => {}
         }
     }
+}
 
+impl OpenAiSseParser {
     fn handle_output_text_delta(
         delta: Option<String>,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,

@@ -224,7 +224,7 @@ impl App {
             } = entry
                 && matches!(status, ToolCallStatus::Running)
             {
-                *status = ToolCallStatus::Error("Cancelled by user interrupt".to_owned());
+                *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
                 *duration = started_at.map(|started| started.elapsed());
             }
         }

@@ -14,19 +14,19 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 /// permissions on the database file and its WAL / SHM sidecars.
 pub(crate) fn open_sqlite<E>(
     path: &Path,
-    map_dir_err: impl Fn(PathBuf, io::Error) -> E,
+    map_io_err: impl Fn(PathBuf, io::Error) -> E,
 ) -> Result<Connection, E>
 where
     E: From<rusqlite::Error>,
 {
     fs::ensure_private_parent_dir(path)
-        .map_err(|source| map_dir_err(path.parent().unwrap_or(path).to_path_buf(), source))?;
+        .map_err(|source| map_io_err(path.parent().unwrap_or(path).to_path_buf(), source))?;
 
     let conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
 
-    fs::set_private_file_mode(path).map_err(|source| map_dir_err(path.to_path_buf(), source))?;
+    fs::set_private_file_mode(path).map_err(|source| map_io_err(path.to_path_buf(), source))?;
     for suffix in ["-wal", "-shm"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);

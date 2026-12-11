@@ -16,6 +16,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt as _, stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sse_stream::SseByteStream;
@@ -329,12 +330,84 @@ pub(crate) async fn resolve_credential(
     Ok(None)
 }
 
+/// Resolves an optional authentication header unless `config.extra_headers` already defines any
+/// header listed in `existing_headers`.
+pub(crate) async fn resolve_auth_header(
+    config: &ProviderConfig,
+    existing_headers: &[&str],
+    env_var: &str,
+    header_name: &'static str,
+    bearer: bool,
+) -> Result<Option<(&'static str, HeaderValue)>, ClientError> {
+    if existing_headers
+        .iter()
+        .any(|name| has_extra_header(config, name))
+    {
+        return Ok(None);
+    }
+    let Some(credential) = resolve_credential(config, env_var).await? else {
+        return Ok(None);
+    };
+    let raw = if bearer {
+        format!("Bearer {credential}")
+    } else {
+        credential
+    };
+    Ok(Some((header_name, header_value(header_name, &raw)?)))
+}
+
+/// POSTs `body` as JSON to `url` with `headers` and retry, returning an SSE event stream driven
+/// by `parser`.
+pub(crate) async fn post_sse<B, P>(
+    http: &reqwest::Client,
+    config: &ProviderConfig,
+    url: &str,
+    body: &B,
+    headers: &[(&str, HeaderValue)],
+    parser: P,
+) -> Result<EventStream, ClientError>
+where
+    B: Serialize + Sync,
+    P: SseParser,
+{
+    let response = send_with_retry(config, || {
+        let mut request = http.post(url).json(body);
+        for (name, value) in headers {
+            request = request.header(*name, value.clone());
+        }
+        request
+    })
+    .await?;
+    Ok(sse_event_stream(response, parser))
+}
+
 /// Stateful parser that translates SSE `data:` payloads into [`ResponseEvent`] items.
 pub(crate) trait SseParser: Send + 'static {
+    /// Provider name included in JSON parse error messages.
+    const PROVIDER: &'static str;
+
+    /// Wire-specific JSON payload deserialized from each SSE `data:` frame.
+    type Event: DeserializeOwned;
+
     /// Parses a single trimmed, non-empty, non-`[DONE]` SSE `data:` payload.
     fn on_data(
         &mut self,
         payload: &str,
+        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
+    ) {
+        match serde_json::from_str::<Self::Event>(payload) {
+            Ok(event) => self.on_event(event, pending),
+            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
+                "failed to parse {} SSE event: {err}",
+                Self::PROVIDER
+            )))),
+        }
+    }
+
+    /// Processes one decoded SSE event and appends zero or more [`ResponseEvent`] items.
+    fn on_event(
+        &mut self,
+        event: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     );
 
