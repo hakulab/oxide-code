@@ -343,13 +343,13 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_bash_1".to_owned(),
         name: "bash".to_owned(),
-        arguments: json!({ "command": "cargo test -p ox-tui --test tui_previews" }),
-        summary: Some("cargo test -p ox-tui --test tui_previews".to_owned()),
+        arguments: json!({ "command": "cargo test -p ox-tui-previews --test tui_previews" }),
+        summary: Some("cargo test -p ox-tui-previews --test tui_previews".to_owned()),
     });
     app.set_elapsed_turn_secs_override(Some(2));
     app.open_overlay(Overlay::confirm(
         "Approve tool execution",
-        "Allow `bash` to run `cargo test -p ox-tui --test tui_previews`?",
+        "Allow `bash` to run `cargo test -p ox-tui-previews --test tui_previews`?",
     ));
 
     render_app_svg(
@@ -799,14 +799,14 @@ fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {
                 source_tag: "[file]",
             },
             TriggerCandidate {
-                label: "crates/ox-tui/src/render/composer.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/composer.rs".to_owned(),
+                label: "crates/ox-tui/src/render/ui/input.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/ui/input.rs".to_owned(),
                 description: "Input box, chips, and hints".to_owned(),
                 source_tag: "[file]",
             },
             TriggerCandidate {
-                label: "crates/ox-tui/src/render/overlay.rs".to_owned(),
-                insert_text: "@crates/ox-tui/src/render/overlay.rs".to_owned(),
+                label: "crates/ox-tui/src/render/ui/overlay.rs".to_owned(),
+                insert_text: "@crates/ox-tui/src/render/ui/overlay.rs".to_owned(),
                 description: "Palette and picker overlays".to_owned(),
                 source_tag: "[file]",
             },

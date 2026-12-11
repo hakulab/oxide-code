@@ -43,37 +43,41 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
 
   <CardGrid>
     <Card title="Minimal Rust Core" icon="rocket">
-      ~12 MiB stripped binary, &lt;10 ms startup, ~12 MiB idle TUI memory, sub-millisecond frame
-      draws, local SQLite sessions, and zero telemetry.{' '}
-      <a href="/architecture/overview/">Architecture →</a> ·{' '}
+      ~13 MiB stripped binary, &lt;10 ms median startup, ~14 MiB idle TUI memory, and ~0.17 ms frame
+      draws (~1% of a 60 FPS budget) on <code>ox-core</code> with local SQLite sessions, zero
+      telemetry, and a workspace trust gate. <a href="/architecture/overview/">Architecture →</a> ·{' '}
       <a href="/reference/core/performance/">Performance →</a>
     </Card>
     <Card title="Everything-as-a-Plugin" icon="puzzle">
-      Process-isolated JSON-RPC 2.0 plugins in any language for filesystem / shell tools, MCP
-      servers, compaction, statuslines, and fullscreen views.{' '}
-      <a href="/reference/plugins/">Official plugins →</a> ·{' '}
+      Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools (
+      <code>ox-plugin-tools</code>), MCP (<code>ox-plugin-mcp</code>), compaction (
+      <code>ox-plugin-compaction</code>), hooks, commands, prompt sections, hints, and attachment
+      converters. <a href="/reference/plugins/">Official plugins →</a> ·{' '}
       <a href="/guides/building-plugins/">Building plugins →</a>
     </Card>
+    <Card title="Declarative, Reproducible Control" icon="padlock">
+      Layered read-only TOML configuration (<code>config.toml</code>, <code>config.d/*.toml</code>)
+      and shareable <code>package_roots</code> for Git, Nix, and Home Manager, alongside permission
+      hooks, subagents, and matcher-triggered skills. <a href="/guides/nix/">Nix guide →</a> ·{' '}
+      <a href="/reference/extensions/hooks/">Hooks →</a>
+    </Card>
     <Card title="Provider-Agnostic Wires & Gateways" icon="external">
-      Direct Anthropic, OpenAI, and Gemini wire adapters with custom gateways, auth commands, and
-      per-model defaults.{' '}
+      Direct Anthropic, OpenAI, and Google Gemini streaming wires with custom gateways, headers, and
+      external auth commands, plus an objective built-in model catalog with overrides and named
+      profiles.{' '}
       <a href="/reference/core/configuration/#models-and-providers">Providers &amp; models →</a> ·{' '}
       <a href="/reference/core/models/">Model catalog →</a>
     </Card>
-    <Card title="Declarative, Themeable TUI" icon="setting">
-      Composable TOML themes, glyph and layout presets, custom keybindings, session resume /
-      branching, and plugin-rendered UI surfaces. <a href="/reference/tui/tui/">TUI reference →</a>{' '}
-      · <a href="/reference/tui/themes/">Themes →</a>
-    </Card>
-    <Card title="Reproducible, Auditable Control" icon="padlock">
-      Layered read-only TOML config and shareable bundles for Git and Nix, workspace trust gates,
-      permission hooks, subagents, and matcher-triggered skills.{' '}
-      <a href="/guides/nix/">Nix guide →</a> · <a href="/reference/extensions/hooks/">Hooks →</a>
+    <Card title="Composable, Themeable TUI" icon="setting">
+      Composable TOML themes, glyph and layout presets, custom keybindings, session resume and
+      branching, configurable <code>ox-plugin-statusline</code>, and fullscreen plugin views such as{' '}
+      <code>/stats</code>. <a href="/reference/tui/tui/">TUI reference →</a> ·{' '}
+      <a href="/reference/tui/themes/">Themes →</a>
     </Card>
     <Card title="Headless CLI & Native ACP" icon="laptop">
-      Scriptable non-interactive runs (<code>ox run</code>) alongside a native Agent Client Protocol
-      server (<code>ox acp</code>) for editor integration.{' '}
-      <a href="/reference/core/cli/">CLI reference →</a> ·{' '}
+      Scriptable non-interactive <code>ox run</code> and interactive <code>ox chat</code> alongside
+      a native Agent Client Protocol stdio server (<code>ox acp</code>, zero TUI dependency) for
+      editor integration. <a href="/reference/core/cli/">CLI reference →</a> ·{' '}
       <a href="/reference/extensions/acp/">ACP reference →</a>
     </Card>
   </CardGrid>

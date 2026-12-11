@@ -258,17 +258,23 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
         DemoToolCall {
             id: "call_3",
             name: "edit",
-            arguments: json!({ "path": "crates/ox-core/src/plugin.rs" }),
+            arguments: json!({
+                "path": "crates/ox-core/src/plugin.rs",
+                "edits": [{
+                    "old_text": "let resp = transport.request(req).await?;",
+                    "new_text": "let resp = tokio::time::timeout(self.timeout, transport.request(req))\n    .await\n    .map_err(|_| PluginError::Timeout(self.timeout))??;",
+                }],
+            }),
             summary: "crates/ox-core/src/plugin.rs",
-            content: "Updated crates/ox-core/src/plugin.rs (+12 -3)",
+            content: "Updated crates/ox-core/src/plugin.rs (+3 -1)",
             display: ToolDisplay::default()
                 .with_summary("crates/ox-core/src/plugin.rs")
-                .with_preview("+12 -3")
+                .with_preview("+3 -1")
                 .with_block(DisplayBlock::Diff {
                     path: Some("crates/ox-core/src/plugin.rs".to_owned()),
                     lang: Some("rs".to_owned()),
-                    additions: Some(12),
-                    deletions: Some(3),
+                    additions: Some(3),
+                    deletions: Some(1),
                     content: indoc! {"
                         @@ -82,3 +82,5 @@
                         -let resp = transport.request(req).await?;
