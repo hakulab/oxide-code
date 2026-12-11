@@ -411,13 +411,29 @@ mod tests {
             ("empty", "", "```"),
             ("plain text", "let x = 1;", "```"),
             ("single and double backticks", "a `b` and ``c``", "```"),
-            ("triple backticks", "```rust\nfn main() {}\n```", "````"),
+            (
+                "triple backticks",
+                indoc! {"
+                    ```rust
+                    fn main() {}
+                    ```"
+                },
+                "````",
+            ),
             (
                 "multiple runs picks longest",
                 "`` and ```` and ```",
                 "`````",
             ),
-            ("tildes ignored", "~~~\ntilde fence\n~~~", "```"),
+            (
+                "tildes ignored",
+                indoc! {"
+                    ~~~
+                    tilde fence
+                    ~~~"
+                },
+                "```",
+            ),
         ];
 
         for (name, content, expected) in cases {

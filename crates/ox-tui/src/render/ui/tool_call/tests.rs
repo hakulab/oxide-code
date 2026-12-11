@@ -883,7 +883,12 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
         lang: None,
         additions: Some(1),
         deletions: Some(1),
-        content: "-old\n+new\ncontext".into(),
+        content: indoc! {"
+            -old
+            +new
+            context"
+        }
+        .into(),
         truncated: false,
         omitted_lines: None,
     });
@@ -1066,8 +1071,14 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
     };
 
     // Bash stderr block wins over raw `stderr:\n...` header line for collapsed error excerpt.
-    let bash_status =
-        ToolCallStatus::Error("stderr:\nfatal: not a git repo\n[exit status: 128]".into());
+    let bash_status = ToolCallStatus::Error(
+        indoc! {"
+            stderr:
+            fatal: not a git repo
+            [exit status: 128]"
+        }
+        .into(),
+    );
     let bash_display = ToolDisplay::default()
         .with_summary("git status")
         .with_preview("exit 128")
@@ -1481,8 +1492,16 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
             DisplayBlock::Diff {
                 path: None,
                 lang: None,
-                content: "@@ -1,3 +1,3 @@\n\n+added\n\\ No newline at end of file\n@@ -10,1 +10,1 @@\n-old\n+new"
-                    .into(),
+                content: indoc! {r"
+                    @@ -1,3 +1,3 @@
+
+                    +added
+                    \ No newline at end of file
+                    @@ -10,1 +10,1 @@
+                    -old
+                    +new"
+                }
+                .into(),
                 additions: Some(2),
                 deletions: Some(1),
                 truncated: false,
@@ -1491,7 +1510,14 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
             DisplayBlock::Diff {
                 path: Some("fallback".into()),
                 lang: None,
-                content: "--- a.rs\n+++ b.rs\n@@ invalid\n+plus\n-minus".into(),
+                content: indoc! {"
+                    --- a.rs
+                    +++ b.rs
+                    @@ invalid
+                    +plus
+                    -minus"
+                }
+                .into(),
                 additions: None,
                 deletions: None,
                 truncated: false,

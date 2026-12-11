@@ -6,6 +6,7 @@ use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers, MouseButton, MouseEvent,
     MouseEventKind,
 };
+use indoc::indoc;
 use ox_core::agent::{
     AgentEvent, AgentStopReason, SteeringMessage, SteeringMode, steering_channel,
 };
@@ -359,8 +360,12 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
     assert!(!disabled.mouse_capture());
     assert!(disabled.with_mouse_capture(true).mouse_capture());
 
-    let table: toml::Table = toml::from_str("[input.mouse]\ncapture = false\nscroll_lines = 5\n")
-        .expect("mouse config table");
+    let table: toml::Table = toml::from_str(indoc! {"
+        [input.mouse]
+        capture = false
+        scroll_lines = 5
+    "})
+    .expect("mouse config table");
     let tui_config = resolve_tui_config(None, None, &table).expect("resolve mouse config");
     let mut app = test_app().with_tui_config(tui_config);
 
@@ -374,8 +379,11 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
     assert_eq!(app.scroll(), 5);
 
     // Zero scroll_lines is clamped to 1.
-    let clamped_table: toml::Table =
-        toml::from_str("[input.mouse]\nscroll_lines = 0\n").expect("clamped mouse table");
+    let clamped_table: toml::Table = toml::from_str(indoc! {"
+        [input.mouse]
+        scroll_lines = 0
+    "})
+    .expect("clamped mouse table");
     let clamped = resolve_tui_config(None, None, &clamped_table).expect("resolve clamped config");
     assert_eq!(clamped.input.mouse.scroll_lines, 1);
 }
