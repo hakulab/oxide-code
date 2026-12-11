@@ -1105,7 +1105,7 @@ mod tests {
             command: vec![
                 "sh".into(),
                 "-c".into(),
-                "printf 'always block\\n' >&2; exit 2".into(),
+                r"printf 'always block\n' >&2; exit 2".into(),
             ],
             timeout_ms: Some(5_000),
             on_error: HookErrorPolicy::default(),

@@ -580,7 +580,7 @@ mod tests {
             command: vec![
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "printf 'boom line 1\\nboom line 2\\n' >&2".to_owned(),
+                r"printf 'boom line 1\nboom line 2\n' >&2".to_owned(),
             ],
             enabled: None,
             timeout_ms: Some(2_000),

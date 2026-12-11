@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use futures_util::StreamExt as _;
+use indoc::formatdoc;
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -25,24 +26,26 @@ async fn lifecycle_hooks_fire_and_inject_context() {
         text_turn("All set."),
     ]));
 
+    let log_path = log_file.display();
+    let session_payload = json!({ "systemMessage": "session-ctx" });
+    let prompt_payload = json!({ "hookSpecificOutput": { "additionalContext": "prompt-ctx" } });
+
     let hooks = HookRunner::new(vec![
         sh_hook(
             HookEvent::SessionStart,
             None,
-            format!(
-                "echo SessionStart >> '{}'; printf '%s' '{}'",
-                log_file.display(),
-                json!({ "systemMessage": "session-ctx" }),
-            ),
+            formatdoc! {"
+                echo SessionStart >> '{log_path}'
+                printf '%s' '{session_payload}'
+            "},
         ),
         sh_hook(
             HookEvent::UserPromptSubmit,
             None,
-            format!(
-                "echo UserPromptSubmit >> '{}'; printf '%s' '{}'",
-                log_file.display(),
-                json!({ "hookSpecificOutput": { "additionalContext": "prompt-ctx" } }),
-            ),
+            formatdoc! {"
+                echo UserPromptSubmit >> '{log_path}'
+                printf '%s' '{prompt_payload}'
+            "},
         ),
         sh_hook(
             HookEvent::PreToolUse,
@@ -57,12 +60,12 @@ async fn lifecycle_hooks_fire_and_inject_context() {
         sh_hook(
             HookEvent::TurnEnd,
             None,
-            format!("echo TurnEnd >> '{}'", log_file.display()),
+            format!("echo TurnEnd >> '{log_path}'"),
         ),
         sh_hook(
             HookEvent::SessionEnd,
             None,
-            format!("echo SessionEnd >> '{}'", log_file.display()),
+            format!("echo SessionEnd >> '{log_path}'"),
         ),
     ]);
 
@@ -120,6 +123,7 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
         text_turn("Done."),
     ]));
 
+    let post_marker_path = post_marker.display();
     let hooks = HookRunner::new(vec![
         sh_hook(
             HookEvent::PreToolUse,
@@ -129,7 +133,7 @@ async fn pre_tool_use_updates_input_and_post_tool_use_fires() {
         sh_hook(
             HookEvent::PostToolUse,
             Some("write"),
-            format!("cat > '{}'", post_marker.display()),
+            format!("cat > '{post_marker_path}'"),
         ),
     ]);
 
@@ -179,10 +183,11 @@ async fn post_tool_use_receives_last_assistant_message_from_same_turn() {
         text_turn("All set."),
     ]));
 
+    let post_marker_path = post_marker.display();
     let hooks = HookRunner::new(vec![sh_hook(
         HookEvent::PostToolUse,
         Some("write"),
-        format!("cat > '{}'", post_marker.display()),
+        format!("cat > '{post_marker_path}'"),
     )]);
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -227,16 +232,17 @@ async fn pre_tool_use_hook_blocks_tool_and_stop_hook_fires() {
         text_turn("Understood."),
     ]));
 
+    let stop_marker_path = stop_marker.display();
     let hooks = HookRunner::new(vec![
         sh_hook(
             HookEvent::PreToolUse,
             Some("write"),
-            "printf 'writes disabled\\n' >&2; exit 2",
+            r"printf 'writes disabled\n' >&2; exit 2",
         ),
         sh_hook(
             HookEvent::Stop,
             None,
-            format!("printf 'stopped' > '{}'", stop_marker.display()),
+            format!("printf 'stopped' > '{stop_marker_path}'"),
         ),
     ]);
 
@@ -271,10 +277,11 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
     let end_marker = dir.path().join("ended.txt");
     let wire = Arc::new(ScriptedWire::empty());
 
+    let end_marker_path = end_marker.display();
     let mut block_prompt = sh_hook(
         HookEvent::UserPromptSubmit,
         None,
-        "printf 'disallowed prompt\\n' >&2; exit 1",
+        r"printf 'disallowed prompt\n' >&2; exit 1",
     );
     block_prompt.on_error = HookErrorPolicy::Block;
     let hooks = HookRunner::new(vec![
@@ -282,7 +289,7 @@ async fn user_prompt_submit_blocks_run_and_fires_session_end() {
         sh_hook(
             HookEvent::SessionEnd,
             None,
-            format!("printf 'ended' > '{}'", end_marker.display()),
+            format!("printf 'ended' > '{end_marker_path}'"),
         ),
     ]);
 
@@ -435,10 +442,11 @@ async fn pre_compact_hook_returns_compaction_guidance() {
 async fn run_with_cancel_aborts_in_flight_stream_and_fires_session_end_hook() {
     let dir = tempdir().expect("create tempdir");
     let log_file = dir.path().join("hooks.log");
+    let log_path = log_file.display();
     let hooks = HookRunner::new(vec![sh_hook(
         HookEvent::SessionEnd,
         None,
-        format!("echo SessionEnd >> '{}'", log_file.display()),
+        format!("echo SessionEnd >> '{log_path}'"),
     )]);
 
     let first_chunk_sent = Arc::new(tokio::sync::Notify::new());
@@ -498,26 +506,30 @@ async fn stop_hook_blocks_and_continues_with_session_and_assistant_context() {
         )
         .expect("create session");
 
-    let stop_script = format!(
-        concat!(
-            "payload=$(cat); ",
-            "printf '%s\\n' \"$payload\" >> '{}'; ",
-            "case \"$payload\" in *'\"stop_block_count\":0'*) ",
-            "printf 'run cargo test before stopping\\n' >&2; exit 2 ;; ",
-            "*) exit 0 ;; esac"
-        ),
-        payloads_file.display()
-    );
+    let payloads_path = payloads_file.display();
+    let end_log_path = end_log.display();
+    let stop_script = formatdoc! {r#"
+        payload=$(cat)
+        printf '%s\n' "$payload" >> '{payloads_path}'
+        case "$payload" in
+            *'"stop_block_count":0'*)
+                printf 'run cargo test before stopping\n' >&2
+                exit 2
+                ;;
+            *)
+                exit 0
+                ;;
+        esac
+    "#};
     let hooks = HookRunner::new(vec![
         sh_hook(HookEvent::Stop, None, stop_script),
         sh_hook(
             HookEvent::SessionEnd,
             None,
-            format!(
-                "cat >> '{}'; printf '\\n' >> '{}'",
-                end_log.display(),
-                end_log.display()
-            ),
+            formatdoc! {r"
+                cat >> '{end_log_path}'
+                printf '\n' >> '{end_log_path}'
+            "},
         ),
     ]);
 
@@ -558,11 +570,7 @@ async fn stop_hook_blocks_and_continues_with_session_and_assistant_context() {
             ))
     }));
 
-    let stop_lines: Vec<crate::hooks::HookInput> = std::fs::read_to_string(&payloads_file)
-        .expect("read stop payloads")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("parse stop payload"))
-        .collect();
+    let stop_lines = read_jsonl_hook_inputs(&payloads_file);
     assert_eq!(stop_lines.len(), 2);
     assert_eq!(stop_lines[0].session_id.as_deref(), Some(session_id));
     assert_eq!(
@@ -576,11 +584,7 @@ async fn stop_hook_blocks_and_continues_with_session_and_assistant_context() {
     );
     assert_eq!(stop_lines[1].stop_block_count, Some(1));
 
-    let end_lines: Vec<crate::hooks::HookInput> = std::fs::read_to_string(&end_log)
-        .expect("read session end log")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("parse session end payload"))
-        .collect();
+    let end_lines = read_jsonl_hook_inputs(&end_log);
     assert_eq!(end_lines.len(), 1);
     assert_eq!(end_lines[0].session_id.as_deref(), Some(session_id));
 }
@@ -596,16 +600,17 @@ async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
 
     for (label, max_stop_blocks, max_turns, expected_turns) in cases {
         let end_log = dir.path().join(format!("{label}.end"));
+        let end_log_path = end_log.display();
         let hooks = HookRunner::new(vec![
             sh_hook(
                 HookEvent::Stop,
                 None,
-                "printf 'still incomplete\\n' >&2; exit 2",
+                r"printf 'still incomplete\n' >&2; exit 2",
             ),
             sh_hook(
                 HookEvent::SessionEnd,
                 None,
-                format!("echo end >> '{}'", end_log.display()),
+                format!("echo end >> '{end_log_path}'"),
             ),
         ]);
         let turns_script: Vec<_> = (0..=expected_turns)
@@ -652,10 +657,11 @@ async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
 async fn headless_agent_run_never_fires_prompt_wait_hook() {
     let dir = tempdir().expect("create tempdir");
     let log_file = dir.path().join("prompt_wait.log");
+    let log_path = log_file.display();
     let hooks = HookRunner::new(vec![sh_hook(
         HookEvent::PromptWait,
         None,
-        format!("echo PromptWait >> '{}'", log_file.display()),
+        format!("echo PromptWait >> '{log_path}'"),
     )]);
 
     let agent = AgentTestBuilder::new(dir.path())
@@ -686,6 +692,14 @@ fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
         Some(matcher),
         script,
     )])
+}
+
+fn read_jsonl_hook_inputs(path: &std::path::Path) -> Vec<crate::hooks::HookInput> {
+    std::fs::read_to_string(path)
+        .expect("read hook payload log")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse hook payload"))
+        .collect()
 }
 
 fn single_read_tool_wire() -> Arc<dyn Wire> {

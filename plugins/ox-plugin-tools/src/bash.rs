@@ -940,19 +940,19 @@ mod tests {
         let dir = tempdir().expect("tempdir");
         let ctx = ToolContext::new(dir.path());
 
-        let stdout_only = execute(&ctx, json!({ "command": "printf 'hello\\nworld\\n'" }))
+        let stdout_only = execute(&ctx, json!({ "command": r"printf 'hello\nworld\n'" }))
             .await
             .expect("stdout only");
 
         let stdout_stderr_nonzero = execute(
             &ctx,
-            json!({ "command": "printf 'out line\\n'; printf 'err line\\n' >&2; exit 3" }),
+            json!({ "command": r"printf 'out line\n'; printf 'err line\n' >&2; exit 3" }),
         )
         .await
         .expect("stdout stderr nonzero");
 
         let stderr_only_nonzero =
-            execute(&ctx, json!({ "command": "printf 'failed\\n' >&2; exit 2" }))
+            execute(&ctx, json!({ "command": r"printf 'failed\n' >&2; exit 2" }))
                 .await
                 .expect("stderr only nonzero");
 

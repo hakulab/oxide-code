@@ -821,7 +821,7 @@ mod tests {
         let auth_cmd = vec![
             "sh".to_owned(),
             "-c".to_owned(),
-            "printf ' token-from-cmd \\n'".to_owned(),
+            r"printf ' token-from-cmd \n'".to_owned(),
         ];
 
         // header_files + auth_command when bearer_token_file is unset.
@@ -954,7 +954,7 @@ mod tests {
             auth_command: Some(vec![
                 "sh".to_owned(),
                 "-c".to_owned(),
-                "printf '   \\n'".to_owned(),
+                r"printf '   \n'".to_owned(),
             ]),
             ..test_http_config("https://mcp.example.com/rpc")
         };
