@@ -3,7 +3,7 @@ title: Command Hooks
 description: Out-of-process lifecycle hooks for observing, guarding, rewriting, and injecting context.
 ---
 
-Out-of-process command hooks let external scripts observe, guard, rewrite, and inject context into the `oxide-code` agent loop without compiling Rust code.
+Out-of-process command hooks let external scripts observe, guard, rewrite, and inject context into the `oxide-code` agent loop without compiling Rust code. For declarative LLM-evaluated prompt hooks and multi-turn agent hooks, see the official [`ox-plugin-guard`][ox-plugin-guard] plugin.
 
 ## Configuration
 
@@ -107,7 +107,7 @@ Event-specific optional fields are omitted when absent:
 - **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
 - **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
-- **`last_assistant_message`**: Final assistant text blocks joined with `"\n"` on `Stop` and `SubagentStop` (omitted when empty).
+- **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
 - **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
 
 ## Exit Codes and Stdout
@@ -138,3 +138,5 @@ Event-specific optional fields are omitted when absent:
 ## Matcher Globs
 
 When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`, such as `["write", "edit", "mcp__*"]`).
+
+[ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md

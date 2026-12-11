@@ -30,7 +30,7 @@ use super::callback::{ScopedHostCallback, WorkspaceHostCallback};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AutoEnablePolicy {
     Always,
-    WhenMcpConfigured,
+    WhenConfigured(&'static [&'static str]),
 }
 
 #[derive(Clone, Copy)]
@@ -61,9 +61,15 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_timeout_ms: Some(0),
     },
     OfficialPluginSpec {
+        name: "guard",
+        binary: "ox-plugin-guard",
+        policy: AutoEnablePolicy::WhenConfigured(&["guard.toml"]),
+        default_timeout_ms: Some(0),
+    },
+    OfficialPluginSpec {
         name: "mcp",
         binary: "ox-plugin-mcp",
-        policy: AutoEnablePolicy::WhenMcpConfigured,
+        policy: AutoEnablePolicy::WhenConfigured(&["mcp.toml", "mcp.json"]),
         default_timeout_ms: None,
     },
 ];
@@ -119,11 +125,11 @@ fn resolve_effective_plugins_with_ctx(
             continue;
         }
 
-        let discovered_mcp_config = match spec.policy {
+        let discovered_config = match spec.policy {
             AutoEnablePolicy::Always => None,
 
-            AutoEnablePolicy::WhenMcpConfigured => {
-                let discovered = discover_mcp_config(ctx);
+            AutoEnablePolicy::WhenConfigured(filenames) => {
+                let discovered = discover_plugin_config(ctx, filenames);
                 let active = discovered.is_some()
                     || user_entry.as_ref().is_some_and(|entry| {
                         entry.enabled == Some(true) || is_non_empty_config(&entry.config)
@@ -154,9 +160,9 @@ fn resolve_effective_plugins_with_ctx(
         };
 
         let mut command = vec![binary_path.to_string_lossy().into_owned()];
-        if let Some(mcp_path) = discovered_mcp_config {
+        if let Some(config_path) = discovered_config {
             command.push("--config".to_owned());
-            command.push(mcp_path.to_string_lossy().into_owned());
+            command.push(config_path.to_string_lossy().into_owned());
         }
 
         let resolved = match user_entry {
@@ -220,13 +226,13 @@ fn take_folded_plugin(folded: &mut Vec<PluginConfig>, name: &str) -> Option<Plug
     Some(folded.remove(idx))
 }
 
-fn discover_mcp_config(ctx: &PluginDiscoveryContext<'_>) -> Option<PathBuf> {
+fn discover_plugin_config(ctx: &PluginDiscoveryContext<'_>, filenames: &[&str]) -> Option<PathBuf> {
     let trusted_project_dir =
         (ctx.trust == TrustDecision::Allowed).then(|| ctx.workdir.join(".ox"));
     let xdg_dir = ctx.xdg_config_home.map(|home| home.join("ox"));
 
     for dir in [trusted_project_dir, xdg_dir].into_iter().flatten() {
-        for filename in ["mcp.toml", "mcp.json"] {
+        for filename in filenames {
             let candidate = dir.join(filename);
             if candidate.is_file() {
                 return Some(candidate);
@@ -721,6 +727,95 @@ mod tests {
             super::resolve_effective_plugins_with_ctx(&disabled, &ctx),
             []
         );
+    }
+
+    #[test]
+    fn resolve_effective_plugins_gates_guard_on_trust_config_files_inline_config_and_enabled() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let xdg_dir = TempDir::new().expect("xdg dir");
+        let guard_bin = write_executable(exe_dir.path(), "ox-plugin-guard");
+        let guard_bin_str = guard_bin.to_string_lossy().into_owned();
+
+        let base_ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: Some(xdg_dir.path()),
+        };
+
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &base_ctx),
+            []
+        );
+
+        let project_ox = workdir.path().join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create .ox");
+        let project_guard = project_ox.join("guard.toml");
+        std::fs::write(&project_guard, "rules = []\n").expect("write project guard.toml");
+
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &base_ctx),
+            []
+        );
+
+        let trusted_ctx = super::PluginDiscoveryContext {
+            trust: TrustDecision::Allowed,
+            ..base_ctx
+        };
+        let trusted_resolved = super::resolve_effective_plugins_with_ctx(&[], &trusted_ctx);
+        assert_eq!(trusted_resolved.len(), 1);
+        assert_eq!(trusted_resolved[0].name, "guard");
+        assert_eq!(trusted_resolved[0].timeout_ms, Some(0));
+        assert_eq!(
+            trusted_resolved[0].command,
+            vec![
+                guard_bin_str.clone(),
+                "--config".to_owned(),
+                project_guard.to_string_lossy().into_owned(),
+            ]
+        );
+
+        let user_ox = xdg_dir.path().join("ox");
+        std::fs::create_dir_all(&user_ox).expect("create user ox dir");
+        let user_guard = user_ox.join("guard.toml");
+        std::fs::write(&user_guard, "rules = []\n").expect("write user guard.toml");
+
+        let xdg_resolved = super::resolve_effective_plugins_with_ctx(&[], &base_ctx);
+        assert_eq!(xdg_resolved.len(), 1);
+        assert_eq!(
+            xdg_resolved[0].command,
+            vec![
+                guard_bin_str.clone(),
+                "--config".to_owned(),
+                user_guard.to_string_lossy().into_owned(),
+            ]
+        );
+
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry("guard")
+        }];
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&disabled, &trusted_ctx),
+            []
+        );
+
+        let no_files_ctx = super::PluginDiscoveryContext {
+            xdg_config_home: None,
+            ..base_ctx
+        };
+        let inline_cfg = vec![PluginConfig {
+            config: json!({
+                "rules": [{ "event": "Stop", "prompt": "Check." }]
+            }),
+            ..plugin_entry("guard")
+        }];
+        let inline_resolved = super::resolve_effective_plugins_with_ctx(&inline_cfg, &no_files_ctx);
+        assert_eq!(inline_resolved.len(), 1);
+        assert_eq!(inline_resolved[0].command, vec![guard_bin_str]);
+        assert_eq!(inline_resolved[0].timeout_ms, Some(0));
     }
 
     #[tokio::test]

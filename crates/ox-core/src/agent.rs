@@ -19,7 +19,7 @@ pub use tokio_util::sync::CancellationToken;
 
 use self::compaction::maybe_auto_compact;
 use self::hooks::{
-    run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
+    last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
 use self::steering::inject_steering;
 pub use self::steering::{
@@ -571,12 +571,14 @@ impl LoopState {
         tool_calls: Vec<(String, String, Value)>,
         cancel: Option<&CancellationToken>,
     ) -> StepOutcome {
+        let last_assistant_message = last_role_text(&self.messages, Role::Assistant);
         let Some(tool_results) = execute_tools(
             &self.ctx,
             &mut self.loaded_skills,
             &mut self.active_deferred_tools,
             self.turns,
             tool_calls,
+            last_assistant_message.as_deref(),
             cancel,
         )
         .await

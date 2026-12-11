@@ -101,8 +101,8 @@ pub struct HookInput {
     /// Optional user-supplied focus instructions, when firing [`HookEvent::PreCompact`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_instructions: Option<String>,
-    /// Final assistant text message, when firing [`HookEvent::Stop`] or
-    /// [`HookEvent::SubagentStop`].
+    /// Latest assistant text message, when firing [`HookEvent::PostToolUse`], [`HookEvent::Stop`],
+    /// or [`HookEvent::SubagentStop`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_assistant_message: Option<String>,
     /// Number of times a [`HookEvent::Stop`] hook has already blocked completion in this run.
