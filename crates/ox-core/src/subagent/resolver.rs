@@ -1,0 +1,196 @@
+//! Cross-provider model and profile resolution for spawned subagents.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use super::SpawnError;
+use crate::catalog::ModelCatalog;
+use crate::client::{ReasoningEffort, Wire, build_wire};
+use crate::config::{ModelConfig, ProviderConfig};
+use crate::lock_unpoisoned;
+
+/// Resolved streaming wire and model parameters for a spawned subagent.
+#[derive(Clone)]
+pub struct ResolvedModelTarget {
+    /// Streaming wire client for the resolved provider.
+    pub wire: Arc<dyn Wire>,
+    /// Wire-level model identifier.
+    pub model: String,
+    /// Optional maximum output tokens per turn.
+    pub max_output_tokens: Option<u32>,
+    /// Optional reasoning effort level clamped to the model catalog.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional model context window in tokens.
+    pub context_window: Option<u64>,
+}
+
+/// Resolves a subagent's optional `profile`, `model`, and `reasoning_effort` into a wire target.
+pub trait ModelResolver: Send + Sync {
+    /// Resolves the streaming wire client and model parameters for a subagent spawn.
+    fn resolve(
+        &self,
+        profile: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Result<ResolvedModelTarget, SpawnError>;
+}
+
+/// Configuration-backed [`ModelResolver`] supporting cross-provider profiles and wire caching.
+pub struct ConfigModelResolver {
+    parent_wire: Arc<dyn Wire>,
+    parent_provider: Option<String>,
+    default_target: ResolvedModelTarget,
+    providers: BTreeMap<String, ProviderConfig>,
+    models: BTreeMap<String, ModelConfig>,
+    profiles: BTreeMap<String, String>,
+    catalog: ModelCatalog,
+    wire_cache: Mutex<BTreeMap<String, Arc<dyn Wire>>>,
+}
+
+impl ConfigModelResolver {
+    /// Creates a resolver from configuration tables and a model catalog.
+    pub fn new(
+        parent_wire: Arc<dyn Wire>,
+        parent_provider: Option<String>,
+        default_target: ResolvedModelTarget,
+        providers: BTreeMap<String, ProviderConfig>,
+        models: BTreeMap<String, ModelConfig>,
+        profiles: BTreeMap<String, String>,
+        catalog: ModelCatalog,
+    ) -> Self {
+        Self {
+            parent_wire,
+            parent_provider,
+            default_target,
+            providers,
+            models,
+            profiles,
+            catalog,
+            wire_cache: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn resolve_model_or_raw(
+        &self,
+        target: &str,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Result<ResolvedModelTarget, SpawnError> {
+        if let Some(model_cfg) = self.models.get(target) {
+            self.resolve_model_config(target, model_cfg, reasoning_effort)
+        } else {
+            Ok(self.resolve_raw_model(target, reasoning_effort))
+        }
+    }
+
+    fn resolve_model_config(
+        &self,
+        model_key: &str,
+        model_cfg: &ModelConfig,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Result<ResolvedModelTarget, SpawnError> {
+        let provider_cfg =
+            self.providers
+                .get(&model_cfg.provider)
+                .ok_or_else(|| SpawnError::UnknownProvider {
+                    model: model_key.to_owned(),
+                    provider: model_cfg.provider.clone(),
+                })?;
+
+        let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
+        let catalog_entry = self.catalog.get(&model_cfg.model);
+        let max_output_tokens = model_cfg
+            .max_output_tokens
+            .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
+        let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
+        let reasoning_effort = self.catalog.clamp_reasoning_effort(
+            &model_cfg.model,
+            reasoning_effort.or(model_cfg.reasoning_effort),
+        );
+
+        Ok(ResolvedModelTarget {
+            wire,
+            model: model_cfg.model.clone(),
+            max_output_tokens,
+            reasoning_effort,
+            context_window,
+        })
+    }
+
+    fn resolve_provider_wire(
+        &self,
+        provider_name: &str,
+        provider_cfg: &ProviderConfig,
+    ) -> Result<Arc<dyn Wire>, SpawnError> {
+        if self.parent_provider.as_deref() == Some(provider_name) {
+            return Ok(Arc::clone(&self.parent_wire));
+        }
+
+        if let Some(cached) = lock_unpoisoned(&self.wire_cache).get(provider_name) {
+            return Ok(Arc::clone(cached));
+        }
+
+        let built = build_wire(provider_cfg.clone())
+            .map_err(|err| SpawnError::WireError(err.to_string()))?;
+        let mut cache = lock_unpoisoned(&self.wire_cache);
+        let entry = cache
+            .entry(provider_name.to_owned())
+            .or_insert_with(|| Arc::clone(&built));
+        Ok(Arc::clone(entry))
+    }
+
+    fn resolve_raw_model(
+        &self,
+        wire_model: &str,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> ResolvedModelTarget {
+        let catalog_entry = self.catalog.get(wire_model);
+        ResolvedModelTarget {
+            wire: Arc::clone(&self.parent_wire),
+            model: wire_model.to_owned(),
+            max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
+            reasoning_effort: self
+                .catalog
+                .clamp_reasoning_effort(wire_model, reasoning_effort),
+            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
+        }
+    }
+}
+
+impl ModelResolver for ConfigModelResolver {
+    fn resolve(
+        &self,
+        profile: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Result<ResolvedModelTarget, SpawnError> {
+        match (profile, model) {
+            (None, None) => {
+                let mut target = self.default_target.clone();
+                if reasoning_effort.is_some() {
+                    target.reasoning_effort = self
+                        .catalog
+                        .clamp_reasoning_effort(&target.model, reasoning_effort);
+                }
+                Ok(target)
+            }
+
+            (Some(profile_name), None) => {
+                let target_key = self
+                    .profiles
+                    .get(profile_name)
+                    .ok_or_else(|| SpawnError::UnknownProfile(profile_name.to_owned()))?;
+                self.resolve_model_or_raw(target_key, reasoning_effort)
+            }
+
+            (_, Some(model_name)) => {
+                if let Some(model_cfg) = self.models.get(model_name) {
+                    self.resolve_model_config(model_name, model_cfg, reasoning_effort)
+                } else if let Some(profile_target) = self.profiles.get(model_name) {
+                    self.resolve_model_or_raw(profile_target, reasoning_effort)
+                } else {
+                    Ok(self.resolve_raw_model(model_name, reasoning_effort))
+                }
+            }
+        }
+    }
+}

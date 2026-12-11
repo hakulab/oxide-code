@@ -29,6 +29,8 @@ pub struct PackageRoot {
     pub skills_dir: Option<PathBuf>,
     /// Optional `prompts/` directory inside the package root.
     pub prompts_dir: Option<PathBuf>,
+    /// Optional `agents/` directory inside the package root.
+    pub agents_dir: Option<PathBuf>,
     /// Optional `AGENTS.md` instructions file inside the package root.
     pub instructions_file: Option<PathBuf>,
     /// Theme files discovered under `themes/<name>.toml`, keyed by file stem.
@@ -93,6 +95,15 @@ impl LoadedConfig {
                 .filter_map(|pkg| pkg.prompts_dir.clone())
                 .chain(self.prompts_dir.clone()),
         )
+    }
+
+    /// Returns all discovered `agents/` directories from package roots in precedence order.
+    #[must_use]
+    pub fn agent_dirs(&self) -> Vec<PathBuf> {
+        self.package_roots
+            .iter()
+            .filter_map(|pkg| pkg.agents_dir.clone())
+            .collect()
     }
 
     /// Returns all discovered `AGENTS.md` files from package roots and the config root in
@@ -242,6 +253,7 @@ fn load_package_root(
 
     let skills_dir = existing_dir(root.join("skills"));
     let prompts_dir = existing_dir(root.join("prompts"));
+    let agents_dir = existing_dir(root.join("agents"));
     let instructions_file = existing_file(root.join(AGENTS_FILENAME));
 
     Ok(PackageRoot {
@@ -250,6 +262,7 @@ fn load_package_root(
         canonical_root,
         skills_dir,
         prompts_dir,
+        agents_dir,
         instructions_file,
         themes,
         tui_presets,

@@ -777,3 +777,30 @@ fn load_reports_missing_and_malformed_files() {
     assert!(matches!(err, ConfigError::ParseFile { .. }));
     assert!(err.to_string().contains(&bad.display().to_string()));
 }
+
+#[test]
+fn load_discovers_package_agent_dirs_in_precedence_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_a = dir.path().join("pkg-a");
+    let pkg_b = dir.path().join("pkg-b");
+    let user_root = dir.path().join("user");
+    fs::create_dir_all(pkg_a.join("agents")).unwrap();
+    fs::create_dir_all(&pkg_b).unwrap();
+    fs::create_dir_all(&user_root).unwrap();
+
+    fs::write(
+        user_root.join("config.toml"),
+        formatdoc! {r#"
+            package_roots = ["{}", "{}"]
+        "#, pkg_a.display(), pkg_b.display()},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(&user_root).unwrap();
+    assert_eq!(loaded.agent_dirs(), vec![pkg_a.join("agents")]);
+    assert_eq!(
+        loaded.package_roots[0].agents_dir,
+        Some(pkg_a.join("agents"))
+    );
+    assert_eq!(loaded.package_roots[1].agents_dir, None);
+}

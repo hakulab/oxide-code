@@ -21,13 +21,13 @@ use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
+pub(crate) use self::plugins::{SubagentWiring, build_tool_registry, shutdown_plugins};
 use self::plugins::{
     attach_optional_plugins, build_attachment_resolver, collect_plugin_prompt_sections,
     resolve_effective_plugins, spawn_plugins_and_hooks,
 };
-pub(crate) use self::plugins::{build_tool_registry, shutdown_plugins};
-pub(crate) use self::prompt::discover_skills;
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
+pub(crate) use self::prompt::{discover_skills, discover_subagent_roles};
 use crate::WorkspaceArgs;
 use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
 
@@ -111,13 +111,23 @@ impl WorkspaceRuntime {
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
         let plugins = self.start_plugins(state_db_path, hint_tx).await?;
+        let roles = discover_subagent_roles(
+            &self.workdir,
+            self.trust,
+            &self.runtime.subagent.package_agent_dirs,
+        );
+        let model_resolver = self.runtime.build_model_resolver(Arc::clone(&self.wire));
         let tools = build_tool_registry(
             &plugins.clients,
             &skills,
-            &self.wire,
-            &agent_cfg.model,
-            agent_cfg.max_turns,
-            &plugins.hook_runner,
+            SubagentWiring {
+                wire: &self.wire,
+                wire_model: &agent_cfg.model,
+                max_turns: agent_cfg.max_turns,
+                hooks: &plugins.hook_runner,
+                model_resolver,
+                roles,
+            },
         );
         plugins.host_callback.set_tools(Arc::clone(&tools));
 

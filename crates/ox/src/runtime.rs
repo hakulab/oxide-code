@@ -7,17 +7,16 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, bail};
 use ox_core::agent::AgentConfig;
 use ox_core::catalog::{CatalogModel, ModelCatalog};
-use ox_core::client::anthropic::AnthropicWire;
-use ox_core::client::google::GoogleWire;
-use ox_core::client::openai::OpenAiWire;
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    AttachmentsConfig, CompactionConfig, Config, LoadedConfig, ProviderConfig, ProviderWire,
+    AttachmentsConfig, CompactionConfig, Config, LoadedConfig, ModelConfig, ProviderConfig,
+    ProviderWire,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
 use ox_core::prompt::AGENTS_FILENAME;
+use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
@@ -57,11 +56,22 @@ pub(crate) struct RawTuiConfig {
     pub(crate) keybindings: toml::Table,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct SubagentRuntimeConfig {
+    pub(crate) providers: BTreeMap<String, ProviderConfig>,
+    pub(crate) models: BTreeMap<String, ModelConfig>,
+    pub(crate) profiles: BTreeMap<String, String>,
+    pub(crate) active_provider: Option<String>,
+    pub(crate) catalog: ModelCatalog,
+    pub(crate) package_agent_dirs: Vec<PathBuf>,
+}
+
 #[derive(Debug)]
 pub(crate) struct ResolvedRuntime {
     pub(crate) model: ModelRuntime,
     pub(crate) extensions: WorkspaceExtensions,
     pub(crate) tui: RawTuiConfig,
+    pub(crate) subagent: SubagentRuntimeConfig,
 }
 
 impl ResolvedRuntime {
@@ -75,6 +85,28 @@ impl ResolvedRuntime {
             context_window: self.model.context_window,
             compaction: self.extensions.compaction.clone(),
         }
+    }
+
+    pub(crate) fn build_model_resolver(
+        &self,
+        parent_wire: Arc<dyn Wire>,
+    ) -> Arc<dyn ModelResolver> {
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&parent_wire),
+            model: self.model.wire_model.clone(),
+            max_output_tokens: self.model.max_output_tokens,
+            reasoning_effort: self.model.reasoning_effort,
+            context_window: self.model.context_window,
+        };
+        Arc::new(ConfigModelResolver::new(
+            parent_wire,
+            self.subagent.active_provider.clone(),
+            default_target,
+            self.subagent.providers.clone(),
+            self.subagent.models.clone(),
+            self.subagent.profiles.clone(),
+            self.subagent.catalog.clone(),
+        ))
     }
 }
 
@@ -91,12 +123,7 @@ pub(crate) struct ProviderLookup<'a> {
 }
 
 pub(crate) fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
-    let wire: Arc<dyn Wire> = match provider_cfg.wire {
-        ProviderWire::Anthropic => Arc::new(AnthropicWire::new(provider_cfg)?),
-        ProviderWire::Google => Arc::new(GoogleWire::new(provider_cfg)?),
-        ProviderWire::OpenAi => Arc::new(OpenAiWire::new(provider_cfg)?),
-    };
-    Ok(wire)
+    Ok(ox_core::client::build_wire(provider_cfg)?)
 }
 
 pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
@@ -209,6 +236,10 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         },
         extensions,
         tui: RawTuiConfig::default(),
+        subagent: SubagentRuntimeConfig {
+            catalog,
+            ..SubagentRuntimeConfig::default()
+        },
     })
 }
 
@@ -245,6 +276,7 @@ fn resolve_runtime_from_config(
         .collect();
     let prompt_dirs = loaded.prompt_dirs();
     let instruction_files = loaded.instruction_files();
+    let package_agent_dirs = loaded.agent_dirs();
     let cfg = loaded.config;
 
     let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
@@ -252,13 +284,13 @@ fn resolve_runtime_from_config(
         .models
         .get(model_key)
         .with_context(|| format!("model `{model_key}` not found in {}", path.display()))?;
+    let active_provider = model_cfg.provider.clone();
     let mut provider_cfg = cfg
         .providers
-        .get(&model_cfg.provider)
+        .get(&active_provider)
         .with_context(|| {
             format!(
-                "provider `{}` not found in {}",
-                model_cfg.provider,
+                "provider `{active_provider}` not found in {}",
                 path.display()
             )
         })?
@@ -274,11 +306,12 @@ fn resolve_runtime_from_config(
         &model_cfg.model,
         lookup.reasoning_effort_arg.or(model_cfg.reasoning_effort),
     );
+    let wire_model = model_cfg.model.clone();
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
             provider: provider_cfg,
-            wire_model: model_cfg.model.clone(),
+            wire_model,
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
             max_output_tokens,
             context_window,
@@ -303,6 +336,14 @@ fn resolve_runtime_from_config(
             tui: tui_config,
             statusline: cfg.statusline,
             keybindings: cfg.keybindings,
+        },
+        subagent: SubagentRuntimeConfig {
+            providers: cfg.providers,
+            models: cfg.models,
+            profiles: cfg.profiles,
+            active_provider: Some(active_provider),
+            catalog: catalog.clone(),
+            package_agent_dirs,
         },
     })
 }
@@ -1244,5 +1285,61 @@ mod tests {
                 "{model_arg:?} / {effort_arg:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn resolved_runtime_builds_cross_provider_model_resolver() {
+        let dir = TempDir::new().expect("tempdir");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(pkg.join("agents")).expect("create pkg agents");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            formatdoc! {r#"
+                default_model = "primary"
+                package_roots = ["{}"]
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "openai-key"
+
+                [providers.anthropic]
+                wire = "anthropic"
+                api_key = "anthropic-key"
+
+                [models.primary]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                [models.helper]
+                provider = "anthropic"
+                model = "{TEST_MODEL_ALT}"
+                max_output_tokens = 2048
+
+                [profiles]
+                fast = "helper"
+            "#, pkg.display()},
+        )
+        .expect("write config");
+
+        let runtime = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve runtime");
+        assert_eq!(
+            runtime.subagent.package_agent_dirs,
+            vec![pkg.join("agents")]
+        );
+
+        let parent_wire = build_wire(runtime.model.provider.clone()).expect("parent wire");
+        let resolver = runtime.build_model_resolver(std::sync::Arc::clone(&parent_wire));
+        let fast = resolver
+            .resolve(Some("fast"), None, None)
+            .expect("resolve cross-provider fast profile");
+        assert!(!std::sync::Arc::ptr_eq(&fast.wire, &parent_wire));
+        assert_eq!(fast.model, TEST_MODEL_ALT);
+        assert_eq!(fast.max_output_tokens, Some(2048));
     }
 }

@@ -11,6 +11,7 @@ use std::ops::AddAssign;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::str::FromStr;
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -22,7 +23,7 @@ use serde_json::Value;
 use sse_stream::SseByteStream;
 use thiserror::Error;
 
-use crate::config::{ConfigError, ProviderConfig};
+use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
 
 /// Errors produced while building a client or streaming a response.
@@ -243,6 +244,16 @@ const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Maximum backoff delay capped to avoid excessively long sleeps.
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Builds a streaming [`Wire`] client for `config` according to its [`ProviderWire`] protocol.
+pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> {
+    let wire: Arc<dyn Wire> = match config.wire {
+        ProviderWire::Anthropic => Arc::new(anthropic::AnthropicWire::new(config)?),
+        ProviderWire::Google => Arc::new(google::GoogleWire::new(config)?),
+        ProviderWire::OpenAi => Arc::new(openai::OpenAiWire::new(config)?),
+    };
+    Ok(wire)
+}
 
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
 /// `extra_headers`.

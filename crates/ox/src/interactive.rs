@@ -21,8 +21,8 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    WorkspacePlugins, WorkspaceRuntime, build_tool_registry, discover_skills,
-    resolve_workspace_trust, shutdown_plugins,
+    SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry, discover_skills,
+    discover_subagent_roles, resolve_workspace_trust, shutdown_plugins,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -73,13 +73,26 @@ impl AcpSessionFactory {
             self.ws.runtime.extensions.user_skills_dir.as_deref(),
             &self.ws.runtime.extensions.package_skill_dirs,
         );
+        let roles = discover_subagent_roles(
+            &workdir,
+            trust_decision,
+            &self.ws.runtime.subagent.package_agent_dirs,
+        );
+        let model_resolver = self
+            .ws
+            .runtime
+            .build_model_resolver(Arc::clone(&self.ws.wire));
         let tools = build_tool_registry(
             &self.plugins.clients,
             &skills,
-            &self.ws.wire,
-            &self.ws.runtime.model.wire_model,
-            self.max_turns,
-            &self.plugins.hook_runner,
+            SubagentWiring {
+                wire: &self.ws.wire,
+                wire_model: &self.ws.runtime.model.wire_model,
+                max_turns: self.max_turns,
+                hooks: &self.plugins.hook_runner,
+                model_resolver,
+                roles,
+            },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
@@ -349,7 +362,9 @@ mod tests {
         AcpSessionFactory, attach_chat_session, build_chat_agent_with_default_config,
         resolve_theme, resolve_tui_preset,
     };
-    use crate::runtime::{ModelRuntime, RawTuiConfig, ResolvedRuntime, WorkspaceExtensions};
+    use crate::runtime::{
+        ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
+    };
     use crate::test_support::mock_plugin_script;
     use crate::workspace::{
         WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, shutdown_plugins,
@@ -988,6 +1003,7 @@ mod tests {
             },
             extensions: WorkspaceExtensions::default(),
             tui: RawTuiConfig::default(),
+            subagent: SubagentRuntimeConfig::default(),
         }
     }
 

@@ -24,6 +24,7 @@ $XDG_CONFIG_HOME/ox/
 ├── profiles/<name>.toml   # One profile per file (`model = "<key>"`)
 ├── hooks/<name>.toml      # One HookConfig per file, appended in filename order
 ├── plugins/<name>.toml    # One PluginConfig per file, appended in filename order
+├── agents/<name>.md       # Named subagent role definitions
 ├── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
 ├── tui/<name>.toml        # Custom TUI preset files, resolvable by bare stem name
 ├── skills/                # User-scoped skill directories (`SKILL.md`)
@@ -63,6 +64,7 @@ Merge behavior depends on value kind:
 ├── tui/<name>.toml        # TUI presets selectable by bare name
 ├── skills/                # Skill directories (`SKILL.md`)
 ├── prompts/               # Prompt section overrides
+├── agents/                # Named subagent role definitions (`<name>.md`)
 └── AGENTS.md              # Package-level instructions
 ```
 
@@ -177,7 +179,7 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 ### `[profiles]`
 
-An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested profile is not found, `ox` falls back to `default_model`. See the [Models] reference for catalog and profile details.
+An optional table mapping user-defined profile names to keys in `[models.<name>]`. When a requested CLI profile is not found, `ox` falls back to `default_model`. Subagent delegations via `invoke_subagent` resolve profiles strictly (supporting cross-provider targets) and return an error when a profile is missing. See [Models] and [Subagents] for catalog, profile, and role details.
 
 ## Agent Behavior
 
@@ -258,6 +260,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Project Memory]: ../extensions/memory.md#configuration
 [Provider Flags]: cli.md#provider-flags
 [Statusline]: ../tui/statusline.md
+[Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md
 [Themes]: ../tui/themes.md
 [TUI]: ../tui/tui.md

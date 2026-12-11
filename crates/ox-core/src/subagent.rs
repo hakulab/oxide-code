@@ -1,5 +1,8 @@
 //! Unified subagent spawning (`Agent` + [`SpawnSpec`]) and the `invoke_subagent` tool.
 
+mod resolver;
+mod roles;
+
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,10 +13,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
+pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+pub use self::roles::{
+    SubagentRole, SubagentRoleError, SubagentRoleRegistry, parse_role_content, parse_role_file,
+};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS, RunOptions,
 };
-use crate::client::{Usage, Wire};
+use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
@@ -23,6 +30,8 @@ pub const DEFAULT_MAX_DEPTH: usize = 3;
 
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
+
+const MUTATING_TOOLS: &[&str] = &["write", "edit", "bash"];
 
 /// Initial conversation context for a spawned [`Agent`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,8 +64,12 @@ pub struct SpawnSpec {
     pub lifecycle: SpawnLifecycle,
     /// Working directory for tool execution.
     pub cwd: PathBuf,
+    /// Optional named profile override resolved from `[profiles]`.
+    pub profile: Option<String>,
     /// Optional model override. Falls back to the spawner's default model.
     pub model: Option<String>,
+    /// Optional reasoning effort override.
+    pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional system instruction override.
     pub system_prompt: Option<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
@@ -65,6 +78,9 @@ pub struct SpawnSpec {
     pub max_turns: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
+    /// When `true`, strips mutating tools (`write`, `edit`, `bash`) before applying
+    /// `allowed_tools`.
+    pub read_only: bool,
 }
 
 impl SpawnSpec {
@@ -75,11 +91,14 @@ impl SpawnSpec {
             context: SpawnContext::Fresh,
             lifecycle: SpawnLifecycle::OneShot,
             cwd: cwd.into(),
+            profile: None,
             model: None,
+            reasoning_effort: None,
             system_prompt: None,
             allowed_tools: None,
             max_turns: None,
             max_depth: None,
+            read_only: false,
         }
     }
 }
@@ -95,6 +114,23 @@ pub enum SpawnError {
         /// Configured maximum nesting depth.
         max_depth: usize,
     },
+
+    /// Requested profile name was not found in configuration.
+    #[error("unknown model profile `{0}`")]
+    UnknownProfile(String),
+
+    /// Configured model entry referenced a provider missing from `[providers]`.
+    #[error("model `{model}` references unknown provider `{provider}`")]
+    UnknownProvider {
+        /// Model key in `[models]`.
+        model: String,
+        /// Missing provider key.
+        provider: String,
+    },
+
+    /// Building a provider wire client failed.
+    #[error("failed to initialize provider wire: {0}")]
+    WireError(String),
 
     /// The spawned agent reported a runtime or wire error.
     #[error("subagent error: {0}")]
@@ -130,6 +166,8 @@ pub struct AgentSpawner {
     default_max_depth: usize,
     current_depth: usize,
     hooks: HookRunner,
+    model_resolver: Option<Arc<dyn ModelResolver>>,
+    roles: Option<Arc<SubagentRoleRegistry>>,
 }
 
 impl AgentSpawner {
@@ -147,6 +185,8 @@ impl AgentSpawner {
             default_max_depth: DEFAULT_MAX_DEPTH,
             current_depth: 0,
             hooks: HookRunner::default(),
+            model_resolver: None,
+            roles: None,
         }
     }
 
@@ -178,6 +218,20 @@ impl AgentSpawner {
         self
     }
 
+    /// Attaches a [`ModelResolver`] for cross-provider profile and model resolution.
+    #[must_use]
+    pub fn with_model_resolver(mut self, resolver: Arc<dyn ModelResolver>) -> Self {
+        self.model_resolver = Some(resolver);
+        self
+    }
+
+    /// Attaches a [`SubagentRoleRegistry`] for named subagent roles.
+    #[must_use]
+    pub fn with_roles(mut self, roles: Arc<SubagentRoleRegistry>) -> Self {
+        self.roles = Some(roles);
+        self
+    }
+
     /// Spawns an [`Agent`] configured by `spec`, runs it to completion, and collects its output.
     pub async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnResult, SpawnError> {
         let max_depth = spec.max_depth.unwrap_or(self.default_max_depth);
@@ -188,16 +242,26 @@ impl AgentSpawner {
             });
         }
 
-        let child_tools = self.build_child_registry(spec.allowed_tools.as_deref(), max_depth);
+        let target = self.resolve_model_target(
+            spec.profile.as_deref(),
+            spec.model.as_deref(),
+            spec.reasoning_effort,
+        )?;
+
+        let child_tools =
+            self.build_child_registry(spec.allowed_tools.as_deref(), spec.read_only, max_depth);
         let subagent_cwd = spec.cwd.clone();
         let tool_ctx = ToolContext::new(spec.cwd);
 
-        let mut config = AgentConfig::new(spec.model.unwrap_or_else(|| self.default_model.clone()));
+        let mut config = AgentConfig::new(target.model);
         config.system = spec.system_prompt;
+        config.max_output_tokens = target.max_output_tokens;
+        config.reasoning_effort = target.reasoning_effort;
         config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
+        config.context_window = target.context_window;
 
-        let agent = Agent::new(Arc::clone(&self.wire), child_tools, tool_ctx, config)
-            .with_hooks(self.hooks.clone());
+        let agent =
+            Agent::new(target.wire, child_tools, tool_ctx, config).with_hooks(self.hooks.clone());
 
         let mut messages = match spec.context {
             SpawnContext::Fresh => Vec::new(),
@@ -259,9 +323,35 @@ impl AgentSpawner {
         outcome
     }
 
+    fn resolve_model_target(
+        &self,
+        profile: Option<&str>,
+        model: Option<&str>,
+        reasoning_effort: Option<ReasoningEffort>,
+    ) -> Result<ResolvedModelTarget, SpawnError> {
+        if let Some(resolver) = &self.model_resolver {
+            return resolver.resolve(profile, model, reasoning_effort);
+        }
+
+        if model.is_none()
+            && let Some(profile_name) = profile
+        {
+            return Err(SpawnError::UnknownProfile(profile_name.to_owned()));
+        }
+
+        Ok(ResolvedModelTarget {
+            wire: Arc::clone(&self.wire),
+            model: model.map_or_else(|| self.default_model.clone(), str::to_owned),
+            max_output_tokens: None,
+            reasoning_effort,
+            context_window: None,
+        })
+    }
+
     fn build_child_registry(
         &self,
         allowed_tools: Option<&[String]>,
+        read_only: bool,
         max_depth: usize,
     ) -> Arc<ToolRegistry> {
         let allowed_set: Option<HashSet<&str>> =
@@ -270,6 +360,9 @@ impl AgentSpawner {
         let mut include_invoke = false;
 
         for tool_spec in self.tools.specs() {
+            if read_only && MUTATING_TOOLS.contains(&tool_spec.name.as_str()) {
+                continue;
+            }
             if let Some(allowed) = &allowed_set
                 && !allowed.contains(tool_spec.name.as_str())
             {
@@ -317,7 +410,10 @@ impl InvokeSubagentTool {
 #[serde(deny_unknown_fields)]
 struct InvokeSubagentArgs {
     prompt: String,
+    role: Option<String>,
+    profile: Option<String>,
     model: Option<String>,
+    reasoning_effort: Option<ReasoningEffort>,
     system_prompt: Option<String>,
     allowed_tools: Option<Vec<String>>,
     max_turns: Option<usize>,
@@ -326,11 +422,24 @@ struct InvokeSubagentArgs {
 #[async_trait]
 impl Tool for InvokeSubagentTool {
     fn spec(&self) -> ToolSpec {
+        let mut description =
+            "Delegate a self-contained task to a fresh subagent and return its final response."
+                .to_owned();
+        if let Some(roles) = &self.spawner.roles
+            && !roles.is_empty()
+        {
+            description.push_str("\n\nAvailable roles:");
+            for role in roles.list() {
+                description.push_str("\n- ");
+                description.push_str(&role.name);
+                description.push_str(": ");
+                description.push_str(&role.description);
+            }
+        }
+
         ToolSpec {
             name: INVOKE_SUBAGENT_TOOL_NAME.to_owned(),
-            description:
-                "Delegate a self-contained task to a fresh subagent and return its final response."
-                    .to_owned(),
+            description,
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -338,9 +447,22 @@ impl Tool for InvokeSubagentTool {
                         "type": "string",
                         "description": "Self-contained task instructions for the subagent."
                     },
+                    "role": {
+                        "type": "string",
+                        "description": "Optional named subagent role providing default model, prompt, and tool constraints."
+                    },
+                    "profile": {
+                        "type": "string",
+                        "description": "Optional named model profile from [profiles] in configuration."
+                    },
                     "model": {
                         "type": "string",
-                        "description": "Optional model override for the subagent."
+                        "description": "Optional model key or wire model identifier override for the subagent."
+                    },
+                    "reasoning_effort": {
+                        "type": "string",
+                        "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                        "description": "Optional reasoning effort level override for the subagent."
                     },
                     "system_prompt": {
                         "type": "string",
@@ -381,16 +503,90 @@ impl Tool for InvokeSubagentTool {
             ));
         }
 
+        let role = match parsed.role.as_deref() {
+            Some(raw_role) => {
+                let role_name = raw_role.trim();
+                if role_name.is_empty() {
+                    return Err(ToolError::InvalidArgs("role must not be empty".to_owned()));
+                }
+                match self
+                    .spawner
+                    .roles
+                    .as_deref()
+                    .and_then(|registry| registry.get(role_name))
+                {
+                    Some(found) => Some(found),
+                    None => {
+                        return Ok(ToolOutput::error(format_unknown_role_error(
+                            role_name,
+                            self.spawner.roles.as_deref(),
+                        )));
+                    }
+                }
+            }
+            None => None,
+        };
+
         let mut spec = SpawnSpec::new(parsed.prompt, ctx.cwd.clone());
-        spec.model = parsed.model;
-        spec.system_prompt = parsed.system_prompt;
-        spec.allowed_tools = parsed.allowed_tools;
-        spec.max_turns = parsed.max_turns;
+        if let Some(model) = parsed.model {
+            spec.model = Some(model);
+        } else if let Some(profile) = parsed.profile {
+            spec.profile = Some(profile);
+        } else if let Some(role) = role {
+            spec.profile = role.profile.clone();
+            spec.model = role.model.clone();
+        }
+        spec.reasoning_effort = parsed
+            .reasoning_effort
+            .or_else(|| role.and_then(|r| r.reasoning_effort));
+        spec.system_prompt = parsed
+            .system_prompt
+            .or_else(|| role.and_then(|r| r.system_prompt.clone()));
+        spec.allowed_tools =
+            intersect_allowed_tools(role.and_then(|r| r.tools.as_deref()), parsed.allowed_tools);
+        spec.max_turns = parsed.max_turns.or_else(|| role.and_then(|r| r.max_turns));
+        spec.read_only = role.is_some_and(|r| r.read_only);
 
         match self.spawner.spawn(spec).await {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }
+    }
+}
+
+fn format_unknown_role_error(name: &str, roles: Option<&SubagentRoleRegistry>) -> String {
+    match roles.filter(|registry| !registry.is_empty()) {
+        Some(registry) => {
+            let available: Vec<&str> = registry
+                .list()
+                .into_iter()
+                .map(|role| role.name.as_str())
+                .collect();
+            format!(
+                "unknown subagent role `{name}` (available roles: {})",
+                available.join(", ")
+            )
+        }
+        None => format!("unknown subagent role `{name}` (no subagent roles configured)"),
+    }
+}
+
+fn intersect_allowed_tools(
+    role_tools: Option<&[String]>,
+    call_tools: Option<Vec<String>>,
+) -> Option<Vec<String>> {
+    match (role_tools, call_tools) {
+        (Some(role_list), Some(call_list)) => {
+            let allowed: HashSet<&str> = role_list.iter().map(String::as_str).collect();
+            Some(
+                call_list
+                    .into_iter()
+                    .filter(|tool| allowed.contains(tool.as_str()))
+                    .collect(),
+            )
+        }
+        (Some(role_list), None) => Some(role_list.to_vec()),
+        (None, call_list) => call_list,
     }
 }
 
