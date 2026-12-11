@@ -10,7 +10,7 @@ use thiserror::Error;
 use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 
 /// Default per-request timeout for MCP server calls (30 seconds).
-pub const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 
 const fn default_defer_tools() -> bool {
     true

@@ -37,7 +37,7 @@ struct InlineMcpConfig {
 }
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
-pub struct McpBridge {
+struct McpBridge {
     config: McpConfig,
     clients: BTreeMap<String, McpClient>,
     tools: Vec<ToolDefinition>,
@@ -48,7 +48,7 @@ pub struct McpBridge {
 
 impl McpBridge {
     /// Creates a new bridge for the given MCP configuration.
-    pub fn new(config: McpConfig) -> Self {
+    fn new(config: McpConfig) -> Self {
         Self {
             config,
             clients: BTreeMap::new(),
@@ -60,7 +60,7 @@ impl McpBridge {
     }
 
     /// Handles a single incoming JSON-RPC request and returns `(response, should_exit)`.
-    pub async fn handle_request(&mut self, req: RpcRequest) -> (Option<RpcResponse>, bool) {
+    async fn handle_request(&mut self, req: RpcRequest) -> (Option<RpcResponse>, bool) {
         let Some(id) = req.id else {
             return (None, false);
         };
@@ -170,7 +170,7 @@ impl McpBridge {
     }
 
     /// Shuts down all connected MCP servers cleanly.
-    pub async fn shutdown(&mut self) {
+    async fn shutdown(&mut self) {
         self.initialized = false;
         self.tools.clear();
         self.commands.clear();

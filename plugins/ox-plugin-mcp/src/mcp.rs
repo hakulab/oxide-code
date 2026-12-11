@@ -27,7 +27,7 @@ use crate::protocol::{
 
 /// Errors produced while communicating with an upstream MCP server.
 #[derive(Debug, Error)]
-pub enum McpError {
+pub(crate) enum McpError {
     /// Failed to spawn a stdio MCP server process.
     #[error("failed to spawn MCP server `{program}`: {source}")]
     Spawn {
@@ -78,14 +78,14 @@ impl ClientHandler for OxMcpClientHandler {
 }
 
 /// Connected MCP client over either stdio or Streamable HTTP.
-pub struct McpClient {
+pub(crate) struct McpClient {
     service: RunningService<RoleClient, OxMcpClientHandler>,
     timeout: Duration,
 }
 
 impl McpClient {
     /// Connects to an MCP server, runs the `initialize` handshake, and returns the live client.
-    pub async fn connect(config: &McpServerConfig) -> Result<Self, McpError> {
+    pub(crate) async fn connect(config: &McpServerConfig) -> Result<Self, McpError> {
         match config {
             McpServerConfig::Stdio(stdio) => Self::connect_stdio(stdio).await,
             McpServerConfig::Http(http) => Self::connect_http(http).await,
@@ -135,7 +135,9 @@ impl McpClient {
         }
 
         let timeout = config.timeout();
-        let http_client = reqwest::Client::builder().timeout(timeout).build()?;
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(timeout)
+            .build()?;
         let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
             .custom_headers(custom_headers);
         let transport = StreamableHttpClientTransport::with_client(http_client, transport_config);
@@ -147,7 +149,7 @@ impl McpClient {
     }
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
-    pub async fn list_tools(
+    pub(crate) async fn list_tools(
         &self,
         server_name: &str,
         deferred: bool,
@@ -169,7 +171,7 @@ impl McpClient {
     }
 
     /// Invokes a tool on the server via `tools/call` and maps its result to `ToolCallResult`.
-    pub async fn call_tool(
+    pub(crate) async fn call_tool(
         &self,
         name: &str,
         arguments: Value,
@@ -186,12 +188,14 @@ impl McpClient {
         Ok(convert_call_tool_result(result))
     }
 
-    /// Discovers prompts from the server via `prompts/list` and namespaces them as
-    /// `<server>:<prompt>`.
+    /// Discovers prompts via `prompts/list` and namespaces them as `<server>:<prompt>`.
     ///
     /// Returns an empty list if the server did not advertise `capabilities.prompts` or does not
     /// implement `prompts/list` (`-32601`).
-    pub async fn list_prompts(&self, server_name: &str) -> Result<Vec<PluginCommand>, McpError> {
+    pub(crate) async fn list_prompts(
+        &self,
+        server_name: &str,
+    ) -> Result<Vec<PluginCommand>, McpError> {
         if !self.supports_prompts() {
             return Ok(Vec::new());
         }
@@ -233,7 +237,7 @@ impl McpClient {
     }
 
     /// Renders a prompt on the server via `prompts/get` and flattens its messages into text.
-    pub async fn get_prompt(
+    pub(crate) async fn get_prompt(
         &self,
         name: &str,
         arguments: &BTreeMap<String, String>,
@@ -250,8 +254,8 @@ impl McpClient {
     }
 
     /// Shuts down the underlying transport cleanly.
-    pub async fn shutdown(self) {
-        _ = self.service.cancel().await;
+    pub(crate) async fn shutdown(self) {
+        _ = with_timeout(self.timeout, "shutdown", self.service.cancel()).await;
     }
 
     fn supports_prompts(&self) -> bool {
@@ -272,26 +276,6 @@ async fn with_timeout<T>(
             method: method.to_owned(),
             timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         })
-}
-
-fn content_block_into_text(block: ContentBlock) -> String {
-    match block {
-        ContentBlock::Text(text) => text.text,
-
-        ContentBlock::Image(image) => format!("[image: {}]", image.mime_type),
-
-        ContentBlock::Audio(audio) => format!("[audio: {}]", audio.mime_type),
-
-        ContentBlock::Resource(embedded) => match embedded.resource {
-            ResourceContents::TextResourceContents { text, .. } => text,
-            ResourceContents::BlobResourceContents { uri, .. } => format!("[resource: {uri}]"),
-            _ => "[unsupported content]".to_owned(),
-        },
-
-        ContentBlock::ResourceLink(link) => format!("[resource: {}]", link.uri),
-
-        _ => "[unsupported content]".to_owned(),
-    }
 }
 
 fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
@@ -319,6 +303,26 @@ fn convert_get_prompt_result(result: GetPromptResult) -> CommandInvokeResult {
     CommandInvokeResult {
         content: parts.join("\n"),
         description: result.description,
+    }
+}
+
+fn content_block_into_text(block: ContentBlock) -> String {
+    match block {
+        ContentBlock::Text(text) => text.text,
+
+        ContentBlock::Image(image) => format!("[image: {}]", image.mime_type),
+
+        ContentBlock::Audio(audio) => format!("[audio: {}]", audio.mime_type),
+
+        ContentBlock::Resource(embedded) => match embedded.resource {
+            ResourceContents::TextResourceContents { text, .. } => text,
+            ResourceContents::BlobResourceContents { uri, .. } => format!("[resource: {uri}]"),
+            _ => "[unsupported content]".to_owned(),
+        },
+
+        ContentBlock::ResourceLink(link) => format!("[resource: {}]", link.uri),
+
+        _ => "[unsupported content]".to_owned(),
     }
 }
 
