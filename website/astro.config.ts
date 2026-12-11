@@ -6,6 +6,7 @@ import catppuccin from '@catppuccin/starlight';
 import mermaid from 'astro-mermaid';
 import { defineConfig } from 'astro/config';
 
+import { rehypeTableScroll } from './src/lib/rehype-table-scroll';
 import { remarkRepoLinks } from './src/lib/remark-repo-links';
 
 const REPO_URL = 'https://github.com/hakulab/oxide-code';
@@ -81,6 +82,7 @@ export default defineConfig({
       remarkPlugins: [
         [remarkRepoLinks, { docsDir: DOCS_DIR, repoDir: '..', repoUrl: REPO_URL, repoRef: 'main' }],
       ],
+      rehypePlugins: [rehypeTableScroll],
     }),
   },
 

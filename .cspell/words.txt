@@ -48,6 +48,7 @@ nohup
 noindex
 NOMEM
 NTFS
+nums
 osascript
 oxalica
 pgid

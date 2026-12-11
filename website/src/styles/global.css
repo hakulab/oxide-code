@@ -1,9 +1,30 @@
-.sl-markdown-content table {
-  display: block;
+.sl-markdown-content .table-scroll {
   overflow-x: auto;
+  max-width: 100%;
+}
+
+.sl-markdown-content .table-scroll:focus-visible {
+  outline: 2px solid var(--sl-color-accent);
+  outline-offset: 2px;
+}
+
+.sl-markdown-content .table-scroll table {
+  display: table;
+  width: 100%;
 }
 
 .sl-markdown-content th,
-.sl-markdown-content td:first-child code {
+.sl-markdown-content td code,
+.sl-markdown-content td[align='right'] {
   white-space: nowrap;
+}
+
+.sl-markdown-content td[align='right'] {
+  font-variant-numeric: tabular-nums;
+}
+
+.sl-markdown-content
+  tr:has(> :nth-child(3))
+  :is(td:last-child:not([align='right']), td:nth-child(3):has(~ td[align='right'])) {
+  min-width: 15rem;
 }
