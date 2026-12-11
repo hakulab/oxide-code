@@ -311,7 +311,9 @@ mod tests {
     use super::{
         SessionArg, persist_run_messages, render_agent_stream, run_agent_with_io, run_complete_to,
     };
-    use crate::runtime::{ModelRuntime, RawTuiConfig, ResolvedRuntime, WorkspaceExtensions};
+    use crate::runtime::{
+        ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
+    };
     use crate::sessions::SessionMode;
     use crate::test_support::mock_plugin_command;
     use crate::workspace::WorkspaceRuntime;
@@ -779,6 +781,7 @@ mod tests {
                 },
                 extensions: WorkspaceExtensions::default(),
                 tui: RawTuiConfig::default(),
+                subagent: SubagentRuntimeConfig::default(),
             },
             wire: Arc::clone(wire) as Arc<dyn Wire>,
         }

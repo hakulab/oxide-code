@@ -18,7 +18,7 @@ use ox_core::plugin::{
 };
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
-use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
+use ox_core::subagent::{AgentSpawner, InvokeSubagentTool, ModelResolver, SubagentRoleRegistry};
 use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
 use ox_sys::xdg;
@@ -305,13 +305,19 @@ pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
     }
 }
 
+pub(crate) struct SubagentWiring<'a> {
+    pub(crate) wire: &'a Arc<dyn Wire>,
+    pub(crate) wire_model: &'a str,
+    pub(crate) max_turns: usize,
+    pub(crate) hooks: &'a HookRunner,
+    pub(crate) model_resolver: Arc<dyn ModelResolver>,
+    pub(crate) roles: Arc<SubagentRoleRegistry>,
+}
+
 pub(crate) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     skills: &Arc<SkillRegistry>,
-    wire: &Arc<dyn Wire>,
-    wire_model: &str,
-    max_turns: usize,
-    hooks: &HookRunner,
+    subagent: SubagentWiring<'_>,
 ) -> Arc<ToolRegistry> {
     let mut base_registry = ToolRegistry::new();
     for client in plugins {
@@ -323,9 +329,15 @@ pub(crate) fn build_tool_registry(
     }
 
     let base_tools = Arc::new(base_registry);
-    let spawner = AgentSpawner::new(Arc::clone(wire), Arc::clone(&base_tools), wire_model)
-        .with_max_turns(max_turns)
-        .with_hooks(hooks.clone());
+    let spawner = AgentSpawner::new(
+        Arc::clone(subagent.wire),
+        Arc::clone(&base_tools),
+        subagent.wire_model,
+    )
+    .with_max_turns(subagent.max_turns)
+    .with_hooks(subagent.hooks.clone())
+    .with_model_resolver(subagent.model_resolver)
+    .with_roles(subagent.roles);
 
     let mut root_registry = (*base_tools).clone();
     root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
@@ -401,7 +413,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        build_tool_registry, collect_plugin_prompt_sections, shutdown_plugins, spawn_plugins,
+        SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, shutdown_plugins,
+        spawn_plugins,
     };
     use crate::test_support::mock_plugin_command;
     use crate::workspace::callback::WorkspaceHostCallback;
@@ -723,8 +736,33 @@ mod tests {
             };
 
             let hooks = HookRunner::new(Vec::new());
-            let tools =
-                build_tool_registry(&[], &skills, &wire, TEST_MODEL, DEFAULT_MAX_TURNS, &hooks);
+            let resolver = Arc::new(ox_core::subagent::ConfigModelResolver::new(
+                Arc::clone(&wire),
+                None,
+                ox_core::subagent::ResolvedModelTarget {
+                    wire: Arc::clone(&wire),
+                    model: TEST_MODEL.to_owned(),
+                    max_output_tokens: None,
+                    reasoning_effort: None,
+                    context_window: None,
+                },
+                BTreeMap::new(),
+                BTreeMap::new(),
+                BTreeMap::new(),
+                ox_core::catalog::ModelCatalog::default(),
+            ));
+            let tools = build_tool_registry(
+                &[],
+                &skills,
+                SubagentWiring {
+                    wire: &wire,
+                    wire_model: TEST_MODEL,
+                    max_turns: DEFAULT_MAX_TURNS,
+                    hooks: &hooks,
+                    model_resolver: resolver,
+                    roles: Arc::new(ox_core::subagent::SubagentRoleRegistry::new()),
+                },
+            );
 
             assert!(
                 tools.get("invoke_subagent").is_some(),
