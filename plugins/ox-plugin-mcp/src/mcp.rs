@@ -1,28 +1,29 @@
-//! MCP client implementations for stdio and Streamable HTTP transports.
+//! MCP client adapter backed by `rmcp` over stdio and Streamable HTTP transports.
 
-mod http;
-mod stdio;
-mod wire;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::future::Future;
+use std::time::Duration;
 
-use std::collections::{BTreeMap, HashSet};
-
-use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
-use thiserror::Error;
-
-pub use self::http::HttpMcpClient;
-pub use self::stdio::StdioMcpClient;
-use self::wire::{McpCallToolResult, McpGetPromptResult, PromptsListResult, ToolsListResult};
-use crate::config::McpServerConfig;
-use crate::protocol::{
-    CommandInvokeResult, PluginCommand, PluginCommandArg, ToolCallResult, ToolDefinition,
-    qualify_command_name, qualify_tool_name,
+use reqwest::header::{HeaderName, HeaderValue};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ContentBlock,
+    ErrorCode, GetPromptRequestParams, GetPromptResult, Implementation, ResourceContents,
 };
+use rmcp::service::{ClientInitializeError, RoleClient, RunningService, ServiceError};
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::transport::{StreamableHttpClientTransport, TokioChildProcess};
+use rmcp::{ClientHandler, ServiceExt as _};
+use serde_json::{Map, Value};
+use thiserror::Error;
+use tokio::process::Command;
 
-/// MCP protocol version advertised during `initialize`.
-pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
-
-const MAX_LIST_PAGES: usize = 100;
+use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
+use crate::protocol::{
+    CommandInvokeResult, DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, PluginCommand,
+    PluginCommandArg, ToolCallResult, ToolDefinition, ToolDisplay, qualify_command_name,
+    qualify_tool_name, truncate_display_text,
+};
 
 /// Errors produced while communicating with an upstream MCP server.
 #[derive(Debug, Error)]
@@ -35,20 +36,9 @@ pub enum McpError {
         /// Underlying I/O error.
         source: std::io::Error,
     },
-    /// I/O error on stdio pipes.
-    #[error("MCP stdio I/O error: {0}")]
-    Io(#[from] std::io::Error),
-    /// HTTP transport error.
-    #[error("MCP HTTP request failed: {0}")]
+    /// HTTP client construction or transport error.
+    #[error("MCP HTTP client error: {0}")]
     Http(#[from] reqwest::Error),
-    /// Non-success HTTP status from an MCP server.
-    #[error("MCP HTTP server returned status {status}: {body}")]
-    HttpStatus {
-        /// HTTP status code.
-        status: u16,
-        /// Response body snippet.
-        body: String,
-    },
     /// Invalid HTTP header name or value in configuration.
     #[error("invalid HTTP header `{name}`: {reason}")]
     InvalidHeader {
@@ -57,12 +47,15 @@ pub enum McpError {
         /// Validation error.
         reason: String,
     },
-    /// Failed to encode or decode JSON payloads.
-    #[error("MCP JSON error: {0}")]
-    Json(#[from] serde_json::Error),
-    /// The upstream MCP server closed stdout before sending a response.
-    #[error("MCP server closed stdout unexpectedly")]
-    Closed,
+    /// MCP session initialization failed.
+    #[error("MCP initialize failed: {0}")]
+    Initialize(#[from] Box<ClientInitializeError>),
+    /// Upstream MCP service request failed.
+    #[error("MCP request failed: {0}")]
+    Service(#[from] Box<ServiceError>),
+    /// Tool arguments were neither a JSON object nor null.
+    #[error("MCP tool arguments must be a JSON object")]
+    InvalidToolArguments,
     /// An MCP request timed out.
     #[error("MCP request `{method}` timed out after {timeout_ms}ms")]
     Timeout {
@@ -71,67 +64,86 @@ pub enum McpError {
         /// Timeout in milliseconds.
         timeout_ms: u64,
     },
-    /// The upstream MCP server returned a JSON-RPC error object.
-    #[error("MCP server error ({code}): {message}")]
-    Rpc {
-        /// JSON-RPC error code.
-        code: i64,
-        /// Error message.
-        message: String,
-    },
-    /// Response payload was missing both `result` and `error`.
-    #[error("MCP response missing result and error")]
-    MalformedResponse,
+}
+
+struct OxMcpClientHandler;
+
+impl ClientHandler for OxMcpClientHandler {
+    fn get_info(&self) -> ClientConfig {
+        ClientConfig::new(
+            ClientCapabilities::default(),
+            Implementation::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION")),
+        )
+    }
 }
 
 /// Connected MCP client over either stdio or Streamable HTTP.
 pub struct McpClient {
-    transport: McpTransport,
-    supports_prompts: bool,
-}
-
-enum McpTransport {
-    /// Local child process communicating over stdio NDJSON.
-    Stdio(Box<StdioMcpClient>),
-    /// Remote server communicating over Streamable HTTP JSON-RPC POST.
-    Http(HttpMcpClient),
+    service: RunningService<RoleClient, OxMcpClientHandler>,
+    timeout: Duration,
 }
 
 impl McpClient {
     /// Connects to an MCP server, runs the `initialize` handshake, and returns the live client.
     pub async fn connect(config: &McpServerConfig) -> Result<Self, McpError> {
-        let transport = match config {
-            McpServerConfig::Stdio(stdio) => {
-                McpTransport::Stdio(Box::new(StdioMcpClient::spawn(stdio)?))
-            }
-
-            McpServerConfig::Http(http) => McpTransport::Http(HttpMcpClient::new(http)?),
-        };
-        let mut client = Self {
-            transport,
-            supports_prompts: false,
-        };
-        client.initialize().await?;
-        Ok(client)
+        match config {
+            McpServerConfig::Stdio(stdio) => Self::connect_stdio(stdio).await,
+            McpServerConfig::Http(http) => Self::connect_http(http).await,
+        }
     }
 
-    /// Performs the MCP `initialize` request and `notifications/initialized` notification.
-    async fn initialize(&mut self) -> Result<(), McpError> {
-        let params = json!({
-            "protocolVersion": MCP_PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {
-                "name": env!("CARGO_PKG_NAME"),
-                "version": env!("CARGO_PKG_VERSION"),
-            }
-        });
-        let init_result = self.request("initialize", params).await?;
-        self.supports_prompts = init_result
-            .get("capabilities")
-            .and_then(|caps| caps.get("prompts"))
-            .is_some_and(|val| !val.is_null());
-        self.notify("notifications/initialized", json!({})).await?;
-        Ok(())
+    async fn connect_stdio(config: &StdioServerConfig) -> Result<Self, McpError> {
+        let command_line = config.argv();
+        let Some((program, args)) = command_line.split_first() else {
+            return Err(McpError::Spawn {
+                program: String::new(),
+                source: std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "MCP stdio server command must not be empty",
+                ),
+            });
+        };
+
+        let mut command = Command::new(program);
+        command.args(args).envs(&config.env);
+
+        let transport = TokioChildProcess::new(command).map_err(|source| McpError::Spawn {
+            program: program.clone(),
+            source,
+        })?;
+        let timeout = config.timeout();
+        let service = with_timeout(timeout, "initialize", OxMcpClientHandler.serve(transport))
+            .await?
+            .map_err(|err| McpError::Initialize(Box::new(err)))?;
+        Ok(Self { service, timeout })
+    }
+
+    async fn connect_http(config: &HttpServerConfig) -> Result<Self, McpError> {
+        let mut custom_headers = HashMap::with_capacity(config.headers.len());
+        for (name, value) in &config.headers {
+            let header_name =
+                HeaderName::from_bytes(name.as_bytes()).map_err(|err| McpError::InvalidHeader {
+                    name: name.clone(),
+                    reason: err.to_string(),
+                })?;
+            let header_value =
+                HeaderValue::from_str(value).map_err(|err| McpError::InvalidHeader {
+                    name: name.clone(),
+                    reason: err.to_string(),
+                })?;
+            custom_headers.insert(header_name, header_value);
+        }
+
+        let timeout = config.timeout();
+        let http_client = reqwest::Client::builder().timeout(timeout).build()?;
+        let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
+            .custom_headers(custom_headers);
+        let transport = StreamableHttpClientTransport::with_client(http_client, transport_config);
+
+        let service = with_timeout(timeout, "initialize", OxMcpClientHandler.serve(transport))
+            .await?
+            .map_err(|err| McpError::Initialize(Box::new(err)))?;
+        Ok(Self { service, timeout })
     }
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
@@ -140,23 +152,20 @@ impl McpClient {
         server_name: &str,
         deferred: bool,
     ) -> Result<Vec<ToolDefinition>, McpError> {
-        self.paginate_list("tools/list", false, |page: ToolsListResult| {
-            let tools = page
-                .tools
-                .into_iter()
-                .map(|tool| ToolDefinition {
-                    name: qualify_tool_name(server_name, &tool.name),
-                    description: tool.description.unwrap_or_default(),
-                    input_schema: tool
-                        .input_schema
-                        .unwrap_or_else(|| json!({"type": "object"})),
-                    deferred,
-                    display_arg: None,
-                })
-                .collect();
-            (tools, page.next_cursor)
-        })
-        .await
+        let tools = with_timeout(self.timeout, "tools/list", self.service.list_all_tools())
+            .await?
+            .map_err(|err| McpError::Service(Box::new(err)))?;
+
+        Ok(tools
+            .into_iter()
+            .map(|tool| ToolDefinition {
+                name: qualify_tool_name(server_name, &tool.name),
+                description: tool.description.map(Cow::into_owned).unwrap_or_default(),
+                input_schema: Value::Object((*tool.input_schema).clone()),
+                deferred,
+                display_arg: None,
+            })
+            .collect())
     }
 
     /// Invokes a tool on the server via `tools/call` and maps its result to `ToolCallResult`.
@@ -165,22 +174,16 @@ impl McpClient {
         name: &str,
         arguments: Value,
     ) -> Result<ToolCallResult, McpError> {
-        let args = if arguments.is_null() {
-            json!({})
-        } else {
-            arguments
+        let args = match arguments {
+            Value::Null => Map::new(),
+            Value::Object(map) => map,
+            _ => return Err(McpError::InvalidToolArguments),
         };
-        let result = self
-            .request(
-                "tools/call",
-                json!({
-                    "name": name,
-                    "arguments": args,
-                }),
-            )
-            .await?;
-        let parsed: McpCallToolResult = serde_json::from_value(result)?;
-        Ok(parsed.into_tool_call_result())
+        let params = CallToolRequestParams::new(name.to_owned()).with_arguments(args);
+        let result = with_timeout(self.timeout, "tools/call", self.service.call_tool(params))
+            .await?
+            .map_err(|err| McpError::Service(Box::new(err)))?;
+        Ok(convert_call_tool_result(result))
     }
 
     /// Discovers prompts from the server via `prompts/list` and namespaces them as
@@ -189,31 +192,44 @@ impl McpClient {
     /// Returns an empty list if the server did not advertise `capabilities.prompts` or does not
     /// implement `prompts/list` (`-32601`).
     pub async fn list_prompts(&self, server_name: &str) -> Result<Vec<PluginCommand>, McpError> {
-        if !self.supports_prompts {
+        if !self.supports_prompts() {
             return Ok(Vec::new());
         }
-        self.paginate_list("prompts/list", true, |page: PromptsListResult| {
-            let commands = page
-                .prompts
-                .into_iter()
-                .map(|prompt| PluginCommand {
-                    name: qualify_command_name(server_name, &prompt.name),
-                    description: prompt.description.unwrap_or_default(),
-                    default_keybinding: None,
-                    arguments: prompt
-                        .arguments
-                        .into_iter()
-                        .map(|arg| PluginCommandArg {
-                            name: arg.name,
-                            description: arg.description,
-                            required: arg.required,
-                        })
-                        .collect(),
-                })
-                .collect();
-            (commands, page.next_cursor)
-        })
-        .await
+
+        let prompts = match with_timeout(
+            self.timeout,
+            "prompts/list",
+            self.service.list_all_prompts(),
+        )
+        .await?
+        {
+            Ok(prompts) => prompts,
+
+            Err(ServiceError::McpError(err)) if err.code == ErrorCode::METHOD_NOT_FOUND => {
+                return Ok(Vec::new());
+            }
+
+            Err(err) => return Err(McpError::Service(Box::new(err))),
+        };
+
+        Ok(prompts
+            .into_iter()
+            .map(|prompt| PluginCommand {
+                name: qualify_command_name(server_name, &prompt.name),
+                description: prompt.description.unwrap_or_default(),
+                default_keybinding: None,
+                arguments: prompt
+                    .arguments
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|arg| PluginCommandArg {
+                        name: arg.name,
+                        description: arg.description,
+                        required: arg.required.unwrap_or(false),
+                    })
+                    .collect(),
+            })
+            .collect())
     }
 
     /// Renders a prompt on the server via `prompts/get` and flattens its messages into text.
@@ -222,83 +238,140 @@ impl McpClient {
         name: &str,
         arguments: &BTreeMap<String, String>,
     ) -> Result<CommandInvokeResult, McpError> {
-        let result = self
-            .request(
-                "prompts/get",
-                json!({
-                    "name": name,
-                    "arguments": arguments,
-                }),
-            )
-            .await?;
-        let parsed: McpGetPromptResult = serde_json::from_value(result)?;
-        Ok(parsed.into_command_invoke_result())
+        let args: Map<String, Value> = arguments
+            .iter()
+            .map(|(k, v)| (k.clone(), Value::String(v.clone())))
+            .collect();
+        let params = GetPromptRequestParams::new(name.to_owned()).with_arguments(args);
+        let result = with_timeout(self.timeout, "prompts/get", self.service.get_prompt(params))
+            .await?
+            .map_err(|err| McpError::Service(Box::new(err)))?;
+        Ok(convert_get_prompt_result(result))
     }
 
     /// Shuts down the underlying transport cleanly.
     pub async fn shutdown(self) {
-        if let McpTransport::Stdio(stdio) = self.transport {
-            stdio.shutdown().await;
-        }
+        _ = self.service.cancel().await;
     }
 
-    async fn paginate_list<P, T, F>(
-        &self,
-        method: &str,
-        ignore_method_not_found: bool,
-        mut extract: F,
-    ) -> Result<Vec<T>, McpError>
-    where
-        P: DeserializeOwned,
-        F: FnMut(P) -> (Vec<T>, Option<String>),
-    {
-        let mut cursor: Option<String> = None;
-        let mut seen_cursors = HashSet::new();
-        let mut items = Vec::new();
+    fn supports_prompts(&self) -> bool {
+        self.service
+            .peer_info()
+            .is_some_and(|info| info.capabilities.prompts.is_some())
+    }
+}
 
-        for _ in 0..MAX_LIST_PAGES {
-            let params = match &cursor {
-                Some(next) => json!({ "cursor": next }),
-                None => json!({}),
-            };
-            let result = match self.request(method, params).await {
-                Ok(val) => val,
+async fn with_timeout<T>(
+    timeout: Duration,
+    method: &str,
+    fut: impl Future<Output = T>,
+) -> Result<T, McpError> {
+    tokio::time::timeout(timeout, fut)
+        .await
+        .map_err(|_| McpError::Timeout {
+            method: method.to_owned(),
+            timeout_ms: u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
+        })
+}
 
-                Err(McpError::Rpc {
-                    code: ox_jsonrpc::METHOD_NOT_FOUND,
-                    ..
-                }) if ignore_method_not_found => return Ok(Vec::new()),
+fn content_block_into_text(block: ContentBlock) -> String {
+    match block {
+        ContentBlock::Text(text) => text.text,
 
-                Err(err) => return Err(err),
-            };
-            let page: P = serde_json::from_value(result)?;
-            let (page_items, next_cursor) = extract(page);
-            items.extend(page_items);
-            match next_cursor {
-                Some(next) if !next.is_empty() && seen_cursors.insert(next.clone()) => {
-                    cursor = Some(next);
-                }
+        ContentBlock::Image(image) => format!("[image: {}]", image.mime_type),
 
-                _ => break,
-            }
-        }
+        ContentBlock::Audio(audio) => format!("[audio: {}]", audio.mime_type),
 
-        Ok(items)
+        ContentBlock::Resource(embedded) => match embedded.resource {
+            ResourceContents::TextResourceContents { text, .. } => text,
+            ResourceContents::BlobResourceContents { uri, .. } => format!("[resource: {uri}]"),
+            _ => "[unsupported content]".to_owned(),
+        },
+
+        ContentBlock::ResourceLink(link) => format!("[resource: {}]", link.uri),
+
+        _ => "[unsupported content]".to_owned(),
+    }
+}
+
+fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
+    let parts: Vec<String> = result
+        .content
+        .into_iter()
+        .map(content_block_into_text)
+        .collect();
+    let content = parts.join("\n");
+    let is_error = result.is_error.unwrap_or(false);
+    let display = build_mcp_display(&content, is_error).and_then(|d| serde_json::to_value(d).ok());
+    ToolCallResult {
+        content,
+        is_error,
+        display,
+    }
+}
+
+fn convert_get_prompt_result(result: GetPromptResult) -> CommandInvokeResult {
+    let parts: Vec<String> = result
+        .messages
+        .into_iter()
+        .map(|msg| content_block_into_text(msg.content))
+        .collect();
+    CommandInvokeResult {
+        content: parts.join("\n"),
+        description: result.description,
+    }
+}
+
+fn build_mcp_display(content: &str, is_error: bool) -> Option<ToolDisplay> {
+    if content.is_empty() {
+        return None;
     }
 
-    async fn request(&self, method: &str, params: Value) -> Result<Value, McpError> {
-        match &self.transport {
-            McpTransport::Stdio(stdio) => stdio.request(method, params).await,
-            McpTransport::Http(http) => http.request(method, params).await,
-        }
-    }
+    let pretty_json = try_pretty_json(content, is_error);
+    let source = pretty_json.as_deref().unwrap_or(content);
+    let preview = (!is_error).then(|| match source.lines().count() {
+        1 => "1 line".to_owned(),
+        n => format!("{n} lines"),
+    });
 
-    async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
-        match &self.transport {
-            McpTransport::Stdio(stdio) => stdio.notify(method, params).await,
-            McpTransport::Http(http) => http.notify(method, params).await,
+    let (snippet, truncated, omitted_lines) =
+        truncate_display_text(source, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
+    let block = if pretty_json.is_some() {
+        DisplayBlock::Code {
+            lang: Some("json".to_owned()),
+            title: None,
+            start_line: None,
+            content: snippet,
+            truncated,
+            omitted_lines,
         }
+    } else {
+        DisplayBlock::Text {
+            title: None,
+            content: snippet,
+            is_error,
+            truncated,
+            omitted_lines,
+        }
+    };
+
+    Some(ToolDisplay {
+        summary: None,
+        preview,
+        blocks: vec![block],
+    })
+}
+
+fn try_pretty_json(content: &str, is_error: bool) -> Option<String> {
+    if is_error || content.len() > MAX_DISPLAY_BYTES {
+        return None;
     }
+    let trimmed = content.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    let value: Value = serde_json::from_str(trimmed).ok()?;
+    serde_json::to_string_pretty(&value).ok()
 }
 
 #[cfg(test)]
@@ -306,6 +379,8 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
+    use indoc::indoc;
+    use serde_json::json;
     use wiremock::MockServer;
 
     use super::*;
@@ -356,25 +431,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn list_tools_stops_on_repeated_cursor() {
-        let server = MockServer::start().await;
-
-        MockMcpServerBuilder::new()
-            .tool("ping", "Ping")
-            .next_cursor("loop-cursor")
-            .mount(&server)
-            .await;
-
+    async fn http_client_rejects_invalid_headers() {
+        let mut headers = BTreeMap::new();
+        headers.insert("bad header".to_owned(), "value".to_owned());
         let config = McpServerConfig::Http(HttpServerConfig {
-            url: server.uri(),
-            headers: BTreeMap::new(),
-            timeout_ms: Some(5_000),
+            url: "http://127.0.0.1:1".to_owned(),
+            headers,
+            timeout_ms: Some(1_000),
             defer_tools: None,
         });
-        let client = McpClient::connect(&config).await.expect("connect");
-        let tools = client.list_tools("srv", true).await.expect("list tools");
-        assert_eq!(tools.len(), 2);
-        client.shutdown().await;
+
+        let err = McpClient::connect(&config)
+            .await
+            .err()
+            .expect("invalid header should fail");
+        assert!(matches!(err, McpError::InvalidHeader { ref name, .. } if name == "bad header"));
     }
 
     #[tokio::test]
@@ -398,7 +469,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_client_returns_closed_on_premature_eof() {
+    async fn stdio_client_fails_on_premature_eof() {
         let eof_cfg = McpServerConfig::Stdio(StdioServerConfig {
             command: CommandSpec::List(vec!["sh".into(), "-c".into(), "exit 0".into()]),
             args: Vec::new(),
@@ -411,32 +482,170 @@ mod tests {
             .await
             .err()
             .expect("eof should fail");
-        assert!(matches!(err, McpError::Closed));
+        assert!(matches!(err, McpError::Initialize(_)));
     }
 
     #[tokio::test]
-    async fn stdio_client_times_out_on_stalled_server_and_poisons_client() {
-        let timeout_cfg = StdioServerConfig {
+    async fn stdio_client_times_out_on_stalled_server() {
+        let timeout_cfg = McpServerConfig::Stdio(StdioServerConfig {
             command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
             args: Vec::new(),
             env: BTreeMap::new(),
             timeout_ms: Some(50),
             defer_tools: None,
-        };
-        let client = StdioMcpClient::spawn(&timeout_cfg).expect("spawn stalled server");
+        });
 
-        let err = client
-            .request("initialize", json!({}))
+        let err = McpClient::connect(&timeout_cfg)
             .await
-            .expect_err("stalled server should time out");
+            .err()
+            .expect("stalled server should time out");
         assert!(matches!(err, McpError::Timeout { ref method, .. } if method == "initialize"));
+    }
 
-        let poisoned_err = client
-            .request("ping", json!({}))
-            .await
-            .expect_err("poisoned client should immediately return Closed");
-        assert!(matches!(poisoned_err, McpError::Closed));
+    #[test]
+    fn convert_call_tool_result_flattens_content_blocks() {
+        let parsed: CallToolResult = serde_json::from_value(json!({
+            "content": [
+                {"type": "text", "text": "hello"},
+                {"type": "image", "mimeType": "image/png", "data": "abc"},
+                {"type": "audio", "mimeType": "audio/wav", "data": "xyz"},
+                {"type": "resource", "resource": {"uri": "file:///a.txt", "text": "body"}},
+                {"type": "resource", "resource": {"uri": "file:///bin.dat", "blob": "AAAA"}},
+                {"type": "resource_link", "uri": "file:///link.txt", "name": "link.txt"}
+            ],
+            "isError": true
+        }))
+        .expect("parse result");
+        let mapped = convert_call_tool_result(parsed);
+        let expected = indoc! {"
+            hello
+            [image: image/png]
+            [audio: audio/wav]
+            body
+            [resource: file:///bin.dat]
+            [resource: file:///link.txt]"
+        };
+        assert_eq!(mapped.content, expected);
+        assert!(mapped.is_error);
+        assert_eq!(
+            mapped.display,
+            serde_json::to_value(ToolDisplay {
+                summary: None,
+                preview: None,
+                blocks: vec![DisplayBlock::Text {
+                    title: None,
+                    content: expected.into(),
+                    is_error: true,
+                    truncated: false,
+                    omitted_lines: None,
+                }],
+            })
+            .ok()
+        );
+    }
 
-        client.shutdown().await;
+    #[test]
+    fn build_mcp_display_selects_code_text_or_none() {
+        let cases = [
+            (
+                "valid_json",
+                "{\"a\":1,\"b\":[2,3]}",
+                false,
+                Some(ToolDisplay {
+                    summary: None,
+                    preview: Some("7 lines".into()),
+                    blocks: vec![DisplayBlock::Code {
+                        lang: Some("json".into()),
+                        title: None,
+                        start_line: None,
+                        content: indoc! {r#"
+                            {
+                              "a": 1,
+                              "b": [
+                                2,
+                                3
+                              ]
+                            }"#
+                        }
+                        .into(),
+                        truncated: false,
+                        omitted_lines: None,
+                    }],
+                }),
+            ),
+            (
+                "plain_text",
+                "pong",
+                false,
+                Some(ToolDisplay {
+                    summary: None,
+                    preview: Some("1 line".into()),
+                    blocks: vec![DisplayBlock::Text {
+                        title: None,
+                        content: "pong".into(),
+                        is_error: false,
+                        truncated: false,
+                        omitted_lines: None,
+                    }],
+                }),
+            ),
+            (
+                "invalid_json_falls_back_to_text",
+                "{not valid json",
+                false,
+                Some(ToolDisplay {
+                    summary: None,
+                    preview: Some("1 line".into()),
+                    blocks: vec![DisplayBlock::Text {
+                        title: None,
+                        content: "{not valid json".into(),
+                        is_error: false,
+                        truncated: false,
+                        omitted_lines: None,
+                    }],
+                }),
+            ),
+            ("empty_returns_none", "", false, None),
+        ];
+
+        for (name, content, is_error, expected) in cases {
+            assert_eq!(
+                build_mcp_display(content, is_error),
+                expected,
+                "case `{name}`"
+            );
+        }
+    }
+
+    #[test]
+    fn build_mcp_display_truncates_over_max_display_lines() {
+        let long_text = (0..MAX_DISPLAY_LINES + 15)
+            .map(|i| format!("row {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        let display = build_mcp_display(&long_text, false).expect("truncated display");
+
+        assert_eq!(
+            display.preview.as_deref(),
+            Some(format!("{} lines", MAX_DISPLAY_LINES + 15).as_str())
+        );
+        match display.blocks.as_slice() {
+            [
+                DisplayBlock::Text {
+                    content,
+                    is_error,
+                    truncated,
+                    omitted_lines,
+                    ..
+                },
+            ] => {
+                assert_eq!(content.lines().count(), MAX_DISPLAY_LINES);
+                assert!(!is_error);
+                assert!(*truncated);
+                assert_eq!(*omitted_lines, Some(15));
+            }
+            other => panic!("expected truncated Text block, got {other:?}"),
+        }
     }
 }

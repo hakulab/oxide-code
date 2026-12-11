@@ -17,8 +17,8 @@ handle_noisy() {
   case "$2" in
     *'"method":"initialize"'*)
       printf '\n'
-      printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/progress","params":{}}'
-      reply "$1" '{"protocolVersion":"2024-11-05","capabilities":{}}'
+      printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/tools/list_changed"}'
+      reply "$1" '{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock-stdio","version":"0.1.0"}}'
       ;;
   esac
 }
@@ -26,7 +26,7 @@ handle_noisy() {
 handle_empty() {
   case "$2" in
     *'"method":"initialize"'*)
-      reply "$1" '{"protocolVersion":"2024-11-05","capabilities":{}}'
+      reply "$1" '{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"mock-stdio","version":"0.1.0"}}'
       ;;
     *'"method":"tools/list"'*)
       reply "$1" '{"tools":[]}'
@@ -37,7 +37,7 @@ handle_empty() {
 handle_prompts() {
   case "$2" in
     *'"method":"initialize"'*)
-      reply "$1" '{"protocolVersion":"2024-11-05","capabilities":{"prompts":{}}}'
+      reply "$1" '{"protocolVersion":"2024-11-05","capabilities":{"prompts":{}},"serverInfo":{"name":"mock-stdio","version":"0.1.0"}}'
       ;;
     *'"method":"tools/list"'*)
       reply "$1" '{"tools":[]}'

@@ -4,7 +4,6 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig, PromptSectionsParams};
-use ox_plugin_mcp::mcp::MCP_PROTOCOL_VERSION;
 use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -26,7 +25,7 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
-                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "protocolVersion": "2024-11-05",
                             "capabilities": { "tools": {} },
                             "serverInfo": { "name": "mock-mcp", "version": "1.0.0" }
                         }

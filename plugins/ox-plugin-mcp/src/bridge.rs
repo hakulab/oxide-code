@@ -9,12 +9,14 @@ use std::fmt::Write as _;
 use std::future::Future;
 
 use indoc::indoc;
-use serde::Serialize;
+use ox_jsonrpc::parse_optional_params;
+use ox_protocol::display::sanitize_single_line;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub use self::server::serve;
-use crate::config::McpConfig;
+use crate::config::{McpConfig, McpServerConfig};
 use crate::mcp::McpClient;
 use crate::protocol::{
     CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, PromptSection,
@@ -22,7 +24,17 @@ use crate::protocol::{
     split_command_name, split_tool_name,
 };
 
-const MAX_PROMPT_DESCRIPTION_CHARS: usize = 120;
+#[derive(Debug, Default, Deserialize)]
+struct InitializeParams {
+    config: Option<InlineMcpConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct InlineMcpConfig {
+    defer_tools: Option<bool>,
+    #[serde(default, alias = "mcpServers")]
+    servers: BTreeMap<String, McpServerConfig>,
+}
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
 pub struct McpBridge {
@@ -90,7 +102,7 @@ impl McpBridge {
     }
 
     async fn handle_initialize(&mut self, id: Value, params: Value) -> RpcResponse {
-        if let Err(err) = self.merge_initialize_config(&params) {
+        if let Err(err) = self.merge_initialize_config(params) {
             return RpcResponse::err(id, err);
         }
         match self.initialize().await {
@@ -99,32 +111,27 @@ impl McpBridge {
         }
     }
 
-    fn merge_initialize_config(&mut self, params: &Value) -> Result<(), RpcError> {
-        let Some(raw_config) = params.get("config") else {
+    fn merge_initialize_config(&mut self, params: Value) -> Result<(), RpcError> {
+        let parsed: InitializeParams = parse_optional_params("initialize", params)?;
+        let Some(inline) = parsed.config else {
             return Ok(());
         };
-        if raw_config.is_null() {
-            return Ok(());
-        }
-        let Some(obj) = raw_config.as_object() else {
-            return Err(RpcError::invalid_params(
-                "invalid initialize config: expected object",
-            ));
-        };
-        if obj.is_empty() {
+        if inline.defer_tools.is_none() && inline.servers.is_empty() {
             return Ok(());
         }
 
-        let inline_cfg: McpConfig = serde_json::from_value(raw_config.clone())
-            .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))?;
-        inline_cfg
+        let candidate = McpConfig {
+            defer_tools: inline.defer_tools.unwrap_or(self.config.defer_tools),
+            servers: inline.servers,
+        };
+        candidate
             .validate()
             .map_err(|err| RpcError::invalid_params(format!("invalid initialize config: {err}")))?;
 
-        if obj.contains_key("defer_tools") {
-            self.config.defer_tools = inline_cfg.defer_tools;
+        if let Some(defer_tools) = inline.defer_tools {
+            self.config.defer_tools = defer_tools;
         }
-        self.config.servers.extend(inline_cfg.servers);
+        self.config.servers.extend(candidate.servers);
         Ok(())
     }
 
@@ -382,11 +389,9 @@ fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSect
     for (server, server_tools) in by_server {
         _ = writeln!(content, "\n### {server}");
         for tool in server_tools {
-            let desc = compact_one_line(&tool.description, MAX_PROMPT_DESCRIPTION_CHARS);
-            if desc.is_empty() {
-                _ = writeln!(content, "- `{}`", tool.name);
-            } else {
-                _ = writeln!(content, "- `{}`: {desc}", tool.name);
+            match sanitize_single_line(&tool.description) {
+                Some(desc) => _ = writeln!(content, "- `{}`: {desc}", tool.name),
+                None => _ = writeln!(content, "- `{}`", tool.name),
             }
         }
     }
@@ -395,16 +400,6 @@ fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSect
         name: "mcp_tools".to_owned(),
         content,
     })
-}
-
-fn compact_one_line(text: &str, max_chars: usize) -> String {
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= max_chars {
-        return collapsed;
-    }
-    let keep = max_chars.saturating_sub(3);
-    let prefix: String = collapsed.chars().take(keep).collect();
-    format!("{prefix}...")
 }
 
 fn json_response(id: Value, value: impl Serialize) -> RpcResponse {

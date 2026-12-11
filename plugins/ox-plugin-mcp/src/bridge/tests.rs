@@ -187,7 +187,11 @@ async fn initialize_rejects_invalid_inline_config() {
     let mut bridge = McpBridge::new(McpConfig::default());
 
     let cases = [
-        ("non_object", json!({ "config": "bad" }), "expected object"),
+        (
+            "non_object",
+            json!({ "config": "bad" }),
+            "invalid initialize params",
+        ),
         (
             "invalid_server_url",
             json!({
