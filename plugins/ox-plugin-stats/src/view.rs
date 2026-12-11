@@ -406,7 +406,7 @@ fn build_overview_tab(
         let highlights = build_highlights_spec(report);
         if report.heatmap.is_empty() {
             lines.extend(render_table_lines(&highlights, width, ctx));
-        } else if ctx.breakpoint == Breakpoint::Wide && width >= 60 {
+        } else if ctx.breakpoint == Breakpoint::Wide {
             lines.extend(render_heatmap_and_table(
                 &report.heatmap,
                 &highlights,
@@ -751,7 +751,9 @@ fn render_heatmap_and_table(
     width: u16,
     ctx: DrawCtx,
 ) -> Vec<String> {
-    let left_w = ((width.saturating_sub(PAIR_GAP_WIDTH)) * 52 / 100).max(28);
+    let left_w = u16::try_from(u32::from(width.saturating_sub(PAIR_GAP_WIDTH)) * 52 / 100)
+        .unwrap_or(width)
+        .max(28);
     let left_lines = heatmap_lines(days, left_w, ctx);
     let left_h = u16::try_from(left_lines.len()).unwrap_or(0);
     let height = left_h.max(table_height(table));
