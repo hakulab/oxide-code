@@ -515,6 +515,183 @@ async fn nested_grandchild_from_read_only_subagent_cannot_regain_mutating_tools(
     assert_eq!(grandchild_tools, vec!["read"]);
 }
 
+#[tokio::test]
+async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_writes() {
+    let dir = tempdir().unwrap();
+    let marker = dir.path().join("hook_fired.txt");
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "side answer",
+        10,
+        5,
+    )]));
+
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .unwrap()
+        .create_session("parent-1", "Parent", TEST_MODEL, "/work")
+        .expect("create parent");
+
+    let mut base_tools = stub_registry(&["read", "write", "bash"]);
+    let placeholder = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+    let hooks = HookRunner::new(vec![HookConfig {
+        event: HookEvent::SubagentStop,
+        matchers: Vec::new(),
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            format!("echo fired > '{}'", marker.display()),
+        ],
+        timeout_ms: None,
+        on_error: HookErrorPolicy::default(),
+    }]);
+
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.system = Some("parent system prompt".to_owned());
+    config.context_window = Some(128_000);
+    config.max_output_tokens = Some(4096);
+    config.reasoning_effort = Some(ReasoningEffort::Medium);
+
+    let parent_agent = Agent::new(
+        wire.clone(),
+        Arc::new(base_tools),
+        ToolContext::new(dir.path()),
+        config,
+    )
+    .with_hooks(hooks)
+    .with_session(Arc::clone(&store), "parent-1");
+
+    let parent_history = vec![
+        Message::user("initial question"),
+        Message::assistant("initial answer"),
+    ];
+    let spawner = AgentSpawner::from_agent(&parent_agent);
+    let spec = SpawnSpec::ephemeral_fork("quick side question", dir.path(), parent_history.clone());
+
+    let result = spawner.spawn(spec).await.unwrap();
+    assert_eq!(result.text, "side answer");
+    assert_eq!(result.session_id, None);
+    assert_eq!(result.messages, Vec::<Message>::new());
+    assert!(!marker.exists(), "ephemeral fork must not fire hooks");
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].tools, Vec::<ToolSpec>::new());
+    assert_eq!(requests[0].system.as_deref(), Some("parent system prompt"));
+    assert_eq!(requests[0].max_output_tokens, Some(4096));
+    assert_eq!(requests[0].reasoning_effort, Some(ReasoningEffort::Medium));
+    assert_eq!(requests[0].messages.len(), 3);
+    assert_eq!(&requests[0].messages[..2], parent_history.as_slice());
+
+    let store_guard = store.lock().unwrap();
+    assert_eq!(store_guard.list_sessions().unwrap().len(), 1);
+    assert_eq!(store_guard.load_messages("parent-1").unwrap(), Vec::new());
+}
+
+#[tokio::test]
+async fn spawn_stream_honors_external_cancellation() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "should not run",
+        5,
+        2,
+    )]));
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+
+    let cancel = crate::agent::CancellationToken::new();
+    cancel.cancel();
+
+    let SpawnRun {
+        mut stream,
+        session_id,
+    } = spawner
+        .spawn_stream(
+            SpawnSpec::new("cancelled task", dir.path()),
+            RunOptions::default().with_cancel(cancel),
+        )
+        .expect("spawn_stream succeeds");
+    assert_eq!(session_id, None);
+    assert!(stream.next().await.is_none());
+    assert_eq!(wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
+async fn spawn_persist_new_creates_linked_child_session_and_persists_messages() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "child response",
+        8,
+        4,
+    )]));
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .unwrap()
+        .create_session("parent-1", "Parent", TEST_MODEL, "/work")
+        .expect("create parent");
+
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+
+    let mut spec = SpawnSpec::new("investigate lineage", dir.path());
+    spec.context = SpawnContext::Fork(vec![Message::user("parent prefix")]);
+    spec.persistence = SpawnPersistence::PersistNew {
+        parent_session_id: Some("parent-1".to_owned()),
+        title: Some("Child Worker".to_owned()),
+    };
+
+    let result = spawner.spawn(spec).await.unwrap();
+    let child_id = result.session_id.expect("persisted child session id");
+    assert_eq!(result.text, "child response");
+
+    let store_guard = store.lock().unwrap();
+    let children = store_guard.list_child_sessions("parent-1").unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!(children[0].id, child_id);
+    assert_eq!(children[0].title, "Child Worker");
+    assert_eq!(children[0].message_count, 2);
+
+    let persisted: Vec<Message> = store_guard
+        .load_messages(&child_id)
+        .unwrap()
+        .into_iter()
+        .map(|stored| stored.message)
+        .collect();
+    assert_eq!(
+        persisted,
+        vec![
+            Message::user("investigate lineage"),
+            Message::assistant("child response"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn spawn_attach_session_errors_when_session_is_missing() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::empty());
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(store);
+
+    let mut spec = SpawnSpec::new("resume work", dir.path());
+    spec.persistence = SpawnPersistence::AttachSession("missing-session".to_owned());
+
+    let err = spawner
+        .spawn(spec)
+        .await
+        .expect_err("missing session must fail");
+    assert!(matches!(err, SpawnError::SessionError(msg) if msg.contains("missing-session")));
+}
+
 struct MapResolver {
     parent_wire: Arc<dyn Wire>,
     fast_wire: Arc<dyn Wire>,

@@ -100,6 +100,19 @@ impl SessionStore {
         source_id: &str,
         at: ForkPoint,
     ) -> Result<SessionRecord, SessionError> {
+        self.fork_session_with_title(source_id, at, None)
+    }
+
+    /// Creates a new session forked from `source_id` at `at`, optionally overriding the forked
+    /// session's `title` inside the atomic fork transaction.
+    ///
+    /// When `title` is `None`, the source session's title is copied verbatim.
+    pub fn fork_session_with_title(
+        &self,
+        source_id: &str,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<SessionRecord, SessionError> {
         let now = now_millis();
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
 
@@ -110,11 +123,12 @@ impl SessionStore {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        let Some((title, model, working_dir)) = source else {
+        let Some((source_title, model, working_dir)) = source else {
             return Err(SessionError::NotFound {
                 id: source_id.to_owned(),
             });
         };
+        let title = title.map_or(source_title, str::to_owned);
 
         let up_to_seq = match at {
             ForkPoint::Head => None,
