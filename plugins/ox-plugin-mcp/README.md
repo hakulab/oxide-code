@@ -132,12 +132,13 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 ## CLI Flags
 
-| Flag             | Value          | Description                                                                                       |
-| ---------------- | -------------- | ------------------------------------------------------------------------------------------------- |
-| `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                      |
-| `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                     |
-| `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`][CLI Reference] |
-| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                               |
+| Flag              | Value          | Description                                                                                       |
+| ----------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| `-c`, `--config`  | `PATH`         | Load servers from a TOML or JSON config file                                                      |
+| `--http`          | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                     |
+| `--listen`        | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`][CLI Reference] |
+| `--stdio`         | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                               |
+| `-V`, `--version` | None           | Print the plugin name and version, then exit                                                      |
 
 ## Protocol Behavior
 
