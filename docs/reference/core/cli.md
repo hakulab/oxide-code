@@ -21,7 +21,7 @@ Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 | `--reasoning-effort <lvl>` | Reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 | `-s`, `--system <text>`    | Optional system instruction                                                    |
 
-When `--config` and `OX_CONFIG` are unset, `ox` loads `$XDG_CONFIG_HOME/ox/config.toml` (falling back to `~/.config/ox/config.toml` when `$XDG_CONFIG_HOME` is unset or empty). If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
+When `--config` and `OX_CONFIG` are unset, `ox` loads `$XDG_CONFIG_HOME/ox/config.toml`. If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
 ### Workspace Flags
 
@@ -99,11 +99,10 @@ By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database p
 
 1. `--session-db <path>`
 2. `$XDG_DATA_HOME/ox/sessions.db`
-3. `~/.local/share/ox/sessions.db`
 
 ## Logging
 
-`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log` (falling back to `~/.local/state/ox/logs/ox.log`), rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common credential patterns (`sk-...`, `AIza...`, `Bearer ...`, `Authorization`, `x-api-key`, `x-goog-api-key`) are redacted before log lines are written.
+`ox` writes structured diagnostic logs to `$XDG_STATE_HOME/ox/logs/ox.log`, rotating at 5 MiB and retaining 3 backups (`ox.log.1`..`ox.log.3`). Common credential patterns (`sk-...`, `AIza...`, `Bearer ...`, `Authorization`, `x-api-key`, `x-goog-api-key`) are redacted before log lines are written.
 
 | Variable        | Description                                                                                          |
 | --------------- | ---------------------------------------------------------------------------------------------------- |

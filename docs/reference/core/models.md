@@ -41,14 +41,14 @@ input_modalities = ["text", "image"]
 | Layer    | Path                              | Description                                                       |
 | -------- | --------------------------------- | ----------------------------------------------------------------- |
 | Built-in | Bundled `catalog/models.toml`     | Loaded first for all workspaces                                   |
-| User     | `$XDG_CONFIG_HOME/ox/models.toml` | User overrides (falls back to `~/.config/ox/models.toml`)         |
+| User     | `$XDG_CONFIG_HOME/ox/models.toml` | User overrides                                                    |
 | Project  | `.ox/models.toml`                 | Project overrides in the working directory, taking top precedence |
 
 Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
 
 ## Optional Custom Pricing
 
-The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `~/.config/ox/models.toml` or `.ox/models.toml` to enable local cost estimation:
+The bundled catalog intentionally omits vendor pricing because rates change independently of releases. Define a `[models.pricing]` table (or inline `pricing = { ... }`) in `$XDG_CONFIG_HOME/ox/models.toml` or `.ox/models.toml` to enable local cost estimation:
 
 ```toml
 [[models]]

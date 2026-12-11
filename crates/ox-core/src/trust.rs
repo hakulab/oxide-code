@@ -2,8 +2,8 @@
 //!
 //! Project-local hooks, plugins, and commands can execute arbitrary code when an agent opens a
 //! repository. [`TrustStore`] records user-approved project roots in a TOML file under
-//! `$XDG_STATE_HOME/ox/trusted.toml` (falling back to `~/.local/state/ox/trusted.toml`) and
-//! provides gating helpers so untrusted repositories cannot run project-local extensions.
+//! `$XDG_STATE_HOME/ox/trusted.toml` and provides gating helpers so untrusted repositories
+//! cannot run project-local extensions.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -57,10 +57,7 @@ struct TrustedFileRef<'a> {
     trusted_roots: &'a BTreeSet<PathBuf>,
 }
 
-/// Returns the default path to the trust store file.
-///
-/// Uses `$XDG_STATE_HOME/ox/trusted.toml` when `XDG_STATE_HOME` is set and non-empty, otherwise
-/// falls back to `$HOME/.local/state/ox/trusted.toml`.
+/// Returns the default path to the trust store file (`$XDG_STATE_HOME/ox/trusted.toml`).
 pub fn default_trust_file_path() -> Result<PathBuf, TrustError> {
     xdg::state_home()
         .map(|dir| dir.join("ox").join("trusted.toml"))

@@ -47,7 +47,7 @@ Compiled binaries are written to `target/release/`.
 
 ## Minimal Configuration
 
-Create `~/.config/ox/config.toml` (or `$XDG_CONFIG_HOME/ox/config.toml`) with a provider and a default model:
+Create `$XDG_CONFIG_HOME/ox/config.toml` with a provider and a default model:
 
 ```toml
 default_model = "gemini"

@@ -24,14 +24,14 @@ mode = "global"
 
 1. `dir` when set (used as-is if absolute, or joined to `project_root` if relative).
 2. `<project-root>/.ox/memory/` when `mode = "local"`.
-3. `$XDG_DATA_HOME/ox/memory/<project-key>/` (falling back to `~/.local/share/ox/memory/<project-key>/` when `XDG_DATA_HOME` is unset or empty) when `mode = "global"`.
+3. `$XDG_DATA_HOME/ox/memory/<project-key>/` when `mode = "global"`.
 
 Callers and tests can also override the global root with `MemoryStore::for_project_in` or bind directly to a directory with `MemoryStore::at_dir`.
 
 ## Directory Layout
 
 ```text
-~/.local/share/ox/memory/<project-key>/
+$XDG_DATA_HOME/ox/memory/<project-key>/
 ├── MEMORY.md          # index loaded into the system prompt
 ├── architecture.md    # topic file
 └── conventions.md     # topic file

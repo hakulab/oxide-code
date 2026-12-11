@@ -11,7 +11,7 @@ description: Skill discovery, progressive disclosure, and auto-loading via SKILL
 
 1. `<cwd>/.agents/skills` and `<cwd>/.ox/skills` (requires workspace trust, see [Project Trust])
 2. `<config-root>/skills` when `-c` / `--config` or `OX_CONFIG` selects a custom configuration root
-3. `$XDG_CONFIG_HOME/ox/skills` (falling back to `~/.config/ox/skills`)
+3. `$XDG_CONFIG_HOME/ox/skills`
 4. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
 
 Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.

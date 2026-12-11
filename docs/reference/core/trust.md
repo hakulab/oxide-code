@@ -20,12 +20,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 
 ## Storage Location
 
-`TrustStore::load_default` reads and writes a TOML file at:
-
-1. `$XDG_STATE_HOME/ox/trusted.toml` when `XDG_STATE_HOME` is set and non-empty.
-2. `~/.local/state/ox/trusted.toml` otherwise.
-
-Callers and tests can override the path with `TrustStore::load(path)`.
+`TrustStore::load_default` reads and writes a TOML file at `$XDG_STATE_HOME/ox/trusted.toml`. Callers and tests can override the path with `TrustStore::load(path)`.
 
 ## File Format
 
