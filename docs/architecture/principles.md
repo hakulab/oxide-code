@@ -41,24 +41,29 @@ sidebar:
 
 ## Mapping Familiar Concepts
 
-Coding-agent harnesses often introduce separate subsystems for rules, skills, workflows, prompt templates, custom agents, packages, and extensions. In `oxide-code`, each concept across Claude Code, Cursor, Pi / OMP, and AGY maps to a specific primitive, trigger mechanism, or execution boundary.
+Coding-agent harnesses often introduce separate subsystems for rules, skills, workflows, prompt templates, custom agents, packages, and extensions. In `oxide-code`, each concept across Claude Code, Codex, Cursor, DeepSeek Harness (DSH), OpenCode, Pi / OMP, and AGY maps to a specific primitive, trigger mechanism, or execution boundary.
 
-| Concept                        | Elsewhere                                          | `oxide-code` Mapping                                                                                                                |
-| ------------------------------ | -------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Repository instructions        | `CLAUDE.md`, `AGENTS.md`                           | **Context Unit**: always-loaded `instructions` section from layered `AGENTS.md` and `.ox/prompts/*.md`                              |
-| Scoped rules                   | `.claude/rules`, `.cursor/rules`, AGY rules        | **Context Unit**: path- or tool-triggered `SKILL.md` matched via `on_files` or `on_tools`                                           |
-| Skills                         | Claude Code / AGY skills, `SKILL.md`               | **Context Unit**: model-selected `SKILL.md` with `activation: on_demand` loaded via `load_skill`                                    |
-| Workflows and prompt templates | Claude Code / AGY workflows, Pi prompt templates   | **Context Unit**: user-invoked `SKILL.md` with `user_invocable: true` expanded via `/<name>` or `$name`                             |
-| Slash commands                 | Interactive commands, Pi / Claude Code commands    | **Plugin Protocol**: deterministic built-in TUI commands or plugin `command/invoke` actions                                         |
-| Execution profiles             | Cursor modes, agent presets                        | **Execution Profile**: reusable `AgentProfile` in `config.toml` or `profiles/*.md` used by `ox --profile` and child runs            |
-| Subagents                      | Claude Code custom agents, delegated workers       | **Session and Agent Lifecycle**: isolated child run launched via `invoke_subagent` using an `AgentProfile`                          |
-| Command hooks                  | Claude Code shell hooks                            | **Lifecycle Hook**: deterministic shell interceptor declared under `[[hooks]]` on agent-loop events                                 |
-| Prompt and agent guardrails    | Claude Code prompt / agent hooks, permission rules | **Lifecycle Hook + Plugin Protocol**: LLM policy checks in `ox-plugin-guard` via `hook/invoke`, `host/complete`, `host/invoke_tool` |
-| MCP servers                    | Claude Code MCP, `mcp.json`                        | **Tool + Plugin Protocol**: external tool and prompt bridge in `ox-plugin-mcp` via `tool/call` and `command/invoke`                 |
-| Persistent memory              | Claude Code auto-memory, `MEMORY.md`               | **Context Unit**: cross-session project notes injected through the `memory` section from `[memory]`                                 |
-| Session branching              | Pi session tree / `/fork`, transcript checkpoints  | **Session and Agent Lifecycle**: SQLite session tree with `/fork`, `/rewind`, and non-destructive `/compact` epochs                 |
-| Statusline and custom UI       | Pi custom UI, statusline scripts                   | **Plugin Protocol**: live footer via `ox-plugin-statusline` and interactive [Plugin UI] views                                       |
-| Packages and extensions        | Pi extensions and packages                         | **Plugin Protocol + Config**: out-of-process `ox-protocol` v1 `[[plugins]]` and declarative `package_roots`                         |
+| Concept                        | Elsewhere                                                                              | `oxide-code` Mapping                                                                                                                              |
+| ------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Repository instructions        | `CLAUDE.md`, Codex / OpenCode `AGENTS.md`, `AGENTS.override.md`                        | **Context Unit**: always-loaded `instructions` section from layered `AGENTS.md` and `.ox/prompts/*.md`                                            |
+| Scoped rules                   | `.claude/rules`, `.cursor/rules`, AGY rules                                            | **Context Unit**: path- or tool-triggered `SKILL.md` matched via `on_files` or `on_tools`                                                         |
+| Skills                         | Claude Code / Codex / DSH / OpenCode / AGY skills, `SKILL.md`                          | **Context Unit**: model-selected `SKILL.md` with `activation: on_demand` loaded via `load_skill`                                                  |
+| Workflows and prompt templates | Claude Code / AGY workflows, Codex custom prompts, Pi prompt templates                 | **Context Unit**: user-invoked `SKILL.md` with `user_invocable: true` expanded via `/<name>` or `$name`                                           |
+| Slash commands                 | Interactive commands, Pi / Claude Code / OpenCode commands                             | **Plugin Protocol**: deterministic built-in TUI commands or plugin `command/invoke` actions                                                       |
+| Execution profiles             | Codex `[profiles]`, Cursor / OpenCode modes, agent presets                             | **Execution Profile**: reusable `AgentProfile` in `config.toml` or `profiles/*.md` used by `ox --profile` and child runs                          |
+| Subagents                      | Claude Code / Codex / OpenCode custom agents, delegated workers                        | **Session and Agent Lifecycle**: isolated child run launched via `invoke_subagent` using an `AgentProfile`                                        |
+| Agent teams and teammates      | Claude Code agent teams, swarm workers                                                 | **Session and Agent Lifecycle**: persistent peer child runs coordinated through a shared mailbox over `AgentSpawner` and `AgentProfile`[^planned] |
+| Session branching              | Pi session tree / `/fork`, transcript checkpoints                                      | **Session and Agent Lifecycle**: SQLite session tree with `/fork`, `/rewind`, and non-destructive `/compact` epochs                               |
+| Ephemeral side questions       | Claude Code `/btw`                                                                     | **Session and Agent Lifecycle**: read-only, single-turn fork that answers without mutating the parent transcript[^planned]                        |
+| Side chat                      | AGY side chat                                                                          | **Session and Agent Lifecycle**: persistent parallel branch forked from the active session with independent history[^planned]                     |
+| Command hooks                  | Claude Code / Codex / DSH hooks                                                        | **Lifecycle Hook**: deterministic shell interceptor declared under `[[hooks]]` on agent-loop events                                               |
+| Prompt and agent guardrails    | Claude Code prompt / agent hooks, Codex `execpolicy`, permission rules                 | **Lifecycle Hook + Plugin Protocol**: LLM policy checks in `ox-plugin-guard` via `hook/invoke`, `host/complete`, `host/invoke_tool`               |
+| MCP servers                    | Claude Code / Codex / DSH / OpenCode MCP, `mcp.json`                                   | **Tool + Plugin Protocol**: external tool and prompt bridge in `ox-plugin-mcp` via `tool/call` and `command/invoke`                               |
+| Persistent memory              | Claude Code / Codex memories, `MEMORY.md`                                              | **Context Unit**: cross-session project notes injected through the `memory` section from `[memory]`                                               |
+| Statusline and custom UI       | Pi custom UI, statusline scripts                                                       | **Plugin Protocol**: live footer via `ox-plugin-statusline` and interactive [Plugin UI] views                                                     |
+| Packages and extensions        | Claude Code plugins / marketplaces, Pi extensions and packages, DSH / OpenCode plugins | **Plugin Protocol + Config**: out-of-process `ox-protocol` v1 `[[plugins]]` and declarative `package_roots`                                       |
+
+[^planned]: Planned compositions of the existing session and profile primitives, tracked in [#1474][Issue 1474].
 
 ## Plugin Boundary
 
@@ -77,6 +82,7 @@ If the first or second answer is yes, keep it outside `ox-core`.
 [Configuration]: ../reference/core/configuration.md
 [Guard Plugin]: ../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../reference/extensions/hooks.md
+[Issue 1474]: https://github.com/hakulab/oxide-code/issues/1474
 [Memory]: ../reference/extensions/memory.md
 [Official Plugins]: ../reference/plugins/index.md
 [Plugin Protocol]: ../reference/extensions/plugin-protocol.md
