@@ -6,7 +6,7 @@ use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::{AgentEvent, RunContext, append_system_context};
+use super::{AgentEvent, RunContext};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
@@ -273,18 +273,12 @@ fn denied_output(reason: Option<&str>, approval_required: bool) -> ToolOutput {
     ToolOutput::error(msg)
 }
 
-pub(super) fn inject_always_active_skills(
-    skills: &SkillRegistry,
-    system: &mut Option<String>,
-    loaded_skills: &mut HashSet<String>,
-) {
-    for skill in skills.always_active() {
-        if let Ok(body) = skills.load_body(&skill.name) {
-            let formatted = format_loaded_skill(&skill.name, &body);
-            append_system_context(system, &formatted);
-            loaded_skills.insert(skill.name.clone());
-        }
-    }
+pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
+    skills
+        .always_active()
+        .into_iter()
+        .map(|skill| skill.name.clone())
+        .collect()
 }
 
 fn collect_matching_skills(

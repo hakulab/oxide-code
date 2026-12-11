@@ -1,16 +1,15 @@
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use tempfile::TempDir;
 
 use super::*;
-use crate::test_support::TEST_MODEL;
 
 #[test]
-fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
+fn parse_skill_content_parses_activation_and_matchers() {
     let path = Path::new("/skills/rust/SKILL.md");
-    let content = formatdoc! {"
+    let content = indoc! {"
         ---
-        name: rust-role
-        description: Rust coding rules and reviewer role
+        name: rust-rules
+        description: Rust coding rules
         activation: always
         on_files:
           - '*.rs'
@@ -20,26 +19,16 @@ fn parse_skill_content_parses_activation_matchers_and_role_metadata() {
           - edit
           - write
           - 'mcp__*'
-        model: {TEST_MODEL}
-        tools:
-          - read
-          - grep
-          - glob
         ---
 
         Always run clippy.
     "};
-    let (skill, _) = parse_skill_content(path, &content).expect("parse extended frontmatter");
+    let (skill, _) = parse_skill_content(path, content).expect("parse extended frontmatter");
 
     assert_eq!(skill.activation, SkillActivation::Always);
     assert!(!skill.user_invocable);
     assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml", "docs/*"]);
     assert_eq!(skill.on_tools, vec!["edit", "write", "mcp__*"]);
-    assert_eq!(skill.model.as_deref(), Some(TEST_MODEL));
-    assert_eq!(
-        skill.tools,
-        Some(vec!["read".into(), "grep".into(), "glob".into()])
-    );
 
     let (explicit_true, _) = parse_skill_content(
         path,
@@ -103,7 +92,6 @@ fn parse_skill_content_supports_yaml_block_scalars_and_sequences() {
             on_tools:
               - edit
               - write
-            tools: [read, grep, glob]
             ---
 
             # YAML Skill
@@ -117,10 +105,6 @@ fn parse_skill_content_supports_yaml_block_scalars_and_sequences() {
     );
     assert_eq!(skill.on_files, vec!["*.rs", "Cargo.toml"]);
     assert_eq!(skill.on_tools, vec!["edit", "write"]);
-    assert_eq!(
-        skill.tools,
-        Some(vec!["read".into(), "grep".into(), "glob".into()])
-    );
     assert_eq!(body, "# YAML Skill\n");
 }
 
@@ -477,12 +461,84 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
 }
 
 #[test]
-fn prompt_index_returns_none_when_empty_and_formats_entries_deterministically() {
+fn always_active_prompt_returns_none_without_always_skills_and_renders_deterministically() {
+    let temp = TempDir::new().expect("tempdir");
+    write_skill(
+        temp.path(),
+        "on-demand",
+        indoc! {"
+            ---
+            name: on-demand
+            description: Loaded on demand
+            ---
+
+            On demand body.
+        "},
+    );
+
+    let on_demand_only = SkillRegistry::discover(&[temp.path().to_path_buf()]);
+    assert_eq!(on_demand_only.always_active_prompt(), None);
+
+    write_skill(
+        temp.path(),
+        "always-z",
+        indoc! {"
+            ---
+            name: always-z
+            description: Second alphabetically
+            activation: always
+            ---
+
+            Always Z body.
+        "},
+    );
+    write_skill(
+        temp.path(),
+        "always-a",
+        indoc! {"
+            ---
+            name: always-a
+            description: First alphabetically
+            activation: always
+            ---
+
+            Always A body.
+        "},
+    );
+
+    let registry = SkillRegistry::discover(&[temp.path().to_path_buf()]);
+    assert_eq!(
+        registry.always_active_prompt().as_deref(),
+        Some(indoc! {r#"
+            <skill name="always-a">
+            Always A body.
+            </skill>
+
+            <skill name="always-z">
+            Always Z body.
+            </skill>"#
+        })
+    );
+}
+
+#[test]
+fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically() {
     let empty = SkillRegistry::new();
     assert!(empty.is_empty());
     assert_eq!(empty.prompt_index(), None);
 
     let mut registry = SkillRegistry::new();
+    assert!(registry.register(Skill {
+        name: "always-only".into(),
+        description: "Already injected at session start".into(),
+        path: PathBuf::from("/always/SKILL.md"),
+        activation: SkillActivation::Always,
+        on_files: Vec::new(),
+        on_tools: Vec::new(),
+        user_invocable: false,
+    }));
+    assert_eq!(registry.prompt_index(), None);
+
     assert!(registry.register(Skill {
         name: "zeta".into(),
         description: "Last alphabetically".into(),
@@ -490,8 +546,6 @@ fn prompt_index_returns_none_when_empty_and_formats_entries_deterministically() 
         activation: SkillActivation::OnDemand,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        model: None,
-        tools: None,
         user_invocable: true,
     }));
     assert!(registry.register(Skill {
@@ -501,8 +555,6 @@ fn prompt_index_returns_none_when_empty_and_formats_entries_deterministically() 
         activation: SkillActivation::OnDemand,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        model: None,
-        tools: None,
         user_invocable: true,
     }));
     assert!(!registry.register(Skill {
@@ -512,8 +564,6 @@ fn prompt_index_returns_none_when_empty_and_formats_entries_deterministically() 
         activation: SkillActivation::OnDemand,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        model: None,
-        tools: None,
         user_invocable: true,
     }));
 

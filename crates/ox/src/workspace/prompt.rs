@@ -161,8 +161,15 @@ fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
         builder = builder.with_section("memory", memory);
     }
 
+    let mut skill_parts = Vec::new();
+    if let Some(always_skills) = inputs.skills.always_active_prompt() {
+        skill_parts.push(always_skills);
+    }
     if let Some(skill_index) = inputs.skills.prompt_index() {
-        builder = builder.with_section("skills", skill_index);
+        skill_parts.push(skill_index);
+    }
+    if !skill_parts.is_empty() {
+        builder = builder.with_section("skills", skill_parts.join("\n\n"));
     }
 
     builder.extend_sections(inputs.plugin_sections.iter().cloned());
@@ -323,6 +330,84 @@ mod tests {
             trust: TrustDecision::Allowed,
         });
         assert_eq!(empty, None);
+    }
+
+    #[test]
+    fn build_system_prompt_routes_always_skills_through_skills_section_and_allows_overrides() {
+        let dir = TempDir::new().expect("create temp workspace");
+        let skills_root = dir.path().join(".ox").join("skills");
+
+        let always_dir = skills_root.join("policy");
+        std::fs::create_dir_all(&always_dir).expect("create always skill dir");
+        std::fs::write(
+            always_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: policy
+                description: Always-active policy
+                activation: always
+                ---
+
+                Always verify outputs.
+            "},
+        )
+        .expect("write always SKILL.md");
+
+        let demand_dir = skills_root.join("review");
+        std::fs::create_dir_all(&demand_dir).expect("create on-demand skill dir");
+        std::fs::write(
+            demand_dir.join("SKILL.md"),
+            indoc! {"
+                ---
+                name: review
+                description: Code review checklist
+                ---
+
+                Check edge cases.
+            "},
+        )
+        .expect("write on-demand SKILL.md");
+
+        let skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
+        let base_inputs = || SystemPromptInputs {
+            explicit_system: None,
+            workdir: dir.path().to_path_buf(),
+            model: Some(TEST_MODEL.to_owned()),
+            memory_cfg: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: None,
+            },
+            skills: Arc::clone(&skills),
+            plugin_sections: Vec::new(),
+            prompt_dirs: Vec::new(),
+            instruction_files: Vec::new(),
+            trust: TrustDecision::Allowed,
+        };
+
+        let prompt = build_system_prompt(&base_inputs()).expect("non-empty prompt");
+        assert_eq!(
+            prompt,
+            indoc! {r#"
+                <skill name="policy">
+                Always verify outputs.
+                </skill>
+
+                Available skills (call `load_skill` with a skill name to read its full instructions):
+                - review: Code review checklist"#
+            }
+        );
+
+        let prompts_dir = dir.path().join(".ox").join("prompts");
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(prompts_dir.join("skills.md"), "   \n").expect("write empty skills.md");
+        std::fs::write(
+            prompts_dir.join("custom.md"),
+            "Custom section for {{model}}.",
+        )
+        .expect("write custom.md");
+
+        let overridden = build_system_prompt(&base_inputs()).expect("custom prompt");
+        assert_eq!(overridden, format!("Custom section for {TEST_MODEL}."));
     }
 
     #[test]
