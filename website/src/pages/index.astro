@@ -45,23 +45,21 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro';
     <Card title="Minimal Rust Core" icon="rocket">
       ~13 MiB stripped binary, &lt;10 ms median startup, ~14 MiB idle TUI memory, and ~0.17 ms frame
       draws (~1% of a 60 FPS budget) on <code>ox-core</code> with local SQLite sessions, zero
-      telemetry, and a workspace trust gate.{' '}
-      <a href="/architecture/overview/">Architecture →</a> ·{' '}
+      telemetry, and a workspace trust gate. <a href="/architecture/overview/">Architecture →</a> ·{' '}
       <a href="/reference/core/performance/">Performance →</a>
     </Card>
     <Card title="Everything-as-a-Plugin" icon="puzzle">
-      Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools
-      (<code>ox-plugin-tools</code>), MCP (<code>ox-plugin-mcp</code>), compaction
-      (<code>ox-plugin-compaction</code>), hooks, commands, prompt sections, hints, and attachment
-      converters.{' '}
-      <a href="/reference/plugins/">Official plugins →</a> ·{' '}
+      Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools (
+      <code>ox-plugin-tools</code>), MCP (<code>ox-plugin-mcp</code>), compaction (
+      <code>ox-plugin-compaction</code>), hooks, commands, prompt sections, hints, and attachment
+      converters. <a href="/reference/plugins/">Official plugins →</a> ·{' '}
       <a href="/guides/building-plugins/">Building plugins →</a>
     </Card>
     <Card title="Declarative, Reproducible Control" icon="padlock">
       Layered read-only TOML configuration (<code>config.toml</code>, <code>config.d/*.toml</code>)
       and shareable <code>package_roots</code> for Git, Nix, and Home Manager, alongside permission
-      hooks, subagents, and matcher-triggered skills.{' '}
-      <a href="/guides/nix/">Nix guide →</a> · <a href="/reference/extensions/hooks/">Hooks →</a>
+      hooks, subagents, and matcher-triggered skills. <a href="/guides/nix/">Nix guide →</a> ·{' '}
+      <a href="/reference/extensions/hooks/">Hooks →</a>
     </Card>
     <Card title="Provider-Agnostic Wires & Gateways" icon="external">
       Direct Anthropic, OpenAI, and Google Gemini streaming wires with custom gateways, headers, and
