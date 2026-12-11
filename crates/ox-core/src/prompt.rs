@@ -167,23 +167,15 @@ impl SystemPromptBuilder {
                 path: path.clone(),
                 source,
             })?;
-            let is_empty = content.trim().is_empty();
 
-            if let Some(existing_content) = self.get_section(name).map(|s| s.content.as_str()) {
-                let section_override = if is_empty {
-                    SectionOverride::Remove
-                } else {
-                    let mut render_vars = Vec::with_capacity(vars.len() + 1);
-                    render_vars.push(("default", existing_content));
-                    render_vars.extend_from_slice(vars);
-                    SectionOverride::Replace(render_template(&content, &render_vars))
-                };
-                if self.apply_override(name, section_override) {
+            if content.trim().is_empty() {
+                if self.apply_override(name, SectionOverride::Remove) {
                     applied += 1;
                 }
-            } else if !is_empty {
+            } else {
+                let existing_content = self.get_section(name).map_or("", |s| s.content.as_str());
                 let mut render_vars = Vec::with_capacity(vars.len() + 1);
-                render_vars.push(("default", ""));
+                render_vars.push(("default", existing_content));
                 render_vars.extend_from_slice(vars);
                 self.add_section(PromptSection::new(
                     name,
