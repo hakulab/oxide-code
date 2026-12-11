@@ -21,10 +21,10 @@ pub enum StateError {
     /// Could not resolve an XDG state directory from environment variables.
     #[error("could not resolve XDG state directory (neither XDG_STATE_HOME nor HOME is set)")]
     NoStateDir,
-    /// Failed to create parent directories for the database file.
-    #[error("failed to create state store directory {path}: {source}")]
-    CreateDir {
-        /// Directory path that could not be created.
+    /// Failed to prepare the database directory or file permissions.
+    #[error("failed to prepare store path {path}: {source}")]
+    Io {
+        /// Filesystem path involved in the failed operation.
         path: PathBuf,
         /// Underlying I/O error.
         source: std::io::Error,
@@ -110,8 +110,7 @@ impl StateStore {
     /// enabling WAL mode.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, StateError> {
         let path = path.as_ref();
-        let conn =
-            sqlite::open_sqlite(path, |path, source| StateError::CreateDir { path, source })?;
+        let conn = sqlite::open_sqlite(path, |path, source| StateError::Io { path, source })?;
         Self::initialize(conn, Some(path.to_path_buf()))
     }
 
@@ -128,7 +127,6 @@ impl StateStore {
     }
 
     /// Returns the filesystem path backing this store, or `None` for an in-memory store.
-    #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.path.as_deref()
     }

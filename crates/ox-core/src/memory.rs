@@ -280,37 +280,18 @@ impl MemoryStore {
     /// Returns an empty list if the memory directory does not exist. [`INDEX_FILENAME`] appears
     /// first when present, followed by topic files sorted by file name.
     pub fn list_entries(&self) -> Result<Vec<MemoryEntry>, MemoryError> {
-        let read_dir = match fs::read_dir(&self.dir) {
-            Ok(entries) => entries,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(source) => {
-                return Err(MemoryError::ReadDir {
-                    path: self.dir.clone(),
-                    source,
-                });
-            }
-        };
-
-        let mut entries = Vec::new();
-        for item in read_dir {
-            let entry = item.map_err(|source| MemoryError::ReadDir {
+        let paths = ox_fs::list_files_with_extension(&self.dir, "md").map_err(|source| {
+            MemoryError::ReadDir {
                 path: self.dir.clone(),
                 source,
-            })?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
             }
+        })?;
+
+        let mut entries = Vec::with_capacity(paths.len());
+        for path in paths {
             let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
                 continue;
             };
-            if !path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-            {
-                continue;
-            }
-
             entries.push(MemoryEntry {
                 is_index: name == INDEX_FILENAME,
                 name: name.to_string(),

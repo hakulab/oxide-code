@@ -122,7 +122,7 @@ async fn subagent_fires_subagent_stop_hook_on_completion() {
         event: HookEvent::SubagentStop,
         matcher: None,
         command: vec![
-            "/bin/sh".into(),
+            "sh".into(),
             "-c".into(),
             format!("cat > '{}'", marker.display()),
         ],

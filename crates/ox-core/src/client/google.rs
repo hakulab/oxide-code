@@ -3,14 +3,15 @@
 use std::collections::{HashMap, VecDeque};
 
 use async_trait::async_trait;
+use futures_util::Stream;
 use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, has_extra_header,
-    resolve_credential, send_with_retry, sse_event_stream,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, resolve_auth_header,
+    sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -82,38 +83,38 @@ impl Wire for GoogleWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint(&req.model);
         let body = GeminiRequest::from_request(&req)?;
-
-        let has_auth_header = has_extra_header(&self.config, "authorization")
-            || has_extra_header(&self.config, "x-goog-api-key");
-
-        let auth_header = if !has_auth_header
-            && let Some(credential) = resolve_credential(&self.config, "GEMINI_API_KEY").await?
-        {
-            match self.auth_style {
-                GoogleAuthStyle::ApiKeyHeader => Some((
-                    "x-goog-api-key",
-                    super::header_value("x-goog-api-key", &credential)?,
-                )),
-                GoogleAuthStyle::Bearer => Some((
-                    AUTHORIZATION.as_str(),
-                    super::header_value(AUTHORIZATION.as_str(), &format!("Bearer {credential}"))?,
-                )),
-            }
-        } else {
-            None
+        let (header_name, bearer) = match self.auth_style {
+            GoogleAuthStyle::ApiKeyHeader => ("x-goog-api-key", false),
+            GoogleAuthStyle::Bearer => (AUTHORIZATION.as_str(), true),
         };
-
-        let response = send_with_retry(&self.config, || {
-            let mut request = self.http.post(&url).json(&body);
-            if let Some((name, value)) = &auth_header {
-                request = request.header(*name, value.clone());
-            }
-            request
-        })
+        let auth = resolve_auth_header(
+            &self.config,
+            &["authorization", "x-goog-api-key"],
+            "GEMINI_API_KEY",
+            header_name,
+            bearer,
+        )
         .await?;
-
-        Ok(sse_event_stream(response, GoogleSseParser::default()))
+        post_sse(
+            &self.http,
+            &self.config,
+            &url,
+            &body,
+            auth.as_slice(),
+            GoogleSseParser::default(),
+        )
+        .await
     }
+}
+
+/// Parses a byte chunk stream of Google Gemini SSE frames into [`ResponseEvent`] items.
+pub fn parse_sse_stream<S, B, E>(byte_stream: S) -> EventStream
+where
+    S: Stream<Item = Result<B, E>> + Send + 'static,
+    B: AsRef<[u8]> + Send + 'static,
+    E: Into<ClientError> + Send + 'static,
+{
+    sse_event_stream_from_bytes(byte_stream, GoogleSseParser::default())
 }
 
 #[derive(Default)]
@@ -123,24 +124,12 @@ struct GoogleSseParser {
 }
 
 impl SseParser for GoogleSseParser {
-    fn on_data(
-        &mut self,
-        payload: &str,
-        pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
-    ) {
-        match serde_json::from_str::<GeminiChunk>(payload) {
-            Ok(chunk) => self.emit_chunk(chunk, pending),
-            Err(err) => pending.push_back(Err(ClientError::StreamParse(format!(
-                "failed to parse Gemini SSE chunk: {err}"
-            )))),
-        }
-    }
-}
+    const PROVIDER: &'static str = "Gemini";
+    type Event = GeminiChunk;
 
-impl GoogleSseParser {
-    fn emit_chunk(
+    fn on_event(
         &mut self,
-        chunk: GeminiChunk,
+        chunk: Self::Event,
         pending: &mut VecDeque<Result<ResponseEvent, ClientError>>,
     ) {
         let mut finish_reasons = Vec::new();
@@ -178,7 +167,9 @@ impl GoogleSseParser {
             pending.push_back(Ok(ResponseEvent::Done(stop)));
         }
     }
+}
 
+impl GoogleSseParser {
     fn emit_part(
         &mut self,
         part: GeminiResponsePart,
@@ -340,7 +331,7 @@ impl<'a> GeminiContent<'a> {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct GeminiPart<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -368,11 +359,7 @@ impl<'a> GeminiPart<'a> {
     fn text(text: &'a str) -> Self {
         Self {
             text: Some(text),
-            inline_data: None,
-            thought: None,
-            thought_signature: None,
-            function_call: None,
-            function_response: None,
+            ..Self::default()
         }
     }
 
@@ -393,15 +380,11 @@ impl<'a> GeminiPart<'a> {
                     || normalized.starts_with("video/")
                 {
                     Ok(Some(Self {
-                        text: None,
                         inline_data: Some(GeminiInlineData {
                             mime_type: normalized,
                             data,
                         }),
-                        thought: None,
-                        thought_signature: None,
-                        function_call: None,
-                        function_response: None,
+                        ..Self::default()
                     }))
                 } else {
                     Err(ClientError::UnsupportedContent(format!(
@@ -412,11 +395,9 @@ impl<'a> GeminiPart<'a> {
 
             ContentBlock::Reasoning { text, signature } => Ok(Some(Self {
                 text: Some(text.as_str()),
-                inline_data: None,
                 thought: Some(true),
                 thought_signature: signature.as_deref(),
-                function_call: None,
-                function_response: None,
+                ..Self::default()
             })),
 
             ContentBlock::RedactedReasoning { .. } => Ok(None),
@@ -427,16 +408,13 @@ impl<'a> GeminiPart<'a> {
                 arguments,
                 thought_signature,
             } => Ok(Some(Self {
-                text: None,
-                inline_data: None,
-                thought: None,
                 thought_signature: thought_signature.as_deref(),
                 function_call: Some(GeminiFunctionCallOut {
                     id: Some(id.as_str()),
                     name: name.as_str(),
                     args: arguments,
                 }),
-                function_response: None,
+                ..Self::default()
             })),
 
             ContentBlock::ToolResult {
@@ -458,16 +436,12 @@ impl<'a> GeminiPart<'a> {
                     }
                 };
                 Ok(Some(Self {
-                    text: None,
-                    inline_data: None,
-                    thought: None,
-                    thought_signature: None,
-                    function_call: None,
                     function_response: Some(GeminiFunctionResponseOut {
                         id: Some(call_id.as_str()),
                         name,
                         response,
                     }),
+                    ..Self::default()
                 }))
             }
         }

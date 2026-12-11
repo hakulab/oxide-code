@@ -308,7 +308,7 @@ fn open_errors_when_parent_cannot_be_created() {
 
     let db_path = blocker.join("sessions.db");
     let err = SessionStore::open(&db_path).expect_err("parent is a regular file");
-    assert!(matches!(err, SessionError::CreateDir { .. }));
+    assert!(matches!(err, SessionError::Io { .. }));
 }
 
 #[test]

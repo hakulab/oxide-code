@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
@@ -195,10 +196,15 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
     }
 }
 
+#[derive(Deserialize)]
+struct LoadToolSchemasArgs {
+    names: Vec<String>,
+}
+
 /// Executes [`LOAD_TOOL_SCHEMAS_NAME`], returning the tool output and the list of valid deferred
 /// tool names that should be activated for subsequent turns.
 pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOutput, Vec<String>) {
-    let Some(raw_names) = args.get("names").and_then(Value::as_array) else {
+    let Ok(parsed) = serde_json::from_value::<LoadToolSchemasArgs>(args.clone()) else {
         return (
             ToolOutput::error("invalid arguments: `names` must be an array of tool names"),
             Vec::new(),
@@ -207,15 +213,16 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
 
     let mut requested: Vec<&str> = Vec::new();
     let mut seen: BTreeSet<&str> = BTreeSet::new();
-    for item in raw_names {
-        let Some(name) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+    for item in &parsed.names {
+        let name = item.trim();
+        if name.is_empty() {
             return (
                 ToolOutput::error(
                     "invalid arguments: every entry in `names` must be a non-empty string",
                 ),
                 Vec::new(),
             );
-        };
+        }
         if seen.insert(name) {
             requested.push(name);
         }
@@ -286,7 +293,7 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
-    use crate::test_support::{StubDeferredTool, StubTool};
+    use crate::test_support::StubTool;
 
     #[test]
     fn registry_lists_registered_tools_in_deterministic_order() {
@@ -329,8 +336,8 @@ mod tests {
         registry.register(Arc::new(StubTool::new("eager")));
         assert!(!registry.has_deferred());
 
-        registry.register(Arc::new(StubDeferredTool::new("mcp__alpha")));
-        registry.register(Arc::new(StubDeferredTool::new("mcp__beta")));
+        registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
+        registry.register(Arc::new(StubTool::new("mcp__beta").deferred()));
         assert!(registry.has_deferred());
 
         let active_none: Vec<String> = registry
@@ -353,7 +360,7 @@ mod tests {
     fn execute_load_tool_schemas_handles_valid_partial_and_error_inputs() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool::new("eager")));
-        registry.register(Arc::new(StubDeferredTool::new("mcp__alpha")));
+        registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
 
         let (out, activated) = execute_load_tool_schemas(
             &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
