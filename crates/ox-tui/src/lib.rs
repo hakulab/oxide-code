@@ -4,6 +4,7 @@ mod app;
 mod clipboard;
 mod hints;
 mod input;
+mod permissions;
 mod render;
 mod runner;
 mod style;
@@ -35,6 +36,9 @@ pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,
     expand_inline_skills,
+};
+pub use permissions::{
+    PendingPermissionRequest, PermissionRequestReceiver, TuiPermissionHandler, permission_channel,
 };
 pub use render::markdown::{
     CodeBlockSnippet, Hyperlink, MarkdownCache, MarkdownOptions, extract_code_blocks,

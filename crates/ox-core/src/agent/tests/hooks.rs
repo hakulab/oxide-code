@@ -595,6 +595,38 @@ async fn stop_hook_respects_max_stop_blocks_and_max_turns() {
     }
 }
 
+#[tokio::test]
+async fn headless_agent_run_never_fires_prompt_wait_hook() {
+    let dir = tempdir().expect("create tempdir");
+    let log_file = dir.path().join("prompt_wait.log");
+    let hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::PromptWait,
+        None,
+        format!("echo PromptWait >> '{}'", log_file.display()),
+    )]);
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(single_read_tool_wire())
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_hooks(hooks);
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("read note")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Done { .. }))
+    );
+    assert!(
+        !log_file.exists(),
+        "PromptWait must never fire during headless Agent::run"
+    );
+}
+
 fn permission_hook_runner(matcher: &str, script: &str) -> HookRunner {
     HookRunner::new(vec![sh_hook(
         HookEvent::PermissionRequest,

@@ -108,10 +108,20 @@ impl Overlay {
 
     /// Creates a new [`Overlay::Confirm`] defaulting to `Yes`.
     pub fn confirm(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::confirm_with_default(title, message, true)
+    }
+
+    /// Creates a new [`Overlay::Confirm`] with an explicit initial selection (`true` = Yes,
+    /// `false` = No).
+    pub fn confirm_with_default(
+        title: impl Into<String>,
+        message: impl Into<String>,
+        default_selected: bool,
+    ) -> Self {
         Self::Confirm {
             title: title.into(),
             message: message.into(),
-            selected: true,
+            selected: default_selected,
         }
     }
 

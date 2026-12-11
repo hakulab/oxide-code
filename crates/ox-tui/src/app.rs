@@ -10,7 +10,7 @@ mod state;
 mod types;
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -20,6 +20,7 @@ use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::{estimate_message_tokens, extract_prior_summary};
+use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
 use ox_core::session::{SessionStore, is_user_turn};
@@ -27,6 +28,7 @@ use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ratatui::text::Line;
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 pub(crate) use self::events::format_attachment_label;
@@ -47,6 +49,7 @@ use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::trigger::ActiveTrigger;
+use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusLineConfig, StatusLineInput};
@@ -75,6 +78,10 @@ pub struct App {
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    permission_rx: Option<PermissionRequestReceiver>,
+    active_permission: Option<(u64, PendingPermissionRequest)>,
+    queued_permissions: VecDeque<PendingPermissionRequest>,
+    next_permission_id: u64,
     hit_map: RefCell<HitMap>,
     last_click: Option<LastClick>,
     should_quit: bool,
@@ -105,6 +112,10 @@ impl App {
             subagents: Vec::new(),
             hint_engine,
             plugin_hint_rx: None,
+            permission_rx: None,
+            active_permission: None,
+            queued_permissions: VecDeque::new(),
+            next_permission_id: 1,
             hit_map: RefCell::new(HitMap::default()),
             last_click: None,
             should_quit: false,
@@ -184,6 +195,13 @@ impl App {
         rx: mpsc::UnboundedReceiver<(String, PluginHint)>,
     ) -> Self {
         self.plugin_hint_rx = Some(rx);
+        self
+    }
+
+    /// Attaches a receiver for interactive tool permission approval prompts.
+    #[must_use]
+    pub fn with_permission_receiver(mut self, rx: PermissionRequestReceiver) -> Self {
+        self.permission_rx = Some(rx);
         self
     }
 
@@ -365,6 +383,11 @@ impl App {
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
         self.plugin_hint_rx.take()
+    }
+
+    /// Takes the interactive permission request receiver for polling in the TUI event loop.
+    pub fn take_permission_receiver(&mut self) -> Option<PermissionRequestReceiver> {
+        self.permission_rx.take()
     }
 
     /// Finds an attached [`PluginClient`] by its manifest name.
@@ -831,6 +854,62 @@ impl App {
         self.last_overlay_outcome.as_ref()
     }
 
+    /// Queues an interactive tool permission request, opening its confirmation overlay immediately
+    /// when no other permission prompt is active.
+    pub fn enqueue_permission_request(&mut self, request: PendingPermissionRequest) {
+        if self.active_permission.is_some() {
+            self.queued_permissions.push_back(request);
+        } else {
+            self.activate_permission_request(request);
+        }
+    }
+
+    /// Returns metadata for the currently active permission confirmation prompt, if any.
+    #[must_use]
+    pub fn active_permission_prompt(&self) -> Option<(u64, &str, &Value, Option<&str>)> {
+        let (id, req) = self.active_permission.as_ref()?;
+        Some((*id, &req.tool_name, &req.arguments, req.reason.as_deref()))
+    }
+
+    /// Denies and clears any active or queued interactive permission requests.
+    pub fn cancel_pending_permissions(&mut self) {
+        if let Some((_, active)) = self.active_permission.take() {
+            active.respond(PermissionDecision::Deny);
+        }
+        while let Some(queued) = self.queued_permissions.pop_front() {
+            queued.respond(PermissionDecision::Deny);
+        }
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::PermissionConfirm,
+                ..
+            })
+        ) {
+            self.overlay = None;
+        }
+    }
+
+    pub(super) fn resolve_active_permission(&mut self, decision: PermissionDecision) {
+        if let Some((_, active)) = self.active_permission.take() {
+            active.respond(decision);
+        }
+        if let Some(next) = self.queued_permissions.pop_front() {
+            self.activate_permission_request(next);
+        }
+    }
+
+    fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
+        let id = self.next_permission_id;
+        self.next_permission_id = self.next_permission_id.wrapping_add(1);
+        let message = format_permission_prompt(&request);
+        self.active_permission = Some((id, request));
+        self.open_overlay_with_kind(
+            Overlay::confirm_with_default("Permission Required", message, false),
+            OverlayKind::PermissionConfirm,
+        );
+    }
+
     /// Returns the active subagent statuses displayed in the live strip.
     pub fn subagents(&self) -> &[SubagentStatus] {
         &self.subagents
@@ -856,6 +935,20 @@ impl App {
     pub fn clear_subagents(&mut self) {
         self.subagents.clear();
     }
+}
+
+fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
+    let mut message = format!("Allow tool `{}` to run?", request.tool_name);
+    if let Some(reason) = request.reason.as_deref().filter(|r| !r.trim().is_empty()) {
+        message.push_str("\n\n");
+        message.push_str(reason.trim());
+    }
+    if !request.arguments.is_null() && request.arguments != serde_json::json!({}) {
+        message.push_str("\n\n`");
+        message.push_str(&request.arguments.to_string());
+        message.push('`');
+    }
+    message
 }
 
 fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut SessionContextSnapshot) {

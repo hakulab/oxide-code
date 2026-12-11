@@ -28,18 +28,21 @@ on_error = "block"
 
 ## Lifecycle Events
 
-| Event               | When It Fires                                              | Blocking | Context Injection                                               |
-| ------------------- | ---------------------------------------------------------- | -------- | --------------------------------------------------------------- |
-| `SessionStart`      | Before the first turn of a session run                     | No       | Appended to system instruction                                  |
-| `UserPromptSubmit`  | Before the user prompt is sent to the model                | Yes      | Appended to latest user prompt                                  |
-| `PreToolUse`        | Before a tool call executes                                | Yes      | Appended to tool result                                         |
-| `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask | Yes      | Ignored                                                         |
-| `PostToolUse`       | After a tool call finishes executing                       | No       | Appended to tool result                                         |
-| `PreCompact`        | Before conversation compaction runs                        | No       | Returned as compaction guidance                                 |
-| `SubagentStop`      | When a spawned subagent finishes executing                 | No       | Ignored                                                         |
-| `TurnEnd`           | After each model turn completes                            | No       | Ignored                                                         |
-| `Stop`              | When the agent loop prepares to finish                     | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
-| `SessionEnd`        | When a session run exits (normal or error)                 | No       | Ignored                                                         |
+| Event               | When It Fires                                                  | Blocking | Context Injection                                               |
+| ------------------- | -------------------------------------------------------------- | -------- | --------------------------------------------------------------- |
+| `SessionStart`      | Before the first turn of a session run                         | No       | Appended to system instruction                                  |
+| `UserPromptSubmit`  | Before the user prompt is sent to the model                    | Yes      | Appended to latest user prompt                                  |
+| `PreToolUse`        | Before a tool call executes                                    | Yes      | Appended to tool result                                         |
+| `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask     | Yes      | Ignored                                                         |
+| `PostToolUse`       | After a tool call finishes executing                           | No       | Appended to tool result                                         |
+| `PreCompact`        | Before conversation compaction runs                            | No       | Returned as compaction guidance                                 |
+| `SubagentStop`      | When a spawned subagent finishes executing                     | No       | Ignored                                                         |
+| `TurnEnd`           | After each model turn completes                                | No       | Ignored                                                         |
+| `Stop`              | When the agent loop prepares to finish                         | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
+| `PromptWait`        | When the interactive TUI transitions to waiting for user input | No       | Ignored                                                         |
+| `SessionEnd`        | When a session run exits (normal or error)                     | No       | Ignored                                                         |
+
+`PromptWait` fires only in the interactive TUI (never in headless runs) and executes asynchronously without blocking input or delaying exit. It fires once per busy-to-idle transition (`idle_prompt`) and once per interactive permission confirmation dialog (`permission_confirm`).
 
 ```mermaid
 ---
@@ -99,9 +102,10 @@ Event-specific optional fields are omitted when absent:
 - **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
 - **`turn`**: 1-based turn counter on `TurnEnd`.
-- **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
+- **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
-- **`reason`**: Optional reason string on `PermissionRequest`.
+- **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
+- **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
 - **`last_assistant_message`**: Final assistant text blocks joined with `"\n"` on `Stop` and `SubagentStop` (omitted when empty).
 - **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.

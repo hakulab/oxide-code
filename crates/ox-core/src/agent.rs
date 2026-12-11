@@ -315,6 +315,11 @@ impl Agent {
         &self.runtime.tools
     }
 
+    /// Returns the [`HookRunner`] attached to this agent.
+    pub const fn hooks(&self) -> &HookRunner {
+        &self.runtime.hooks
+    }
+
     /// Returns the attached [`SessionStore`] and active session identifier, if any.
     pub fn session(&self) -> Option<(&Arc<Mutex<SessionStore>>, &str)> {
         self.runtime
