@@ -78,8 +78,7 @@ pub struct SpawnSpec {
     pub max_turns: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
-    /// When `true`, strips mutating tools (`write`, `edit`, `bash`) before applying
-    /// `allowed_tools`.
+    /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
     pub read_only: bool,
 }
 

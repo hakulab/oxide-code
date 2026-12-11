@@ -75,9 +75,10 @@ Unknown frontmatter keys are ignored, and the trimmed Markdown body becomes the 
 `ox` discovers non-hidden `*.md` files (following symlinks to regular files, sorted deterministically by filename within each directory) across these roots from highest to lowest precedence, with the first seen role name winning:
 
 1. `<workdir>/.ox/agents` (only when the workspace is trusted)
-2. `$XDG_CONFIG_HOME/ox/agents`
-3. `~/.config/ox/agents` (when distinct from `$XDG_CONFIG_HOME/ox/agents`)
-4. `agents/` directories inside declared `package_roots` (highest-precedence package root first)
+2. `<config-root>/agents` (when `--config` or `OX_CONFIG` points to a distinct configuration root)
+3. `$XDG_CONFIG_HOME/ox/agents`
+4. `~/.config/ox/agents` (when distinct from `$XDG_CONFIG_HOME/ox/agents`)
+5. `agents/` directories inside declared `package_roots` (highest-precedence package root first)
 
 Project-local roles under `<workdir>/.ox/agents` are gated behind [Workspace Trust] so untrusted repositories cannot inject subagent prompts or model routing overrides.
 

@@ -76,12 +76,19 @@ impl AcpSessionFactory {
         let roles = discover_subagent_roles(
             &workdir,
             trust_decision,
+            self.ws.runtime.subagent.user_agents_dir.as_deref(),
             &self.ws.runtime.subagent.package_agent_dirs,
         );
+        let reasoning_effort = resolve_reasoning_effort(
+            project_root,
+            &self.ws.runtime.model.wire_model,
+            self.cli_reasoning_effort,
+            self.ws.runtime.model.reasoning_effort,
+        )?;
         let model_resolver = self
             .ws
             .runtime
-            .build_model_resolver(Arc::clone(&self.ws.wire));
+            .build_model_resolver(Arc::clone(&self.ws.wire), reasoning_effort);
         let tools = build_tool_registry(
             &self.plugins.clients,
             &skills,
@@ -96,12 +103,6 @@ impl AcpSessionFactory {
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
-        let reasoning_effort = resolve_reasoning_effort(
-            project_root,
-            &self.ws.runtime.model.wire_model,
-            self.cli_reasoning_effort,
-            self.ws.runtime.model.reasoning_effort,
-        )?;
         let mut agent_cfg = self
             .ws
             .runtime

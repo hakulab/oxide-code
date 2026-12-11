@@ -786,7 +786,7 @@ fn load_discovers_package_agent_dirs_in_precedence_order() {
     let user_root = dir.path().join("user");
     fs::create_dir_all(pkg_a.join("agents")).unwrap();
     fs::create_dir_all(&pkg_b).unwrap();
-    fs::create_dir_all(&user_root).unwrap();
+    fs::create_dir_all(user_root.join("agents")).unwrap();
 
     fs::write(
         user_root.join("config.toml"),
@@ -797,6 +797,7 @@ fn load_discovers_package_agent_dirs_in_precedence_order() {
     .unwrap();
 
     let loaded = Config::load_from_dir(&user_root).unwrap();
+    assert_eq!(loaded.user_agents_dir, Some(user_root.join("agents")));
     assert_eq!(loaded.agent_dirs(), vec![pkg_a.join("agents")]);
     assert_eq!(
         loaded.package_roots[0].agents_dir,

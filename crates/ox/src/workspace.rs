@@ -114,9 +114,12 @@ impl WorkspaceRuntime {
         let roles = discover_subagent_roles(
             &self.workdir,
             self.trust,
+            self.runtime.subagent.user_agents_dir.as_deref(),
             &self.runtime.subagent.package_agent_dirs,
         );
-        let model_resolver = self.runtime.build_model_resolver(Arc::clone(&self.wire));
+        let model_resolver = self
+            .runtime
+            .build_model_resolver(Arc::clone(&self.wire), agent_cfg.reasoning_effort);
         let tools = build_tool_registry(
             &plugins.clients,
             &skills,

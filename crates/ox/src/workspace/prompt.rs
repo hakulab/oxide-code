@@ -44,6 +44,7 @@ pub(crate) fn discover_skills(
 pub(crate) fn discover_subagent_roles(
     workdir: &Path,
     trust: TrustDecision,
+    user_agents_dir: Option<&Path>,
     package_agent_dirs: &[PathBuf],
 ) -> Arc<SubagentRoleRegistry> {
     let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME");
@@ -51,6 +52,7 @@ pub(crate) fn discover_subagent_roles(
     discover_subagent_roles_from_env(
         workdir,
         trust,
+        user_agents_dir,
         package_agent_dirs,
         xdg_config_home.as_deref(),
         home.as_deref(),
@@ -60,6 +62,7 @@ pub(crate) fn discover_subagent_roles(
 fn discover_subagent_roles_from_env(
     workdir: &Path,
     trust: TrustDecision,
+    user_agents_dir: Option<&Path>,
     package_agent_dirs: &[PathBuf],
     xdg_config_home: Option<&OsStr>,
     home: Option<&OsStr>,
@@ -68,8 +71,17 @@ fn discover_subagent_roles_from_env(
     if trust == TrustDecision::Allowed {
         roots.push(workdir.join(".ox").join("agents"));
     }
+    if let Some(dir) = user_agents_dir {
+        let dir = dir.to_path_buf();
+        if !roots.contains(&dir) {
+            roots.push(dir);
+        }
+    }
     if let Some(config_dir) = xdg::config_home_from(xdg_config_home, home) {
-        roots.push(config_dir.join("ox").join("agents"));
+        let xdg_agents = config_dir.join("ox").join("agents");
+        if !roots.contains(&xdg_agents) {
+            roots.push(xdg_agents);
+        }
     }
     if let Some(home_config_dir) = xdg::config_home_from(None, home) {
         let fallback = home_config_dir.join("ox").join("agents");
@@ -583,6 +595,7 @@ mod tests {
     fn discover_subagent_roles_respects_trust_and_precedence() {
         let dir = TempDir::new().expect("create temp dir");
         let workdir = dir.path().join("repo");
+        let custom_config_agents = dir.path().join("custom-config").join("agents");
         let xdg_dir = dir.path().join("xdg");
         let home_dir = dir.path().join("home");
         let pkg_low = dir.path().join("pkg-low").join("agents");
@@ -590,6 +603,7 @@ mod tests {
 
         for path in [
             workdir.join(".ox").join("agents"),
+            custom_config_agents.clone(),
             xdg_dir.join("ox").join("agents"),
             home_dir.join(".config").join("ox").join("agents"),
             pkg_low.clone(),
@@ -598,46 +612,33 @@ mod tests {
             std::fs::create_dir_all(&path).expect("create agents dir");
         }
 
-        std::fs::write(
-            workdir.join(".ox/agents/shared.md"),
-            "---\nname: shared\ndescription: project\n---\n",
-        )
-        .unwrap();
-        std::fs::write(
-            xdg_dir.join("ox/agents/shared.md"),
-            "---\nname: shared\ndescription: xdg\n---\n",
-        )
-        .unwrap();
-        std::fs::write(
-            xdg_dir.join("ox/agents/user-only.md"),
-            "---\nname: user-only\ndescription: xdg user\n---\n",
-        )
-        .unwrap();
-        std::fs::write(
-            home_dir.join(".config/ox/agents/home-only.md"),
-            "---\nname: home-only\ndescription: home fallback\n---\n",
-        )
-        .unwrap();
-        std::fs::write(
-            pkg_low.join("pkg-role.md"),
-            "---\nname: pkg-role\ndescription: low pkg\n---\n",
-        )
-        .unwrap();
-        std::fs::write(
-            pkg_high.join("pkg-role.md"),
-            "---\nname: pkg-role\ndescription: high pkg\n---\n",
-        )
-        .unwrap();
+        write_role(&workdir.join(".ox/agents"), "shared", "project");
+        write_role(&custom_config_agents, "shared", "custom config");
+        write_role(&custom_config_agents, "custom-only", "custom config only");
+        write_role(&xdg_dir.join("ox/agents"), "shared", "xdg");
+        write_role(&xdg_dir.join("ox/agents"), "user-only", "xdg user");
+        write_role(
+            &home_dir.join(".config/ox/agents"),
+            "home-only",
+            "home fallback",
+        );
+        write_role(&pkg_low, "pkg-role", "low pkg");
+        write_role(&pkg_high, "pkg-role", "high pkg");
 
         let pkg_dirs = [pkg_low, pkg_high];
         let trusted = discover_subagent_roles_from_env(
             &workdir,
             TrustDecision::Allowed,
+            Some(&custom_config_agents),
             &pkg_dirs,
             Some(xdg_dir.as_os_str()),
             Some(home_dir.as_os_str()),
         );
         assert_eq!(trusted.get("shared").unwrap().description, "project");
+        assert_eq!(
+            trusted.get("custom-only").unwrap().description,
+            "custom config only"
+        );
         assert_eq!(trusted.get("user-only").unwrap().description, "xdg user");
         assert_eq!(
             trusted.get("home-only").unwrap().description,
@@ -648,11 +649,36 @@ mod tests {
         let untrusted = discover_subagent_roles_from_env(
             &workdir,
             TrustDecision::Untrusted,
+            Some(&custom_config_agents),
             &pkg_dirs,
             Some(xdg_dir.as_os_str()),
             Some(home_dir.as_os_str()),
         );
-        assert_eq!(untrusted.get("shared").unwrap().description, "xdg");
+        assert_eq!(
+            untrusted.get("shared").unwrap().description,
+            "custom config"
+        );
         assert_eq!(untrusted.get("pkg-role").unwrap().description, "high pkg");
+
+        let untrusted_no_custom = discover_subagent_roles_from_env(
+            &workdir,
+            TrustDecision::Untrusted,
+            None,
+            &pkg_dirs,
+            Some(xdg_dir.as_os_str()),
+            Some(home_dir.as_os_str()),
+        );
+        assert_eq!(
+            untrusted_no_custom.get("shared").unwrap().description,
+            "xdg"
+        );
+    }
+
+    fn write_role(dir: &std::path::Path, name: &str, description: &str) {
+        std::fs::write(
+            dir.join(format!("{name}.md")),
+            format!("---\nname: {name}\ndescription: {description}\n---\n"),
+        )
+        .expect("write role file");
     }
 }

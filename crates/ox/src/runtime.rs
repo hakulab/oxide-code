@@ -63,6 +63,7 @@ pub(crate) struct SubagentRuntimeConfig {
     pub(crate) profiles: BTreeMap<String, String>,
     pub(crate) active_provider: Option<String>,
     pub(crate) catalog: ModelCatalog,
+    pub(crate) user_agents_dir: Option<PathBuf>,
     pub(crate) package_agent_dirs: Vec<PathBuf>,
 }
 
@@ -90,12 +91,13 @@ impl ResolvedRuntime {
     pub(crate) fn build_model_resolver(
         &self,
         parent_wire: Arc<dyn Wire>,
+        default_reasoning_effort: Option<ReasoningEffort>,
     ) -> Arc<dyn ModelResolver> {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
             max_output_tokens: self.model.max_output_tokens,
-            reasoning_effort: self.model.reasoning_effort,
+            reasoning_effort: default_reasoning_effort,
             context_window: self.model.context_window,
         };
         Arc::new(ConfigModelResolver::new(
@@ -276,6 +278,7 @@ fn resolve_runtime_from_config(
         .collect();
     let prompt_dirs = loaded.prompt_dirs();
     let instruction_files = loaded.instruction_files();
+    let user_agents_dir = loaded.user_agents_dir.clone();
     let package_agent_dirs = loaded.agent_dirs();
     let cfg = loaded.config;
 
@@ -343,6 +346,7 @@ fn resolve_runtime_from_config(
             profiles: cfg.profiles,
             active_provider: Some(active_provider),
             catalog: catalog.clone(),
+            user_agents_dir,
             package_agent_dirs,
         },
     })
@@ -447,6 +451,7 @@ fn project_catalog_path(project_root: Option<&Path>) -> Option<PathBuf> {
 mod tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
+    use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
     use ox_core::catalog::ModelCatalog;
@@ -1224,6 +1229,75 @@ mod tests {
         assert_eq!(with_auth_cmd.auth_command, Some(vec!["get-token".into()]));
     }
 
+    #[tokio::test]
+    async fn resolved_runtime_builds_cross_provider_model_resolver() {
+        let dir = TempDir::new().expect("tempdir");
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(pkg.join("agents")).expect("create pkg agents");
+        std::fs::create_dir_all(dir.path().join("agents")).expect("create config agents");
+        let cfg_path = dir.path().join("config.toml");
+        std::fs::write(
+            &cfg_path,
+            formatdoc! {r#"
+                default_model = "primary"
+                package_roots = ["{}"]
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "openai-key"
+
+                [providers.anthropic]
+                wire = "anthropic"
+                api_key = "anthropic-key"
+
+                [models.primary]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                [models.helper]
+                provider = "anthropic"
+                model = "{TEST_MODEL_ALT}"
+                max_output_tokens = 2048
+
+                [profiles]
+                fast = "helper"
+            "#, pkg.display()},
+        )
+        .expect("write config");
+
+        let runtime = resolve_provider(ProviderLookup {
+            config_path: Some(cfg_path),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve runtime");
+        assert_eq!(
+            runtime.subagent.user_agents_dir,
+            Some(dir.path().join("agents"))
+        );
+        assert_eq!(
+            runtime.subagent.package_agent_dirs,
+            vec![pkg.join("agents")]
+        );
+
+        let parent_wire = build_wire(runtime.model.provider.clone()).expect("parent wire");
+        let resolver =
+            runtime.build_model_resolver(Arc::clone(&parent_wire), Some(ReasoningEffort::Medium));
+        let default_target = resolver
+            .resolve(None, None, None)
+            .expect("resolve default target");
+        assert_eq!(
+            default_target.reasoning_effort,
+            Some(ReasoningEffort::Medium)
+        );
+        let fast = resolver
+            .resolve(Some("fast"), None, None)
+            .expect("resolve cross-provider fast profile");
+        assert!(!Arc::ptr_eq(&fast.wire, &parent_wire));
+        assert_eq!(fast.model, TEST_MODEL_ALT);
+        assert_eq!(fast.max_output_tokens, Some(2048));
+    }
+
     fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
         ProviderConfig {
             wire,
@@ -1285,61 +1359,5 @@ mod tests {
                 "{model_arg:?} / {effort_arg:?}"
             );
         }
-    }
-
-    #[tokio::test]
-    async fn resolved_runtime_builds_cross_provider_model_resolver() {
-        let dir = TempDir::new().expect("tempdir");
-        let pkg = dir.path().join("pkg");
-        std::fs::create_dir_all(pkg.join("agents")).expect("create pkg agents");
-        let cfg_path = dir.path().join("config.toml");
-        std::fs::write(
-            &cfg_path,
-            formatdoc! {r#"
-                default_model = "primary"
-                package_roots = ["{}"]
-
-                [providers.openai]
-                wire = "openai"
-                api_key = "openai-key"
-
-                [providers.anthropic]
-                wire = "anthropic"
-                api_key = "anthropic-key"
-
-                [models.primary]
-                provider = "openai"
-                model = "{TEST_MODEL}"
-
-                [models.helper]
-                provider = "anthropic"
-                model = "{TEST_MODEL_ALT}"
-                max_output_tokens = 2048
-
-                [profiles]
-                fast = "helper"
-            "#, pkg.display()},
-        )
-        .expect("write config");
-
-        let runtime = resolve_provider(ProviderLookup {
-            config_path: Some(cfg_path),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("resolve runtime");
-        assert_eq!(
-            runtime.subagent.package_agent_dirs,
-            vec![pkg.join("agents")]
-        );
-
-        let parent_wire = build_wire(runtime.model.provider.clone()).expect("parent wire");
-        let resolver = runtime.build_model_resolver(std::sync::Arc::clone(&parent_wire));
-        let fast = resolver
-            .resolve(Some("fast"), None, None)
-            .expect("resolve cross-provider fast profile");
-        assert!(!std::sync::Arc::ptr_eq(&fast.wire, &parent_wire));
-        assert_eq!(fast.model, TEST_MODEL_ALT);
-        assert_eq!(fast.max_output_tokens, Some(2048));
     }
 }

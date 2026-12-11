@@ -58,6 +58,8 @@ pub struct LoadedConfig {
     pub prompts_dir: Option<PathBuf>,
     /// Optional `AGENTS.md` instructions file inside the user configuration root.
     pub instructions_file: Option<PathBuf>,
+    /// Optional `agents/` directory inside the active configuration root.
+    pub user_agents_dir: Option<PathBuf>,
 }
 
 impl LoadedConfig {
@@ -197,6 +199,7 @@ fn load_layered_root(
     let skills_dir = existing_dir(root_dir.join("skills"));
     let prompts_dir = existing_dir(root_dir.join("prompts"));
     let instructions_file = existing_file(root_dir.join(AGENTS_FILENAME));
+    let user_agents_dir = existing_dir(root_dir.join("agents"));
 
     Ok(LoadedConfig {
         config: final_cfg,
@@ -207,6 +210,7 @@ fn load_layered_root(
         skills_dir,
         prompts_dir,
         instructions_file,
+        user_agents_dir,
     })
 }
 

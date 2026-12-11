@@ -32,7 +32,7 @@ $XDG_CONFIG_HOME/ox/
 └── AGENTS.md              # User-scoped instructions
 ```
 
-Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deterministically from lowest to highest precedence:
+Hidden files (leading `.`) are ignored. `agents/` loads `.md` role files, while the other directories load `.toml` files. Layers merge deterministically from lowest to highest precedence:
 
 1. Declared `package_roots` (in list order, deduplicated by canonical path)
 2. `config.toml`
