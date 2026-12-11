@@ -1,6 +1,6 @@
 # ox-plugin-tools
 
-`ox-plugin-tools` is the official core filesystem and shell tools plugin for `oxide-code`. It serves `read`, `write`, `edit`, and `bash` over the stdio NDJSON-RPC 2.0 [Plugin Protocol](../../docs/reference/extensions/plugin-protocol.md) with a session-scoped file drift tracker, atomic writes, process-group isolation, and `$/cancelRequest` cancellation.
+`ox-plugin-tools` is the official core filesystem and shell tools plugin for `oxide-code`. It serves `read`, `write`, `edit`, and `bash` over the stdio NDJSON-RPC 2.0 [Plugin Protocol] with a session-scoped file drift tracker, atomic writes, process-group isolation, and `$/cancelRequest` cancellation.
 
 ## Building
 
@@ -55,3 +55,5 @@ To opt out of auto-enablement:
 name = "tools"
 enabled = false
 ```
+
+[Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md

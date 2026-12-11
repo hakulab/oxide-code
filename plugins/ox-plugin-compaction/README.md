@@ -1,6 +1,6 @@
 # ox-plugin-compaction
 
-`ox-plugin-compaction` is the official conversation compaction plugin for `oxide-code`. It implements `compaction/compact` over the [Plugin Methods](../../docs/reference/extensions/plugin-methods.md#compactioncompact) protocol by formatting the compacted conversation prefix, delegating summarization to `host/complete`, and returning a wrapped `<compaction-summary>` payload. See [Compaction](../../docs/reference/core/compaction.md) for `ox-core`'s triggers, cut-point selection, and session persistence.
+`ox-plugin-compaction` is the official conversation compaction plugin for `oxide-code`. It implements `compaction/compact` over the [Plugin Methods] protocol by formatting the compacted conversation prefix, delegating summarization to `host/complete`, and returning a wrapped `<compaction-summary>` payload. See [Compaction] for `ox-core`'s triggers, cut-point selection, and session persistence.
 
 ## Building
 
@@ -27,7 +27,7 @@ When `ox-core` invokes `compaction/compact`, `ox-plugin-compaction` runs four st
 3. `[compaction].prompt`
 4. Default initial or incremental template
 
-Custom compaction prompts support [Template Placeholders](../../docs/reference/core/system-prompt.md#template-placeholders) (`{{default}}`, `{{cwd}}`, and `{{model}}`).
+Custom compaction prompts support [Template Placeholders] (`{{default}}`, `{{cwd}}`, and `{{model}}`).
 
 ## Configuration
 
@@ -58,3 +58,7 @@ enabled = false
 - **`initialize`**: Reads `config.max_tokens` and returns a `PluginManifest` advertising `"compaction": true`.
 - **`compaction/compact`**: Resolves the system prompt, formats the transcript with fair tool-output budgets plus any `hook_guidance` and `focus`, calls `host/complete`, extracts file lists, wraps the summary in `<compaction-summary>...</compaction-summary>`, and returns `{ summary }`.
 - **`shutdown`**: Replies `{}` and exits cleanly.
+
+[Compaction]: ../../docs/reference/core/compaction.md
+[Plugin Methods]: ../../docs/reference/extensions/plugin-methods.md#compactioncompact
+[Template Placeholders]: ../../docs/reference/core/system-prompt.md#template-placeholders

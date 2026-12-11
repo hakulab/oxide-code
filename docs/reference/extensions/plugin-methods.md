@@ -3,7 +3,7 @@ title: Plugin Methods
 description: Host-to-plugin JSON-RPC 2.0 capability request and response schemas for tools, commands, hooks, prompts, attachments, and compaction.
 ---
 
-This page documents the host-to-plugin capability requests dispatched after `initialize`. See [Plugin Protocol](plugin-protocol.md) for transport framing, `[[plugins]]` configuration, `initialize` / `shutdown` lifecycle, `host/*` callbacks, and `$/cancelRequest`.
+This page documents the host-to-plugin capability requests dispatched after `initialize`. See [Plugin Protocol] for transport framing, `[[plugins]]` configuration, `initialize` / `shutdown` lifecycle, `host/*` callbacks, and `$/cancelRequest`.
 
 ## `tool/call`
 
@@ -49,7 +49,7 @@ Response:
 }
 ```
 
-`display` is optional and carries structured presentation metadata (`summary`, `preview`, and tagged `DisplayBlock` items) for UI hosts without altering the model-facing `content` string. See [Plugin UI](plugin-ui.md#tooldisplay-semantic-presentation-blocks) for the `ToolDisplay` block schema and clamping rules.
+`display` is optional and carries structured presentation metadata (`summary`, `preview`, and tagged `DisplayBlock` items) for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `ToolDisplay` block schema and clamping rules.
 
 ## `command/list`
 
@@ -83,7 +83,7 @@ Response:
 
 ## `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (including optional `session_context` and frontend `render` objects, as documented in [Plugin UI](plugin-ui.md#shared-rendercontext)). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
+Invokes a plugin slash command with a raw argument string and runtime `context` (including optional `session_context` and frontend `render` objects, as documented in [Plugin UI][plugin-ui-render-context]). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
 
 Request:
 
@@ -148,7 +148,7 @@ Response:
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
 
-The result may also include an optional `view` object carrying an opaque ANSI-rendered view payload for interactive UI hosts (headless hosts ignore `view` and fall back to `content` and `mode`). See [Plugin UI](plugin-ui.md#fullscreen-plugin-view-shell) for the multi-tab and single-tab shorthand schemas, examples, shell keybindings, resize refresh, and safety caps.
+The result may also include an optional `view` object carrying an opaque ANSI-rendered view payload for interactive UI hosts (headless hosts ignore `view` and fall back to `content` and `mode`). See [Plugin UI][plugin-ui-views] for the multi-tab and single-tab shorthand schemas, examples, shell keybindings, resize refresh, and safety caps.
 
 ## `hook/invoke`
 
@@ -297,3 +297,8 @@ Response:
 ```
 
 If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it.
+
+[Plugin Protocol]: plugin-protocol.md
+[plugin-ui-render-context]: plugin-ui.md#shared-rendercontext
+[plugin-ui-tooldisplay]: plugin-ui.md#tooldisplay-semantic-presentation-blocks
+[plugin-ui-views]: plugin-ui.md#fullscreen-plugin-view-shell

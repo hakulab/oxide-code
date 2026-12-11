@@ -7,7 +7,7 @@ This page records measured binary size, startup latency, memory footprint, and C
 
 ## Methodology and Test Environment
 
-All numbers on this page were collected with [`scripts/bench-footprint.nu`](../../../scripts/bench-footprint.nu) against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
+All numbers on this page were collected with [`scripts/bench-footprint.nu`][bench-footprint] against a release build of `ox` (`lto = true`, `codegen-units = 1`, `strip = true` in `Cargo.toml`).
 
 - **Date**: 2026-12-09
 - **Commit**: `32105532`
@@ -48,7 +48,7 @@ The table below compares `ox` against other coding agent CLIs installed on the s
 
 ### `ox-core` Hot Paths
 
-Benchmarks in [`crates/ox-core/benches/hot_paths.rs`](../../../crates/ox-core/benches/hot_paths.rs) cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
+Benchmarks in [`crates/ox-core/benches/hot_paths.rs`][bench-hot-paths] cover SSE wire framing, context compaction, model catalog loading, and skill frontmatter parsing.
 
 | Group                 | Benchmark                       | Workload                                                      |   Median |
 | --------------------- | ------------------------------- | ------------------------------------------------------------- | -------: |
@@ -64,7 +64,7 @@ Benchmarks in [`crates/ox-core/benches/hot_paths.rs`](../../../crates/ox-core/be
 
 ### `ox-tui` Rendering Hot Paths
 
-Benchmarks in [`crates/ox-tui/benches/render.rs`](../../../crates/ox-tui/benches/render.rs) cover incremental Markdown rendering, full terminal frame drawing at 120x40, and SVG snapshot generation.
+Benchmarks in [`crates/ox-tui/benches/render.rs`][bench-render] cover incremental Markdown rendering, full terminal frame drawing at 120x40, and SVG snapshot generation.
 
 | Group             | Benchmark                            | Workload                                                                |    Median |
 | ----------------- | ------------------------------------ | ----------------------------------------------------------------------- | --------: |
@@ -74,3 +74,7 @@ Benchmarks in [`crates/ox-tui/benches/render.rs`](../../../crates/ox-tui/benches
 | `ox_tui/markdown` | `render_markdown_multi_block`        | Cold full Markdown parse with GFM table and `syntect` Rust highlighting | 441.94 µs |
 
 At 150.44 µs per full 120x40 frame draw and 2.26 µs for warm incremental Markdown updates, frame rendering stays well under a 16.67 ms (60 FPS) budget.
+
+[bench-footprint]: ../../../scripts/bench-footprint.nu
+[bench-hot-paths]: ../../../crates/ox-core/benches/hot_paths.rs
+[bench-render]: ../../../crates/ox-tui/benches/render.rs

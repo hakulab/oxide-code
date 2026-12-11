@@ -141,17 +141,17 @@ Response:
 
 ## Capability Requests
 
-After `initialize`, the host dispatches capability requests according to the plugin's declared manifest. See [Plugin Methods](plugin-methods.md) for full request and response schemas:
+After `initialize`, the host dispatches capability requests according to the plugin's declared manifest. See [Plugin Methods] for full request and response schemas:
 
-| Method                                                      | Purpose                                                            |
-| ----------------------------------------------------------- | ------------------------------------------------------------------ |
-| [`tool/call`](plugin-methods.md#toolcall)                   | Invoke a declared tool with JSON arguments and optional `cwd`      |
-| [`command/list`](plugin-methods.md#commandlist)             | Dynamically refresh the plugin's slash commands                    |
-| [`command/invoke`](plugin-methods.md#commandinvoke)         | Execute a slash command with runtime `context` and optional `view` |
-| [`hook/invoke`](plugin-methods.md#hookinvoke)               | Run a subscribed lifecycle hook with `HookInput`                   |
-| [`prompt/sections`](plugin-methods.md#promptsections)       | Return dynamic system prompt sections for `cwd`                    |
-| [`attachment/convert`](plugin-methods.md#attachmentconvert) | Convert an unsupported attachment into wire-neutral blocks         |
-| [`compaction/compact`](plugin-methods.md#compactioncompact) | Summarize older messages during automatic or manual compaction     |
+| Method                                     | Purpose                                                            |
+| ------------------------------------------ | ------------------------------------------------------------------ |
+| [`tool/call`][tool-call]                   | Invoke a declared tool with JSON arguments and optional `cwd`      |
+| [`command/list`][command-list]             | Dynamically refresh the plugin's slash commands                    |
+| [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view` |
+| [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with `HookInput`                   |
+| [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                    |
+| [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks         |
+| [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction     |
 
 ## Plugin-to-Host Callbacks
 
@@ -188,3 +188,12 @@ When a caller cancels an in-flight request (such as on user interrupt, dropped f
 ```
 
 Plugins should abort any in-flight work associated with `id` when practical. A plugin that honors cancellation may reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`. The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`.
+
+[attachment-convert]: plugin-methods.md#attachmentconvert
+[command-invoke]: plugin-methods.md#commandinvoke
+[command-list]: plugin-methods.md#commandlist
+[compaction-compact]: plugin-methods.md#compactioncompact
+[hook-invoke]: plugin-methods.md#hookinvoke
+[Plugin Methods]: plugin-methods.md
+[prompt-sections]: plugin-methods.md#promptsections
+[tool-call]: plugin-methods.md#toolcall

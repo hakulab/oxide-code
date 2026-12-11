@@ -1,6 +1,6 @@
 # ox-plugin-mcp
 
-`ox-plugin-mcp` is the official Model Context Protocol (MCP) bridge plugin for `oxide-code`. It bridges local stdio and remote Streamable HTTP MCP servers into the `ox` tool and command registries over the [Plugin Protocol][plugin-protocol].
+`ox-plugin-mcp` is the official Model Context Protocol (MCP) bridge plugin for `oxide-code`. It bridges local stdio and remote Streamable HTTP MCP servers into the `ox` tool and command registries over the [Plugin Protocol].
 
 ## Building
 
@@ -161,4 +161,4 @@ headers = { Authorization = "Bearer token" }
 [^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.
 
 [cli-ox-mcp]: ../../docs/reference/core/cli.md#ox-mcp
-[plugin-protocol]: ../../docs/reference/extensions/plugin-protocol.md
+[Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md

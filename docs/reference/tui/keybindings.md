@@ -3,7 +3,7 @@ title: Keybindings
 description: Default keyboard shortcuts for the interactive TUI and custom keybindings overrides.
 ---
 
-Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen modes, and `[keybindings]` overrides in `config.toml`. See [Commands](commands.md) for slash commands and input triggers.
+Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen modes, and `[keybindings]` overrides in `config.toml`. See [Commands] for slash commands and input triggers.
 
 ## Global and Session
 
@@ -125,11 +125,11 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | `/rewind`, `/resume`  | Double-click turn or session          | Rewind to the turn or switch to the session (single click selects) |
 | `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects      |
 
-Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`](tui.md#tuiinputmouse) in `config.toml` to disable mouse capture completely.
+Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
 
 ## Customizing Keybindings
 
-Override default global and composer keybindings under [`[keybindings]`](../core/configuration.md#keybindings) in `config.toml` by mapping any kebab-case action name from the tables above to a single key string, a list of key strings, or `[]` to unbind the action. Each configured action replaces all default bindings for that action.
+Override default global and composer keybindings under [`[keybindings]`][keybindings-config] in `config.toml` by mapping any kebab-case action name from the tables above to a single key string, a list of key strings, or `[]` to unbind the action. Each configured action replaces all default bindings for that action.
 
 ```toml
 [keybindings]
@@ -140,3 +140,7 @@ toggle-expand = []
 ```
 
 Separate multi-chord sequences with spaces. Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, completion popup, and fullscreen mode bindings are built in, while transcript viewport actions in rewind mode follow their configured global bindings.
+
+[Commands]: commands.md
+[keybindings-config]: ../core/configuration.md#keybindings
+[tui-input-mouse]: tui.md#tuiinputmouse

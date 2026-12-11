@@ -19,7 +19,7 @@ cargo test --all-targets
 
 ## Snapshot Testing (`insta`)
 
-Formatted text, tool output contracts, terminal frames, and SVG outputs use [`insta`](https://insta.rs/) snapshots:
+Formatted text, tool output contracts, terminal frames, and SVG outputs use [`insta`][insta] snapshots:
 
 - **Running and updating**: `cargo test` checks snapshots in place and fails on drift. Review and accept intentional updates interactively with `cargo insta review`, or overwrite in bulk with `INSTA_UPDATE=always cargo test`.
 - **Snapshot boundaries**: Follow a one-test, one-snapshot rule. Use inline `@"..."` snapshots for concise or single-line outputs (including multi-width summaries), and one default-named `.snap` file per test for multi-line TUI frames, SVG documents, and `ox-plugin-tools` contract snapshots, joining width, case, or style matrices with `=== <label> ===` headers. Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit.
@@ -64,3 +64,5 @@ cargo bench --bench hot_paths --bench render -- --baseline before
 ```
 
 In CI, `.github/workflows/benchmarks.yml` compile-checks both targets on pull requests that touch workspace manifests, `crates/*/benches/**`, or the workflow itself, and runs the full suite weekly (Monday 03:00 UTC) or via `workflow_dispatch`.
+
+[insta]: https://insta.rs/

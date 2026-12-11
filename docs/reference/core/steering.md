@@ -3,7 +3,7 @@ title: Mid-Stream Steering
 description: Frontend-agnostic steering channels for queuing and interrupting active agent turns.
 ---
 
-`ox-core` exposes a frontend-agnostic steering channel on `Agent` so callers can inject user guidance while a multi-turn loop is running. For SQLite session schema, sequence ordering, and rewind semantics, see [Sessions and Rewind](sessions.md).
+`ox-core` exposes a frontend-agnostic steering channel on `Agent` so callers can inject user guidance while a multi-turn loop is running. For SQLite session schema, sequence ordering, and rewind semantics, see [Sessions and Rewind].
 
 ## Channel and Injection Points
 
@@ -26,3 +26,5 @@ For each injected steering message, `Agent`:
 1. Converts the `SteeringMessage` to a user `Message` and persists it (externalizing inline attachment payloads to content-addressed blobs) to the attached `SessionStore` (if configured via `Agent::with_session`) before emitting the event.
 2. Appends the message to the active conversation history.
 3. Emits `AgentEvent::SteeringInjected { message, mode }`.
+
+[Sessions and Rewind]: sessions.md

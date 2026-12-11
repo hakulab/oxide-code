@@ -3,7 +3,7 @@ title: Sessions and Rewind
 description: SQLite conversation persistence, schema migrations, and rewind primitives.
 ---
 
-`ox-core` persists conversations in a SQLite database managed by `SessionStore` and exposes frontend-agnostic rewind primitives on `Agent`. For mid-stream steering persistence, see [Mid-Stream Steering](steering.md).
+`ox-core` persists conversations in a SQLite database managed by `SessionStore` and exposes frontend-agnostic rewind primitives on `Agent`. For mid-stream steering persistence, see [Mid-Stream Steering].
 
 ## SQLite Schema
 
@@ -96,3 +96,5 @@ Compaction records in the `compactions` table partition a session's messages int
   ```xml
   <archived-transcript session="<id>" seq="<start>..=<end>" command="ox sessions show <id> --full" />
   ```
+
+[Mid-Stream Steering]: steering.md
