@@ -22,8 +22,7 @@ use crate::{
     ToolError, ToolOutput, sanitize_single_line,
 };
 
-/// Default command timeout in seconds.
-pub const DEFAULT_TIMEOUT_SECS: u64 = 120;
+const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
 const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
 const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
@@ -36,7 +35,7 @@ struct BashArgs {
 }
 
 /// Returns the JSON manifest entry for the `bash` tool.
-pub fn spec() -> Value {
+pub(crate) fn spec() -> Value {
     json!({
         "name": "bash",
         "description": "Execute a shell command via `sh -c` in the workspace directory.",
@@ -62,7 +61,7 @@ pub fn spec() -> Value {
 
 /// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
 /// process group on timeout, cancellation, or dropped execution.
-pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
     let args: BashArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
@@ -97,8 +96,8 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     let stdout = child.take_stdout().expect("stdout piped");
     let stderr = child.take_stderr().expect("stderr piped");
 
-    let mut stdout_task = tokio::spawn(capture_stream(stdout, CaptureMode::Head));
-    let mut stderr_task = tokio::spawn(capture_stream(stderr, CaptureMode::Tail));
+    let mut stdout_task = ReaderTask::new(tokio::spawn(capture_stream(stdout, CaptureMode::Head)));
+    let mut stderr_task = ReaderTask::new(tokio::spawn(capture_stream(stderr, CaptureMode::Tail)));
 
     let mut readers_guard =
         AbortReadersGuard::new(stdout_task.abort_handle(), stderr_task.abort_handle());
@@ -110,14 +109,14 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
             Termination::TimedOut(timeout_secs)
         }
         res = async {
-            let (stdout_res, stderr_res) = tokio::join!(&mut stdout_task, &mut stderr_task);
-            let stdout_capture = stdout_res.map_err(join_to_io)??;
-            let stderr_capture = stderr_res.map_err(join_to_io)??;
+            tokio::join!(stdout_task.wait(), stderr_task.wait());
             let status = child.wait().await?;
             readers_guard.disarm();
-            Ok::<_, std::io::Error>((status, stdout_capture, stderr_capture))
+            Ok::<_, std::io::Error>(status)
         } => {
-            let (status, stdout_capture, stderr_capture) = res?;
+            let status = res?;
+            let stdout_capture = stdout_task.take_result()?;
+            let stderr_capture = stderr_task.take_result()?;
             return Ok(build_tool_output(
                 &args.command,
                 stdout_capture,
@@ -130,8 +129,8 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
     child.terminate().await;
 
     let (stdout_capture, stderr_capture) = tokio::join!(
-        drain_task(&mut stdout_task, DRAIN_TIMEOUT),
-        drain_task(&mut stderr_task, DRAIN_TIMEOUT),
+        stdout_task.drain(DRAIN_TIMEOUT),
+        stderr_task.drain(DRAIN_TIMEOUT),
     );
     readers_guard.disarm();
 
@@ -141,6 +140,58 @@ pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolE
         stderr_capture,
         termination,
     ))
+}
+
+struct ReaderTask {
+    handle: Option<JoinHandle<std::io::Result<StreamCapture>>>,
+    output: Option<std::io::Result<StreamCapture>>,
+}
+
+impl ReaderTask {
+    fn new(handle: JoinHandle<std::io::Result<StreamCapture>>) -> Self {
+        Self {
+            handle: Some(handle),
+            output: None,
+        }
+    }
+
+    fn abort_handle(&self) -> AbortHandle {
+        self.handle
+            .as_ref()
+            .expect("reader handle present before completion")
+            .abort_handle()
+    }
+
+    async fn wait(&mut self) {
+        if let Some(handle) = self.handle.as_mut() {
+            let res = handle.await.map_err(join_to_io).and_then(|inner| inner);
+            self.handle = None;
+            self.output = Some(res);
+        }
+    }
+
+    fn take_result(mut self) -> std::io::Result<StreamCapture> {
+        self.output
+            .take()
+            .unwrap_or_else(|| Ok(StreamCapture::default()))
+    }
+
+    async fn drain(mut self, timeout: Duration) -> StreamCapture {
+        if let Some(output) = self.output.take() {
+            return output.unwrap_or_default();
+        }
+        let Some(mut handle) = self.handle.take() else {
+            return StreamCapture::default();
+        };
+        match tokio::time::timeout(timeout, &mut handle).await {
+            Ok(Ok(Ok(capture))) => capture,
+            Ok(Ok(Err(_)) | Err(_)) => StreamCapture::default(),
+            Err(_) => {
+                handle.abort();
+                StreamCapture::default()
+            }
+        }
+    }
 }
 
 struct AbortReadersGuard {
@@ -169,20 +220,6 @@ impl Drop for AbortReadersGuard {
         }
         if let Some(abort) = self.stderr_abort.take() {
             abort.abort();
-        }
-    }
-}
-
-async fn drain_task(
-    task: &mut JoinHandle<std::io::Result<StreamCapture>>,
-    timeout: Duration,
-) -> StreamCapture {
-    match tokio::time::timeout(timeout, &mut *task).await {
-        Ok(Ok(Ok(capture))) => capture,
-        Ok(Ok(Err(_)) | Err(_)) => StreamCapture::default(),
-        Err(_) => {
-            task.abort();
-            StreamCapture::default()
         }
     }
 }
@@ -836,6 +873,21 @@ mod tests {
                 "case `{name}`"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn bash_preserves_early_closed_stream_output_on_timeout() {
+        let dir = tempdir().expect("tempdir");
+        let ctx = ToolContext::new(dir.path());
+
+        let timed_out = execute(
+            &ctx,
+            json!({ "command": "echo hi; exec 1>&-; sleep 10", "timeout_secs": 1 }),
+        )
+        .await
+        .expect("timed out with early-closed stdout");
+        assert!(timed_out.is_error);
+        assert_eq!(timed_out.content, "hi\n[timed out after 1s]");
     }
 
     #[tokio::test]

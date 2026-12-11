@@ -35,7 +35,7 @@ struct ResolvedSpan {
 }
 
 /// Returns the JSON manifest entry for the `edit` tool.
-pub fn spec() -> Value {
+pub(crate) fn spec() -> Value {
     json!({
         "name": "edit",
         "description": "Replace text in a file with an atomic batch of non-overlapping edits matched against the original file. The file must have been read and unchanged on disk.",
@@ -81,7 +81,7 @@ pub fn spec() -> Value {
 
 /// Applies an atomic batch of non-overlapping edits to a tracked file, preserving BOM and line
 /// endings, then updates `ctx.file_tracker`.
-pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
     let args: EditArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 

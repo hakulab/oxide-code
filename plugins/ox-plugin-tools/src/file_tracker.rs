@@ -10,40 +10,36 @@ use crate::ToolError;
 
 /// Metadata snapshot of a file at the time it was last read or written.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FileStamp {
-    /// Device ID containing the file.
-    pub dev: u64,
-    /// Inode number of the file.
-    pub ino: u64,
-    /// Last modification timestamp from filesystem metadata.
-    pub mtime: SystemTime,
-    /// File length in bytes.
-    pub len: u64,
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    mtime: SystemTime,
+    len: u64,
 }
 
 /// Tracks the last-seen [`FileStamp`] per canonicalized path.
 #[derive(Debug, Default)]
-pub struct FileTracker {
+pub(crate) struct FileTracker {
     stamps: Mutex<HashMap<PathBuf, FileStamp>>,
 }
 
 impl FileTracker {
     /// Creates an empty file tracker.
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// Records the current `(dev, ino, mtime, len)` stamp for `path` after reading or writing it.
-    pub fn record_read(&self, path: &Path) -> Result<FileStamp, ToolError> {
+    pub(crate) fn record_read(&self, path: &Path) -> Result<(), ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let stamp = read_stamp(&canonical)?;
         let mut guard = lock_unpoisoned(&self.stamps);
         guard.insert(canonical, stamp);
-        Ok(stamp)
+        Ok(())
     }
 
     /// Verifies that `path` was previously read and has not changed on disk since then.
-    pub fn check_unchanged(&self, path: &Path) -> Result<(), ToolError> {
+    pub(crate) fn check_unchanged(&self, path: &Path) -> Result<(), ToolError> {
         let canonical = std::fs::canonicalize(path)?;
         let recorded = {
             let guard = lock_unpoisoned(&self.stamps);
@@ -113,7 +109,8 @@ mod tests {
         fs::write(&file, "hello").expect("write original");
 
         let tracker = FileTracker::new();
-        let before = tracker.record_read(&file).expect("record read");
+        let before = read_stamp(&file).expect("read initial stamp");
+        tracker.record_read(&file).expect("record read");
 
         let replacement = dir.path().join("replacement.txt");
         fs::write(&replacement, "world").expect("write replacement");

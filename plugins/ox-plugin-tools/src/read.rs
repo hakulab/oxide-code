@@ -13,8 +13,7 @@ use crate::{
     truncate_display_text,
 };
 
-/// Default maximum number of lines returned when `limit` is omitted.
-pub const DEFAULT_MAX_LINES: usize = 2000;
+const DEFAULT_MAX_LINES: usize = 2000;
 
 /// Maximum prefix size inspected for NUL bytes to reject binary files.
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
@@ -28,7 +27,7 @@ struct ReadArgs {
 }
 
 /// Returns the JSON manifest entry for the `read` tool.
-pub fn spec() -> Value {
+pub(crate) fn spec() -> Value {
     json!({
         "name": "read",
         "description": "Read a file from disk with 1-indexed line numbers.",
@@ -58,7 +57,7 @@ pub fn spec() -> Value {
 }
 
 /// Executes the `read` tool with the given context and JSON arguments.
-pub async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
+pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
     let args: ReadArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
