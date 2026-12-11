@@ -12,9 +12,10 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **Instructions**: Repository-level `AGENTS.md` at the workspace root (see [System Prompt]).
 - **Skills**: `.agents/skills/` and `.ox/skills/` (see [Skills]).
 - **Agent profiles**: Project-local TOML and Markdown profiles under `.ox/profiles/` (see [Configuration] and [Subagents]).
-- **Local memory**: Memory directories resolved inside the working directory, such as `.ox/memory/` under `memory.mode = "local"` or a relative `[memory].dir` within the workspace (see [Memory]).
+- **Local memory**: Local memory directories under the working directory, whether from `memory.mode = "local"` or a relative `[memory].dir` (see [Memory]).
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
+- **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
 - **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin]).
 
 ## Storage Location
@@ -50,6 +51,7 @@ trusted_roots = [
 
 [CLI]: cli.md
 [Configuration]: configuration.md#profiles
+[Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Memory]: ../extensions/memory.md
 [Models]: models.md

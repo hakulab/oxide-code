@@ -36,7 +36,7 @@ input_modalities = ["text", "image"]
 
 ## Local Catalog Overrides
 
-`ModelCatalog::load_from` merges up to three layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
+`ModelCatalog::load_from` merges these layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
 
 | Layer    | Path                              | Description                                                       |
 | -------- | --------------------------------- | ----------------------------------------------------------------- |

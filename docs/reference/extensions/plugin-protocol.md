@@ -118,7 +118,7 @@ Response:
 }
 ```
 
-Each entry in `tools` accepts two optional fields:
+Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
@@ -177,10 +177,6 @@ Standardized `host/*` callback methods (see [Host Callbacks] in [Plugin Methods]
 | [`host/invoke_tool`][host-invoke-tool] | Invoke another registered tool through the host tool registry    |
 | [`host/complete`][host-complete]       | Request a one-shot LLM completion using host profiles or models  |
 | [`host/emit_hint`][host-emit-hint]     | Queue a dynamic contextual hint for the TUI hint bar             |
-
-`host/complete` resolves an optional `profile` or `model` (mutually exclusive) through the host's `[profiles]`, `[models]`, and `[providers]` tables and applies optional `reasoning_effort` and `max_tokens`. When a plugin invokes `invoke_subagent` via `host/invoke_tool`, the host excludes the calling plugin from the child's hook runner and sets `max_stop_blocks = 0` to prevent re-entrant deadlocks and recursive `Stop` loops.
-
-Plugin hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `host/emit_hint` returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 

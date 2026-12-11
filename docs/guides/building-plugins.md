@@ -75,7 +75,7 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 
 | Method                | Purpose                                                                |
 | --------------------- | ---------------------------------------------------------------------- |
-| `host/log`            | Emit structured diagnostics (`level`, `message`, optional `target`)    |
+| `host/log`            | Emit structured diagnostic logs to the host log stream                 |
 | `host/ask_permission` | Prompt the user through the host permission gate before sensitive work |
 | `host/invoke_tool`    | Call another registered tool through the host                          |
 | `host/complete`       | Request a one-shot LLM completion from the configured provider         |

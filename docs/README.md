@@ -1,6 +1,6 @@
 # Documentation
 
-Documentation for `oxide-code` (`ox`) is organized into three user-facing buckets plus contributor guides:
+Documentation for `oxide-code` (`ox`) is organized into user-facing sections plus contributor guides:
 
 - **`guides/`**: Task-oriented tutorials and workflows for getting started and using `ox`.
 - **`reference/`**: Exact specifications for CLI flags, configuration schemas, and extension protocols (added alongside the features that ship them).

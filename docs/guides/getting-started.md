@@ -67,7 +67,7 @@ See the [Configuration Reference] for all supported wires, credential sources, a
 
 ## First Run
 
-`ox` loads `$XDG_CONFIG_HOME/ox/config.toml` (or `~/.config/ox/config.toml`) automatically when present, or you can pass an explicit file with `-c` / `--config` or `OX_CONFIG`:
+`ox` loads your `config.toml` automatically when present, or you can pass an explicit file with `-c` / `--config` or `OX_CONFIG`:
 
 ```bash
 # Launch the interactive terminal UI

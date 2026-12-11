@@ -256,7 +256,7 @@ Request:
 }
 ```
 
-Large local files may supply `"path"` instead of `"data_base64"`.
+The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files.
 
 Response:
 
@@ -396,7 +396,7 @@ Response:
 
 ### `host/invoke_tool`
 
-Invokes another tool registered in the host tool registry. `is_error` defaults to `false` when omitted.
+Invokes another tool registered in the host tool registry. `is_error` defaults to `false` when omitted. When a plugin invokes `invoke_subagent` via `host/invoke_tool`, the host excludes the calling plugin from the child's hook runner and sets `max_stop_blocks = 0` to prevent re-entrant deadlocks and recursive `Stop` loops.
 
 Request:
 
@@ -429,7 +429,7 @@ Response:
 
 ### `host/complete`
 
-Requests a one-shot LLM completion through the host's configured provider wires. `system`, `max_tokens`, `profile`, `model`, and `reasoning_effort` are optional, and `profile` and `model` are mutually exclusive.
+Requests a one-shot LLM completion through the host's configured `[profiles]`, `[models]`, and `[providers]` tables. `system`, `profile`, `model`, `reasoning_effort`, and `max_tokens` are optional, and `profile` and `model` are mutually exclusive.
 
 Request:
 
@@ -441,9 +441,9 @@ Request:
   "params": {
     "prompt": "Summarize the recent diff.",
     "system": "Be concise.",
-    "max_tokens": 512,
     "profile": "fast",
-    "reasoning_effort": "low"
+    "reasoning_effort": "low",
+    "max_tokens": 512
   }
 }
 ```
@@ -462,7 +462,7 @@ Response:
 
 ### `host/emit_hint`
 
-Queues a dynamic contextual hint for the TUI hint bar. `priority` is optional and capped by the host. `reason` is returned when `accepted` is `false`.
+Queues a dynamic contextual hint for the TUI hint bar. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `priority` is optional. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
 
 Request:
 

@@ -9,7 +9,7 @@ sidebar:
 
 ## Precedence
 
-Effective TUI settings resolve across four layers from lowest to highest precedence:
+Effective TUI settings resolve from lowest to highest precedence:
 
 1. Built-in [`tui/default.toml`][preset-default]
 2. Active theme `[tui]` defaults (see [Themes][themes-bundled-tui])

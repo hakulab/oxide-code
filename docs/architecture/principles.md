@@ -12,7 +12,11 @@ sidebar:
 Users expect recognizable entry points: `AGENTS.md` for repository instructions, `SKILL.md` for reusable procedures, `profiles/*.md` for specialized agent personas, `[[hooks]]` for guardrails, `mcp.toml` for MCP servers, and `/fork` or `/rewind` for branching sessions. Inside `ox-core`, these surfaces compile down to a small set of composable primitives while external binaries supply tools, compaction, guard evaluation, MCP bridging, usage statistics, and TUI statuslines over `ox-protocol`.
 
 ```mermaid
-%%{init: {'flowchart': {'wrappingWidth': 360}}}%%
+---
+config:
+  flowchart:
+    wrappingWidth: 360
+---
 flowchart LR
   subgraph surfaces["Familiar External Surfaces"]
     direction TB

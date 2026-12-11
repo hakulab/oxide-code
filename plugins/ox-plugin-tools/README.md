@@ -18,9 +18,9 @@ nix build '.#ox-plugin-tools'
 | `edit`  | `path`        | Applies an atomic `edits` batch (with per-edit `replace_all`) with BOM / CRLF preservation and unified diff display                |
 | `bash`  | `command`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files        |
 
-Shared behavior across all four tools:
+Shared behavior across these tools:
 
-- **File drift tracking**: All four tools share a single `FileTracker` (`dev`, `ino`, `mtime`, `len`) across the plugin process lifetime.
+- **File drift tracking**: All tools share a single `FileTracker` (`dev`, `ino`, `mtime`, `len`) across the plugin process lifetime.
 - **Read-before-modify precondition**: Existing files must be read before `write` or `edit` modifies them, and external edits or atomic renames trigger a precondition error until the file is read again.
 - **Working directory resolution**: Relative paths and `bash` working directories resolve against the per-request `cwd` forwarded in `tool/call` (falling back to the process working directory when omitted).
 

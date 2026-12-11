@@ -187,7 +187,7 @@ An optional table mapping user-defined profile names to either a model string sh
 | ------------------ | ----------------- | ------- | --------------------------------------------------------------------------------------------- |
 | `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                        |
 | `model`            | `string`          | None    | Key in `[models.<name>]` or raw wire model ID (inherits `default_model` or parent when unset) |
-| `reasoning_effort` | `string`          | None    | Default reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`        |
+| `reasoning_effort` | `string`          | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])                 |
 | `tools`            | `string[]` or CSV | None    | Optional tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)           |
 | `read_only`        | `boolean`         | `false` | Strip mutating tools (`write`, `edit`, `bash`) before applying allowlists                     |
 | `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                               |
@@ -259,6 +259,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
+[models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
 [Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
 [Project Memory]: ../extensions/memory.md#configuration

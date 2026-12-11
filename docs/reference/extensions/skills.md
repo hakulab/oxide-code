@@ -34,14 +34,14 @@ on_tools: ['edit', 'write']
 Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 ```
 
-| Field            | Type              | Default                              | Description                                                                            |
-| ---------------- | ----------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
-| `name`           | `string`          | Required                             | Unique skill identifier                                                                |
-| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                                      |
-| `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start)                |
-| `on_files`       | `list` / `string` | None                                 | YAML list or comma-separated file globs matched against `path` / `file_path` tool args |
-| `on_tools`       | `list` / `string` | None                                 | YAML list or comma-separated tool name globs matched before tool execution             |
-| `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command                         |
+| Field            | Type              | Default                              | Description                                                             |
+| ---------------- | ----------------- | ------------------------------------ | ----------------------------------------------------------------------- |
+| `name`           | `string`          | Required                             | Unique skill identifier                                                 |
+| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                       |
+| `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start) |
+| `on_files`       | `list` / `string` | None                                 | File globs matched against `path` / `file_path` tool arguments          |
+| `on_tools`       | `list` / `string` | None                                 | Tool name globs matched before tool execution                           |
+| `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command          |
 
 List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user_invocable` values fail parsing.
 

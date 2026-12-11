@@ -9,7 +9,7 @@ The `ox` TUI delegates statusline rendering out of process to the official [`ox-
 
 ## Configuration (`[statusline]`)
 
-`ox-tui` reads two host-level fields under `[statusline]` in `config.toml`:
+`ox-tui` reads these host-level fields under `[statusline]` in `config.toml`:
 
 | Field     | Type       | Default | Description                                                                              |
 | --------- | ---------- | ------- | ---------------------------------------------------------------------------------------- |

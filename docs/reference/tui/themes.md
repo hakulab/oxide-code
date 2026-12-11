@@ -87,7 +87,7 @@ Each slot table accepts any subset of these optional fields (omitted fields inhe
 
 ## Semantic Slots
 
-Slots are grouped into 8 two-level TOML tables: `[chrome.*]`, `[message.*]`, `[tool.*]`, `[markdown.*]`, `[code.*]`, `[diff.*]`, `[overlay.*]`, and the optional `[statusline.*]` table.
+Slots are grouped into two-level TOML tables: `[chrome.*]`, `[message.*]`, `[tool.*]`, `[markdown.*]`, `[code.*]`, `[diff.*]`, `[overlay.*]`, and the optional `[statusline.*]` table.
 
 | Slot                       | Usage                                                           |
 | -------------------------- | --------------------------------------------------------------- |

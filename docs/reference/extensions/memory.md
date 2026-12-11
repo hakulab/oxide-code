@@ -11,20 +11,14 @@ Configure memory storage under `[memory]` in `config.toml`:
 
 ```toml
 [memory]
-# "global" (default) stores memory under $XDG_DATA_HOME/ox/memory/<project-key>/
-# (fallback ~/.local/share/ox/memory/<project-key>/).
-# "local" stores memory inside the repository at <project-root>/.ox/memory/.
 mode = "global"
-
-# Optional explicit directory override.
-# Relative paths resolve against the project root, and absolute paths are used as-is.
 # dir = ".agents/memory"
 ```
 
-| Field  | Type     | Default    | Description                                                                            |
-| ------ | -------- | ---------- | -------------------------------------------------------------------------------------- |
-| `mode` | `string` | `"global"` | Storage mode: `"global"` (under XDG data home) or `"local"` (inside the project root)  |
-| `dir`  | `path`   | None       | Explicit directory override taking precedence over `mode` (relative to `project_root`) |
+| Field  | Type     | Default    | Description                                               |
+| ------ | -------- | ---------- | --------------------------------------------------------- |
+| `mode` | `string` | `"global"` | Storage mode: `"global"` or `"local"`                     |
+| `dir`  | `path`   | None       | Explicit directory override taking precedence over `mode` |
 
 `MemoryStore::resolve(project_root, &config.memory)` resolves the memory directory in this order:
 
