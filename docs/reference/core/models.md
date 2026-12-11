@@ -36,13 +36,13 @@ input_modalities = ["text", "image"]
 
 ## Local Catalog Overrides
 
-`ModelCatalog::load_from` merges up to three layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
+`ModelCatalog::load_from` merges these layers in ascending precedence (later layers replace matching `id` entries and add new `id` entries):
 
-| Layer    | Path                          | Description                                                       |
-| -------- | ----------------------------- | ----------------------------------------------------------------- |
-| Built-in | Bundled `catalog/models.toml` | Loaded first for all workspaces                                   |
-| User     | `~/.config/ox/models.toml`    | User overrides under `$XDG_CONFIG_HOME`                           |
-| Project  | `.ox/models.toml`             | Project overrides in the working directory, taking top precedence |
+| Layer    | Path                              | Description                                                       |
+| -------- | --------------------------------- | ----------------------------------------------------------------- |
+| Built-in | Bundled `catalog/models.toml`     | Loaded first for all workspaces                                   |
+| User     | `$XDG_CONFIG_HOME/ox/models.toml` | User overrides (falls back to `~/.config/ox/models.toml`)         |
+| Project  | `.ox/models.toml`                 | Project overrides in the working directory, taking top precedence |
 
 Missing override files are skipped. Project-local `.ox/` overrides require workspace trust (`--trust` or `trusted.toml`, see [Project Trust]). You can also parse a standalone TOML snippet with `ModelCatalog::from_toml` and merge it into `ModelCatalog::builtin()` via `ModelCatalog::merge`.
 
@@ -78,7 +78,7 @@ Every rate must be a finite non-negative number, and unknown keys are rejected. 
 Before sending a request, `ox` clamps the effective `reasoning_effort` against the loaded catalog via `ModelCatalog::clamp_reasoning_effort` (and `CatalogModel::clamp_reasoning_effort`):
 
 - If `supports_reasoning` is `false`, `reasoning_effort` is omitted (`None`).
-- If `supported_efforts` is non-empty and the requested level is unsupported, it clamps downward to the highest supported level not exceeding the request (for example `xhigh` clamps to `high` when `supported_efforts = ["low", "medium", "high"]`). When every supported level exceeds the request, it clamps to the lowest supported level.
+- If `supported_efforts` is non-empty and the requested level is unsupported, it clamps downward to the highest supported level not exceeding the request. When every supported level exceeds the request, it clamps to the lowest supported level.
 - If `supported_efforts` is empty or the model `id` is not in the catalog, `reasoning_effort` passes through unchanged.
 
 ## User-Defined Profiles

@@ -118,7 +118,7 @@ Response:
 }
 ```
 
-Each entry in `tools` accepts two optional fields:
+Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
@@ -130,13 +130,22 @@ Requests graceful plugin termination.
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":10,"method":"shutdown","params":{}}
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "shutdown",
+  "params": {}
+}
 ```
 
 Response:
 
 ```json
-{"jsonrpc":"2.0","id":10,"result":{}}
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {}
+}
 ```
 
 ## Capability Requests
@@ -159,25 +168,21 @@ While handling an in-flight host request, a plugin may send JSON-RPC requests or
 
 The host handles each incoming request, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) receive no reply.
 
-Standardized `host/*` callback methods:
+Standardized `host/*` callback methods (see [Host Callbacks] in [Plugin Methods] for full request and response schemas):
 
-| Method                | Params                                                                  | Result                           |
-| --------------------- | ----------------------------------------------------------------------- | -------------------------------- |
-| `host/log`            | `{ level, message, target? }`                                           | `{}` (or sent as a notification) |
-| `host/ask_permission` | `{ tool_name, arguments, reason? }`                                     | `{ decision, reason? }`          |
-| `host/invoke_tool`    | `{ name, arguments }`                                                   | `{ content, is_error? }`         |
-| `host/complete`       | `{ prompt, system?, max_tokens?, profile?, model?, reasoning_effort? }` | `{ content }`                    |
-| `host/emit_hint`      | `{ id, text, priority? }`                                               | `{ accepted, reason? }`          |
-
-`host/complete` resolves an optional `profile` or `model` (mutually exclusive) through the host's `[profiles]`, `[models]`, and `[providers]` tables and applies optional `reasoning_effort` (`"off"`, `"minimal"`, `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`) and `max_tokens`. When a plugin invokes `invoke_subagent` via `host/invoke_tool`, the host excludes the calling plugin from the child's hook runner and sets `max_stop_blocks = 0` to prevent re-entrant deadlocks and recursive `Stop` loops.
-
-Plugin hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `host/emit_hint` returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+| Method                                 | Purpose                                                          |
+| -------------------------------------- | ---------------------------------------------------------------- |
+| [`host/log`][host-log]                 | Emit structured diagnostic logs to the host log stream           |
+| [`host/ask_permission`][host-ask-perm] | Prompt the host permission gate before sensitive tool operations |
+| [`host/invoke_tool`][host-invoke-tool] | Invoke another registered tool through the host tool registry    |
+| [`host/complete`][host-complete]       | Request a one-shot LLM completion using host profiles or models  |
+| [`host/emit_hint`][host-emit-hint]     | Queue a dynamic contextual hint for the TUI hint bar             |
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 
-The host transport is full-duplex and correlates every response by JSON-RPC `id`. Multiple host-to-plugin requests may be in flight simultaneously, and responses may arrive in any order. The host dispatches plugin-initiated requests concurrently so callbacks such as `host/invoke_tool` can re-enter the same plugin without deadlocking, while plugin-initiated notifications are processed in stream order before subsequent responses.
+The host transport is full-duplex and correlates every response by JSON-RPC `id`. Multiple host-to-plugin requests may be in flight simultaneously, and responses may arrive in any order. The host dispatches plugin-initiated requests concurrently so re-entrant callbacks can run without deadlocking, while plugin-initiated notifications are processed in stream order before subsequent responses.
 
-When a caller cancels an in-flight request (such as on user interrupt, dropped future, or per-request timeout), the host sends an LSP-style `$/cancelRequest` notification naming the cancelled request `id`:
+When a caller cancels an in-flight request (on user interrupt, dropped future, or per-request timeout), the host sends an LSP-style `$/cancelRequest` notification naming the cancelled request `id`:
 
 ```json
 {
@@ -196,6 +201,12 @@ Plugins should abort any in-flight work associated with `id` when practical. A p
 [command-list]: plugin-methods.md#commandlist
 [compaction-compact]: plugin-methods.md#compactioncompact
 [hook-invoke]: plugin-methods.md#hookinvoke
+[Host Callbacks]: plugin-methods.md#host-callbacks
+[host-ask-perm]: plugin-methods.md#hostask_permission
+[host-complete]: plugin-methods.md#hostcomplete
+[host-emit-hint]: plugin-methods.md#hostemit_hint
+[host-invoke-tool]: plugin-methods.md#hostinvoke_tool
+[host-log]: plugin-methods.md#hostlog
 [Plugin Methods]: plugin-methods.md
 [prompt-sections]: plugin-methods.md#promptsections
 [tool-call]: plugin-methods.md#toolcall

@@ -7,22 +7,21 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 
 ## Slash Commands
 
-| Command                          | Description                                                                                                                           |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `/clear`                         | Clear transcript and conversation history                                                                                             |
-| `/clear-screen [N]`              | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                               |
-| `/compact [focus]`               | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                         |
-| `/copy [code [n]]`               | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                     |
-| `/export [path]`                 | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                    |
-| `/fork [turn]`                   | Fork the active session, optionally up to a zero-based user turn index                                                                |
-| `/help`                          | Show available slash commands and keybindings                                                                                         |
-| `/palette`                       | Open searchable command palette                                                                                                       |
-| `/quit`                          | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                 |
-| `/resume [id]`                   | Open fullscreen searchable session picker to browse, preview, resume, fork, rename, or delete sessions, or switch directly to `id`    |
-| `/rewind [--no-prefill]`         | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`) |
-| `/stats [day\|week\|month\|all]` | Show token usage statistics for the selected period (default `all`, overridable by plugins)                                           |
+| Command                  | Description                                                                                                                           |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `/clear`                 | Clear transcript and conversation history                                                                                             |
+| `/clear-screen [N]`      | Redraw the terminal and hide earlier turns, keeping the most recent `N` turns (default `2`) and history                               |
+| `/compact [focus]`       | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                         |
+| `/copy [code [n]]`       | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                     |
+| `/export [path]`         | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                    |
+| `/fork [turn]`           | Fork the active session, optionally up to a zero-based user turn index                                                                |
+| `/help`                  | Show available slash commands and keybindings                                                                                         |
+| `/palette`               | Open searchable command palette                                                                                                       |
+| `/quit`                  | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                 |
+| `/resume [id]`           | Open fullscreen searchable session picker to browse, preview, resume, fork, rename, or delete sessions, or switch directly to `id`    |
+| `/rewind [--no-prefill]` | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`) |
 
-Active plugins can register additional slash commands and override `/stats` (other core built-ins cannot be shadowed). When a plugin advertises `stats`, `/stats` dispatches asynchronously to that plugin via `command/invoke`, falling back to the built-in summary when no plugin provides `stats`.
+Active plugins can register additional slash commands (core built-ins cannot be shadowed). Usage statistics (`/stats [24h|7d|30d|all] [--plain]`, default `30d`) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
 
 ### Command Palette
 
@@ -56,7 +55,7 @@ Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` 
 | `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                       |
 | `$name` | Inline     | Skill completion and submit-time expansion for known `user_invocable` skills (unknown tokens like `$HOME` stay untouched)    |
 
-When `skill` and `command` share the same prefix (for example `skill = "/"` alongside `command = "/"`), line-start completion merges `[cmd]` and `[skill]` candidates into one popup (commands win exact name collisions), while mid-prompt completion shows only `[skill]` candidates.
+When `skill` and `command` share the same prefix, line-start completion merges `[cmd]` and `[skill]` candidates into one popup (commands win exact name collisions), while mid-prompt completion shows only `[skill]` candidates.
 
 See [Overlays and Completion] for completion popup navigation keys.
 
@@ -67,5 +66,6 @@ See [Overlays and Completion] for completion popup navigation keys.
 [Compaction]: ../core/compaction.md
 [Keybindings]: keybindings.md
 [Overlays and Completion]: keybindings.md#overlays-and-completion
+[ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [Rewind Mode]: keybindings.md#rewind-mode
 [TUI]: tui.md#tuiinputtriggers

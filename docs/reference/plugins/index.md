@@ -16,32 +16,26 @@ The `oxide-code` workspace ships official plugins under `plugins/`, each built a
 
 ## Installing and Locating Binaries
 
-### Building from the Workspace
-
-Build all official plugins alongside `ox` with Cargo:
+Homebrew, prebuilt release archives, and the Nix flake bundle all official plugins alongside `ox` (see [Getting Started] and [Nix]). When building from source, compile an individual plugin crate into `target/release/<binary>` with:
 
 ```bash
-cargo build --release --workspace
+cargo build --release -p <binary>
 ```
 
-The compiled plugin binaries are written to `target/release/<binary>` for each crate listed in the table above. To build a single plugin crate, pass `-p <binary>`.
-
-### Installing with Nix
-
-The repository flake bundles all official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide] for flake, overlay, and Home Manager setup.
+At runtime, `ox` looks for each official plugin binary beside the `ox` executable first, then on `PATH`.
 
 ## Auto-Enablement and Configuration
 
-`ox` automatically enables `ox-core` official plugins under `[[plugins]]` from a built-in allowlist when their executables are available beside the `ox` binary or on `PATH`, while `ox-tui` manages TUI plugins directly under their own configuration sections:
+`ox` automatically enables `ox-core` official plugins under `[[plugins]]` from a built-in allowlist when their executables are available beside the `ox` binary or on `PATH`, while `ox-tui` manages TUI plugins directly under their own configuration sections. Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when inline `config` or `enabled = true` is set:
 
-| Name         | Binary                 | Host      | Auto-enable policy                                                                                                                                                                    |
-| ------------ | ---------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `compaction` | `ox-plugin-compaction` | `ox-core` | Always enabled under `[[plugins]]` when installed                                                                                                                                     |
-| `stats`      | `ox-plugin-stats`      | `ox-core` | Always enabled under `[[plugins]]` when installed                                                                                                                                     |
-| `tools`      | `ox-plugin-tools`      | `ox-core` | Always enabled under `[[plugins]]` when installed (defaults `timeout_ms = 0` so `bash` honors `timeout_secs`)                                                                         |
-| `guard`      | `ox-plugin-guard`      | `ox-core` | Enabled under `[[plugins]]` (with `timeout_ms = 0`) when `guard.toml` is discovered (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), inline `config` is set, or `enabled = true` |
-| `mcp`        | `ox-plugin-mcp`        | `ox-core` | Enabled under `[[plugins]]` when `mcp.toml` / `mcp.json` is discovered (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), inline `config` is set, or `enabled = true`              |
-| `statusline` | `ox-plugin-statusline` | `ox-tui`  | Launched directly by `ox-tui` unless `[statusline].enabled = false` or `[statusline].command` is set                                                                                  |
+| Name         | Binary                 | Host      | Auto-enable policy                                                                        |
+| ------------ | ---------------------- | --------- | ----------------------------------------------------------------------------------------- |
+| `compaction` | `ox-plugin-compaction` | `ox-core` | Always enabled when installed                                                             |
+| `stats`      | `ox-plugin-stats`      | `ox-core` | Always enabled when installed                                                             |
+| `tools`      | `ox-plugin-tools`      | `ox-core` | Always enabled when installed (defaults `timeout_ms = 0` so `bash` honors `timeout_secs`) |
+| `guard`      | `ox-plugin-guard`      | `ox-core` | Enabled (with `timeout_ms = 0`) when `guard.toml` is discovered or configured inline      |
+| `mcp`        | `ox-plugin-mcp`        | `ox-core` | Enabled when `mcp.toml` / `mcp.json` is discovered or configured inline                   |
+| `statusline` | `ox-plugin-statusline` | `ox-tui`  | Launched directly by `ox-tui` unless `[statusline].enabled = false` or `command` is set   |
 
 Missing official plugin binaries are skipped silently. Non-official binaries are never auto-discovered.
 
@@ -69,7 +63,8 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 
 [Building Plugins]: ../../guides/building-plugins.md
 [Configuration]: ../core/configuration.md
-[Nix guide]: ../../guides/nix.md
+[Getting Started]: ../../guides/getting-started.md
+[Nix]: ../../guides/nix.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md

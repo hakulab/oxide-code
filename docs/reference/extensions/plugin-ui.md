@@ -3,7 +3,7 @@ title: Plugin UI
 description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
 ---
 
-`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support three presentation surfaces for out-of-process plugins: ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
+`ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
 
 ## Shared `RenderContext`
 
@@ -33,13 +33,13 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
 }
 ```
 
-| Field    | Type               | Description                                                                                                                                                                                 |
-| -------- | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `width`  | `integer` (`u16`)  | Available body width in display columns, excluding 1-column horizontal shell padding on each side                                                                                           |
-| `height` | `integer` (`u16`)  | Available body height in display rows, excluding shell header, dividers, and footer                                                                                                         |
-| `glyphs` | `GlyphsInput`      | `{ ascii?, nerd?, status_separator }`, where `ascii` and `nerd` are omitted when `false`                                                                                                    |
-| `theme`  | `PluginThemeInput` | 15 semantic `ThemeStyle` slots (`fg`, `muted`, `border`, `border_focused`, `selected`, `title`, `heading`, `accent`, `link`, `table_header`, `table_border`, `ok`, `warn`, `error`, `info`) |
-| `ansi`   | `AnsiPalette`      | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and all 15 `theme` slots so script plugins can emit styled text directly                                                         |
+| Field    | Type               | Description                                                                                                                                                                              |
+| -------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `width`  | `integer` (`u16`)  | Available body width in display columns, excluding 1-column horizontal shell padding on each side                                                                                        |
+| `height` | `integer` (`u16`)  | Available body height in display rows, excluding shell header, dividers, and footer                                                                                                      |
+| `glyphs` | `GlyphsInput`      | `{ ascii?, nerd?, status_separator }`, where `ascii` and `nerd` are omitted when `false`                                                                                                 |
+| `theme`  | `PluginThemeInput` | Semantic `ThemeStyle` slots (`fg`, `muted`, `border`, `border_focused`, `selected`, `title`, `heading`, `accent`, `link`, `table_header`, `table_border`, `ok`, `warn`, `error`, `info`) |
+| `ansi`   | `AnsiPalette`      | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text directly                                                        |
 
 Each `ThemeStyle` slot carries optional `fg` and `bg` colors (`#RRGGBB` hex or ANSI color name) and optional `bold`, `dim`, `italic`, and `underlined` boolean modifiers.
 
@@ -58,7 +58,7 @@ When `command/invoke` returns a `view` object alongside `content` and `mode`, `o
 
 ### Payload Forms
 
-The shell accepts two payload forms:
+The shell accepts these payload forms:
 
 1. **Multi-tab view**: `title`, optional `subtitle`, optional `filters` (`{ id, label, args }[]`), optional `active_filter`, optional `footer`, and a non-empty `tabs` array (`{ id?, label, scope_label?, filterable?, lines }[]`). When a tab omits `id`, the host assigns `tab-<index>`.
 2. **Single-tab shorthand**: `{ title?, subtitle?, filters?, active_filter?, footer?, lines: [...] }`. The host wraps `lines` into a single tab (`id: "main"`, label defaulting to `title` or `"View"`, `scope_label` copied from `subtitle`, `filterable: true` when `filters` is non-empty) and renders the header without a tab strip.

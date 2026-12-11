@@ -36,15 +36,8 @@ When `/stats` runs, `ox-plugin-stats`:
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. It accepts no CLI flags or `[[plugins]].config` options.
+`ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. It accepts no CLI flags or `[[plugins]].config` options. See [Official Plugins] to disable auto-enablement or override binary discovery.
 
-To opt out of auto-enablement:
-
-```toml
-[[plugins]]
-name = "stats"
-enabled = false
-```
-
+[Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../docs/reference/extensions/plugin-ui.md

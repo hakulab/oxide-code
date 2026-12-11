@@ -13,7 +13,7 @@ nix build '.#ox-plugin-statusline'
 
 `ox-tui` connects to a single shared `ox-plugin-statusline` daemon over a Unix domain socket across all terminals:
 
-- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments such as `git branch`.
+- **One process across sessions**: 100 concurrent `ox` TUIs share 1 `ox-plugin-statusline` process over NDJSON JSON-RPC 2.0, with a shared 2-second TTL cache (and 500-millisecond per-command timeout) for command segments.
 
 - **Automatic lifecycle**: The first TUI starts the detached daemon on demand (`--socket <path> --idle-timeout 30`), and the daemon exits automatically after 30 seconds with zero connected clients, unlinking the socket file on exit.
 
@@ -76,7 +76,7 @@ To show turn status only in the statusline, include `"status"` in `left` or `rig
 
 ### Segment Colors and Styling
 
-Segment styles resolve in three layers, from highest to lowest priority:
+Segment styles resolve from highest to lowest priority:
 
 1. **Per-segment overrides**: inline `fg`, `bg`, `bold`, `dim`, `italic`, and `underlined` fields on `{ segment = "..." }` or `{ command = ["..."] }` entries, using the same `#RRGGBB` hex and ANSI color names as [Themes].
 2. **Theme `[statusline]` defaults**: optional `[statusline.model]`, `[statusline.expanded]`, and `[statusline.command]` slots in a custom theme file.
@@ -101,7 +101,7 @@ Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-R
 
 `--once` and `--socket` are mutually exclusive, and `--idle-timeout` requires `--socket`.
 
-`ox-plugin-statusline` does not use an `initialize` handshake and handles two JSON-RPC methods:
+`ox-plugin-statusline` does not use an `initialize` handshake and handles these JSON-RPC methods:
 
 | Method     | Description                                                                                             |
 | ---------- | ------------------------------------------------------------------------------------------------------- |

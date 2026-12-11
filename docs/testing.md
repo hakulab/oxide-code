@@ -22,7 +22,7 @@ cargo test --all-targets
 Formatted text, tool output contracts, terminal frames, and SVG outputs use [`insta`][insta] snapshots:
 
 - **Running and updating**: `cargo test` checks snapshots in place and fails on drift. Review and accept intentional updates interactively with `cargo insta review`, or overwrite in bulk with `INSTA_UPDATE=always cargo test`.
-- **Snapshot boundaries**: Follow a one-test, one-snapshot rule. Use inline `@"..."` snapshots for concise or single-line outputs (including multi-width summaries), and one default-named `.snap` file per test for multi-line TUI frames, SVG documents, and `ox-plugin-tools` contract snapshots, joining width, case, or style matrices with `=== <label> ===` headers. Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit.
+- **Snapshot boundaries**: Follow a one-test, one-snapshot rule. Use inline `@"..."` snapshots for concise or single-line outputs, and one default-named `.snap` file per test for multi-line TUI frames, SVG documents, and `ox-plugin-tools` contract snapshots, joining width, case, or style matrices with `=== <label> ===` headers. Keep behavioral, state-machine, cursor, hit-map, and style / color assertions explicit.
 - **Determinism and model names**: Pin terminal dimensions, use neutral synthetic paths, and avoid live wall-clock timestamps or host environment variables in snapshotted output. Use synthetic identifiers from `ox_core::test_support` (`TEST_MODEL`, `TEST_MODEL_ALT`, `TEST_PROVIDER`), or `"test-model"` in standalone plugins, because `crates/ox-core/tests/model_name_guard.rs` blocks hardcoded real provider model prefixes outside explicitly allowlisted model-aware files.
 
 ## Opt-in Live Smoke Tests
@@ -38,7 +38,7 @@ OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignor
 
 ## Shared Test and Tooling Code
 
-Organize shared test helpers into three layers:
+Organize shared test helpers into these layers:
 
 1. **Workspace test support (`ox_core::test_support`)**: gated behind the `test-support` Cargo feature on `ox-core` for dev-dependencies across crates, providing synthetic model / provider identifiers, scripted wire and plugin doubles, and fluent test builders.
 2. **Crate-local test helpers**: place shared unit-test fixtures under `#[cfg(test)] pub(crate) mod test_support` and helpers shared across `tests/*.rs` under `tests/common/mod.rs`.

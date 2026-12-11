@@ -7,15 +7,14 @@ description: Ordered named prompt sections assembled via SystemPromptBuilder and
 
 ## Named Sections
 
-Common section names follow a predictable order:
+`ox` registers built-in sections in this order, followed by any sections supplied by active plugins:
 
-| Section        | Purpose                                               |
-| -------------- | ----------------------------------------------------- |
-| `identity`     | Agent role, persona, and core behavioral rules        |
-| `tools`        | Tool usage guidance and environment constraints       |
-| `skills`       | Always-active skill bodies and on-demand skill index  |
-| `instructions` | Project-level instructions and repository conventions |
-| `memory`       | Project memory index and recall guidance              |
+| Section         | Purpose                                                              |
+| --------------- | -------------------------------------------------------------------- |
+| `instructions`  | Layered `AGENTS.md` files and explicit CLI `--system` text           |
+| `memory`        | Project memory index and recall guidance                             |
+| `skills`        | Always-active skill bodies and on-demand skill index                 |
+| Plugin sections | Static `PluginManifest.prompt_sections` or dynamic `prompt/sections` |
 
 `SystemPromptBuilder::with_section` appends a new section or replaces an existing section in place, preserving render order. `render()` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
 
@@ -49,8 +48,8 @@ Use `SystemPromptBuilder::apply_overrides_from_dir(dir, vars)` to load `<section
 
 ```text
 .ox/prompts/
-├── identity.md      # replaces the `identity` section
-└── tools.md         # empty file removes the `tools` section
+├── instructions.md  # replaces the `instructions` section
+└── skills.md        # empty file removes the `skills` section
 ```
 
 Prompt override directories apply from lowest to highest precedence, deduplicated by canonical path so no directory is applied twice:
@@ -71,10 +70,10 @@ Directory loading follows these rules:
 
 Declarative prompt overrides and custom compaction prompts are rendered through `render_template` before replacing a section or system prompt.
 
-- **Syntax**: Placeholders use `{{name}}` with lowercase ASCII letters, digits, or underscores (`[a-z0-9_]+`) and optional ASCII spaces inside the braces (such as `{{ default }}`).
+- **Syntax**: Placeholders use `{{name}}` with lowercase ASCII letters, digits, or underscores (`[a-z0-9_]+`) and optional ASCII spaces inside the braces.
 - **Escaping**: Prefix a valid placeholder with a backslash (`\{{name}}`) to emit literal `{{name}}` without the backslash.
 - **Single-pass rendering**: Substituted values are emitted directly without re-scanning, so placeholder syntax inside a variable value stays literal.
-- **Unknown or invalid placeholders**: Unrecognized names and non-matching syntax (such as `{{ matrix.os }}`, `{{UPPER}}`, or unclosed `{{x`) are preserved verbatim.
+- **Unknown or invalid placeholders**: Unrecognized names and non-matching syntax are preserved verbatim.
 
 | Placeholder   | Description                                                                  |
 | ------------- | ---------------------------------------------------------------------------- |

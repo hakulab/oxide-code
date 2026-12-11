@@ -11,7 +11,7 @@ nix build '.#ox-plugin-compaction'
 
 ## Summarization Behavior
 
-When `ox-core` invokes `compaction/compact`, `ox-plugin-compaction` runs four steps:
+When `ox-core` invokes `compaction/compact`, `ox-plugin-compaction` runs these steps:
 
 1. **Fair tool-output budgeting**: Allocates a `64,000`-character shared budget across `ToolResult` bodies in the summarizer transcript via fair water-filling allocation, keeping small outputs intact and truncating oversized outputs with `\n[truncated]`.
 2. **File tracking (`<modified-files>` and `<read-files>`)**: Extracts modified files (`write`, `edit`, `multi_edit`, `patch`, `apply_patch`) and read files (`read`, `view`, `read_file`) from `path` or `file_path` tool-call arguments in the compacted prefix, merges them with any prior summary lists, and omits paths present in `<modified-files>` from `<read-files>`.
@@ -45,13 +45,7 @@ name = "compaction"
 config = { max_tokens = 2048 }
 ```
 
-To opt out of auto-enablement:
-
-```toml
-[[plugins]]
-name = "compaction"
-enabled = false
-```
+See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
@@ -60,5 +54,6 @@ enabled = false
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Compaction]: ../../docs/reference/core/compaction.md
+[Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Methods]: ../../docs/reference/extensions/plugin-methods.md#compactioncompact
 [Template Placeholders]: ../../docs/reference/core/system-prompt.md#template-placeholders

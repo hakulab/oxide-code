@@ -5,7 +5,7 @@ description: Automatic and manual conversation compaction into structured summar
 
 Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping critical state deterministic.
 
-Each compaction pass runs through six steps:
+Each compaction pass runs through these steps:
 
 1. Trigger automatically when context usage crosses the threshold, or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
@@ -18,7 +18,7 @@ Each compaction pass runs through six steps:
 
 Compaction runs either automatically or on demand:
 
-- **Automatic**: Controlled by `[compaction]` in `config.toml` (`enabled = true` by default). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold (defaults: `auto_compact_pct = 85`, `reserve_tokens = 16384`):
+- **Automatic**: Controlled by `[compaction]` in `config.toml` (see [Configuration] for fields and defaults). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold:
 
   ```text
   min(window * auto_compact_pct / 100, window - reserve_tokens)
@@ -26,14 +26,14 @@ Compaction runs either automatically or on demand:
 
 - **Manual**: Run `/compact [focus]` in the TUI at any time. Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
 
-See [Configuration] for the full `[compaction]` schema and [Commands] for slash command usage.
+See [Commands] for slash command usage.
 
 ## Safe Cut Point
 
 Before summarizing, `ox` walks backward through the conversation to find a split index `(to_summarize, to_keep)`:
 
 - Each message is estimated at `chars / 4` tokens plus `256` tokens per attachment.
-- `ox` accumulates at least `keep_recent_tokens` (default `20000`) of recent messages to keep verbatim.
+- `ox` accumulates at least `keep_recent_tokens` of recent messages to keep verbatim.
 - The cut always snaps to a human user-turn boundary (`index > 0`), so `ToolCall` / `ToolResult` pairs are never split across the compaction boundary.
 
 If the entire conversation fits within `keep_recent_tokens` or no earlier user-turn boundary exists, compaction stops without modifying history.

@@ -1,6 +1,6 @@
 # Documentation
 
-Documentation for `oxide-code` (`ox`) is organized into three user-facing buckets plus contributor guides:
+Documentation for `oxide-code` (`ox`) is organized into user-facing sections plus contributor guides:
 
 - **`guides/`**: Task-oriented tutorials and workflows for getting started and using `ox`.
 - **`reference/`**: Exact specifications for CLI flags, configuration schemas, and extension protocols (added alongside the features that ship them).
@@ -10,7 +10,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 | Document           | Topic                                                                   |
 | ------------------ | ----------------------------------------------------------------------- |
-| [Getting Started]  | Building `ox`, minimal configuration, and first runs                    |
+| [Getting Started]  | Installing `ox`, minimal configuration, and first runs                  |
 | [Building Plugins] | Extending `ox` with out-of-process JSON-RPC 2.0 plugins in any language |
 | [Nix]              | Running `ox` with Nix, overlay, and Home Manager                        |
 
@@ -59,6 +59,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 | ---------------------------------------------- | ---------------------------------------------------------------------- |
 | [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules          |
 | [`ox-plugin-compaction`][ox-plugin-compaction] | `ox-plugin-compaction` summarization, file tracking, and prompt config |
+| [`ox-plugin-guard`][ox-plugin-guard]           | `ox-plugin-guard` declarative TOML prompt and agent lifecycle hooks    |
 | [`ox-plugin-mcp`][ox-plugin-mcp]               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
 | [`ox-plugin-stats`][ox-plugin-stats]           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |
 | [`ox-plugin-statusline`][ox-plugin-statusline] | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC  |
@@ -66,9 +67,10 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 
 ## Architecture
 
-| Document   | Topic                                            |
-| ---------- | ------------------------------------------------ |
-| [Overview] | Workspace crate layout and dependency boundaries |
+| Document     | Topic                                                                   |
+| ------------ | ----------------------------------------------------------------------- |
+| [Overview]   | Workspace crate layout and dependency boundaries                        |
+| [Principles] | Minimal orthogonal primitives, plugin boundary, and industry comparison |
 
 ## Contributing
 
@@ -93,6 +95,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 [Official Plugins]: reference/plugins/index.md
 [Overview]: architecture/overview.md
 [ox-plugin-compaction]: ../plugins/ox-plugin-compaction/README.md
+[ox-plugin-guard]: ../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
 [ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
@@ -101,6 +104,7 @@ Documentation for `oxide-code` (`ox`) is organized into three user-facing bucket
 [Plugin Methods]: reference/extensions/plugin-methods.md
 [Plugin Protocol]: reference/extensions/plugin-protocol.md
 [Plugin UI]: reference/extensions/plugin-ui.md
+[Principles]: architecture/principles.md
 [Sessions]: reference/core/sessions.md
 [Skills]: reference/extensions/skills.md
 [Statusline]: reference/tui/statusline.md

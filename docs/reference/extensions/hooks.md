@@ -18,31 +18,29 @@ timeout_ms = 5000
 on_error = "block"
 ```
 
-| Field        | Type       | Default   | Description                                                                             |
-| ------------ | ---------- | --------- | --------------------------------------------------------------------------------------- |
-| `event`      | `string`   | Required  | Lifecycle event name (`SessionStart`, `PreToolUse`, `Stop`, and others below)           |
-| `command`    | `string[]` | Required  | Executable path and arguments invoked when the hook fires                               |
-| `matchers`   | `string[]` | `[]`      | Optional tool name filters using exact names or `globset` globs (`["write", "mcp__*"]`) |
-| `on_error`   | `string`   | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events                |
-| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed                     |
+| Field        | Type       | Default   | Description                                                              |
+| ------------ | ---------- | --------- | ------------------------------------------------------------------------ |
+| `event`      | `string`   | Required  | Lifecycle event name (see [Lifecycle Events])                            |
+| `command`    | `string[]` | Required  | Executable path and arguments invoked when the hook fires                |
+| `matchers`   | `string[]` | `[]`      | Optional tool name filters using exact names or `globset` globs          |
+| `on_error`   | `string`   | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events |
+| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed      |
 
 ## Lifecycle Events
 
-| Event               | When It Fires                                                  | Blocking | Context Injection                                               |
-| ------------------- | -------------------------------------------------------------- | -------- | --------------------------------------------------------------- |
-| `SessionStart`      | Before the first turn of a session run                         | No       | Appended to system instruction                                  |
-| `UserPromptSubmit`  | Before the user prompt is sent to the model                    | Yes      | Appended to latest user prompt                                  |
-| `PreToolUse`        | Before a tool call executes                                    | Yes      | Appended to tool result                                         |
-| `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask     | Yes      | Ignored                                                         |
-| `PostToolUse`       | After a tool call finishes executing                           | No       | Appended to tool result                                         |
-| `PreCompact`        | Before conversation compaction runs                            | No       | Returned as compaction guidance                                 |
-| `SubagentStop`      | When a spawned subagent finishes executing                     | No       | Ignored                                                         |
-| `TurnEnd`           | After each model turn completes                                | No       | Ignored                                                         |
-| `Stop`              | When the agent loop prepares to finish                         | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
-| `PromptWait`        | When the interactive TUI transitions to waiting for user input | No       | Ignored                                                         |
-| `SessionEnd`        | When a session run exits (normal or error)                     | No       | Ignored                                                         |
-
-`PromptWait` fires only in the interactive TUI (never in headless runs) and executes asynchronously without blocking input or delaying exit. It fires once per busy-to-idle transition (`idle_prompt`) and once per interactive permission confirmation dialog (`permission_confirm`).
+| Event                      | When It Fires                                                                                                    | Blocking | Context Injection                                               |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------- |
+| `SessionStart`             | Before the first turn of a session run                                                                           | No       | Appended to system instruction                                  |
+| `UserPromptSubmit`         | Before the user prompt is sent to the model                                                                      | Yes      | Appended to latest user prompt                                  |
+| `PreToolUse`               | Before a tool call executes                                                                                      | Yes      | Appended to tool result                                         |
+| `PermissionRequest`        | Before a tool call executes, to decide allow, deny, or ask                                                       | Yes      | Ignored                                                         |
+| `PostToolUse`              | After a tool call finishes executing                                                                             | No       | Appended to tool result                                         |
+| `PreCompact`               | Before conversation compaction runs                                                                              | No       | Returned as compaction guidance                                 |
+| `SubagentStop`             | When a spawned subagent finishes executing                                                                       | No       | Ignored                                                         |
+| `TurnEnd`                  | After each model turn completes                                                                                  | No       | Ignored                                                         |
+| `Stop`                     | When the agent loop prepares to finish                                                                           | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
+| `PromptWait`[^prompt-wait] | When the interactive TUI transitions to idle (`idle_prompt`) or opens a permission dialog (`permission_confirm`) | No       | Ignored                                                         |
+| `SessionEnd`               | When a session run exits (normal or error)                                                                       | No       | Ignored                                                         |
 
 ```mermaid
 ---
@@ -101,14 +99,14 @@ Event-specific optional fields are omitted when absent:
 
 - **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
-- **`turn`**: 1-based turn counter on `TurnEnd`.
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
 - **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
-- **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
+- **`turn`**: 1-based turn counter on `TurnEnd`.
 - **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
 - **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
+- **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).
 
 ## Exit Codes and Stdout
 
@@ -131,12 +129,15 @@ Event-specific optional fields are omitted when absent:
   - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
   - Plain text or empty stdout on exit `0` is ignored.
 
-- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `PreToolUse`, `PermissionRequest`, `UserPromptSubmit`, and `Stop`. Trimmed stderr (falling back to stdout) is returned as the block reason. On `Stop`, when `stop_block_count < max_stop_blocks` (default `3`, configurable via top-level `max_stop_blocks` in `config.toml`) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
+- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`. Trimmed stderr (falling back to stdout) is returned as the block reason. On `Stop`, when `stop_block_count < max_stop_blocks` (default `3`, configurable via top-level `max_stop_blocks` in `config.toml`) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
-- **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `PreToolUse`, `PermissionRequest`, `UserPromptSubmit`, or `Stop`, the error is converted into a block so guard hooks fail closed.
+- **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.
 
 ## Matcher Globs
 
-When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`, such as `["write", "edit", "mcp__*"]`).
+When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`).
 
+[^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
+
+[Lifecycle Events]: #lifecycle-events
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md

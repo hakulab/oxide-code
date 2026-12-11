@@ -1,9 +1,9 @@
 ---
 title: Plugin Methods
-description: Host-to-plugin JSON-RPC 2.0 capability request and response schemas for tools, commands, hooks, prompts, attachments, and compaction.
+description: Host-to-plugin capability requests and plugin-to-host callback JSON-RPC 2.0 schemas.
 ---
 
-This page documents the host-to-plugin capability requests dispatched after `initialize`. See [Plugin Protocol] for transport framing, `[[plugins]]` configuration, `initialize` / `shutdown` lifecycle, `host/*` callbacks, and `$/cancelRequest`.
+This page documents the host-to-plugin capability requests dispatched after `initialize` and the standardized `host/*` callbacks plugins can send back to the host. See [Plugin Protocol] for transport framing, `[[plugins]]` configuration, `initialize` / `shutdown` lifecycle, and `$/cancelRequest`.
 
 ## `tool/call`
 
@@ -18,7 +18,9 @@ Request:
   "method": "tool/call",
   "params": {
     "name": "example_tool",
-    "arguments": { "key": "value" },
+    "arguments": {
+      "key": "value"
+    },
     "cwd": "/workspace"
   }
 }
@@ -49,16 +51,21 @@ Response:
 }
 ```
 
-`display` is optional and carries structured presentation metadata (`summary`, `preview`, and tagged `DisplayBlock` items) for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `ToolDisplay` block schema and clamping rules.
+`display` is optional and carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `ToolDisplay` block schema and clamping rules.
 
 ## `command/list`
 
-Optional request that queries the plugin's current slash commands (for dynamic refresh). If a plugin returns `-32601` (`method not found`), the host falls back to the static `commands` array from `initialize`.
+Optional request that queries the plugin's current slash commands for dynamic refresh. If a plugin returns `-32601` (`method not found`), the host falls back to the static `commands` array from `initialize`.
 
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":3,"method":"command/list","params":{}}
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "command/list",
+  "params": {}
+}
 ```
 
 Response:
@@ -73,7 +80,11 @@ Response:
         "name": "example:review",
         "description": "Review a pull request",
         "arguments": [
-          { "name": "pr", "description": "PR number", "required": true }
+          {
+            "name": "pr",
+            "description": "PR number",
+            "required": true
+          }
         ]
       }
     ]
@@ -83,7 +94,7 @@ Response:
 
 ## `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (including optional `session_context` and frontend `render` objects, as documented in [Plugin UI][plugin-ui-render-context]). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins such as a custom `/stats` provider can read `$XDG_STATE_HOME/ox/state.db` directly.
+Invokes a plugin slash command with a raw argument string and runtime `context` (see [Plugin UI][plugin-ui-render-context] for optional `session_context` and frontend `render` fields). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins can read `$XDG_STATE_HOME/ox/state.db` directly.
 
 Request:
 
@@ -105,7 +116,7 @@ Request:
         "model": "claude-sonnet-5-5",
         "provider": "anthropic",
         "session_id": "session-1",
-        "context_window": 200000,
+        "context_window": 1000000,
         "latest_context_tokens": 42000,
         "auto_compact_threshold_pct": 85,
         "system_tokens": 1200,
@@ -152,7 +163,7 @@ The result may also include an optional `view` object carrying an opaque ANSI-re
 
 ## `hook/invoke`
 
-Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks (including optional `session_id`, `last_assistant_message`, and `stop_block_count`).
+Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks (see [Hooks]).
 
 Request:
 
@@ -166,7 +177,9 @@ Request:
     "cwd": "/workspace",
     "session_id": "session-1",
     "tool_name": "bash",
-    "tool_input": { "command": "ls" }
+    "tool_input": {
+      "command": "ls"
+    }
   }
 }
 ```
@@ -181,7 +194,9 @@ Response:
     "block": false,
     "systemMessage": "checked",
     "hookSpecificOutput": {
-      "updatedInput": { "command": "ls -la" }
+      "updatedInput": {
+        "command": "ls -la"
+      }
     }
   }
 }
@@ -194,7 +209,14 @@ Optional request that queries dynamic system prompt sections for the current wor
 Request:
 
 ```json
-{"jsonrpc":"2.0","id":7,"method":"prompt/sections","params":{"cwd":"/workspace"}}
+{
+  "jsonrpc": "2.0",
+  "id": 7,
+  "method": "prompt/sections",
+  "params": {
+    "cwd": "/workspace"
+  }
+}
 ```
 
 Response:
@@ -216,7 +238,7 @@ Response:
 
 ## `attachment/convert`
 
-Converts a multimodal attachment into one or more wire-neutral `ContentBlock` items (such as extracted text or rendered images) for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns (for example `"application/pdf"`, `"video/*"`) in `PluginManifest.attachment_converters`.
+Converts a multimodal attachment into one or more wire-neutral `ContentBlock` items for models that do not accept the original media type or size natively. Plugins advertise supported MIME types or wildcard patterns in `PluginManifest.attachment_converters`.
 
 Request:
 
@@ -234,7 +256,7 @@ Request:
 }
 ```
 
-Large local files may supply `"path"` instead of `"data_base64"`.
+The host supplies either `"data_base64"` for inline payloads or `"path"` for large local files.
 
 Response:
 
@@ -243,14 +265,19 @@ Response:
   "jsonrpc": "2.0",
   "id": 8,
   "result": {
-    "blocks": [{ "type": "text", "text": "Extracted document summary..." }]
+    "blocks": [
+      {
+        "type": "text",
+        "text": "Extracted document summary..."
+      }
+    ]
   }
 }
 ```
 
 ## `compaction/compact`
 
-Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. When no compaction plugin is available, manual `/compact` returns an unavailable error and automatic compaction logs a warning and continues without compacting.
+Summarizes older conversation messages during automatic or manual (`/compact`) compaction. Plugins opt in by setting `"compaction": true` in `PluginManifest`. See [Compaction] for trigger rules and host behavior when no compaction plugin is active.
 
 Request:
 
@@ -261,7 +288,15 @@ Request:
   "method": "compaction/compact",
   "params": {
     "messages": [
-      { "role": "user", "content": [{ "type": "text", "text": "Fix the failing parser test." }] }
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Fix the failing parser test."
+          }
+        ]
+      }
     ],
     "previous_summary": "Optional prior summary for incremental compaction",
     "focus": "Preserve file paths and error messages",
@@ -292,7 +327,174 @@ Response:
 
 If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it.
 
+## Host Callbacks
+
+Plugins can send standardized `host/*` JSON-RPC requests or notifications back to the host while handling an in-flight request. See [Plugin-to-Host Callbacks] for concurrency and error rules.
+
+### `host/log`
+
+Emits a structured diagnostic log entry to the host log stream. May be sent as either a request (replying `{}`) or a notification without `id`. `target` is optional.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 101,
+  "method": "host/log",
+  "params": {
+    "level": "info",
+    "message": "connected to upstream server",
+    "target": "mcp"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 101,
+  "result": {}
+}
+```
+
+### `host/ask_permission`
+
+Prompts the host permission gate before executing a sensitive operation. `reason` is optional in both request and response.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 102,
+  "method": "host/ask_permission",
+  "params": {
+    "tool_name": "deploy",
+    "arguments": {
+      "environment": "staging"
+    },
+    "reason": "Deploys build artifacts to staging"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 102,
+  "result": {
+    "decision": "allow",
+    "reason": "Approved by user"
+  }
+}
+```
+
+### `host/invoke_tool`
+
+Invokes another tool registered in the host tool registry. `is_error` defaults to `false` when omitted. When a plugin invokes `invoke_subagent` via `host/invoke_tool`, the host excludes the calling plugin from the child's hook runner and sets `max_stop_blocks = 0` to prevent re-entrant deadlocks and recursive `Stop` loops.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 103,
+  "method": "host/invoke_tool",
+  "params": {
+    "name": "read",
+    "arguments": {
+      "path": "Cargo.toml"
+    }
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 103,
+  "result": {
+    "content": "[workspace]\n...",
+    "is_error": false
+  }
+}
+```
+
+### `host/complete`
+
+Requests a one-shot LLM completion through the host's configured `[profiles]`, `[models]`, and `[providers]` tables. `system`, `profile`, `model`, `reasoning_effort`, and `max_tokens` are optional, and `profile` and `model` are mutually exclusive.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 104,
+  "method": "host/complete",
+  "params": {
+    "prompt": "Summarize the recent diff.",
+    "system": "Be concise.",
+    "profile": "fast",
+    "reasoning_effort": "low",
+    "max_tokens": 512
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 104,
+  "result": {
+    "content": "Updated parser error handling."
+  }
+}
+```
+
+### `host/emit_hint`
+
+Queues a dynamic contextual hint for the TUI hint bar. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `priority` is optional. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 105,
+  "method": "host/emit_hint",
+  "params": {
+    "id": "review_tip",
+    "text": "Run /review to inspect pending changes",
+    "priority": 10
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 105,
+  "result": {
+    "accepted": true
+  }
+}
+```
+
+[Compaction]: ../core/compaction.md
+[Hooks]: hooks.md#stdin-payload
 [Plugin Protocol]: plugin-protocol.md
+[Plugin-to-Host Callbacks]: plugin-protocol.md#plugin-to-host-callbacks
 [plugin-ui-render-context]: plugin-ui.md#shared-rendercontext
 [plugin-ui-tooldisplay]: plugin-ui.md#tooldisplay-semantic-presentation-blocks
 [plugin-ui-views]: plugin-ui.md#fullscreen-plugin-view-shell

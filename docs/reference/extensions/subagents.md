@@ -22,7 +22,7 @@ description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provide
 | `allowed_tools`    | `Option<Vec<String>>`     | All registered tools      | Optional allowlist of tool names exposed to the child agent               |
 | `max_turns`        | `Option<usize>`           | Spawner default (`32`)    | Maximum model turns before the child loop stops                           |
 | `max_depth`        | `Option<usize>`           | Spawner default (`3`)     | Maximum nesting depth for recursive delegation                            |
-| `read_only`        | `bool`                    | `false`                   | Strip mutating tools (`write`, `edit`, `bash`) before applying allowlists |
+| `read_only`        | `bool`                    | `false`                   | Strip mutating tools before applying allowlists                           |
 | `pinned_skills`    | `Vec<String>`             | `[]`                      | Skill names pinned at session start from the spawner's skill registry     |
 
 ## Cross-Provider Model and Profile Resolution
@@ -45,14 +45,10 @@ name: explorer
 description: Fast read-only codebase explorer
 model: fast
 reasoning_effort: low
-tools:
-  - read
-  - grep
-  - glob
+tools: ['read', 'load_skill']
 max_turns: 12
 read_only: true
-skills:
-  - rust
+skills: ['rust']
 ---
 
 Inspect files carefully and summarize findings with exact file paths.
@@ -60,16 +56,16 @@ Inspect files carefully and summarize findings with exact file paths.
 
 Frontmatter fields:
 
-| Field              | Type              | Required | Description                                                                              |
-| ------------------ | ----------------- | -------- | ---------------------------------------------------------------------------------------- |
-| `name`             | `string`          | No       | Unique profile key (defaults to the filename stem when omitted)                          |
-| `description`      | `string`          | No       | Short summary advertised in the `invoke_subagent` tool description when set              |
-| `model`            | `string`          | No       | Default model key in `[models]` or raw wire model identifier                             |
-| `reasoning_effort` | `string`          | No       | Default reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`   |
-| `tools`            | `string[]` or CSV | No       | Optional tool allowlist (YAML sequence or comma-separated string)                        |
-| `read_only`        | `boolean`         | No       | When `true`, strips `write`, `edit`, and `bash` from the tool registry (default `false`) |
-| `max_turns`        | `integer` (`≥ 1`) | No       | Default turn cap for this profile                                                        |
-| `skills`           | `string[]` or CSV | No       | Skill names pinned at session start from the skill registry                              |
+| Field              | Type              | Required | Description                                                                 |
+| ------------------ | ----------------- | -------- | --------------------------------------------------------------------------- |
+| `name`             | `string`          | No       | Unique profile key (defaults to the filename stem when omitted)             |
+| `description`      | `string`          | No       | Short summary advertised in the `invoke_subagent` tool description when set |
+| `model`            | `string`          | No       | Default model key in `[models]` or raw wire model identifier                |
+| `reasoning_effort` | `string`          | No       | Default reasoning effort (same values as [Configuration])                   |
+| `tools`            | `string[]` or CSV | No       | Optional tool allowlist                                                     |
+| `read_only`        | `boolean`         | No       | When `true`, strips mutating tools from the tool registry (default `false`) |
+| `max_turns`        | `integer` (`≥ 1`) | No       | Default turn cap for this profile                                           |
+| `skills`           | `string[]` or CSV | No       | Skill names pinned at session start from the skill registry                 |
 
 Unknown frontmatter keys are rejected, and the trimmed Markdown body becomes the profile's `system_prompt`.
 
@@ -98,7 +94,7 @@ When `read_only` is `true`, `write`, `edit`, and `bash` are stripped from the `T
 | `prompt`           | `string`          | Required | Non-empty task instructions for the subagent                                          |
 | `profile`          | `string`          | None     | Named `AgentProfile` providing default model, prompt, skills, and tool constraints    |
 | `model`            | `string`          | None     | Model key or raw wire model override (takes precedence over `profile`)                |
-| `reasoning_effort` | `string`          | None     | Reasoning effort override (`off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`) |
+| `reasoning_effort` | `string`          | None     | Reasoning effort override (same values as [Configuration])                            |
 | `system_prompt`    | `string`          | None     | System prompt override replacing the profile body when both are set                   |
 | `allowed_tools`    | `string[]`        | None     | Tool allowlist intersected with the profile's `tools` list so callers can only narrow |
 | `max_turns`        | `integer` (`≥ 1`) | None     | Maximum number of model turns overriding the profile's `max_turns`                    |
@@ -111,5 +107,6 @@ Precedence when combining a `profile` with per-call overrides:
 
 On success, `invoke_subagent` returns the child's final assistant text. Schema or argument validation errors return `ToolError::InvalidArgs`, while unknown profiles, missing providers, wire errors, runtime failures, or depth-limit errors return a recoverable tool error output so the parent model can adjust.
 
+[Configuration]: ../core/configuration.md#modelsname
 [Models]: ../core/models.md
 [Workspace Trust]: ../core/trust.md

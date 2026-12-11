@@ -7,14 +7,14 @@ description: Skill discovery, progressive disclosure, and auto-loading via SKILL
 
 ## Search Roots
 
-`SkillRegistry::default_roots` scans directories in precedence order, so project-local skills override global skills on name collision:
+`ox` discovers skills across ordered roots so project-local skills override user and package skills on name collision:
 
-1. `<cwd>/.agents/skills`
-2. `<cwd>/.ox/skills`
-3. `$XDG_CONFIG_HOME/ox/skills`
-4. `~/.config/ox/skills`
+1. `<cwd>/.agents/skills` and `<cwd>/.ox/skills` (requires workspace trust, see [Project Trust])
+2. `<config-root>/skills` when `-c` / `--config` or `OX_CONFIG` selects a custom configuration root
+3. `$XDG_CONFIG_HOME/ox/skills` (falling back to `~/.config/ox/skills`)
+4. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
 
-`SkillRegistry::discover` scans caller-supplied roots in precedence order, including `<package_root>/skills` directories from configured `package_roots` (see [Package Roots]). Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 
@@ -34,14 +34,14 @@ on_tools: ['edit', 'write']
 Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 ```
 
-| Field            | Type              | Default                              | Description                                                                            |
-| ---------------- | ----------------- | ------------------------------------ | -------------------------------------------------------------------------------------- |
-| `name`           | `string`          | Required                             | Unique skill identifier                                                                |
-| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                                      |
-| `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start)                |
-| `on_files`       | `list` / `string` | None                                 | YAML list or comma-separated file globs matched against `path` / `file_path` tool args |
-| `on_tools`       | `list` / `string` | None                                 | YAML list or comma-separated tool name globs matched before tool execution             |
-| `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command                         |
+| Field            | Type              | Default                              | Description                                                             |
+| ---------------- | ----------------- | ------------------------------------ | ----------------------------------------------------------------------- |
+| `name`           | `string`          | Required                             | Unique skill identifier                                                 |
+| `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                       |
+| `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start) |
+| `on_files`       | `list` / `string` | None                                 | File globs matched against `path` / `file_path` tool arguments          |
+| `on_tools`       | `list` / `string` | None                                 | Tool name globs matched before tool execution                           |
+| `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command          |
 
 List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user_invocable` values fail parsing.
 
@@ -54,4 +54,5 @@ List fields accept YAML sequences or comma-separated strings. Unknown frontmatte
 - **User-invocable slash commands**: Calling `CommandRegistry::register_skills` or `App::with_skills` in `ox-tui` registers every skill with `user_invocable: true` as `/<name>` with its frontmatter description, skipping names that collide with existing commands or aliases. Dispatching `/<name> [args]` loads the skill body, wraps it in `<skill name="...">...</skill>` with any trailing user arguments, and returns `CommandEffect::SubmitPrompt`.
 
 [Package Roots]: ../core/configuration.md#package-roots
+[Project Trust]: ../core/trust.md
 [YAML 1.2]: https://yaml.org/spec/1.2.2/
