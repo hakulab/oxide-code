@@ -314,8 +314,8 @@ impl Config {
 
 /// Recursively merges `overlay` into `base`.
 ///
-/// Nested tables are merged key-by-key; all other values (scalars and arrays) in `overlay` replace
-/// any existing entry for the same key in `base`.
+/// Nested tables are merged key-by-key, while scalars and arrays in `overlay` replace any existing
+/// entry for the same key in `base`.
 pub fn deep_merge_table(base: &mut toml::Table, overlay: toml::Table) {
     for (key, value) in overlay {
         match (base.get_mut(&key), value) {

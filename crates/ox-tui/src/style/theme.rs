@@ -250,7 +250,6 @@ impl Default for Theme {
 
 impl Theme {
     /// Returns the optional `[tui]` defaults declared by this theme.
-    #[must_use]
     pub const fn tui_overrides(&self) -> Option<&toml::Table> {
         self.tui.as_ref()
     }
@@ -316,11 +315,13 @@ impl InheritedToml for ThemeLoader {
     }
 
     fn merge(base: &mut toml::Table, mut overlay: toml::Table) {
-        if let Some(toml::Value::Table(overlay_tui)) = overlay.remove("tui") {
-            match base.get_mut("tui") {
-                Some(toml::Value::Table(base_tui)) => merge_tui_table(base_tui, overlay_tui),
-                _ => {
-                    base.insert("tui".to_owned(), toml::Value::Table(overlay_tui));
+        if let Some(overlay_tui) = overlay.remove("tui") {
+            match (base.get_mut("tui"), overlay_tui) {
+                (Some(toml::Value::Table(base_tui)), toml::Value::Table(overlay_tui)) => {
+                    merge_tui_table(base_tui, overlay_tui);
+                }
+                (_, value) => {
+                    base.insert("tui".to_owned(), value);
                 }
             }
         }

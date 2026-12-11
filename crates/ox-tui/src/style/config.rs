@@ -580,13 +580,11 @@ impl Default for TuiConfig {
 }
 
 /// Returns the names of all built-in TUI presets.
-#[must_use]
 pub const fn builtin_tui_preset_names() -> &'static [&'static str] {
     BUILTIN_TUI_PRESET_NAMES
 }
 
 /// Returns a built-in TUI preset TOML table by name, or `None` if unknown.
-#[must_use]
 pub fn load_builtin_tui_preset(name: &str) -> Option<toml::Table> {
     let cached = match name.trim().to_ascii_lowercase().as_str() {
         "default" => &*DEFAULT_TUI_TABLE,

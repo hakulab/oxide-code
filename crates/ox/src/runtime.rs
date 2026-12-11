@@ -497,10 +497,10 @@ mod tests {
         assert_eq!(resolve_tui_preset(None).expect("none preset"), None);
 
         for name in ["default", "ascii", "nerd"] {
-            let patch = resolve_tui_preset(Some(name))
+            let table = resolve_tui_preset(Some(name))
                 .expect("built-in preset")
-                .expect("built-in preset patch");
-            assert!(!patch.is_empty(), "built-in preset `{name}`");
+                .expect("built-in preset table");
+            assert!(!table.is_empty(), "built-in preset `{name}`");
         }
 
         let file = NamedTempFile::new().expect("create temp preset file");

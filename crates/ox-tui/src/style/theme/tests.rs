@@ -219,6 +219,13 @@ fn from_toml_rejects_unknown_base_and_invalid_colors() {
             "#},
             "unknown color",
         ),
+        (
+            "non-table tui section",
+            indoc! {r#"
+                tui = "invalid"
+            "#},
+            "invalid type",
+        ),
     ];
 
     for (name, toml, expected) in cases {
