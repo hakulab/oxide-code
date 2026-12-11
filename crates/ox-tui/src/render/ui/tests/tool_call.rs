@@ -10,7 +10,7 @@ use super::{
     ctrl, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
 };
 use crate::app::App;
-use crate::style::config::{TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config};
+use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::test_support::row_text;
 
 const ALL_BLOCKS_DIFF: &str = indoc! {"
@@ -236,7 +236,8 @@ fn render_tool_display_narrow_and_tiny_widths() {
 #[test]
 fn render_tool_display_ascii_mode_emits_pure_ascii() {
     let preset = load_builtin_tui_preset("ascii").expect("ascii preset exists");
-    let config = resolve_tui_config(None, Some(&preset), &TuiConfigPatch::default());
+    let config =
+        resolve_tui_config(None, Some(&preset), &toml::Table::new()).expect("resolve ascii");
     let mut app = test_app().with_tui_config(config);
 
     app.apply_agent_event(AgentEvent::ToolCallStart {

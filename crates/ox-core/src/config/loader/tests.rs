@@ -6,6 +6,7 @@ use indoc::{formatdoc, indoc};
 
 use super::super::ProviderWire;
 use super::*;
+use crate::memory::MemoryMode;
 
 #[test]
 fn load_layered_config_with_drop_ins_and_per_kind_files() {

@@ -16,7 +16,7 @@ use super::{
     run_statusline_command, statusline_height, theme_input_from_theme,
 };
 use crate::render::plugin_render::theme_style_from_style;
-use crate::style::config::{TuiConfigPatch, load_builtin_tui_preset, resolve_tui_config};
+use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
 use crate::test_support::{line_text, test_app};
 
@@ -43,7 +43,8 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
 #[test]
 fn statusline_input_from_app_captures_state_theme_glyphs_and_options() {
     let nerd = load_builtin_tui_preset("nerd").expect("nerd preset");
-    let tui_config = resolve_tui_config(None, Some(&nerd), &TuiConfigPatch::default());
+    let tui_config =
+        resolve_tui_config(None, Some(&nerd), &toml::Table::new()).expect("resolve nerd preset");
     let cfg: StatusLineConfig = toml::from_str(indoc! {r#"
         style = "powerline"
         left = ["model", "context"]

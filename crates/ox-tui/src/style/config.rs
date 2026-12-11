@@ -1,43 +1,275 @@
 //! Declarative TUI layout, input, chrome, and glyph configuration and preset loading.
 
+use std::borrow::Cow;
 use std::path::Path;
 use std::sync::LazyLock;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result};
+use ox_core::config::deep_merge_table;
 use serde::{Deserialize, Serialize};
+use unicode_width::UnicodeWidthStr as _;
 
 use crate::style::loader::{InheritedToml, load_inherited_file, load_inherited_toml};
-use crate::style::patch::serialize_prefix_entries;
-pub use crate::style::patch::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromePatch,
-    TuiConfigPatch, TuiGlyphsPatch, TuiHintsPatch, TuiInputPatch, TuiLayoutPatch, TuiMousePatch,
-    TuiPastePatch, TuiPrefixesPatch, TuiTriggerPatch,
-};
 
 const BUILTIN_TUI_PRESET_NAMES: &[&str] = &["default", "ascii", "nerd"];
 const DEFAULT_TUI_PRESET_TOML: &str = include_str!("../../tui/default.toml");
 const ASCII_TUI_PRESET_TOML: &str = include_str!("../../tui/ascii.toml");
 const NERD_TUI_PRESET_TOML: &str = include_str!("../../tui/nerd.toml");
 
+static DEFAULT_TUI_TABLE: LazyLock<toml::Table> = LazyLock::new(|| {
+    toml::from_str(DEFAULT_TUI_PRESET_TOML).expect("bundled default TUI preset TOML must be valid")
+});
+
 static DEFAULT_TUI_CONFIG: LazyLock<TuiConfig> = LazyLock::new(|| {
     toml::from_str(DEFAULT_TUI_PRESET_TOML)
         .expect("bundled default TUI preset TOML must be valid and complete")
 });
 
-static DEFAULT_PRESET_PATCH: LazyLock<TuiConfigPatch> = LazyLock::new(|| {
-    load_tui_preset_from_toml(DEFAULT_TUI_PRESET_TOML)
-        .expect("bundled default TUI preset TOML must parse and resolve cleanly")
-});
-
-static ASCII_PRESET_PATCH: LazyLock<TuiConfigPatch> = LazyLock::new(|| {
+static ASCII_PRESET_TABLE: LazyLock<toml::Table> = LazyLock::new(|| {
     load_tui_preset_from_toml(ASCII_TUI_PRESET_TOML)
         .expect("bundled ascii TUI preset TOML must parse and resolve cleanly")
 });
 
-static NERD_PRESET_PATCH: LazyLock<TuiConfigPatch> = LazyLock::new(|| {
+static NERD_PRESET_TABLE: LazyLock<toml::Table> = LazyLock::new(|| {
     load_tui_preset_from_toml(NERD_TUI_PRESET_TOML)
         .expect("bundled nerd TUI preset TOML must parse and resolve cleanly")
 });
+
+/// Named vertical slot rendered in the TUI layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LayoutSlot {
+    /// Single-row header bar showing model and workspace info.
+    Header,
+    /// Scrollable conversation transcript.
+    Transcript,
+    /// Multi-line prompt input box.
+    Input,
+    /// Single-row statusline bar.
+    Statusline,
+    /// Single-row keybinding hints bar.
+    Hints,
+}
+
+/// Border style for the TUI prompt input box.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputBorderStyle {
+    /// Hairline horizontal rules above and below the input area.
+    #[default]
+    TopBottom,
+    /// Full rounded box border.
+    Rounded,
+    /// No border around the input area.
+    None,
+}
+
+/// First-line and continuation prefix for a transcript message role.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum MessagePrefix {
+    /// Single string prefix for the first line.
+    ///
+    /// Continuation lines default to hanging-indent spaces matching the display width of the
+    /// first-line prefix, or `""` when empty.
+    Simple(String),
+    /// Explicit first-line and optional continuation prefix.
+    ///
+    /// When `continuation` is omitted, continuation lines default to hanging-indent spaces
+    /// matching the display width of `first`, or `""` when `first` is empty.
+    Detailed {
+        /// Prefix prepended to the first visual row of the message.
+        first: String,
+        /// Optional prefix prepended to wrapped and subsequent rows.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        continuation: Option<String>,
+    },
+}
+
+impl MessagePrefix {
+    /// Creates a simple first-line prefix whose continuation lines hang-indent to match its width.
+    #[must_use]
+    pub fn simple(first: impl Into<String>) -> Self {
+        Self::Simple(first.into())
+    }
+
+    /// Creates a detailed prefix with explicit first-line and continuation strings.
+    #[must_use]
+    pub fn detailed(first: impl Into<String>, continuation: impl Into<String>) -> Self {
+        Self::Detailed {
+            first: first.into(),
+            continuation: Some(continuation.into()),
+        }
+    }
+
+    /// Creates a repeating rail prefix where both first and continuation lines use `glyph`.
+    #[must_use]
+    pub fn rail(glyph: impl Into<String>) -> Self {
+        let glyph = glyph.into();
+        Self::Detailed {
+            first: glyph.clone(),
+            continuation: Some(glyph),
+        }
+    }
+
+    /// Returns the prefix string prepended to the first visual row.
+    #[must_use]
+    pub fn first(&self) -> &str {
+        match self {
+            Self::Simple(first) | Self::Detailed { first, .. } => first.as_str(),
+        }
+    }
+
+    /// Returns the prefix string prepended to wrapped and subsequent visual rows.
+    ///
+    /// When no explicit continuation is configured, returns `""` for an empty first-line prefix
+    /// and hanging-indent spaces matching the display width of `first` otherwise.
+    #[must_use]
+    pub fn continuation(&self) -> Cow<'_, str> {
+        match self {
+            Self::Detailed {
+                continuation: Some(continuation),
+                ..
+            } => Cow::Borrowed(continuation.as_str()),
+            Self::Simple(first)
+            | Self::Detailed {
+                first,
+                continuation: None,
+            } => {
+                if first.is_empty() {
+                    Cow::Borrowed("")
+                } else {
+                    Cow::Owned(" ".repeat(first.width()))
+                }
+            }
+        }
+    }
+
+    /// Returns `true` when both first-line and continuation prefixes are empty.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.first().is_empty() && self.continuation().is_empty()
+    }
+
+    /// Returns the wider display column width between the first-line and continuation prefixes.
+    #[must_use]
+    pub fn max_width(&self) -> usize {
+        self.first().width().max(self.continuation().width())
+    }
+
+    /// Returns the available content width in terminal columns after subtracting
+    /// [`Self::max_width`], clamped to at least `1` when `inner_width > 0`.
+    #[must_use]
+    pub fn content_width(&self, inner_width: u16) -> u16 {
+        if inner_width == 0 {
+            return 0;
+        }
+        let gutter = u16::try_from(self.max_width()).unwrap_or(u16::MAX);
+        inner_width.saturating_sub(gutter).max(1)
+    }
+
+    /// Returns `true` when all configured prefix strings use only 7-bit ASCII characters.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        match self {
+            Self::Simple(first) => first.is_ascii(),
+            Self::Detailed {
+                first,
+                continuation,
+            } => first.is_ascii() && continuation.as_deref().is_none_or(str::is_ascii),
+        }
+    }
+}
+
+impl From<String> for MessagePrefix {
+    fn from(value: String) -> Self {
+        Self::Simple(value)
+    }
+}
+
+impl From<&str> for MessagePrefix {
+    fn from(value: &str) -> Self {
+        Self::Simple(value.to_owned())
+    }
+}
+
+/// Vertical spacing density between transcript entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Density {
+    /// No blank lines between entries.
+    Compact,
+    /// One blank line between entries.
+    #[default]
+    Normal,
+}
+
+/// Single static glyph or ordered list of animation frames.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GlyphFrames {
+    /// Static single glyph rendered across all ticks.
+    Single(String),
+    /// Ordered frame sequence cycled on each spinner tick.
+    Frames(Vec<String>),
+}
+
+impl GlyphFrames {
+    /// Returns `true` when no non-empty frame is configured.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        match self {
+            Self::Single(frame) => frame.is_empty(),
+            Self::Frames(frames) => frames.iter().all(String::is_empty),
+        }
+    }
+
+    /// Returns the frame for `tick`, or `None` when no non-empty frame is configured.
+    #[must_use]
+    pub fn frame(&self, tick: usize) -> Option<&str> {
+        match self {
+            Self::Single(frame) => (!frame.is_empty()).then_some(frame.as_str()),
+            Self::Frames(frames) => {
+                let count = frames.iter().filter(|frame| !frame.is_empty()).count();
+                if count == 0 {
+                    return None;
+                }
+                frames
+                    .iter()
+                    .filter(|frame| !frame.is_empty())
+                    .nth(tick % count)
+                    .map(String::as_str)
+            }
+        }
+    }
+
+    /// Returns `true` when every configured frame uses only 7-bit ASCII characters.
+    #[must_use]
+    pub fn is_ascii(&self) -> bool {
+        match self {
+            Self::Single(frame) => frame.is_ascii(),
+            Self::Frames(frames) => frames.iter().all(|frame| frame.is_ascii()),
+        }
+    }
+}
+
+impl From<String> for GlyphFrames {
+    fn from(value: String) -> Self {
+        Self::Single(value)
+    }
+}
+
+impl From<&str> for GlyphFrames {
+    fn from(value: &str) -> Self {
+        Self::Single(value.to_owned())
+    }
+}
+
+impl From<Vec<String>> for GlyphFrames {
+    fn from(value: Vec<String>) -> Self {
+        Self::Frames(value)
+    }
+}
 
 /// Resolved vertical layout settings for the TUI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -170,15 +402,28 @@ impl TuiPrefixesConfig {
 
 impl Serialize for TuiPrefixesConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serialize_prefix_entries(
-            [
-                ("user", Some(&self.user)),
-                ("thinking", Some(&self.thinking)),
-                ("assistant", Some(&self.assistant)),
-                ("system", Some(&self.system)),
-            ],
-            serializer,
-        )
+        use serde::ser::SerializeMap as _;
+
+        let entries = [
+            ("user", &self.user),
+            ("thinking", &self.thinking),
+            ("assistant", &self.assistant),
+            ("system", &self.system),
+        ];
+        let mut map = serializer.serialize_map(Some(entries.len()))?;
+        // Emit scalar (`Simple`) entries before table (`Detailed`) entries so TOML serializers
+        // never fail with `ValueAfterTable`.
+        for &(key, value) in &entries {
+            if matches!(value, MessagePrefix::Simple(_)) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for &(key, value) in &entries {
+            if matches!(value, MessagePrefix::Detailed { .. }) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
     }
 }
 
@@ -334,212 +579,96 @@ impl Default for TuiConfig {
     }
 }
 
-macro_rules! apply_fields {
-    ($target:expr, $patch:expr, copy: [$($field:ident),* $(,)?]) => {
-        $(
-            if let Some(value) = $patch.$field {
-                $target.$field = value;
-            }
-        )*
-    };
-    ($target:expr, $patch:expr, clone: [$($field:ident),* $(,)?]) => {
-        $(
-            if let Some(value) = &$patch.$field {
-                $target.$field.clone_from(value);
-            }
-        )*
-    };
-}
-
-impl TuiConfig {
-    /// Applies every set field from `patch` onto `self`.
-    pub fn apply(&mut self, patch: &TuiConfigPatch) {
-        if let Some(layout) = &patch.layout
-            && let Some(slots) = &layout.slots
-        {
-            self.layout.slots.clone_from(slots);
-        }
-
-        if let Some(input) = &patch.input {
-            apply_input_patch(&mut self.input, input);
-        }
-
-        if let Some(chrome) = &patch.chrome {
-            apply_chrome_patch(&mut self.chrome, chrome);
-        }
-
-        if let Some(glyphs) = &patch.glyphs {
-            apply_fields!(
-                self.glyphs,
-                glyphs,
-                clone: [
-                    tool_collapsed,
-                    tool_expanded,
-                    tool_ok,
-                    tool_error,
-                    spinner,
-                    status_separator,
-                    attachment,
-                    search,
-                ]
-            );
-            if let Some(tool_running) = &glyphs.tool_running {
-                self.glyphs.tool_running = Some(tool_running.clone());
-            }
-        }
-
-        if let Some(hints) = &patch.hints {
-            apply_fields!(
-                self.hints,
-                hints,
-                copy: [enabled, max_shows_per_hint, cooldown_secs, min_interval_secs]
-            );
-        }
-    }
-}
-
-fn apply_input_patch(target: &mut TuiInputConfig, patch: &TuiInputPatch) {
-    apply_fields!(target, patch, copy: [border, min_height, max_height]);
-    apply_fields!(target, patch, clone: [prompt, placeholder]);
-    if let Some(chord_timeout_ms) = patch.chord_timeout_ms {
-        target.chord_timeout_ms = chord_timeout_ms.max(50);
-    }
-    if let Some(mouse) = &patch.mouse {
-        if let Some(capture) = mouse.capture {
-            target.mouse.capture = capture;
-        }
-        if let Some(scroll_lines) = mouse.scroll_lines {
-            target.mouse.scroll_lines = scroll_lines.max(1);
-        }
-    }
-    if let Some(paste) = &patch.paste {
-        apply_fields!(target.paste, paste, copy: [fold_lines, fold_chars]);
-    }
-    if let Some(triggers) = &patch.triggers {
-        apply_fields!(
-            target.triggers,
-            triggers,
-            copy: [command, shell, file, skill, shell_inject_default]
-        );
-    }
-}
-
-fn apply_chrome_patch(target: &mut TuiChromeConfig, patch: &TuiChromePatch) {
-    apply_fields!(target, patch, copy: [density, activity_indicator]);
-    if let Some(prefixes) = &patch.prefixes {
-        apply_fields!(
-            target.prefixes,
-            prefixes,
-            clone: [user, thinking, assistant, system]
-        );
-    }
-}
-
-/// Serializable TOML TUI preset definition supporting optional inheritance from a built-in preset
-/// or another preset file.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TuiPresetFile {
-    /// Optional parent built-in preset name (see [`builtin_tui_preset_names`]) or relative /
-    /// absolute path to another preset TOML file.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub inherits: Option<String>,
-    /// Partial layout overrides (`[layout]`).
-    pub layout: Option<TuiLayoutPatch>,
-    /// Partial input overrides (`[input]`).
-    pub input: Option<TuiInputPatch>,
-    /// Partial chrome overrides (`[chrome]`).
-    pub chrome: Option<TuiChromePatch>,
-    /// Partial glyph overrides (`[glyphs]`).
-    pub glyphs: Option<TuiGlyphsPatch>,
-    /// Partial contextual hint overrides (`[hints]`).
-    pub hints: Option<TuiHintsPatch>,
-}
-
-impl TuiPresetFile {
-    fn into_patch(self) -> TuiConfigPatch {
-        TuiConfigPatch {
-            preset: None,
-            layout: self.layout,
-            input: self.input,
-            chrome: self.chrome,
-            glyphs: self.glyphs,
-            hints: self.hints,
-        }
-    }
-}
-
 /// Returns the names of all built-in TUI presets.
-#[must_use]
 pub const fn builtin_tui_preset_names() -> &'static [&'static str] {
     BUILTIN_TUI_PRESET_NAMES
 }
 
-/// Returns a built-in TUI preset patch by name, or `None` if unknown.
-#[must_use]
-pub fn load_builtin_tui_preset(name: &str) -> Option<TuiConfigPatch> {
+/// Returns a built-in TUI preset TOML table by name, or `None` if unknown.
+pub fn load_builtin_tui_preset(name: &str) -> Option<toml::Table> {
     let cached = match name.trim().to_ascii_lowercase().as_str() {
-        "default" => &*DEFAULT_PRESET_PATCH,
-        "ascii" => &*ASCII_PRESET_PATCH,
-        "nerd" => &*NERD_PRESET_PATCH,
+        "default" => &*DEFAULT_TUI_TABLE,
+        "ascii" => &*ASCII_PRESET_TABLE,
+        "nerd" => &*NERD_PRESET_TABLE,
         _ => return None,
     };
     Some(cached.clone())
 }
 
 /// Parses a TOML TUI preset document, resolving any optional `inherits` chain.
-pub fn load_tui_preset_from_toml(input: &str) -> Result<TuiConfigPatch> {
-    load_inherited_toml::<TuiPresetLoader>(input)
+pub fn load_tui_preset_from_toml(input: &str) -> Result<toml::Table> {
+    let table = load_inherited_toml::<TuiPresetLoader>(input)?;
+    _ = resolve_tui_config(None, Some(&table), &toml::Table::new())
+        .context("invalid TUI preset configuration")?;
+    Ok(table)
 }
 
 /// Loads a TOML TUI preset file from disk, resolving `inherits` against built-in presets or
 /// relative / absolute preset file paths with cycle detection.
-pub fn load_tui_preset_file(path: impl AsRef<Path>) -> Result<TuiConfigPatch> {
-    load_inherited_file::<TuiPresetLoader>(path.as_ref())
+pub fn load_tui_preset_file(path: impl AsRef<Path>) -> Result<toml::Table> {
+    let table = load_inherited_file::<TuiPresetLoader>(path.as_ref())?;
+    _ = resolve_tui_config(None, Some(&table), &toml::Table::new())
+        .context("invalid TUI preset configuration")?;
+    Ok(table)
 }
 
 struct TuiPresetLoader;
 
 impl InheritedToml for TuiPresetLoader {
-    type Spec = TuiPresetFile;
-    type Output = TuiConfigPatch;
     const KIND: &'static str = "TUI preset";
 
-    fn parent_ref(spec: &Self::Spec) -> Option<&str> {
-        spec.inherits.as_deref()
-    }
-
-    fn load_builtin(name: &str) -> Option<Self::Output> {
+    fn load_builtin(name: &str) -> Option<toml::Table> {
         load_builtin_tui_preset(name)
     }
 
-    fn default_base() -> Self::Output {
-        TuiConfigPatch::default()
+    fn default_base() -> toml::Table {
+        toml::Table::new()
     }
 
-    fn apply(mut base: Self::Output, spec: Self::Spec) -> Result<Self::Output> {
-        base.merge(spec.into_patch());
-        Ok(base)
+    fn merge(base: &mut toml::Table, overlay: toml::Table) {
+        merge_tui_table(base, overlay);
     }
 }
 
+/// Deep-merges a `[tui]` overlay table into `base`, replacing leaf `chrome.prefixes.*` entries
+/// atomically so a `{ first = "..." }` override does not inherit a stale `continuation` key.
+pub(crate) fn merge_tui_table(base: &mut toml::Table, overlay: toml::Table) {
+    if let (Some(toml::Value::Table(base_chrome)), Some(toml::Value::Table(overlay_chrome))) =
+        (base.get_mut("chrome"), overlay.get("chrome"))
+        && let (Some(toml::Value::Table(base_prefixes)), Some(toml::Value::Table(overlay_prefixes))) = (
+            base_chrome.get_mut("prefixes"),
+            overlay_chrome.get("prefixes"),
+        )
+    {
+        for key in overlay_prefixes.keys() {
+            _ = base_prefixes.remove(key);
+        }
+    }
+    deep_merge_table(base, overlay);
+}
+
 /// Resolves the effective [`TuiConfig`] using 4-layer precedence:
-/// `tui/default.toml` < `theme_defaults` < `preset_patch` < `user_overrides`.
-#[must_use]
+/// `tui/default.toml` < `theme_defaults` < `preset` < `user_overrides`.
 pub fn resolve_tui_config(
-    theme_defaults: Option<&TuiConfigPatch>,
-    preset_patch: Option<&TuiConfigPatch>,
-    user_overrides: &TuiConfigPatch,
-) -> TuiConfig {
-    let mut config = TuiConfig::default();
-    if let Some(theme_patch) = theme_defaults {
-        config.apply(theme_patch);
+    theme_defaults: Option<&toml::Table>,
+    preset: Option<&toml::Table>,
+    user_overrides: &toml::Table,
+) -> Result<TuiConfig> {
+    let mut merged = DEFAULT_TUI_TABLE.clone();
+    if let Some(theme_table) = theme_defaults {
+        merge_tui_table(&mut merged, theme_table.clone());
     }
-    if let Some(preset) = preset_patch {
-        config.apply(preset);
+    if let Some(preset_table) = preset {
+        merge_tui_table(&mut merged, preset_table.clone());
     }
-    config.apply(user_overrides);
-    config
+    merge_tui_table(&mut merged, user_overrides.clone());
+
+    let mut config: TuiConfig = toml::Value::Table(merged)
+        .try_into()
+        .context("invalid TUI configuration")?;
+    config.input.chord_timeout_ms = config.input.chord_timeout_ms.max(50);
+    config.input.mouse.scroll_lines = config.input.mouse.scroll_lines.max(1);
+    Ok(config)
 }
 
 #[cfg(test)]

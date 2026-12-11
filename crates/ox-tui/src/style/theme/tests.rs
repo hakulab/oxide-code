@@ -1,9 +1,9 @@
 use indoc::indoc;
 use ratatui::style::{Color, Modifier, Style};
 
-use super::{MarkdownThemePatch, StatusLineThemePatch, StyleSpec, Theme, ThemePatch, parse_color};
+use super::{StyleSpec, Theme, parse_color};
 use crate::style::config::{
-    Density, InputBorderStyle, LayoutSlot, MessagePrefix, TuiConfigPatch, resolve_tui_config,
+    Density, InputBorderStyle, LayoutSlot, MessagePrefix, resolve_tui_config,
 };
 
 #[test]
@@ -149,7 +149,22 @@ fn from_toml_applies_statusline_overrides_and_leaves_builtin_defaults_unset() {
         italic = true
     "##};
 
-    let mut theme = Theme::from_toml(toml).expect("statusline theme overrides should parse");
+    let dir = tempfile::tempdir().expect("tempdir");
+    let parent_path = dir.path().join("parent.toml");
+    let child_path = dir.path().join("child.toml");
+    std::fs::write(&parent_path, toml).expect("write parent theme");
+    std::fs::write(
+        &child_path,
+        indoc! {r#"
+            inherits = "parent.toml"
+
+            [statusline.model]
+            italic = true
+        "#},
+    )
+    .expect("write child theme");
+
+    let theme = Theme::load_file(&parent_path).expect("statusline theme overrides should parse");
     let model = theme.statusline.model.expect("model override");
     assert_eq!(model.fg, Some(Color::Rgb(0x1e, 0x1e, 0x2e)));
     assert_eq!(model.bg, Some(Color::Rgb(0xcb, 0xa6, 0xf7)));
@@ -164,18 +179,8 @@ fn from_toml_applies_statusline_overrides_and_leaves_builtin_defaults_unset() {
     assert_eq!(command.bg, Some(Color::Rgb(0xa6, 0xe3, 0xa1)));
     assert!(command.add_modifier.contains(Modifier::ITALIC));
 
-    let child_patch = ThemePatch {
-        statusline: Some(StatusLineThemePatch {
-            model: Some(StyleSpec {
-                italic: Some(true),
-                ..StyleSpec::default()
-            }),
-            ..StatusLineThemePatch::default()
-        }),
-        ..ThemePatch::default()
-    };
-    theme.apply(&child_patch).expect("child patch should apply");
-    let merged_model = theme.statusline.model.expect("merged model override");
+    let child = Theme::load_file(&child_path).expect("child theme should load");
+    let merged_model = child.statusline.model.expect("merged model override");
     assert_eq!(merged_model.bg, Some(Color::Rgb(0xcb, 0xa6, 0xf7)));
     assert!(merged_model.add_modifier.contains(Modifier::ITALIC));
 }
@@ -213,6 +218,13 @@ fn from_toml_rejects_unknown_base_and_invalid_colors() {
                 fg = "chartreuse"
             "#},
             "unknown color",
+        ),
+        (
+            "non-table tui section",
+            indoc! {r#"
+                tui = "invalid"
+            "#},
+            "invalid type",
         ),
     ];
 
@@ -255,22 +267,16 @@ fn load_file_reads_toml_theme_from_disk() {
 }
 
 #[test]
-fn theme_patch_roundtrips_through_toml_serialization() {
-    let patch = ThemePatch {
-        inherits: Some("catppuccin-mocha".to_owned()),
-        markdown: Some(MarkdownThemePatch {
-            rule: Some(StyleSpec {
-                fg: Some("#6c7086".to_owned()),
-                ..StyleSpec::default()
-            }),
-            ..MarkdownThemePatch::default()
-        }),
-        ..ThemePatch::default()
+fn style_spec_roundtrips_through_toml_serialization() {
+    let spec = StyleSpec {
+        fg: Some("#6c7086".to_owned()),
+        bold: Some(true),
+        ..StyleSpec::default()
     };
 
-    let serialized = toml::to_string(&patch).expect("ThemePatch should serialize");
-    let parsed: ThemePatch = toml::from_str(&serialized).expect("ThemePatch should deserialize");
-    assert_eq!(parsed, patch);
+    let serialized = toml::to_string(&spec).expect("StyleSpec should serialize");
+    let parsed: StyleSpec = toml::from_str(&serialized).expect("StyleSpec should deserialize");
+    assert_eq!(parsed, spec);
 }
 
 #[test]
@@ -322,9 +328,9 @@ fn from_toml_parses_theme_tui_defaults_and_user_overrides_win() {
     "#};
 
     let theme = Theme::from_toml(theme_toml).expect("theme with [tui] defaults should parse");
-    let user_patch: TuiConfigPatch =
-        toml::from_str(user_toml).expect("user tui patch should parse");
-    let resolved = resolve_tui_config(theme.tui_overrides(), None, &user_patch);
+    let user_table: toml::Table = toml::from_str(user_toml).expect("user tui table should parse");
+    let resolved =
+        resolve_tui_config(theme.tui_overrides(), None, &user_table).expect("resolve tui config");
 
     assert!(theme.tui_overrides().is_some());
     assert_eq!(
@@ -367,7 +373,8 @@ fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
         theme
             .tui_overrides()
             .expect("inherited [tui] should be present"),
-    );
+    )
+    .expect("resolve inherited tui");
     assert_eq!(resolved.input.border, InputBorderStyle::Rounded);
     assert_eq!(resolved.chrome.density, Density::Normal);
 
@@ -400,7 +407,8 @@ fn inherits_supports_builtin_and_file_paths_and_detects_cycles() {
         None,
         None,
         child.tui_overrides().expect("child should inherit [tui]"),
-    );
+    )
+    .expect("resolve child tui");
     assert_eq!(child_tui.chrome.density, Density::Compact);
     assert_eq!(child_tui.input.border, InputBorderStyle::None);
 

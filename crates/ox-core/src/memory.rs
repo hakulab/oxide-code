@@ -89,6 +89,7 @@ pub enum MemoryMode {
 
 /// Configuration for per-project memory storage (`[memory]` in `config.toml`).
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MemoryConfig {
     /// Default location strategy when [`Self::dir`] is unset.
     #[serde(default)]

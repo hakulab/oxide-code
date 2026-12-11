@@ -19,7 +19,7 @@ use super::super::{
 use super::{alt, ctrl, key, shift, super_key, test_app, test_app_with_sessions, type_text};
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
-use crate::style::config::{TuiConfigPatch, TuiInputPatch, TuiMousePatch, resolve_tui_config};
+use crate::style::config::resolve_tui_config;
 
 #[test]
 fn handle_key_edits_input_and_submits() {
@@ -359,17 +359,9 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
     assert!(!disabled.mouse_capture());
     assert!(disabled.with_mouse_capture(true).mouse_capture());
 
-    let patch = TuiConfigPatch {
-        input: Some(TuiInputPatch {
-            mouse: Some(TuiMousePatch {
-                capture: Some(false),
-                scroll_lines: Some(5),
-            }),
-            ..TuiInputPatch::default()
-        }),
-        ..TuiConfigPatch::default()
-    };
-    let tui_config = resolve_tui_config(None, None, &patch);
+    let table: toml::Table = toml::from_str("[input.mouse]\ncapture = false\nscroll_lines = 5\n")
+        .expect("mouse config table");
+    let tui_config = resolve_tui_config(None, None, &table).expect("resolve mouse config");
     let mut app = test_app().with_tui_config(tui_config);
 
     assert!(!app.mouse_capture());
@@ -382,17 +374,9 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
     assert_eq!(app.scroll(), 5);
 
     // Zero scroll_lines is clamped to 1.
-    let clamped_patch = TuiConfigPatch {
-        input: Some(TuiInputPatch {
-            mouse: Some(TuiMousePatch {
-                scroll_lines: Some(0),
-                ..TuiMousePatch::default()
-            }),
-            ..TuiInputPatch::default()
-        }),
-        ..TuiConfigPatch::default()
-    };
-    let clamped = resolve_tui_config(None, None, &clamped_patch);
+    let clamped_table: toml::Table =
+        toml::from_str("[input.mouse]\nscroll_lines = 0\n").expect("clamped mouse table");
+    let clamped = resolve_tui_config(None, None, &clamped_table).expect("resolve clamped config");
     assert_eq!(clamped.input.mouse.scroll_lines, 1);
 }
 

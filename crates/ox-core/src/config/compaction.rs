@@ -77,58 +77,6 @@ impl CompactionConfig {
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct RawCompactionConfig {
-    pub(super) enabled: Option<bool>,
-    pub(super) auto_compact_pct: Option<u8>,
-    pub(super) reserve_tokens: Option<u64>,
-    pub(super) keep_recent_tokens: Option<u64>,
-    pub(super) prompt: Option<String>,
-    pub(super) prompt_file: Option<PathBuf>,
-}
-
-impl CompactionConfig {
-    pub(super) fn apply_raw(&mut self, raw: RawCompactionConfig) {
-        if let Some(enabled) = raw.enabled {
-            self.enabled = enabled;
-        }
-        if let Some(auto_compact_pct) = raw.auto_compact_pct {
-            self.auto_compact_pct = auto_compact_pct;
-        }
-        if let Some(reserve_tokens) = raw.reserve_tokens {
-            self.reserve_tokens = reserve_tokens;
-        }
-        if let Some(keep_recent_tokens) = raw.keep_recent_tokens {
-            self.keep_recent_tokens = keep_recent_tokens;
-        }
-        if raw.prompt.is_some() {
-            self.prompt = raw.prompt;
-        }
-        if raw.prompt_file.is_some() {
-            self.prompt_file = raw.prompt_file;
-        }
-    }
-
-    pub(super) fn into_raw(self) -> Option<RawCompactionConfig> {
-        let defaults = Self::default();
-        if self == defaults {
-            return None;
-        }
-        Some(RawCompactionConfig {
-            enabled: (self.enabled != defaults.enabled).then_some(self.enabled),
-            auto_compact_pct: (self.auto_compact_pct != defaults.auto_compact_pct)
-                .then_some(self.auto_compact_pct),
-            reserve_tokens: (self.reserve_tokens != defaults.reserve_tokens)
-                .then_some(self.reserve_tokens),
-            keep_recent_tokens: (self.keep_recent_tokens != defaults.keep_recent_tokens)
-                .then_some(self.keep_recent_tokens),
-            prompt: self.prompt,
-            prompt_file: self.prompt_file,
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use indoc::indoc;
