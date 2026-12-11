@@ -8,10 +8,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::ansi::RenderContext;
 use crate::db::{StatsRange, now_millis, query_stats_report, resolve_db_path};
 use crate::report::format_usage_markdown;
-use crate::view::{SessionContextSnapshot, build_stats_view};
+use crate::view::{RenderContext, SessionContextSnapshot, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
@@ -40,29 +39,6 @@ struct CommandInvokeParams {
 struct ParsedStatsArgs {
     range: StatsRange,
     plain: bool,
-}
-
-fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String> {
-    let mut range: Option<StatsRange> = None;
-    let mut plain = false;
-
-    for token in raw.split_whitespace() {
-        if token.eq_ignore_ascii_case("--plain") {
-            plain = true;
-            continue;
-        }
-        if range.is_some() {
-            return Err(format!(
-                "unexpected extra argument {token:?}: expected at most one range and optional --plain"
-            ));
-        }
-        range = Some(StatsRange::parse(token)?);
-    }
-
-    Ok(ParsedStatsArgs {
-        range: range.unwrap_or(StatsRange::Month),
-        plain,
-    })
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
@@ -184,6 +160,29 @@ fn handle_command_invoke(
             "view": view
         }))
     }
+}
+
+fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String> {
+    let mut range: Option<StatsRange> = None;
+    let mut plain = false;
+
+    for token in raw.split_whitespace() {
+        if token.eq_ignore_ascii_case("--plain") {
+            plain = true;
+            continue;
+        }
+        if range.is_some() {
+            return Err(format!(
+                "unexpected extra argument {token:?}: expected at most one range and optional --plain"
+            ));
+        }
+        range = Some(StatsRange::parse(token)?);
+    }
+
+    Ok(ParsedStatsArgs {
+        range: range.unwrap_or(StatsRange::Month),
+        plain,
+    })
 }
 
 #[cfg(test)]

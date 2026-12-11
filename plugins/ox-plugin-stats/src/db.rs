@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
-use rusqlite::{Connection, OpenFlags, OptionalExtension as _, params};
+use rusqlite::{Connection, OpenFlags, params};
 
 const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
 pub(crate) const MS_PER_DAY: i64 = 86_400_000;
@@ -75,8 +75,6 @@ impl StatsRange {
 pub struct ModelUsageSummary {
     /// Wire model identifier.
     pub model: String,
-    /// Provider name recorded for this model.
-    pub provider: String,
     /// Number of recorded turns.
     pub turns: u64,
     /// Share of total tokens (or turns when tokens are zero) as a percentage (`0.0..=100.0`).
@@ -89,12 +87,8 @@ pub struct ModelUsageSummary {
     pub cache_read_tokens: u64,
     /// Total cache-write tokens.
     pub cache_write_tokens: u64,
-    /// Total reasoning tokens generated.
-    pub reasoning_tokens: u64,
     /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
     pub cache_hit_pct: Option<f64>,
-    /// Mean turn duration in milliseconds, when turn duration is recorded.
-    pub avg_duration_ms: Option<f64>,
     /// Output throughput in tokens per second (`output_tokens / (total_duration_ms / 1000.0)`).
     pub output_tps: Option<f64>,
     /// Total estimated cost in microdollars, when at least one turn was priced.
@@ -128,8 +122,6 @@ pub struct UsageSummary {
     pub cache_read_tokens: u64,
     /// Total cache-write tokens.
     pub cache_write_tokens: u64,
-    /// Total reasoning tokens generated.
-    pub reasoning_tokens: u64,
     /// Total estimated cost in microdollars, when at least one turn was priced.
     pub cost_micros: Option<i64>,
     /// Mean turn duration in milliseconds, when turn duration is recorded.
@@ -258,9 +250,8 @@ pub fn query_stats_report(
         .by_model
         .first()
         .map(|m| (m.model.clone(), m.share_pct));
-    let peak_day = query_peak_day(&conn, since_ms)?;
-    let (heatmap, current_streak_days, longest_streak_days) =
-        query_heatmap_and_streaks(&conn, now_ms)?;
+    let (heatmap, current_streak_days, longest_streak_days, peak_day) =
+        query_daily_activity(&conn, since_ms, now_ms)?;
     let tools = query_tool_summary(&conn, since_ms)?;
 
     Ok(StatsReport {
@@ -303,7 +294,6 @@ fn query_usage_summary(
                 COALESCE(SUM(output_tokens), 0) AS output_tokens,
                 COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
                 COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-                COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
                 SUM(cost_micros) AS cost_micros,
                 COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
                 COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
@@ -321,12 +311,11 @@ fn query_usage_summary(
             let output_tokens = non_neg_u64(row.get(4)?);
             let cache_read_tokens = non_neg_u64(row.get(5)?);
             let cache_write_tokens = non_neg_u64(row.get(6)?);
-            let reasoning_tokens = non_neg_u64(row.get(7)?);
-            let cost_micros: Option<i64> = row.get(8)?;
-            let timed_output_tokens = non_neg_u64(row.get(9)?);
-            let total_duration_ms = non_neg_u64(row.get(10)?);
-            let avg_duration_ms: Option<f64> = row.get(11)?;
-            let avg_ttft_ms: Option<f64> = row.get(12)?;
+            let cost_micros: Option<i64> = row.get(7)?;
+            let timed_output_tokens = non_neg_u64(row.get(8)?);
+            let total_duration_ms = non_neg_u64(row.get(9)?);
+            let avg_duration_ms: Option<f64> = row.get(10)?;
+            let avg_ttft_ms: Option<f64> = row.get(11)?;
 
             Ok(UsageSummary {
                 sessions,
@@ -336,7 +325,6 @@ fn query_usage_summary(
                 output_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
-                reasoning_tokens,
                 cost_micros,
                 avg_duration_ms,
                 avg_ttft_ms,
@@ -368,42 +356,35 @@ fn query_model_summaries(
     let mut stmt = conn.prepare(indoc! {"
         SELECT
             model,
-            provider,
             COUNT(*) AS turns,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
             COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens,
             COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
-            COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
             SUM(cost_micros) AS cost_micros,
             COALESCE(SUM(CASE WHEN duration_ms > 0 THEN output_tokens ELSE 0 END), 0) AS timed_output_tokens,
-            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms,
-            AVG(duration_ms) AS avg_duration_ms
+            COALESCE(SUM(CASE WHEN duration_ms > 0 THEN duration_ms ELSE 0 END), 0) AS total_duration_ms
         FROM usage_events
         WHERE (?1 IS NULL OR ts_ms >= ?1)
-        GROUP BY model, provider
+        GROUP BY model
         ORDER BY
             (COALESCE(SUM(input_tokens), 0)
              + COALESCE(SUM(output_tokens), 0)
              + COALESCE(SUM(cache_read_tokens), 0)
              + COALESCE(SUM(cache_write_tokens), 0)) DESC,
             turns DESC,
-            model ASC,
-            provider ASC
+            model ASC
     "})?;
     let rows = stmt.query_map(params![since_ms], |row| {
         let model: String = row.get(0)?;
-        let provider: String = row.get(1)?;
-        let turns = non_neg_u64(row.get(2)?);
-        let input_tokens = non_neg_u64(row.get(3)?);
-        let output_tokens = non_neg_u64(row.get(4)?);
-        let cache_read_tokens = non_neg_u64(row.get(5)?);
-        let cache_write_tokens = non_neg_u64(row.get(6)?);
-        let reasoning_tokens = non_neg_u64(row.get(7)?);
-        let cost_micros: Option<i64> = row.get(8)?;
-        let timed_output_tokens = non_neg_u64(row.get(9)?);
-        let model_duration_ms = non_neg_u64(row.get(10)?);
-        let avg_duration_ms: Option<f64> = row.get(11)?;
+        let turns = non_neg_u64(row.get(1)?);
+        let input_tokens = non_neg_u64(row.get(2)?);
+        let output_tokens = non_neg_u64(row.get(3)?);
+        let cache_read_tokens = non_neg_u64(row.get(4)?);
+        let cache_write_tokens = non_neg_u64(row.get(5)?);
+        let cost_micros: Option<i64> = row.get(6)?;
+        let timed_output_tokens = non_neg_u64(row.get(7)?);
+        let model_duration_ms = non_neg_u64(row.get(8)?);
 
         let model_tokens = input_tokens
             .saturating_add(output_tokens)
@@ -419,20 +400,17 @@ fn query_model_summaries(
 
         Ok(ModelUsageSummary {
             model,
-            provider,
             turns,
             share_pct,
             input_tokens,
             output_tokens,
             cache_read_tokens,
             cache_write_tokens,
-            reasoning_tokens,
             cache_hit_pct: compute_cache_hit_pct(
                 input_tokens,
                 cache_read_tokens,
                 cache_write_tokens,
             ),
-            avg_duration_ms,
             output_tps: compute_output_tps(timed_output_tokens, model_duration_ms),
             cost_micros,
         })
@@ -445,49 +423,25 @@ fn query_model_summaries(
     Ok(models)
 }
 
-fn query_peak_day(
+type DailyActivityQuery = (Vec<DailyActivity>, u64, u64, Option<(String, u64)>);
+
+fn query_daily_activity(
     conn: &Connection,
     since_ms: Option<i64>,
-) -> Result<Option<(String, u64)>, rusqlite::Error> {
-    conn.query_row(
-        indoc! {"
-            SELECT
-                date(ts_ms / 1000, 'unixepoch', 'localtime') AS day,
-                COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS tokens
-            FROM usage_events
-            WHERE (?1 IS NULL OR ts_ms >= ?1)
-            GROUP BY day
-            ORDER BY tokens DESC, day DESC
-            LIMIT 1
-        "},
-        params![since_ms],
-        |row| {
-            let day: Option<String> = row.get(0)?;
-            let tokens = non_neg_u64(row.get(1)?);
-            Ok(day.map(|d| (d, tokens)))
-        },
-    )
-    .optional()
-    .map(Option::flatten)
-}
-
-fn query_heatmap_and_streaks(
-    conn: &Connection,
     now_ms: i64,
-) -> Result<(Vec<DailyActivity>, u64, u64), rusqlite::Error> {
+) -> Result<DailyActivityQuery, rusqlite::Error> {
     let today_str: String = conn.query_row(
         "SELECT date(?1 / 1000, 'unixepoch', 'localtime')",
         params![now_ms],
         |row| row.get(0),
     )?;
-    let Some(today_epoch) = parse_ymd_to_days(&today_str) else {
-        return Ok((Vec::new(), 0, 0));
-    };
 
     let mut stmt = conn.prepare(indoc! {"
         SELECT
             date(ts_ms / 1000, 'unixepoch', 'localtime') AS day,
-            COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS tokens
+            COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS all_tokens,
+            COALESCE(SUM(CASE WHEN ?1 IS NULL OR ts_ms >= ?1 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0) AS range_tokens,
+            SUM(CASE WHEN ?1 IS NULL OR ts_ms >= ?1 THEN 1 ELSE 0 END) AS range_events
         FROM usage_events
         GROUP BY day
         ORDER BY day ASC
@@ -495,26 +449,40 @@ fn query_heatmap_and_streaks(
 
     let mut tokens_by_day: HashMap<i64, u64> = HashMap::new();
     let mut active_days: Vec<i64> = Vec::new();
-    let rows = stmt.query_map([], |row| {
+    let mut peak_day: Option<(String, u64)> = None;
+    let rows = stmt.query_map(params![since_ms], |row| {
         let day: Option<String> = row.get(0)?;
-        let tokens = non_neg_u64(row.get(1)?);
-        Ok((day, tokens))
+        let all_tokens = non_neg_u64(row.get(1)?);
+        let range_tokens = non_neg_u64(row.get(2)?);
+        let range_events = non_neg_u64(row.get(3)?);
+        Ok((day, all_tokens, range_tokens, range_events))
     })?;
 
     for row in rows {
-        let (day_opt, tokens) = row?;
-        if let Some(day_str) = day_opt
-            && let Some(epoch_day) = parse_ymd_to_days(&day_str)
+        let (day_opt, all_tokens, range_tokens, range_events) = row?;
+        let Some(day_str) = day_opt else {
+            continue;
+        };
+        if range_events > 0
+            && peak_day
+                .as_ref()
+                .is_none_or(|(_, best)| range_tokens >= *best)
         {
-            tokens_by_day.insert(epoch_day, tokens);
+            peak_day = Some((day_str.clone(), range_tokens));
+        }
+        if let Some((epoch_day, _)) = parse_ymd(&day_str) {
+            tokens_by_day.insert(epoch_day, all_tokens);
             active_days.push(epoch_day);
         }
     }
 
+    let Some((today_epoch, _)) = parse_ymd(&today_str) else {
+        return Ok((Vec::new(), 0, 0, peak_day));
+    };
     let (current_streak, longest_streak) = compute_streaks(&active_days, today_epoch);
     let heatmap = build_heatmap(&tokens_by_day, today_epoch);
 
-    Ok((heatmap, current_streak, longest_streak))
+    Ok((heatmap, current_streak, longest_streak, peak_day))
 }
 
 fn query_tool_summary(
@@ -707,15 +675,18 @@ fn compute_streaks(sorted_active_days: &[i64], today_epoch: i64) -> (u64, u64) {
     (current, longest)
 }
 
-fn parse_ymd_to_days(ymd: &str) -> Option<i64> {
+pub(crate) fn parse_ymd(ymd: &str) -> Option<(i64, u32)> {
     let mut parts = ymd.split('-');
     let year: i64 = parts.next()?.parse().ok()?;
-    let month: i64 = parts.next()?.parse().ok()?;
-    let day: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() {
+    let month: u32 = parts.next()?.parse().ok()?;
+    let day: u32 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
         return None;
     }
-    Some(days_from_civil(year, month, day))
+    Some((
+        days_from_civil(year, i64::from(month), i64::from(day)),
+        month,
+    ))
 }
 
 /// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
@@ -753,7 +724,7 @@ mod tests {
 
     use super::{
         HEATMAP_DAYS, MS_PER_DAY, StatsRange, StatsReport, compute_streaks, format_days_to_ymd,
-        parse_ymd_to_days, quantize_intensity, query_stats_report, resolve_db_path,
+        parse_ymd, quantize_intensity, query_stats_report, resolve_db_path,
     };
 
     #[test]
@@ -803,7 +774,6 @@ mod tests {
         assert_eq!(report.usage.input_tokens, 1_500);
         assert_eq!(report.usage.output_tokens, 1_000);
         assert_eq!(report.usage.cache_read_tokens, 3_000);
-        assert_eq!(report.usage.reasoning_tokens, 100);
         assert_eq!(report.usage.cost_micros, Some(15_000));
         assert_eq!(report.usage.avg_duration_ms, Some(2_500.0));
         assert_eq!(report.usage.avg_ttft_ms, Some(300.0));
@@ -923,7 +893,7 @@ mod tests {
 
     #[test]
     fn streaks_count_consecutive_days_and_allow_yesterday_anchor() {
-        let today = parse_ymd_to_days("2026-06-10").expect("date should parse");
+        let (today, _) = parse_ymd("2026-06-10").expect("date should parse");
         let yesterday_anchored = [
             today - 10,
             today - 9,
@@ -954,10 +924,10 @@ mod tests {
             "2025-12-31",
             "2026-01-01",
         ] {
-            let days = parse_ymd_to_days(date).expect("valid date should parse");
+            let (days, _) = parse_ymd(date).expect("valid date should parse");
             assert_eq!(format_days_to_ymd(days), date);
         }
-        assert!(parse_ymd_to_days("not-a-date").is_none());
+        assert!(parse_ymd("not-a-date").is_none());
     }
 
     fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {

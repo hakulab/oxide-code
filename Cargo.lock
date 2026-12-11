@@ -1914,6 +1914,8 @@ dependencies = [
  "ox-core",
  "ox-jsonrpc",
  "ox-protocol",
+ "ox-tui-ansi",
+ "ratatui",
  "rusqlite",
  "serde",
  "serde_json",
