@@ -7,7 +7,7 @@ description: Read-only TOML configuration discovery, layering, drop-ins, and sch
 
 1. `-c` / `--config <path>`
 2. `OX_CONFIG` environment variable
-3. XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml`)
+3. XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml` when `$XDG_CONFIG_HOME` is unset or empty)
 
 Configuration loading is strictly read-only: `ox` follows symlinks and never creates or mutates files inside its configuration directory, so Nix, Home Manager, or dotfile-managed read-only trees work without wrapper scripts.
 
@@ -42,8 +42,9 @@ Hidden files (leading `.`) are ignored. `profiles/` loads `.toml` files first an
 
 Merge behavior depends on value kind:
 
-- **Maps** (`providers`, `models`, `profiles`): replace whole entries by key.
-- **Lists** (`hooks`, `plugins`): append in order.
+- **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
+- **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
+- **Nested tables** (`[tui]`, `[statusline]`, `[compaction]`, `[attachments]`, `[memory]`, `[keybindings]`): merge recursively by key.
 - **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
 
 ## Package Roots
@@ -72,7 +73,7 @@ Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
-- **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` (in list order) and the user configuration root, deduplicated by canonical path. Skills resolve from highest to lowest precedence (trusted workspace, user configuration, then `package_roots` in reverse list order). `AGENTS.md` files concatenate from lowest to highest precedence before `--system`, and `prompts/` overrides apply from lowest to highest precedence (see [System Prompt]).
+- **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
 - **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example
@@ -237,18 +238,7 @@ Each `[[hooks]]` entry defines an out-of-process command hook that runs on an ag
 
 ### `[[plugins]]`
 
-Each `[[plugins]]` entry defines or overrides a long-lived stdio JSON-RPC 2.0 plugin process whose advertised tools are registered into the agent tool registry and shut down cleanly on exit:
-
-- Entries with the same `name` fold in precedence order.
-- `enabled = false` disables a plugin, including auto-enabled official plugins.
-- `command` may be omitted for official plugin overrides or disabled entries.
-- `timeout_ms = 0` disables the per-RPC timeout for long-running calls while keeping `initialize` and `shutdown` bounded.
-
-Related references:
-
-- [Plugin Protocol]: full field schema and wire protocol.
-- [Official Plugins]: shipped plugins and auto-enable rules.
-- [MCP Plugin]: MCP server configuration.
+Each `[[plugins]]` entry defines or overrides a stdio JSON-RPC 2.0 plugin process, folding entries with the same `name` in precedence order. See [Plugin Protocol] for the full field schema, [Official Plugins] for auto-enable rules and overrides, and [MCP Plugin] for MCP server configuration.
 
 ## TUI
 
@@ -273,6 +263,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
 [Project Memory]: ../extensions/memory.md#configuration
 [Provider Flags]: cli.md#provider-flags
+[Skills]: ../extensions/skills.md
 [Statusline]: ../tui/statusline.md
 [Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md

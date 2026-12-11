@@ -16,19 +16,13 @@ The `oxide-code` workspace ships official plugins under `plugins/`, each built a
 
 ## Installing and Locating Binaries
 
-### Building from the Workspace
-
-Build all official plugins alongside `ox` with Cargo:
+Homebrew, prebuilt release archives, and the Nix flake bundle all official plugins alongside `ox` (see [Getting Started] and [Nix]). When building from source, compile an individual plugin crate into `target/release/<binary>` with:
 
 ```bash
-cargo build --release --workspace
+cargo build --release -p <binary>
 ```
 
-The compiled plugin binaries are written to `target/release/<binary>` for each crate listed in the table above. To build a single plugin crate, pass `-p <binary>`.
-
-### Installing with Nix
-
-The repository flake bundles all official plugins with `ox` by default and exposes individual plugin packages and Home Manager toggles. See the [Nix guide] for flake, overlay, and Home Manager setup.
+At runtime, `ox` looks for each official plugin binary beside the `ox` executable first, then on `PATH`.
 
 ## Auto-Enablement and Configuration
 
@@ -69,7 +63,8 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 
 [Building Plugins]: ../../guides/building-plugins.md
 [Configuration]: ../core/configuration.md
-[Nix guide]: ../../guides/nix.md
+[Getting Started]: ../../guides/getting-started.md
+[Nix]: ../../guides/nix.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../../../plugins/ox-plugin-mcp/README.md

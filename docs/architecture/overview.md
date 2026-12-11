@@ -1,6 +1,8 @@
 ---
 title: Architecture Overview
 description: Workspace layout, dependency boundaries, and out-of-process extension architecture of oxide-code.
+sidebar:
+  order: 1
 ---
 
 `oxide-code` (`ox`) is a minimal Rust core agent harness designed around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend. Filesystem / shell tools (`ox-plugin-tools`), guard hooks (`ox-plugin-guard`), MCP bridges, compaction, stats, statusline, and custom tools run out of process as plugins.

@@ -21,7 +21,7 @@ This page records only the rules specific to `oxide-code`.
 ## Documentation
 
 - **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
-- **Focused pages**: Keep each document under ~300 lines. When a topic outgrows its page, split it into a focused sibling page under `architecture/` or `reference/`.
+- **Focused pages**: Scope each page to a single topic. Split genuinely broad topics into focused sibling pages under `architecture/` or `reference/`, and never compress code blocks, JSON examples, or formatting just to shrink line count.
 - **RFCs in GitHub Issues**: Track design proposals and surveys as GitHub issues (`rfc`, `design` labels).
 
 [agents-nix]: https://github.com/hakulab/agents.nix

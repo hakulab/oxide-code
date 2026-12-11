@@ -36,21 +36,21 @@ After spawning the process, `ox` sends [`initialize`][proto-initialize] with `pr
 
 Declare tools with JSON Schema `input_schema` entries in `PluginManifest.tools`. When the model invokes a plugin tool, the host sends [`tool/call`][proto-tool-call] with `name` and `arguments` and returns `{ content, is_error }` to the model.
 
-### Slash Commands and Overriding `/stats`
+### Slash Commands
 
 Declare slash commands in `PluginManifest.commands` (with optional `default_keybinding`) or serve them dynamically via [`command/list`][proto-command-list].
 
-- Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` (including `context.render` in interactive TUI hosts) and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
+- Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
 - Return an optional `view` payload containing ANSI SGR lines (either multi-tab `tabs` or the single-tab `{ title?, lines }` shorthand) to open the host's fullscreen interactive shell with tab navigation, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views].
-- Plugins can override the built-in `/stats` command by advertising a command named `stats`. The host injects `OX_STATE_DB` into the plugin environment and passes `state_db_path` in `initialize` and `command/invoke`, allowing a custom `/stats` plugin to query `$XDG_STATE_HOME/ox/state.db` directly.
+- The host injects `OX_STATE_DB` into the plugin environment and passes `state_db_path` in `initialize` and `command/invoke`, allowing plugins like [`ox-plugin-stats`][ox-plugin-stats] to query `$XDG_STATE_HOME/ox/state.db` directly.
 
 ### Custom Compaction
 
-Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact]. The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. When no compaction plugin is available or compaction fails, manual `/compact` returns an error, while automatic compaction logs a warning and continues without compacting.
+Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact]. The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. See [Compaction][compaction] for fallback behavior when no compaction plugin is active.
 
 ### Lifecycle Hooks
 
-Subscribe to [lifecycle events] in `PluginManifest.hooks` with optional `matcher` and `on_error` fields. The host delivers [`hook/invoke`][proto-hook-invoke] with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
+Subscribe to [lifecycle events] in `PluginManifest.hooks` with optional `matchers` and `on_error` fields. The host delivers [`hook/invoke`][proto-hook-invoke] with the same `HookInput` payload used by command hooks, letting your plugin inspect, block, or rewrite tool inputs.
 
 ### System Prompt Sections
 
@@ -58,7 +58,7 @@ Inject domain-specific instructions into the system prompt by returning static `
 
 ### Attachment Converters
 
-Advertise supported MIME types or wildcard patterns (such as `"application/pdf"` or `"video/*"`) in `PluginManifest.attachment_converters`. When a model does not accept an attachment's media type or size natively, the host calls [`attachment/convert`][proto-attachment-convert] with either inline `data_base64` or a local file `path`, and your plugin returns wire-neutral `ContentBlock` items such as extracted text or rendered images.
+Advertise supported MIME types or wildcard patterns in `PluginManifest.attachment_converters`. When a model does not accept an attachment's media type or size natively, the host calls [`attachment/convert`][proto-attachment-convert] with either inline `data_base64` or a local file `path`, and your plugin returns wire-neutral `ContentBlock` items.
 
 ### Contextual TUI Hints
 
@@ -93,6 +93,7 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 [Configuration]: ../reference/core/configuration.md
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../reference/plugins/index.md
+[ox-plugin-stats]: ../../plugins/ox-plugin-stats/README.md
 [Plugin Methods]: ../reference/extensions/plugin-methods.md
 [Plugin Protocol]: ../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../reference/extensions/plugin-ui.md

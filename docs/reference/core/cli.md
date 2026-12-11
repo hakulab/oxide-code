@@ -21,7 +21,7 @@ Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 | `--reasoning-effort <lvl>` | Reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
 | `-s`, `--system <text>`    | Optional system instruction                                                    |
 
-When `--config` and `OX_CONFIG` are unset, `ox` checks `$XDG_CONFIG_HOME/ox/config.toml` and then `~/.config/ox/config.toml`. If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
+When `--config` and `OX_CONFIG` are unset, `ox` loads `$XDG_CONFIG_HOME/ox/config.toml` (falling back to `~/.config/ox/config.toml` when `$XDG_CONFIG_HOME` is unset or empty). If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
 
 ### Workspace Flags
 

@@ -31,7 +31,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 - **Declarative, Reproducible Control**
 
   - Layered, read-only TOML configuration (`config.toml`, `config.d/*.toml`) and shareable `package_roots` for Git, Nix, and Home Manager setups (see [Configuration], [Package Roots], and [Nix]).
-  - Permission hooks (`allow` / `deny` / `ask` via `PermissionRequest`), unified subagents with depth caps and narrowing tool allowlists, and deterministic matcher-triggered skills (see [Hooks]).
+  - Permission hooks (`allow` / `deny` / `ask` via `PermissionRequest`), unified subagents with depth caps and narrowing tool allowlists, and deterministic matcher-triggered skills (see [Hooks], [Subagents], and [Skills]).
 
 - **Provider-Agnostic Wires & Gateways**
 
@@ -41,7 +41,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 - **Composable, Themeable TUI**
 
   - Composable TOML themes ([Themes]), glyph and layout presets, custom keybindings, and session resume and branching ([TUI]).
-  - Configurable out-of-process statusline (`ox-plugin-statusline`, see [Statusline]) and fullscreen plugin views such as `/stats`.
+  - Configurable out-of-process statusline (`ox-plugin-statusline`, see [Statusline]) and fullscreen plugin views.
 
 - **Headless CLI & Native ACP**
 
@@ -50,43 +50,19 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 
 ## Installation
 
-### Prebuilt Binaries
-
 ```bash
-curl -fsSL https://github.com/hakulab/oxide-code/releases/latest/download/oxide-code-<target>.tar.gz | tar -xz
-```
-
-Replace `<target>` with `aarch64-apple-darwin` (macOS Apple Silicon) or `x86_64-unknown-linux-gnu` (Linux x86_64). Each archive on [GitHub Releases] bundles `ox` and the official plugins, with `.sha256` checksums and build attestations.
-
-### Homebrew
-
-```bash
+# Homebrew (macOS and Linux)
 brew install hakulab/tap/oxide-code
-```
 
-Available on macOS and Linux.
-
-### Nix
-
-```bash
+# Nix
 nix run github:hakulab/oxide-code
 ```
 
-See the [Nix guide] for flake outputs, overlays, and Home Manager.
-
-### Build from Source
-
-```bash
-git clone https://github.com/hakulab/oxide-code.git
-cd oxide-code
-cargo build --release --locked
-```
-
-Requires Rust 1.96 or newer. Compiled binaries are written to `target/release/`.
+Prebuilt release tarballs (bundling `ox` and the official plugins) are published on [GitHub Releases]. See [Getting Started] for archive targets, Cargo source builds, minimal configuration, and first-run setup, or the [Nix guide] for overlays and Home Manager.
 
 ## Documentation
 
-Browse the online documentation at [ox.hakula.xyz], or read locally in the repository: start with the [Getting Started guide], read [Building Plugins] to extend `ox`, or browse the [documentation index] for architecture, references, and contributor conventions.
+Browse the online documentation at [ox.hakula.xyz], or read locally in the repository: start with [Getting Started], read [Building Plugins] to extend `ox`, or browse the [documentation index] for architecture, references, and contributor conventions.
 
 ## Development
 
@@ -105,7 +81,7 @@ Copyright (c) 2026 [Hakula]. Licensed under the [MIT License][license].
 [codecov]: https://codecov.io/gh/hakulab/oxide-code
 [Configuration]: docs/reference/core/configuration.md
 [documentation index]: docs/README.md
-[Getting Started guide]: docs/guides/getting-started.md
+[Getting Started]: docs/guides/getting-started.md
 [GitHub Releases]: https://github.com/hakulab/oxide-code/releases
 [Hakula]: https://hakula.xyz
 [hakulattic/oxide-code-v0.1]: https://github.com/hakulattic/oxide-code-v0.1
@@ -118,7 +94,9 @@ Copyright (c) 2026 [Hakula]. Licensed under the [MIT License][license].
 [ox.hakula.xyz]: https://ox.hakula.xyz
 [Package Roots]: docs/reference/core/configuration.md#package-roots
 [Performance]: docs/reference/core/performance.md
+[Skills]: docs/reference/extensions/skills.md
 [Statusline]: docs/reference/tui/statusline.md
+[Subagents]: docs/reference/extensions/subagents.md
 [Themes]: docs/reference/tui/themes.md
 [themes-previews]: docs/reference/tui/themes.md#previews
 [TUI]: docs/reference/tui/tui.md

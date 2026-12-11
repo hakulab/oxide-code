@@ -45,14 +45,10 @@ name: explorer
 description: Fast read-only codebase explorer
 model: fast
 reasoning_effort: low
-tools:
-  - read
-  - grep
-  - glob
+tools: ['read', 'load_skill']
 max_turns: 12
 read_only: true
-skills:
-  - rust
+skills: ['rust']
 ---
 
 Inspect files carefully and summarize findings with exact file paths.

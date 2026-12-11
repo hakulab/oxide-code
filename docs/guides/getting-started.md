@@ -1,25 +1,49 @@
 ---
 title: Getting Started
-description: Build ox, create a minimal configuration file, and run your first prompts.
+description: Install ox, create a minimal configuration file, and run your first prompts.
 sidebar:
   order: 1
 ---
 
-This guide walks through building `ox`, creating a minimal configuration file, and running your first prompts.
+This guide walks through installing `ox`, creating a minimal configuration file, and running your first prompts.
 
-## Build
+## Install
 
-`oxide-code` is a Rust workspace. Build the `ox` binary from the repository root:
+### Homebrew
 
-```bash
-cargo build
-```
-
-You can invoke `./target/debug/ox` directly or run it through Cargo:
+Available on macOS and Linux:
 
 ```bash
-cargo run --bin ox -- --help
+brew install hakulab/tap/oxide-code
 ```
+
+### Prebuilt Release Binaries
+
+```bash
+curl -fsSL https://github.com/hakulab/oxide-code/releases/latest/download/oxide-code-<target>.tar.gz | tar -xz
+```
+
+Replace `<target>` with `aarch64-apple-darwin` (macOS Apple Silicon) or `x86_64-unknown-linux-gnu` (Linux x86_64). Each archive on [GitHub Releases] bundles `ox` and the official `ox-plugin-*` binaries, with `.sha256` checksums and build attestations.
+
+### Nix
+
+```bash
+nix run github:hakulab/oxide-code
+```
+
+See [Nix] for flake outputs, overlays, and Home Manager setup.
+
+### Build from Source
+
+Requires Rust 1.96 or newer:
+
+```bash
+git clone https://github.com/hakulab/oxide-code.git
+cd oxide-code
+cargo build --release --locked
+```
+
+Compiled binaries are written to `target/release/`.
 
 ## Minimal Configuration
 
@@ -60,16 +84,18 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 
 ## Next Steps
 
-- [Configuration Reference]: providers, models, profiles, and layered `config.toml`.
-- [CLI Reference]: subcommands, flags, and session management.
-- [Commands] and [Keybindings]: interactive slash commands and shortcuts.
-- [TUI] and [Themes]: layout presets, statusline styles, and color palettes.
-- [Official Plugins]: enabling MCP servers, `/stats`, or custom compaction.
+- [Configuration Reference] — providers, models, profiles, and layered `config.toml`
+- [CLI Reference] — subcommands, flags, and session management
+- [Commands] and [Keybindings] — interactive slash commands and shortcuts
+- [TUI] and [Themes] — layout presets, statusline styles, and color palettes
+- [Official Plugins] — enabling MCP servers, `/stats`, guard hooks, or custom compaction
 
 [CLI Reference]: ../reference/core/cli.md
 [Commands]: ../reference/tui/commands.md
 [Configuration Reference]: ../reference/core/configuration.md
+[GitHub Releases]: https://github.com/hakulab/oxide-code/releases
 [Keybindings]: ../reference/tui/keybindings.md
+[Nix]: nix.md
 [Official Plugins]: ../reference/plugins/index.md
 [Themes]: ../reference/tui/themes.md
 [TUI]: ../reference/tui/tui.md

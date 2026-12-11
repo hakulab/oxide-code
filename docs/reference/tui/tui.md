@@ -123,8 +123,8 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 | Field              | Type                 | Description                                                                                                             |
 | ------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `tool_collapsed`   | `string`             | Fold marker for collapsed tool calls                                                                                    |
-| `tool_expanded`    | `string`             | Fold marker for expanded tool calls                                                                                     |
+| `tool_collapsed`   | `string`             | Fold marker for collapsed tool calls, local shell outputs, and thinking blocks                                          |
+| `tool_expanded`    | `string`             | Fold marker for expanded tool calls and local shell outputs                                                             |
 | `tool_ok`          | `string`             | Status icon for successful tool calls                                                                                   |
 | `tool_error`       | `string`             | Status icon for failed tool calls                                                                                       |
 | `spinner`          | `string \| string[]` | Static glyph or animation frames for the activity indicator                                                             |

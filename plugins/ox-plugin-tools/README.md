@@ -48,12 +48,7 @@ name = "tools"
 timeout_ms = 60000
 ```
 
-To opt out of auto-enablement:
+See [Official Plugins] to disable auto-enablement or override binary discovery.
 
-```toml
-[[plugins]]
-name = "tools"
-enabled = false
-```
-
+[Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md

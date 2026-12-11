@@ -137,6 +137,6 @@ Event-specific optional fields are omitted when absent:
 
 ## Matcher Globs
 
-When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`, such as `["write", "edit", "mcp__*"]`).
+When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`).
 
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
