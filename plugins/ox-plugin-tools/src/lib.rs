@@ -7,15 +7,14 @@ pub mod bash;
 pub mod display;
 pub mod edit;
 pub mod file_tracker;
-pub mod fs;
-pub mod process;
 pub mod read;
 pub mod server;
 #[cfg(test)]
 pub(crate) mod test_support;
 pub mod write;
 
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use serde::Serialize;
@@ -129,4 +128,27 @@ pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Validates that `path` is non-empty and resolves it against `ctx.cwd`.
+pub(crate) fn resolve_non_empty_path(ctx: &ToolContext, path: &str) -> Result<PathBuf, ToolError> {
+    if path.trim().is_empty() {
+        return Err(ToolError::InvalidArgs("path must not be empty".into()));
+    }
+    Ok(ctx.resolve_path(path))
+}
+
+/// Atomically writes `content` to `write_path` on a blocking thread and records the updated
+/// metadata stamp for `tracked_path` in `ctx.file_tracker`.
+pub(crate) async fn commit_tracked_write(
+    ctx: &ToolContext,
+    tracked_path: &Path,
+    write_path: PathBuf,
+    content: String,
+) -> Result<(), ToolError> {
+    tokio::task::spawn_blocking(move || ox_sys::fs::atomic_write(&write_path, content))
+        .await
+        .map_err(|err| ToolError::Io(io::Error::other(err)))??;
+    ctx.file_tracker.record_read(tracked_path)?;
+    Ok(())
 }

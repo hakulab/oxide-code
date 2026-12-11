@@ -1,12 +1,23 @@
 //! Protocol-agnostic NDJSON-RPC 2.0 async server loop and parameter helpers.
 
+use std::collections::HashMap;
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
-use crate::{Request, Response, RpcError, parse_request, read_line, write_message};
+use crate::{
+    CANCEL_REQUEST_METHOD, CancelRequestParams, Request, Response, RpcError, parse_request,
+    read_line, write_message,
+};
 
 /// Action returned by a [`serve_ndjson`] request handler.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,6 +73,190 @@ where
     Ok(())
 }
 
+/// Action returned by a [`serve_ndjson_concurrent`] request dispatcher.
+pub enum ConcurrentAction {
+    /// Send the response immediately without spawning a background task.
+    Reply(Response),
+    /// Cancel all in-flight tasks, drain them, send the response, and exit the server loop.
+    Shutdown(Response),
+    /// Spawn a concurrent request task tracked by request ID for `$/cancelRequest` routing.
+    Spawn(Pin<Box<dyn Future<Output = Response> + Send>>),
+    /// Do not write a response and continue reading requests.
+    Ignore,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RequestKey {
+    Uint(u64),
+    Int(i64),
+    Str(String),
+}
+
+impl RequestKey {
+    fn from_value(value: &Value) -> Option<Self> {
+        if let Some(u) = value.as_u64() {
+            Some(Self::Uint(u))
+        } else if let Some(i) = value.as_i64() {
+            Some(Self::Int(i))
+        } else {
+            value.as_str().map(|s| Self::Str(s.to_owned()))
+        }
+    }
+}
+
+type InFlightMap = Arc<StdMutex<HashMap<RequestKey, CancellationToken>>>;
+
+struct InFlightGuard {
+    in_flight: InFlightMap,
+    key: RequestKey,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        _ = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+/// Runs a concurrent NDJSON-RPC 2.0 server loop over `reader` and `writer` with per-request
+/// `$/cancelRequest` cancellation and graceful shutdown draining.
+///
+/// Parse and protocol-version errors are answered automatically. `$/cancelRequest` notifications
+/// cancel the [`CancellationToken`] associated with the matching in-flight request ID; other
+/// notifications are ignored.
+///
+/// On EOF or [`ConcurrentAction::Shutdown`], all in-flight request tokens are cancelled and tasks
+/// are drained up to `drain_timeout` before aborting stragglers and flushing queued responses.
+pub async fn serve_ndjson_concurrent<R, W, F>(
+    reader: R,
+    mut writer: W,
+    drain_timeout: Duration,
+    mut handler: F,
+) -> io::Result<()>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin + Send + 'static,
+    F: FnMut(Request, CancellationToken) -> ConcurrentAction,
+{
+    let mut lines = BufReader::new(reader);
+    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Response>();
+    let writer_task = tokio::spawn(async move {
+        while let Some(response) = writer_rx.recv().await {
+            write_message(&mut writer, &response).await?;
+        }
+        Ok::<(), io::Error>(())
+    });
+
+    let in_flight: InFlightMap = Arc::new(StdMutex::new(HashMap::new()));
+    let mut tasks = JoinSet::new();
+
+    loop {
+        while tasks.try_join_next().is_some() {}
+
+        let Some(line) = read_line(&mut lines).await? else {
+            break;
+        };
+
+        let req = match parse_request(&line) {
+            Ok(req) => req,
+            Err(err_resp) => {
+                _ = writer_tx.send(err_resp);
+                continue;
+            }
+        };
+
+        let Some(ref id) = req.id else {
+            if req.method == CANCEL_REQUEST_METHOD
+                && let Ok(params) =
+                    serde_json::from_value::<CancelRequestParams>(req.params.unwrap_or(Value::Null))
+                && let Some(key) = RequestKey::from_value(&params.id)
+                && let Some(token) = in_flight
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .get(&key)
+                    .cloned()
+            {
+                token.cancel();
+            }
+            continue;
+        };
+
+        let key = RequestKey::from_value(id);
+        let cancel = CancellationToken::new();
+
+        match handler(req, cancel.clone()) {
+            ConcurrentAction::Reply(resp) => {
+                _ = writer_tx.send(resp);
+            }
+
+            ConcurrentAction::Shutdown(resp) => {
+                cancel_all(&in_flight);
+                drain_tasks(&mut tasks, drain_timeout).await;
+                _ = writer_tx.send(resp);
+                break;
+            }
+
+            ConcurrentAction::Spawn(fut) => {
+                if let Some(ref k) = key {
+                    _ = in_flight
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(k.clone(), cancel);
+                }
+                let task_in_flight = Arc::clone(&in_flight);
+                let task_writer = writer_tx.clone();
+                _ = tasks.spawn(async move {
+                    let guard = key.map(|k| InFlightGuard {
+                        in_flight: task_in_flight,
+                        key: k,
+                    });
+                    let response = fut.await;
+                    drop(guard);
+                    _ = task_writer.send(response);
+                });
+            }
+
+            ConcurrentAction::Ignore => {}
+        }
+    }
+
+    cancel_all(&in_flight);
+    drain_tasks(&mut tasks, drain_timeout).await;
+    drop(writer_tx);
+    writer_task
+        .await
+        .map_err(|err| io::Error::other(format!("writer task panicked: {err}")))??;
+
+    Ok(())
+}
+
+fn cancel_all(in_flight: &InFlightMap) {
+    let tokens: Vec<CancellationToken> = in_flight
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .values()
+        .cloned()
+        .collect();
+    for token in tokens {
+        token.cancel();
+    }
+}
+
+async fn drain_tasks(tasks: &mut JoinSet<()>, timeout: Duration) {
+    if tokio::time::timeout(timeout, async {
+        while tasks.join_next().await.is_some() {}
+    })
+    .await
+    .is_err()
+    {
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+}
+
 /// Deserializes optional JSON-RPC method parameters, returning `T::default()` when `params` is
 /// `Value::Null`.
 pub fn parse_optional_params<T: DeserializeOwned + Default>(
@@ -77,12 +272,21 @@ pub fn parse_optional_params<T: DeserializeOwned + Default>(
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use indoc::indoc;
     use serde::Deserialize;
     use serde_json::{Value, json};
+    use tokio::io::{AsyncWriteExt as _, BufReader};
 
-    use super::{DispatchAction, parse_optional_params, serve_ndjson};
-    use crate::{INVALID_PARAMS, PARSE_ERROR, Response};
+    use super::{
+        ConcurrentAction, DispatchAction, parse_optional_params, serve_ndjson,
+        serve_ndjson_concurrent,
+    };
+    use crate::{
+        CANCEL_REQUEST_METHOD, INVALID_PARAMS, Notification, PARSE_ERROR, REQUEST_CANCELLED,
+        Request, Response, RpcError, read_line, write_message,
+    };
 
     #[tokio::test]
     async fn serve_ndjson_exits_cleanly_on_eof() {
@@ -173,6 +377,96 @@ mod tests {
             .expect_err("malformed params should fail");
         assert_eq!(err.code, INVALID_PARAMS);
         assert!(err.message.contains("invalid initialize params"));
+    }
+
+    async fn read_response<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Response {
+        let line = read_line(reader).await.expect("read").expect("line");
+        serde_json::from_str(&line).expect("parse response")
+    }
+
+    #[tokio::test]
+    async fn serve_ndjson_concurrent_dispatches_concurrently_cancels_and_drains_on_shutdown() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let mut client_lines = BufReader::new(client_read);
+
+        let server = tokio::spawn(serve_ndjson_concurrent(
+            server_read,
+            server_write,
+            Duration::from_secs(1),
+            |req, cancel| {
+                let id = req.id.expect("request should have id");
+                match req.method.as_str() {
+                    "slow" => ConcurrentAction::Spawn(Box::pin(async move {
+                        cancel.cancelled().await;
+                        Response::err(id, RpcError::request_cancelled("cancelled"))
+                    })),
+                    "fast" => ConcurrentAction::Reply(Response::ok(id, json!({ "fast": true }))),
+                    "ignore" => ConcurrentAction::Ignore,
+                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+                    other => ConcurrentAction::Reply(Response::err(
+                        id,
+                        RpcError::method_not_found(other),
+                    )),
+                }
+            },
+        ));
+
+        client_write
+            .write_all(b"not-json\n")
+            .await
+            .expect("write invalid json");
+        let parse_err = read_response(&mut client_lines).await;
+        assert_eq!(parse_err.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
+
+        write_message(
+            &mut client_write,
+            &Request::new("slow-1", "slow", json!({})),
+        )
+        .await
+        .expect("write slow");
+        write_message(&mut client_write, &Request::new(2, "fast", json!({})))
+            .await
+            .expect("write fast");
+
+        let fast_resp = read_response(&mut client_lines).await;
+        assert_eq!(fast_resp.id, json!(2));
+        assert_eq!(fast_resp.result, Some(json!({ "fast": true })));
+
+        write_message(
+            &mut client_write,
+            &Notification::new(CANCEL_REQUEST_METHOD, json!({ "id": "slow-1" })),
+        )
+        .await
+        .expect("write cancel");
+
+        let cancel_resp = read_response(&mut client_lines).await;
+        assert_eq!(cancel_resp.id, json!("slow-1"));
+        assert_eq!(
+            cancel_resp.error.as_ref().map(|e| e.code),
+            Some(REQUEST_CANCELLED)
+        );
+
+        write_message(&mut client_write, &Request::new(3, "slow", json!({})))
+            .await
+            .expect("write second slow");
+        write_message(&mut client_write, &Request::new(4, "shutdown", json!({})))
+            .await
+            .expect("write shutdown");
+
+        let first_shutdown_line = read_response(&mut client_lines).await;
+        let second_shutdown_line = read_response(&mut client_lines).await;
+
+        assert_eq!(first_shutdown_line.id, json!(3));
+        assert_eq!(
+            first_shutdown_line.error.as_ref().map(|e| e.code),
+            Some(REQUEST_CANCELLED)
+        );
+        assert_eq!(second_shutdown_line.id, json!(4));
+        assert_eq!(second_shutdown_line.result, Some(json!({})));
+
+        server.await.expect("join server").expect("server ok");
     }
 
     #[derive(Debug, Default, PartialEq, Eq, Deserialize)]

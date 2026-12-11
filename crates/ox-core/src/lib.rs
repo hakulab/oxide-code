@@ -10,12 +10,10 @@ pub mod client;
 pub mod compaction;
 pub mod config;
 pub mod frontmatter;
-pub mod fs;
 pub mod hooks;
 pub mod memory;
 pub mod message;
 pub mod plugin;
-pub mod process;
 pub mod prompt;
 pub mod session;
 pub mod skills;
@@ -26,7 +24,6 @@ pub mod subagent;
 pub mod test_support;
 pub mod tools;
 pub mod trust;
-pub mod xdg;
 
 /// Acquires `mutex`, recovering the inner value if a previous holder panicked.
 pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

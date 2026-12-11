@@ -21,7 +21,7 @@ use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{AgentSpawner, InvokeSubagentTool};
 use ox_core::tools::ToolRegistry;
 use ox_core::trust::TrustDecision;
-use ox_core::xdg;
+use ox_sys::xdg;
 use serde_json::Value;
 use tokio::sync::mpsc;
 

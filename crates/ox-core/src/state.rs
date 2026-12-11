@@ -3,13 +3,13 @@
 use std::path::{Path, PathBuf};
 
 use indoc::indoc;
+use ox_sys::xdg;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
 use crate::sqlite;
-use crate::xdg;
 
 pub use crate::sqlite::now_millis;
 

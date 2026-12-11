@@ -1,4 +1,6 @@
+anstyle
 astrojs
+BADF
 cachix
 Catppuccin
 clippy
@@ -33,15 +35,18 @@ libiconv
 libwebp
 magick
 Menlo
+MFILE
 mkfifo
 MSVC
 ncpu
 nixfmt
 nixos
 nixpkgs
+NOBUFS
 nocapture
 nohup
 noindex
+NOMEM
 NTFS
 osascript
 oxalica

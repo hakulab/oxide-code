@@ -1,15 +1,14 @@
 //! XDG Base Directory resolution helpers.
 
-use std::env;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
+use etcetera::BaseStrategy as _;
+use etcetera::base_strategy::Xdg;
+
 /// Returns the XDG config directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
 pub fn config_home() -> Option<PathBuf> {
-    config_home_from(
-        env::var_os("XDG_CONFIG_HOME").as_deref(),
-        env::var_os("HOME").as_deref(),
-    )
+    Xdg::new().ok().map(|strategy| strategy.config_dir())
 }
 
 /// Resolves the XDG config directory from explicit `XDG_CONFIG_HOME` and `HOME` values.
@@ -19,10 +18,7 @@ pub fn config_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pat
 
 /// Returns the XDG data directory (`$XDG_DATA_HOME` or `$HOME/.local/share`).
 pub fn data_home() -> Option<PathBuf> {
-    data_home_from(
-        env::var_os("XDG_DATA_HOME").as_deref(),
-        env::var_os("HOME").as_deref(),
-    )
+    Xdg::new().ok().map(|strategy| strategy.data_dir())
 }
 
 /// Resolves the XDG data directory from explicit `XDG_DATA_HOME` and `HOME` values.
@@ -32,10 +28,7 @@ pub fn data_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathB
 
 /// Returns the XDG state directory (`$XDG_STATE_HOME` or `$HOME/.local/state`).
 pub fn state_home() -> Option<PathBuf> {
-    state_home_from(
-        env::var_os("XDG_STATE_HOME").as_deref(),
-        env::var_os("HOME").as_deref(),
-    )
+    Xdg::new().ok().and_then(|strategy| strategy.state_dir())
 }
 
 /// Resolves the XDG state directory from explicit `XDG_STATE_HOME` and `HOME` values.
@@ -64,7 +57,9 @@ mod tests {
     use std::ffi::OsStr;
     use std::path::PathBuf;
 
-    use super::{config_home_from, data_home_from, state_home_from};
+    use super::{
+        config_home, config_home_from, data_home, data_home_from, state_home, state_home_from,
+    };
 
     #[test]
     fn xdg_home_helpers_prefer_xdg_then_home_and_ignore_empty() {
@@ -103,6 +98,15 @@ mod tests {
                 "{label}: empty HOME returns None"
             );
             assert_eq!(resolver(None, None), None, "{label}: both missing");
+        }
+    }
+
+    #[test]
+    fn xdg_live_helpers_return_paths_when_home_is_available() {
+        if std::env::var_os("HOME").is_some() {
+            assert!(config_home().is_some());
+            assert!(data_home().is_some());
+            assert!(state_home().is_some());
         }
     }
 }

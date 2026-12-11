@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-pub use server::{DispatchAction, parse_optional_params, serve_ndjson};
+pub use server::{
+    ConcurrentAction, DispatchAction, parse_optional_params, serve_ndjson, serve_ndjson_concurrent,
+};
 
 /// JSON-RPC protocol version string (`"2.0"`).
 pub const JSONRPC_VERSION: &str = "2.0";

@@ -5,9 +5,8 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use ox_sys::fs;
 use rusqlite::Connection;
-
-use crate::fs;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 

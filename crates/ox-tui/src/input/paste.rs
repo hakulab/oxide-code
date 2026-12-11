@@ -427,7 +427,7 @@ fn has_media_extension(path: &Path) -> bool {
 }
 
 fn is_attachable_media_file(path: &Path) -> bool {
-    let Ok(Some(mut file)) = ox_core::fs::open_regular_nonblocking(path) else {
+    let Ok(Some(mut file)) = ox_sys::fs::open_regular_nonblocking(path) else {
         return false;
     };
     let mut header = [0u8; 32];

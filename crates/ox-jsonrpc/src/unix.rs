@@ -1,16 +1,26 @@
 //! Unix domain socket lifecycle and access-control helpers for local NDJSON-RPC daemons.
 
 use std::fs::{DirBuilder, File, OpenOptions, Permissions, TryLockError};
+use std::future::Future;
 use std::io;
 use std::os::unix::fs::{
     DirBuilderExt as _, FileTypeExt as _, OpenOptionsExt as _, PermissionsExt as _,
 };
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
+use rustix::io::Errno;
 use serde_json::Value;
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 
 use crate::{Response, RpcError};
+
+const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 
 /// Standard error message returned when a Unix-socket client attempts `shutdown`.
 pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over Unix socket";
@@ -134,6 +144,114 @@ fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Resul
         ));
     }
     Ok(())
+}
+
+/// Serves incoming Unix domain socket connections on `listener` until `shutdown` is cancelled or
+/// `idle_timeout` elapses with zero active connections.
+///
+/// Verifies every accepted peer with [`verify_peer_uid`] before spawning `on_connection` onto an
+/// internal [`JoinSet`]. Transient accept errors are retried after a brief backoff instead of
+/// terminating the loop.
+pub async fn serve_unix_socket<F, Fut>(
+    listener: UnixListener,
+    idle_timeout: Option<Duration>,
+    shutdown: Option<CancellationToken>,
+    mut on_connection: F,
+) -> io::Result<()>
+where
+    F: FnMut(UnixStream) -> Fut,
+    Fut: Future<Output = ()> + Send + 'static,
+{
+    let active_clients = Arc::new(AtomicUsize::new(0));
+    let client_done = Arc::new(Notify::new());
+    let mut tasks = JoinSet::new();
+    let mut result = Ok(());
+
+    loop {
+        while tasks.try_join_next().is_some() {}
+
+        let is_idle = active_clients.load(Ordering::Acquire) == 0;
+        let accept_result = tokio::select! {
+            () = async {
+                if let Some(token) = &shutdown {
+                    token.cancelled().await;
+                }
+            }, if shutdown.is_some() => break,
+            () = async {
+                if let Some(timeout) = idle_timeout {
+                    tokio::time::sleep(timeout).await;
+                }
+            }, if is_idle && idle_timeout.is_some() => {
+                if active_clients.load(Ordering::Acquire) == 0 {
+                    break;
+                }
+                continue;
+            }
+            () = client_done.notified(), if !is_idle && idle_timeout.is_some() => continue,
+            accepted = listener.accept() => accepted,
+        };
+
+        let stream = match accept_result {
+            Ok((stream, _)) => stream,
+            Err(err) if is_transient_accept_error(&err) => {
+                tokio::time::sleep(TRANSIENT_ACCEPT_BACKOFF).await;
+                continue;
+            }
+            Err(err) => {
+                result = Err(err);
+                break;
+            }
+        };
+
+        if verify_peer_uid(&stream).is_err() {
+            drop(stream);
+            continue;
+        }
+
+        let fut = on_connection(stream);
+        active_clients.fetch_add(1, Ordering::AcqRel);
+        let task_clients = Arc::clone(&active_clients);
+        let task_done = Arc::clone(&client_done);
+        _ = tasks.spawn(async move {
+            let _guard = ClientGuard {
+                active_clients: task_clients,
+                client_done: task_done,
+            };
+            fut.await;
+        });
+    }
+
+    tasks.shutdown().await;
+    result
+}
+
+fn is_transient_accept_error(err: &io::Error) -> bool {
+    matches!(
+        Errno::from_io_error(err),
+        Some(
+            Errno::CONNABORTED
+                | Errno::CONNRESET
+                | Errno::INTR
+                | Errno::AGAIN
+                | Errno::MFILE
+                | Errno::NFILE
+                | Errno::NOBUFS
+                | Errno::NOMEM
+        )
+    )
+}
+
+struct ClientGuard {
+    active_clients: Arc<AtomicUsize>,
+    client_done: Arc<Notify>,
+}
+
+impl Drop for ClientGuard {
+    fn drop(&mut self) {
+        if self.active_clients.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.client_done.notify_one();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -334,6 +452,81 @@ mod tests {
         let err = verify_peer_uid_expected(&server, wrong_uid)
             .expect_err("mismatched uid must be rejected");
         assert_eq!(err.kind(), ErrorKind::PermissionDenied);
+    }
+
+    #[test]
+    fn transient_accept_error_classification() {
+        assert!(is_transient_accept_error(&io::Error::from_raw_os_error(
+            Errno::CONNABORTED.raw_os_error()
+        )));
+        assert!(is_transient_accept_error(&io::Error::from_raw_os_error(
+            Errno::MFILE.raw_os_error()
+        )));
+        assert!(!is_transient_accept_error(&io::Error::from_raw_os_error(
+            Errno::BADF.raw_os_error()
+        )));
+    }
+
+    #[tokio::test]
+    async fn serve_unix_socket_handles_clients_and_exits_on_idle_timeout() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("idle.sock");
+        let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");
+
+        let server = tokio::spawn(serve_unix_socket(
+            listener,
+            Some(Duration::from_millis(80)),
+            None,
+            |mut stream| async move {
+                let mut buf = [0u8; 4];
+                if stream.read_exact(&mut buf).await.is_ok() {
+                    _ = stream.write_all(&buf).await;
+                }
+            },
+        ));
+
+        let mut client = UnixStream::connect(&sock_path)
+            .await
+            .expect("connect client");
+        client.write_all(b"ping").await.expect("write ping");
+        let mut reply = [0u8; 4];
+        client.read_exact(&mut reply).await.expect("read reply");
+        assert_eq!(&reply, b"ping");
+        drop(client);
+
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should exit after idle timeout")
+            .expect("join server")
+            .expect("server ok");
+    }
+
+    #[tokio::test]
+    async fn serve_unix_socket_exits_cleanly_on_shutdown_token() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("shutdown.sock");
+        let (listener, _guard) = bind_private_unix_listener(&sock_path).expect("bind listener");
+        let shutdown = CancellationToken::new();
+
+        let server = tokio::spawn(serve_unix_socket(
+            listener,
+            None,
+            Some(shutdown.clone()),
+            |_stream| async {},
+        ));
+
+        let _client = UnixStream::connect(&sock_path)
+            .await
+            .expect("connect client");
+        shutdown.cancel();
+
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("server should exit on shutdown token")
+            .expect("join server")
+            .expect("server ok");
     }
 
     fn assert_mode(path: &Path, expected: u32) {

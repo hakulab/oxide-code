@@ -7,8 +7,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::display::build_diff_display;
-use crate::fs::{commit_tracked_write, resolve_non_empty_path};
-use crate::{ToolContext, ToolDisplay, ToolError, ToolOutput};
+use crate::{
+    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, resolve_non_empty_path,
+};
 
 const DIFF_CONTEXT_LINES: usize = 3;
 

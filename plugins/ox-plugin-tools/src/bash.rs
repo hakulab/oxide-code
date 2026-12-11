@@ -9,6 +9,7 @@ use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use indoc::formatdoc;
+use ox_sys::process::ProcessGroupChild;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
@@ -17,7 +18,6 @@ use tokio::process::Command;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::display::clamped_text_block;
-use crate::process::ProcessGroupChild;
 use crate::{
     DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay,
     ToolError, ToolOutput, sanitize_single_line,

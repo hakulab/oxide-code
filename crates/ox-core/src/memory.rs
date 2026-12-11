@@ -6,11 +6,9 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use indoc::formatdoc;
+use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-
-use crate::fs as ox_fs;
-use crate::xdg;
 
 /// File name of the per-project memory index.
 pub const INDEX_FILENAME: &str = "MEMORY.md";
