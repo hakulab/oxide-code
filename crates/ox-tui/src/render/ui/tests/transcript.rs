@@ -422,6 +422,7 @@ fn render_trims_trailing_blank_lines_in_thinking_blocks() {
 
 #[test]
 fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line() {
+    let fifty_nine = "é".repeat(59);
     let sixty = "é".repeat(60);
     let cases = [
         (
@@ -432,7 +433,7 @@ fn render_collapsed_thinking_truncates_utf8_preview_and_skips_leading_blank_line
         (
             "over_60",
             format!("{sixty}é\nsecond"),
-            format!("▎ ▸ {sixty}... (+1 line)"),
+            format!("▎ ▸ {fifty_nine}… (+1 line)"),
         ),
         (
             "leading_blank",

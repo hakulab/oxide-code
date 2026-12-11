@@ -16,12 +16,12 @@ use ratatui::{Terminal, TerminalOptions, Viewport};
 use tokio::sync::mpsc;
 
 use super::super::{
-    EditorOutcome, FRAME_INTERVAL, LoopHandlers, RedrawState, SignalEvent, StatuslineRefresher,
+    EditorOutcome, FRAME_INTERVAL, RedrawState, SignalEvent, StatuslineRefresher,
     SyncOutputBackend, draw_synchronized, poll_unix_signals, prepare_and_render, run_loop,
     unix_signal_stream,
 };
 use super::{
-    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, noop_loop_handlers,
+    QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
     run_loop_with_noop_handlers, run_test_loop,
 };
 use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
@@ -1161,14 +1161,14 @@ async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
                 &mut app,
                 &mut events,
                 &mut signals,
-                LoopHandlers {
+                TestHost::<SnapshotBackend> {
                     start_turn: Box::new(|_, _, cancel| {
                         if let Some(tx) = cancel_tx_opt.take() {
                             _ = tx.send(cancel);
                         }
                         Box::pin(stream::pending()) as ox_core::agent::AgentEventStream
-                    }) as _,
-                    ..noop_loop_handlers::<SnapshotBackend>()
+                    }),
+                    ..TestHost::default()
                 },
             ),
             driver,
@@ -1211,12 +1211,12 @@ async fn run_loop_continue_signal_calls_on_resume_and_redraws() {
                 &mut app,
                 &mut events,
                 &mut signals,
-                LoopHandlers {
+                TestHost::<SnapshotBackend> {
                     on_resume: Box::new(|_: &mut Terminal<SnapshotBackend>| {
                         resume_calls += 1;
                         Ok(())
-                    }) as _,
-                    ..noop_loop_handlers::<SnapshotBackend>()
+                    }),
+                    ..TestHost::default()
                 },
             ),
             driver,
@@ -1260,12 +1260,12 @@ async fn run_loop_ctrl_z_calls_on_suspend_and_redraws() {
                 &mut app,
                 &mut events,
                 &mut signals,
-                LoopHandlers {
+                TestHost::<SnapshotBackend> {
                     on_suspend: Box::new(|_: &mut Terminal<SnapshotBackend>| {
                         suspend_calls += 1;
                         Ok(())
-                    }) as _,
-                    ..noop_loop_handlers::<SnapshotBackend>()
+                    }),
+                    ..TestHost::default()
                 },
             ),
             driver,
@@ -1318,7 +1318,7 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
                 &mut app,
                 &mut events,
                 &mut signals,
-                noop_loop_handlers::<SnapshotBackend>(),
+                TestHost::<SnapshotBackend>::default(),
             ),
             driver,
         )

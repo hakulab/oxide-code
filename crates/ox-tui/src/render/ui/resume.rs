@@ -10,7 +10,10 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
-use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
+use super::{
+    bordered_block, list_item_prefix, render_divider, search_icon_prefix, split_fullscreen_content,
+    visible_window,
+};
 use crate::app::{App, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
@@ -36,20 +39,8 @@ pub(super) fn render_resume(
     footer_area: Rect,
     hits: &mut HitMap,
 ) {
-    let (search_area, top_divider, body_area, bottom_divider) = if content_area.height >= 4 {
-        let [search, top, body, bottom] = Layout::vertical([
-            Constraint::Length(1),
-            Constraint::Length(1),
-            Constraint::Min(1),
-            Constraint::Length(1),
-        ])
-        .areas(content_area);
-        (search, Some(top), body, Some(bottom))
-    } else {
-        let [search, body] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content_area);
-        (search, None, body, None)
-    };
+    let (search_area, top_divider, body_area, bottom_divider) =
+        split_fullscreen_content(content_area);
 
     let filtered = view.state.filtered_sessions(view.app.cwd());
     let selected_idx = if filtered.is_empty() {
@@ -76,63 +67,27 @@ pub(super) fn render_resume(
         None
     };
 
+    let ascii = view.config.glyphs.is_ascii();
     if let Some(area) = top_divider {
-        render_horizontal_divider(view, junction_x, true, frame, area);
+        render_divider(
+            frame,
+            area,
+            view.render.theme.chrome.border,
+            ascii,
+            junction_x.map(|x| (x, true)),
+        );
     }
     if let Some(area) = bottom_divider {
-        render_horizontal_divider(view, junction_x, false, frame, area);
+        render_divider(
+            frame,
+            area,
+            view.render.theme.chrome.border,
+            ascii,
+            junction_x.map(|x| (x, false)),
+        );
     }
 
     render_resume_footer(view, body_area.width, frame, footer_area, hits);
-}
-
-fn render_horizontal_divider(
-    view: ResumeRenderCtx<'_>,
-    junction_x: Option<u16>,
-    top: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
-        return;
-    }
-
-    let ascii = view.config.glyphs.is_ascii();
-    let rule = if ascii { '-' } else { '─' };
-    let junction = if ascii {
-        '+'
-    } else if top {
-        '┬'
-    } else {
-        '┴'
-    };
-
-    let split_col = junction_x
-        .filter(|&x| x >= area.x && x < area.x.saturating_add(area.width))
-        .map(|x| usize::from(x - area.x));
-
-    let text: String = if let Some(col) = split_col {
-        let mut s = String::with_capacity(width * rule.len_utf8());
-        for _ in 0..col {
-            s.push(rule);
-        }
-        s.push(junction);
-        for _ in (col + 1)..width {
-            s.push(rule);
-        }
-        s
-    } else {
-        std::iter::repeat_n(rule, width).collect()
-    };
-
-    frame.render_widget(
-        Paragraph::new(Line::from(Span::styled(
-            text,
-            view.render.theme.chrome.border,
-        ))),
-        area,
-    );
 }
 
 fn render_search_bar(
@@ -156,38 +111,6 @@ fn render_search_bar(
     };
     let count_text = format!(" ({shown}/{total})");
     let icon_prefix = search_icon_prefix(&view.config.glyphs.search);
-    let is_empty = view.state.query.is_empty();
-    let full_query = if is_empty {
-        "Search sessions by title, id, model, or path..."
-    } else {
-        view.state.query.as_str()
-    };
-    let query_style = if is_empty {
-        view.render.theme.chrome.muted
-    } else {
-        view.render.theme.overlay.title
-    };
-
-    let full_width =
-        icon_prefix.width() + full_query.width() + 2 + scope_badge.width() + count_text.width();
-    if full_width <= inner_width {
-        push_scope_badge_hit(
-            area,
-            icon_prefix.width() + full_query.width() + 2,
-            scope_badge,
-            hits,
-        );
-        let spans = vec![
-            Span::styled(icon_prefix, view.render.theme.overlay.title),
-            Span::styled(full_query.to_owned(), query_style),
-            Span::styled("  ", view.render.theme.chrome.muted),
-            Span::styled(scope_badge, view.render.theme.overlay.selected),
-            Span::styled(count_text, view.render.theme.chrome.muted),
-        ];
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-        return;
-    }
-
     let icon_w = icon_prefix.width();
     if icon_w >= inner_width {
         frame.render_widget(
@@ -200,19 +123,37 @@ fn render_search_bar(
         return;
     }
 
+    let is_empty = view.state.query.is_empty();
+    let query_style = if is_empty {
+        view.render.theme.chrome.muted
+    } else {
+        view.render.theme.overlay.title
+    };
     let after_icon = inner_width - icon_w;
-    let short_query = if is_empty {
+    let badge_and_count_w = 2 + scope_badge.width() + count_text.width();
+    let full_query = if is_empty {
+        "Search sessions by title, id, model, or path..."
+    } else {
+        view.state.query.as_str()
+    };
+    let query = if full_query.width() + badge_and_count_w <= after_icon {
+        full_query
+    } else if is_empty {
         "Search..."
     } else {
         view.state.query.as_str()
     };
-    let badge_and_count_w = 2 + scope_badge.width() + count_text.width();
-    let mut spans = vec![Span::styled(icon_prefix, view.render.theme.overlay.title)];
 
+    let mut spans = vec![Span::styled(icon_prefix, view.render.theme.overlay.title)];
     if badge_and_count_w + 4 <= after_icon {
-        let query_budget = after_icon - badge_and_count_w;
-        let fitted_query = truncate_to_width(short_query, query_budget, ascii);
-        push_scope_badge_hit(area, icon_w + fitted_query.width() + 2, scope_badge, hits);
+        let fitted_query = truncate_to_width(query, after_icon - badge_and_count_w, ascii);
+        hits.push_row_span(
+            area,
+            0,
+            icon_w + fitted_query.width() + 2,
+            scope_badge.width(),
+            HitTarget::ResumeScopeToggle,
+        );
         spans.push(Span::styled(fitted_query, query_style));
         spans.push(Span::styled("  ", view.render.theme.chrome.muted));
         spans.push(Span::styled(
@@ -221,33 +162,19 @@ fn render_search_bar(
         ));
         spans.push(Span::styled(count_text, view.render.theme.chrome.muted));
     } else if count_text.width() + 4 <= after_icon {
-        let query_budget = after_icon - count_text.width();
         spans.push(Span::styled(
-            truncate_to_width(short_query, query_budget, ascii),
+            truncate_to_width(query, after_icon - count_text.width(), ascii),
             query_style,
         ));
         spans.push(Span::styled(count_text, view.render.theme.chrome.muted));
     } else {
         spans.push(Span::styled(
-            truncate_to_width(short_query, after_icon, ascii),
+            truncate_to_width(query, after_icon, ascii),
             query_style,
         ));
     }
 
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
-fn push_scope_badge_hit(inner: Rect, badge_col: usize, badge: &str, hits: &mut HitMap) {
-    let badge_rect = Rect::new(
-        inner
-            .x
-            .saturating_add(u16::try_from(badge_col).unwrap_or(u16::MAX)),
-        inner.y,
-        u16::try_from(badge.width()).unwrap_or(u16::MAX),
-        1,
-    )
-    .intersection(inner);
-    hits.push(badge_rect, HitTarget::ResumeScopeToggle);
 }
 
 fn render_session_list(
@@ -349,11 +276,15 @@ fn build_session_title_line(
     let badges_width =
         usize::from(is_current) * " [current]".width() + usize::from(is_fork) * " [fork]".width();
     let mut row1 = Vec::new();
-    let show_badges = if marker_w + title.width() + badges_width <= inner_width {
-        row1.push(Span::styled(marker, title_style));
-        row1.push(Span::styled(title.to_owned(), title_style));
-        true
-    } else if marker_w + badges_width + 4 <= inner_width {
+    let show_badges = if inner_width <= marker_w {
+        row1.push(Span::styled(
+            truncate_to_width(&marker, inner_width, ascii),
+            title_style,
+        ));
+        false
+    } else if marker_w + title.width() + badges_width <= inner_width
+        || marker_w + badges_width + 4 <= inner_width
+    {
         let title_budget = inner_width - marker_w - badges_width;
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(
@@ -361,16 +292,10 @@ fn build_session_title_line(
             title_style,
         ));
         true
-    } else if inner_width > marker_w {
+    } else {
         row1.push(Span::styled(marker, title_style));
         row1.push(Span::styled(
             truncate_to_width(title, inner_width - marker_w, ascii),
-            title_style,
-        ));
-        false
-    } else {
-        row1.push(Span::styled(
-            truncate_to_width(&marker, inner_width, ascii),
             title_style,
         ));
         false
@@ -578,15 +503,18 @@ fn render_resume_delete_prompt(
     );
     if rendered.ends_with("[y/N]") {
         let suffix_col = rendered.width().saturating_sub("[y/N]".width());
-        let base_x = inner
-            .x
-            .saturating_add(u16::try_from(suffix_col).unwrap_or(u16::MAX));
-        hits.push(
-            Rect::new(base_x, inner.y, 2, 1).intersection(inner),
+        hits.push_row_span(
+            inner,
+            0,
+            suffix_col,
+            2,
             HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(true)),
         );
-        hits.push(
-            Rect::new(base_x.saturating_add(3), inner.y, 2, 1).intersection(inner),
+        hits.push_row_span(
+            inner,
+            0,
+            suffix_col + 3,
+            2,
             HitTarget::ResumeAction(ResumeFooterAction::ConfirmDelete(false)),
         );
     }

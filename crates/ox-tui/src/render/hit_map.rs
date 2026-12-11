@@ -90,6 +90,34 @@ impl HitMap {
         self.regions.push(HitRegion { area, target });
     }
 
+    /// Records a single-row hit region at `(col_offset, row_offset)` relative to `area`, clipped
+    /// to `area`.
+    pub(crate) fn push_row_span(
+        &mut self,
+        area: Rect,
+        row_offset: usize,
+        col_offset: usize,
+        width: usize,
+        target: HitTarget,
+    ) {
+        if row_offset >= usize::from(area.height)
+            || col_offset >= usize::from(area.width)
+            || width == 0
+        {
+            return;
+        }
+        let rect = Rect::new(
+            area.x
+                .saturating_add(u16::try_from(col_offset).unwrap_or(u16::MAX)),
+            area.y
+                .saturating_add(u16::try_from(row_offset).unwrap_or(u16::MAX)),
+            u16::try_from(width).unwrap_or(u16::MAX),
+            1,
+        )
+        .intersection(area);
+        self.push(rect, target);
+    }
+
     /// Returns the topmost [`HitTarget`] covering `(col, row)` in reverse painter's order.
     pub(crate) fn hit_test(&self, col: u16, row: u16) -> Option<HitTarget> {
         self.hit_test_matching(col, row, |_| true)

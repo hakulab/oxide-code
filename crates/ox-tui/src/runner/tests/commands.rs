@@ -21,13 +21,13 @@ use rustix::process::{Pid, test_kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::{
-    ActiveTurn, LoopHandlers, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome,
-    apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
-    copy_and_report_to, format_shell_output, handle_agent_event, record_turn_usage,
-    run_local_shell_command, run_local_shell_command_with_cancel, spawn_clipboard_paste_with,
-    spawn_plugin_command, write_file_and_report,
+    ActiveTurn, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, apply_clipboard_paste_outcome,
+    apply_compact_result, apply_plugin_command_outcome, copy_and_report_to, format_shell_output,
+    handle_agent_event, record_turn_usage, run_local_shell_command,
+    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
+    write_file_and_report,
 };
-use super::noop_loop_handlers;
+use super::TestHost;
 use crate::app::{App, TranscriptEntry};
 use crate::clipboard::ClipboardContent;
 
@@ -620,7 +620,7 @@ fn apply_plugin_command_outcome_appends_transcript_entries_and_reports_errors() 
     for (name, result, exact_entry, err_substr) in cases {
         let mut app = App::new("test-model");
         let mut active_turn = idle_active_turn();
-        let mut handlers = noop_loop_handlers::<TestBackend>();
+        let mut handlers = TestHost::<TestBackend>::default();
 
         apply_plugin_command_outcome(
             PluginCommandOutcome {
@@ -659,14 +659,14 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
     let mut app = App::new("test-model");
     let mut active_turn = idle_active_turn();
     let mut started = Vec::new();
-    let mut handlers = LoopHandlers {
+    let mut host = TestHost::<TestBackend> {
         start_turn: Box::new(
             |messages: Vec<Message>, _rx: SteeringReceiver, _cancel: CancellationToken| {
                 started.push(messages);
                 Box::pin(futures_util::stream::empty()) as AgentEventStream
             },
-        ) as _,
-        ..noop_loop_handlers::<TestBackend>()
+        ),
+        ..TestHost::default()
     };
 
     apply_plugin_command_outcome(
@@ -687,9 +687,9 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
         },
         &mut app,
         &mut active_turn,
-        &mut handlers,
+        &mut host,
     );
-    drop(handlers);
+    drop(host);
     assert_eq!(started.len(), 1);
     assert!(active_turn.stream.is_some());
 }
@@ -698,7 +698,7 @@ fn apply_plugin_command_outcome_starts_prompt_turn() {
 fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_transcript() {
     let mut app = App::new("test-model");
     let mut active_turn = idle_active_turn();
-    let mut handlers = noop_loop_handlers::<TestBackend>();
+    let mut handlers = TestHost::<TestBackend>::default();
 
     let make_view = |filter: &str| {
         crate::render::plugin_view_types::CachedPluginView::from_value(serde_json::json!({
@@ -779,7 +779,7 @@ fn apply_plugin_command_outcome_opens_and_updates_plugin_view_without_appending_
 fn apply_plugin_command_outcome_falls_back_to_markdown_when_view_has_no_tabs() {
     let mut app = App::new("test-model");
     let mut active_turn = idle_active_turn();
-    let mut handlers = noop_loop_handlers::<TestBackend>();
+    let mut handlers = TestHost::<TestBackend>::default();
 
     apply_plugin_command_outcome(
         PluginCommandOutcome {

@@ -19,7 +19,7 @@ use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::UnicodeWidthStr as _;
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
@@ -62,6 +62,77 @@ pub(super) fn list_item_prefix(is_selected: bool, gutter_width: usize) -> String
     } else {
         " ".repeat(width)
     }
+}
+
+pub(super) fn inset_x(area: Rect, pad: u16) -> Rect {
+    let pad = pad.min(area.width / 2);
+    Rect::new(
+        area.x.saturating_add(pad),
+        area.y,
+        area.width.saturating_sub(pad * 2),
+        area.height,
+    )
+}
+
+pub(super) fn split_fullscreen_content(
+    content_area: Rect,
+) -> (Rect, Option<Rect>, Rect, Option<Rect>) {
+    if content_area.height >= 4 {
+        let [header, top, body, bottom] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(1),
+            Constraint::Length(1),
+        ])
+        .areas(content_area);
+        (header, Some(top), body, Some(bottom))
+    } else {
+        let [header, body] =
+            Layout::vertical([Constraint::Length(1), Constraint::Min(1)]).areas(content_area);
+        (header, None, body, None)
+    }
+}
+
+pub(super) fn render_divider(
+    frame: &mut Frame,
+    area: Rect,
+    style: Style,
+    ascii: bool,
+    junction: Option<(u16, bool)>,
+) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+
+    let rule = if ascii { '-' } else { '─' };
+    let split_col = junction.and_then(|(x, top)| {
+        (x >= area.x && x < area.x.saturating_add(area.width))
+            .then_some((usize::from(x - area.x), top))
+    });
+
+    let text: String = if let Some((col, top)) = split_col {
+        let ch = if ascii {
+            '+'
+        } else if top {
+            '┬'
+        } else {
+            '┴'
+        };
+        let mut s = String::with_capacity(width * rule.len_utf8());
+        for _ in 0..col {
+            s.push(rule);
+        }
+        s.push(ch);
+        for _ in (col + 1)..width {
+            s.push(rule);
+        }
+        s
+    } else {
+        std::iter::repeat_n(rule, width).collect()
+    };
+
+    frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
 }
 
 pub(super) fn bordered_block<'a>(
@@ -416,32 +487,14 @@ pub(super) fn visible_window(len: usize, selected: usize, max_visible: usize) ->
 
 fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let width = usize::from(area.width);
-    let ascii = config.glyphs.is_ascii();
-    let sep = &config.glyphs.status_separator;
-    let model = app.model_display_name();
-
-    let full_width = "ox".width()
-        + sep.width()
-        + model.width()
-        + app.cwd().map_or(0, |cwd| sep.width() + cwd.width());
-    if full_width <= width {
-        let mut spans = vec![
-            Span::styled("ox", ctx.theme.overlay.title),
-            Span::styled(sep.clone(), ctx.theme.chrome.muted),
-            Span::styled(model.to_owned(), ctx.theme.chrome.muted),
-        ];
-        if let Some(cwd) = app.cwd() {
-            spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
-            spans.push(Span::styled(cwd.to_owned(), ctx.theme.chrome.muted));
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-        return;
-    }
-
     if width == 0 {
         return;
     }
+    let ascii = config.glyphs.is_ascii();
+    let sep = &config.glyphs.status_separator;
+    let model = app.model_display_name();
     let ox_w = "ox".width();
+
     if ox_w + sep.width() >= width {
         let fitted = truncate_to_width("ox", width, ascii);
         frame.render_widget(
@@ -457,7 +510,8 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     ];
     let after_ox = width - ox_w - sep.width();
     if let Some(cwd) = app.cwd()
-        && model.width() + sep.width() + 4 <= after_ox
+        && (model.width() + sep.width() + cwd.width() <= after_ox
+            || model.width() + sep.width() + 4 <= after_ox)
     {
         let cwd_budget = after_ox - model.width() - sep.width();
         spans.push(Span::styled(model.to_owned(), ctx.theme.chrome.muted));
@@ -594,29 +648,12 @@ fn render_activity_indicator(
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
         AppStatus::RunningTool(name) => format!("Running {name}..."),
     };
-    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
     let width = usize::from(area.width);
-    let spinner_prefix = format!("{spinner} ");
-    let elapsed = app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)"));
-    let total_width = spinner_prefix.width()
-        + label.width()
-        + elapsed.as_deref().map_or(0, UnicodeWidthStr::width);
-
-    if total_width <= width {
-        let mut spans = vec![
-            Span::styled(spinner_prefix, ctx.theme.tool.running),
-            Span::styled(label, ctx.theme.overlay.title),
-        ];
-        if let Some(secs_text) = elapsed {
-            spans.push(Span::styled(secs_text, ctx.theme.chrome.muted));
-        }
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
-        return;
-    }
-
     if width == 0 {
         return;
     }
+    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+    let spinner_prefix = format!("{spinner} ");
     let prefix_w = spinner_prefix.width();
     if prefix_w >= width {
         frame.render_widget(
@@ -629,10 +666,11 @@ fn render_activity_indicator(
         return;
     }
 
+    let elapsed = app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)"));
     let remaining = width - prefix_w;
     let mut spans = vec![Span::styled(spinner_prefix, ctx.theme.tool.running)];
     if let Some(secs_text) = elapsed
-        && secs_text.width() + 4 <= remaining
+        && (label.width() + secs_text.width() <= remaining || secs_text.width() + 4 <= remaining)
     {
         let label_budget = remaining - secs_text.width();
         spans.push(Span::styled(

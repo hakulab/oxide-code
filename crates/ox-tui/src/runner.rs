@@ -98,6 +98,102 @@ where
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
 
+/// Host callbacks decoupling the async TUI event loop from [`Agent`] and terminal hooks.
+trait RunnerHost<B: Backend> {
+    fn start_turn(
+        &mut self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+        cancel: CancellationToken,
+    ) -> AgentEventStream;
+
+    fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
+
+    fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
+
+    fn fork_session(
+        &mut self,
+        turn: Option<usize>,
+    ) -> Result<Option<(String, Option<Vec<Message>>)>>;
+
+    fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>>;
+
+    fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
+
+    fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
+
+    fn on_resume(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
+}
+
+struct AgentHost {
+    agent: Agent,
+    mouse_capture: bool,
+    keyboard_enhancement: bool,
+}
+
+impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
+    fn start_turn(
+        &mut self,
+        messages: Vec<Message>,
+        steering: SteeringReceiver,
+        cancel: CancellationToken,
+    ) -> AgentEventStream {
+        self.agent.run(
+            messages,
+            RunOptions::default()
+                .with_steering(steering)
+                .with_cancel(cancel),
+        )
+    }
+
+    fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String> {
+        rewind_agent_session(&self.agent, turn_index)
+    }
+
+    fn open_editor(
+        &mut self,
+        terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+        initial: &str,
+    ) -> Result<EditorOutcome> {
+        suspend_and_edit(
+            terminal,
+            initial,
+            self.mouse_capture,
+            self.keyboard_enhancement,
+        )
+    }
+
+    fn fork_session(
+        &mut self,
+        turn: Option<usize>,
+    ) -> Result<Option<(String, Option<Vec<Message>>)>> {
+        fork_agent_session(&mut self.agent, turn)
+    }
+
+    fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>> {
+        switch_agent_session(&mut self.agent, session_id)
+    }
+
+    fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_> {
+        Box::pin(async move {
+            let mut messages = messages;
+            let outcome = self
+                .agent
+                .compact(&mut messages, CompactionTrigger::Manual, focus.as_deref())
+                .await?;
+            Ok((messages, outcome))
+        })
+    }
+
+    fn on_suspend(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        suspend_and_resume(terminal, self.mouse_capture, self.keyboard_enhancement)
+    }
+
+    fn on_resume(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
+        resume_terminal(terminal, self.mouse_capture, self.keyboard_enhancement)
+    }
+}
+
 /// Runs the interactive terminal UI with a preconfigured [`App`] until the user quits.
 pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     if app.session_store().is_none()
@@ -111,62 +207,17 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
     let mut signals = unix_signal_stream()?;
-    let agent = tokio::sync::Mutex::new(agent);
-    let agent_ref = &agent;
+    let host = AgentHost {
+        agent,
+        mouse_capture,
+        keyboard_enhancement,
+    };
     run_loop(
         guard.terminal_mut(),
         &mut app,
         &mut events,
         &mut signals,
-        LoopHandlers {
-            start_turn: |messages, steering, cancel| {
-                agent_ref
-                    .try_lock()
-                    .expect("agent is not concurrently locked")
-                    .run(
-                        messages,
-                        RunOptions::default()
-                            .with_steering(steering)
-                            .with_cancel(cancel),
-                    )
-            },
-            on_rewind: |turn_index| {
-                let agent = agent_ref
-                    .try_lock()
-                    .expect("agent is not concurrently locked");
-                rewind_agent_session(&agent, turn_index)
-            },
-            open_editor: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>, initial: &str| {
-                suspend_and_edit(terminal, initial, mouse_capture, keyboard_enhancement)
-            },
-            fork_session: |turn| {
-                let mut agent = agent_ref
-                    .try_lock()
-                    .expect("agent is not concurrently locked");
-                fork_agent_session(&mut agent, turn)
-            },
-            switch_session: |session_id: &str| {
-                let mut agent = agent_ref
-                    .try_lock()
-                    .expect("agent is not concurrently locked");
-                switch_agent_session(&mut agent, session_id)
-            },
-            on_compact: |focus: Option<String>, mut messages: Vec<Message>| -> CompactFuture<'_> {
-                Box::pin(async move {
-                    let mut agent = agent_ref.lock().await;
-                    let outcome = agent
-                        .compact(&mut messages, CompactionTrigger::Manual, focus.as_deref())
-                        .await?;
-                    Ok((messages, outcome))
-                })
-            },
-            on_suspend: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| {
-                suspend_and_resume(terminal, mouse_capture, keyboard_enhancement)
-            },
-            on_resume: |terminal: &mut Terminal<CrosstermBackend<io::Stdout>>| {
-                resume_terminal(terminal, mouse_capture, keyboard_enhancement)
-            },
-        },
+        host,
     )
     .await
 }
@@ -263,17 +314,6 @@ impl Drop for ActiveTurn {
     }
 }
 
-struct LoopHandlers<F, R, E, K, W, C, U, M> {
-    start_turn: F,
-    on_rewind: R,
-    open_editor: E,
-    fork_session: K,
-    switch_session: W,
-    on_compact: C,
-    on_suspend: U,
-    on_resume: M,
-}
-
 struct ShellCommandOutcome {
     command: String,
     output: String,
@@ -337,13 +377,13 @@ impl Drop for CancelOnDrop {
     }
 }
 
-struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
+struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     terminal: &'ctx mut Terminal<B>,
     terminal_size: &'ctx mut (u16, u16),
     plugin_view_resize_deadline: &'ctx mut Option<Instant>,
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
-    handlers: &'ctx mut LoopHandlers<F, R, E, K, W, C, U, M>,
+    host: &'ctx mut H,
     background_tx: &'ctx BackgroundSenders,
     shell_cancel: &'ctx CancelOnDrop,
 }
@@ -352,26 +392,19 @@ struct LoopContext<'ctx, B: Backend, F, R, E, K, W, C, U, M> {
     clippy::too_many_lines,
     reason = "top-level tokio::select! event loop multiplexing terminal, agent, timer, and plugin channels"
 )]
-async fn run_loop<'a, B, S, Sig, F, R, E, K, W, C, U, M>(
+async fn run_loop<B, S, Sig, H>(
     terminal: &mut Terminal<B>,
     app: &mut App,
     events: &mut S,
     signals: &mut Sig,
-    mut handlers: LoopHandlers<F, R, E, K, W, C, U, M>,
+    mut host: H,
 ) -> Result<()>
 where
     B: SyncOutputBackend,
     B::Error: Send + Sync + 'static,
     S: Stream<Item = io::Result<Event>> + Unpin,
     Sig: Stream<Item = SignalEvent> + Unpin,
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize) -> Result<(), String>,
-    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
-    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
-    W: FnMut(&str) -> Result<Vec<Message>>,
-    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
-    U: FnMut(&mut Terminal<B>) -> Result<()>,
-    M: FnMut(&mut Terminal<B>) -> Result<()>,
+    H: RunnerHost<B>,
 {
     let initial_size = terminal.size()?;
     let mut terminal_size = (initial_size.width, initial_size.height);
@@ -411,7 +444,7 @@ where
                     break;
                 }
                 Some(SignalEvent::Continue) => {
-                    (handlers.on_resume)(terminal)?;
+                    host.on_resume(terminal)?;
                     let size = terminal.size()?;
                     terminal_size = (size.width, size.height);
                     redraw.needs_redraw = true;
@@ -426,7 +459,7 @@ where
                     plugin_view_resize_deadline: &mut plugin_view_resize_deadline,
                     app,
                     active_turn: &mut active_turn,
-                    handlers: &mut handlers,
+                    host: &mut host,
                     background_tx: &background_tx,
                     shell_cancel: &shell_cancel,
                 };
@@ -455,7 +488,7 @@ where
             }
 
             Some(outcome) = background_rx.plugin_cmd.recv() => {
-                apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut handlers);
+                apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut host);
                 redraw.needs_redraw = true;
             }
 
@@ -591,20 +624,14 @@ async fn sleep_until_optional(deadline: Option<Instant>) {
     }
 }
 
-async fn handle_terminal_event<'a, B, F, R, E, K, W, C, U, M>(
+async fn handle_terminal_event<B, H>(
     maybe_event: Option<io::Result<Event>>,
-    ctx: &mut LoopContext<'_, B, F, R, E, K, W, C, U, M>,
+    ctx: &mut LoopContext<'_, B, H>,
 ) -> Result<LoopControl>
 where
     B: Backend,
     B::Error: Send + Sync + 'static,
-    F: FnMut(Vec<Message>, SteeringReceiver, CancellationToken) -> AgentEventStream,
-    R: FnMut(usize) -> Result<(), String>,
-    E: FnMut(&mut Terminal<B>, &str) -> Result<EditorOutcome>,
-    K: FnMut(Option<usize>) -> Result<Option<(String, Option<Vec<Message>>)>>,
-    W: FnMut(&str) -> Result<Vec<Message>>,
-    C: FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a>,
-    U: FnMut(&mut Terminal<B>) -> Result<()>,
+    H: RunnerHost<B>,
 {
     let Some(event_result) = maybe_event else {
         return Ok(LoopControl::Break);

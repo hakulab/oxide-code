@@ -8,7 +8,7 @@ use ox_core::session::{SessionStore, SessionSummary};
 
 use super::events::messages_to_transcript_entries;
 use super::{App, AppAction, FullscreenMode, ResumeState};
-use crate::input::plain_char;
+use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 
 /// Number of recent active messages loaded for the `/resume` preview pane.
 const RESUME_PREVIEW_LIMIT: usize = 12;
@@ -180,16 +180,9 @@ impl ResumeState {
                 }
             }
 
-            (KeyCode::Backspace, KeyModifiers::NONE) => {
-                self.query.pop();
-                self.selected = 0;
-                self.refresh_preview(cwd, store);
-                ResumeOutcome::Continue
-            }
-
             _ => {
-                if let Some(ch) = plain_char(key) {
-                    self.query.push(ch);
+                let mut cursor = self.query.len();
+                if handle_text_cursor_key(&mut self.query, &mut cursor, key) {
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
                 }
@@ -299,13 +292,7 @@ impl ResumeState {
         store: Option<&Arc<Mutex<SessionStore>>>,
     ) {
         let filtered_len = self.filtered_sessions(cwd).len();
-        if filtered_len == 0 {
-            self.selected = 0;
-        } else if delta < 0 {
-            self.selected = self.selected.saturating_sub(delta.unsigned_abs());
-        } else {
-            self.selected = (self.selected + delta.unsigned_abs()).min(filtered_len - 1);
-        }
+        self.selected = clamp_move(self.selected, delta, filtered_len);
         self.refresh_preview(cwd, store);
     }
 
@@ -397,17 +384,10 @@ impl ResumeState {
                 self.refresh_preview(cwd, store);
             }
 
-            (KeyCode::Backspace, KeyModifiers::NONE) => {
-                if let Some((_, draft)) = self.renaming.as_mut() {
-                    draft.pop();
-                }
-            }
-
             _ => {
-                if let Some(ch) = plain_char(key)
-                    && let Some((_, draft)) = self.renaming.as_mut()
-                {
-                    draft.push(ch);
+                if let Some((_, draft)) = self.renaming.as_mut() {
+                    let mut cursor = draft.len();
+                    _ = handle_text_cursor_key(draft, &mut cursor, key);
                 }
             }
         }

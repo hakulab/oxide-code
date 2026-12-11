@@ -13,12 +13,15 @@ use ratatui::widgets::Paragraph;
 use crate::app::{App, RewindState, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, MarkdownOptions, render_markdown_incremental};
-use crate::render::wrapping::{WrapOptions, wrap_line, wrap_owned_line};
+use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
 
 /// Maximum number of output lines shown for a collapsed shell transcript entry.
 const SHELL_COLLAPSED_LINES: usize = 3;
+
+/// Maximum display columns shown for a collapsed thinking preview line.
+const THINKING_PREVIEW_MAX_COLS: usize = 60;
 
 #[derive(Clone, Copy)]
 struct TranscriptCtx<'a> {
@@ -446,7 +449,7 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
     let collapsed = if ctx.render.expanded {
         None
     } else {
-        collapsed_thinking_preview(trimmed, &ctx.config.glyphs.tool_collapsed)
+        collapsed_thinking_preview(trimmed, &ctx.config.glyphs.tool_collapsed, ctx.ascii)
     };
     let rendered = collapsed.as_deref().unwrap_or(trimmed);
 
@@ -461,7 +464,11 @@ fn render_thinking_entry(out: &mut Vec<Line<'static>>, text: &str, ctx: Transcri
     );
 }
 
-fn collapsed_thinking_preview(trimmed: &str, collapsed_marker: &str) -> Option<String> {
+fn collapsed_thinking_preview(
+    trimmed: &str,
+    collapsed_marker: &str,
+    ascii: bool,
+) -> Option<String> {
     let mut lines = trimmed.split('\n');
     let first_raw = lines.next()?;
     let extra_lines = lines.count();
@@ -475,9 +482,12 @@ fn collapsed_thinking_preview(trimmed: &str, collapsed_marker: &str) -> Option<S
             .lines()
             .map(str::trim)
             .find(|line| !line.is_empty())
-            .map_or_else(|| "...".to_owned(), truncate_preview)
+            .map_or_else(
+                || "...".to_owned(),
+                |line| truncate_to_width(line, THINKING_PREVIEW_MAX_COLS, ascii),
+            )
     } else {
-        truncate_preview(first)
+        truncate_to_width(first, THINKING_PREVIEW_MAX_COLS, ascii)
     };
     let noun = if extra_lines == 1 { "line" } else { "lines" };
     Some(format!(
@@ -711,15 +721,5 @@ fn push_prefixed_wrapped_lines<'a>(
             &rest_options
         };
         out.extend(wrap_line(&line, options));
-    }
-}
-
-fn truncate_preview(line: &str) -> String {
-    let mut chars = line.chars();
-    let preview: String = chars.by_ref().take(60).collect();
-    if chars.next().is_some() {
-        format!("{preview}...")
-    } else {
-        preview
     }
 }

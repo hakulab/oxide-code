@@ -220,35 +220,30 @@ fn read_macos_clipboard_image() -> Result<Option<ClipboardContent>> {
     let tmp = tempfile::NamedTempFile::new().context("failed to create temp clipboard file")?;
 
     let script = indoc! {r#"
+        on writeImg(imgData, outPath, mime)
+          set f to open for access POSIX file outPath with write permission
+          try
+            set eof f to 0
+            write imgData to f
+            close access f
+            return mime
+          on error
+            try
+              close access f
+            end try
+            return ""
+          end try
+        end writeImg
+
         on run argv
           set outPath to item 1 of argv
           try
-            set imgData to the clipboard as «class PNGf»
-            set f to open for access POSIX file outPath with write permission
-            try
-              set eof f to 0
-              write imgData to f
-              close access f
-              return "image/png"
-            on error
-              try
-                close access f
-              end try
-            end try
+            set res to my writeImg(the clipboard as «class PNGf», outPath, "image/png")
+            if res is not "" then return res
           end try
           try
-            set imgData to the clipboard as JPEG picture
-            set f to open for access POSIX file outPath with write permission
-            try
-              set eof f to 0
-              write imgData to f
-              close access f
-              return "image/jpeg"
-            on error
-              try
-                close access f
-              end try
-            end try
+            set res to my writeImg(the clipboard as JPEG picture, outPath, "image/jpeg")
+            if res is not "" then return res
           end try
           return ""
         end run
@@ -311,13 +306,29 @@ fn read_unix_clipboard_with(
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<ClipboardContent> {
     if wayland.is_some_and(|val| !val.trim().is_empty())
-        && let Some(content) = read_wayland_clipboard_with(run)?
+        && let Some(content) = read_cli_clipboard(
+            "wl-paste",
+            "Wayland",
+            &["--list-types"],
+            &["--no-newline", "--type"],
+            &[],
+            &["--no-newline"],
+            run,
+        )?
     {
         return Ok(content);
     }
 
     if display.is_some_and(|val| !val.trim().is_empty())
-        && let Some(content) = read_x11_clipboard_with(run)?
+        && let Some(content) = read_cli_clipboard(
+            "xclip",
+            "X11",
+            &["-selection", "clipboard", "-t", "TARGETS", "-o"],
+            &["-selection", "clipboard", "-t"],
+            &["-o"],
+            &["-selection", "clipboard", "-o"],
+            run,
+        )?
     {
         return Ok(content);
     }
@@ -341,58 +352,41 @@ fn pick_preferred_image_mime(targets_output: &str) -> Option<&'static str> {
 }
 
 #[cfg(any(test, not(target_os = "macos")))]
-fn read_wayland_clipboard_with(
+fn read_cli_clipboard(
+    program: &str,
+    label: &str,
+    list_args: &[&str],
+    image_prefix: &[&str],
+    image_suffix: &[&str],
+    text_args: &[&str],
     run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
 ) -> Result<Option<ClipboardContent>> {
-    let Ok((true, types_bytes)) = run("wl-paste", &["--list-types"]) else {
+    let Ok((true, types_bytes)) = run(program, list_args) else {
         return Ok(None);
     };
 
     let types = String::from_utf8_lossy(&types_bytes);
     if let Some(mime) = pick_preferred_image_mime(&types) {
-        let (ok, stdout) = run("wl-paste", &["--no-newline", "--type", mime])
-            .context("failed to invoke `wl-paste` for image")?;
-        if ok && !stdout.is_empty() {
-            return Ok(Some(decode_clipboard_image(mime, stdout)?));
-        }
-    }
-
-    let (ok, stdout) = run("wl-paste", &["--no-newline"]).context("failed to invoke `wl-paste`")?;
-    if ok && !stdout.is_empty() {
-        let text = String::from_utf8(stdout).context("`wl-paste` output is not valid UTF-8")?;
-        return Ok(Some(ClipboardContent::Text(text)));
-    }
-
-    bail!("Wayland clipboard is empty")
-}
-
-#[cfg(any(test, not(target_os = "macos")))]
-fn read_x11_clipboard_with(
-    run: &mut impl FnMut(&str, &[&str]) -> io::Result<(bool, Vec<u8>)>,
-) -> Result<Option<ClipboardContent>> {
-    let Ok((true, targets_bytes)) =
-        run("xclip", &["-selection", "clipboard", "-t", "TARGETS", "-o"])
-    else {
-        return Ok(None);
-    };
-
-    let targets = String::from_utf8_lossy(&targets_bytes);
-    if let Some(mime) = pick_preferred_image_mime(&targets) {
-        let (ok, stdout) = run("xclip", &["-selection", "clipboard", "-t", mime, "-o"])
-            .context("failed to invoke `xclip` for image")?;
+        let mut args = Vec::with_capacity(image_prefix.len() + 1 + image_suffix.len());
+        args.extend_from_slice(image_prefix);
+        args.push(mime);
+        args.extend_from_slice(image_suffix);
+        let (ok, stdout) = run(program, &args)
+            .with_context(|| format!("failed to invoke `{program}` for image"))?;
         if ok && !stdout.is_empty() {
             return Ok(Some(decode_clipboard_image(mime, stdout)?));
         }
     }
 
     let (ok, stdout) =
-        run("xclip", &["-selection", "clipboard", "-o"]).context("failed to invoke `xclip`")?;
+        run(program, text_args).with_context(|| format!("failed to invoke `{program}`"))?;
     if ok && !stdout.is_empty() {
-        let text = String::from_utf8(stdout).context("`xclip` output is not valid UTF-8")?;
+        let text = String::from_utf8(stdout)
+            .with_context(|| format!("`{program}` output is not valid UTF-8"))?;
         return Ok(Some(ClipboardContent::Text(text)));
     }
 
-    bail!("X11 clipboard is empty")
+    bail!("{label} clipboard is empty")
 }
 
 #[cfg(any(test, not(target_os = "macos")))]

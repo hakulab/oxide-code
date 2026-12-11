@@ -279,55 +279,39 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = (Option<PluginTransport>, bool)>,
 {
-    if transport.is_none() {
-        let (conn, missing) = connect().await;
-        *binary_missing |= missing;
-        *transport = conn;
+    for attempt in 0..2 {
         if transport.is_none() {
-            return Vec::new();
-        }
-    }
-
-    let id = *next_id;
-    *next_id = next_id.wrapping_add(1);
-    if let Some(conn) = transport.as_mut() {
-        match tokio::time::timeout(timeout, conn.render(id, input)).await {
-            Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
-            Ok(Err(err)) => {
-                tracing::debug!(
-                    error = %format_args!("{err:#}"),
-                    "statusline plugin render failed; reconnecting"
-                );
-            }
-            Err(_) => {
-                tracing::debug!("statusline plugin render timed out; reconnecting");
+            let (conn, missing) = connect().await;
+            *binary_missing |= missing;
+            *transport = conn;
+            if transport.is_none() {
+                if attempt > 0 {
+                    tracing::debug!("statusline plugin reconnect failed");
+                }
+                return Vec::new();
             }
         }
-    }
 
-    let (conn, missing) = connect().await;
-    *binary_missing |= missing;
-    *transport = conn;
-    let retry_id = *next_id;
-    *next_id = next_id.wrapping_add(1);
-    if let Some(conn) = transport.as_mut() {
-        match tokio::time::timeout(timeout, conn.render(retry_id, input)).await {
-            Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
-            Ok(Err(err)) => {
-                tracing::debug!(
-                    error = %format_args!("{err:#}"),
-                    "statusline plugin render failed after reconnect"
-                );
-            }
-            Err(_) => {
-                tracing::debug!("statusline plugin render timed out after reconnect");
+        let id = *next_id;
+        *next_id = next_id.wrapping_add(1);
+        if let Some(conn) = transport.as_mut() {
+            match tokio::time::timeout(timeout, conn.render(id, input)).await {
+                Ok(Ok(output)) => return parse_ansi_lines(&output.lines),
+                Ok(Err(err)) => {
+                    tracing::debug!(
+                        attempt,
+                        error = %format_args!("{err:#}"),
+                        "statusline plugin render failed"
+                    );
+                }
+                Err(_) => {
+                    tracing::debug!(attempt, "statusline plugin render timed out");
+                }
             }
         }
-    } else {
-        tracing::debug!("statusline plugin reconnect failed");
+        *transport = None;
     }
 
-    *transport = None;
     Vec::new()
 }
 

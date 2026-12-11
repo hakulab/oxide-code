@@ -30,6 +30,7 @@ serde_json.workspace = true
 syntect.workspace = true
 tempfile.workspace = true
 textwrap.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["net", "signal"] }
 toml.workspace = true
 tracing.workspace = true

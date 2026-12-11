@@ -78,15 +78,13 @@ pub(super) fn render_completion_popup(
         .iter()
         .enumerate()
         .map(|(offset, candidate)| {
-            if offset < usize::from(inner.height) {
-                let y = inner
-                    .y
-                    .saturating_add(u16::try_from(offset).unwrap_or(u16::MAX));
-                hits.push(
-                    Rect::new(inner.x, y, inner.width, 1),
-                    HitTarget::CompletionRow(start + offset),
-                );
-            }
+            hits.push_row_span(
+                inner,
+                offset,
+                0,
+                usize::from(inner.width),
+                HitTarget::CompletionRow(start + offset),
+            );
             let is_selected = start + offset == trigger.selected;
             let row_style = if is_selected {
                 ctx.theme.overlay.selected
@@ -106,6 +104,9 @@ fn fit_completion_row(
     row_style: Style,
     layout: &CompletionRowLayout,
 ) -> Line<'static> {
+    if layout.inner_width == 0 {
+        return Line::default();
+    }
     let marker = if is_selected { "> " } else { "  " };
     let display_tag = layout
         .show_source_tag
@@ -115,41 +116,6 @@ fn fit_completion_row(
     } else {
         2
     };
-    let full_desc_width = if candidate.description.is_empty() {
-        0
-    } else {
-        layout
-            .text_col_width
-            .saturating_sub(candidate.insert_text.width())
-            + 2
-            + candidate.description.width()
-    };
-    let full_width = prefix_width + candidate.insert_text.width() + full_desc_width;
-
-    if full_width <= layout.inner_width {
-        let mut spans = vec![Span::styled(marker, row_style)];
-        if let Some(tag) = display_tag {
-            let tag_pad = " ".repeat(layout.tag_col_width.saturating_sub(tag.width()));
-            spans.push(Span::styled(format!("{tag}{tag_pad} "), row_style));
-        }
-        spans.push(Span::styled(candidate.insert_text.clone(), row_style));
-        if !candidate.description.is_empty() {
-            let text_pad = " ".repeat(
-                layout
-                    .text_col_width
-                    .saturating_sub(candidate.insert_text.width()),
-            );
-            spans.push(Span::styled(
-                format!("{text_pad}  {}", candidate.description),
-                row_style,
-            ));
-        }
-        return Line::from(spans);
-    }
-
-    if layout.inner_width == 0 {
-        return Line::default();
-    }
     if prefix_width >= layout.inner_width {
         let raw = display_tag.map_or_else(|| marker.to_owned(), |tag| format!("{marker}{tag}"));
         let compact = truncate_to_width(&raw, layout.inner_width, layout.ascii);

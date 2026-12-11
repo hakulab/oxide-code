@@ -341,7 +341,7 @@ impl App {
                     .and_then(|effect| self.apply_command_effect(effect))
             }
 
-            PaletteTarget::KeyAction(action) => self.execute_command_id(action),
+            PaletteTarget::KeyAction(action) => self.execute_command_id(action, Instant::now()),
         }
     }
 
@@ -446,17 +446,11 @@ impl App {
         candidate.push(chord);
 
         match self.keymap.resolve_sequence(&candidate) {
-            KeyMatch::Exact(CommandId::Interrupt) => {
-                ChordDispatch::Handled(self.handle_interrupt_key(now))
-            }
-            KeyMatch::Exact(CommandId::DeleteOrEof) => {
-                let action = self.handle_delete_or_eof_key(now);
-                self.refresh_trigger();
-                ChordDispatch::Handled(action)
-            }
             KeyMatch::Exact(command) => {
-                self.pending_quit = None;
-                let action = self.execute_command_id(command);
+                if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
+                    self.pending_quit = None;
+                }
+                let action = self.execute_command_id(command, now);
                 self.refresh_trigger();
                 ChordDispatch::Handled(action)
             }
@@ -495,11 +489,11 @@ impl App {
         }
     }
 
-    fn execute_command_id(&mut self, command: CommandId) -> Option<AppAction> {
+    fn execute_command_id(&mut self, command: CommandId, now: Instant) -> Option<AppAction> {
         match command {
             CommandId::Suspend => Some(AppAction::Suspend),
-            CommandId::Interrupt => self.handle_interrupt_key(Instant::now()),
-            CommandId::DeleteOrEof => self.handle_delete_or_eof_key(Instant::now()),
+            CommandId::Interrupt => self.handle_interrupt_key(now),
+            CommandId::DeleteOrEof => self.handle_delete_or_eof_key(now),
             CommandId::Quit => {
                 self.should_quit = true;
                 Some(AppAction::Quit)
