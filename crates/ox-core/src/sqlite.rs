@@ -1,7 +1,6 @@
 //! Shared SQLite connection setup, schema version guard, and timestamp helpers.
 
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -27,12 +26,12 @@ where
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
 
-    set_private_file_mode(path).map_err(|source| map_dir_err(path.to_path_buf(), source))?;
+    fs::set_private_file_mode(path).map_err(|source| map_dir_err(path.to_path_buf(), source))?;
     for suffix in ["-wal", "-shm"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
         let sidecar_path = PathBuf::from(sidecar);
-        if let Err(err) = set_private_file_mode(&sidecar_path)
+        if let Err(err) = fs::set_private_file_mode(&sidecar_path)
             && err.kind() != io::ErrorKind::NotFound
         {
             tracing::debug!(
@@ -44,10 +43,6 @@ where
     }
 
     Ok(conn)
-}
-
-fn set_private_file_mode(path: &Path) -> io::Result<()> {
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
 }
 
 /// Opens an ephemeral in-memory SQLite database with the shared busy timeout configured.

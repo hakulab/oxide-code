@@ -363,22 +363,6 @@ mod tests {
         assert_eq!(responses[2].result, Some(json!({})));
     }
 
-    #[test]
-    fn parse_optional_params_handles_null_valid_and_malformed() {
-        let defaulted: SampleParams =
-            parse_optional_params("initialize", Value::Null).expect("null should use default");
-        assert_eq!(defaulted, SampleParams { limit: None });
-
-        let parsed: SampleParams =
-            parse_optional_params("initialize", json!({ "limit": 10 })).expect("valid params");
-        assert_eq!(parsed, SampleParams { limit: Some(10) });
-
-        let err = parse_optional_params::<SampleParams>("initialize", json!({ "limit": "bad" }))
-            .expect_err("malformed params should fail");
-        assert_eq!(err.code, INVALID_PARAMS);
-        assert!(err.message.contains("invalid initialize params"));
-    }
-
     async fn read_response<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Response {
         let line = read_line(reader).await.expect("read").expect("line");
         serde_json::from_str(&line).expect("parse response")
@@ -467,6 +451,22 @@ mod tests {
         assert_eq!(second_shutdown_line.result, Some(json!({})));
 
         server.await.expect("join server").expect("server ok");
+    }
+
+    #[test]
+    fn parse_optional_params_handles_null_valid_and_malformed() {
+        let defaulted: SampleParams =
+            parse_optional_params("initialize", Value::Null).expect("null should use default");
+        assert_eq!(defaulted, SampleParams { limit: None });
+
+        let parsed: SampleParams =
+            parse_optional_params("initialize", json!({ "limit": 10 })).expect("valid params");
+        assert_eq!(parsed, SampleParams { limit: Some(10) });
+
+        let err = parse_optional_params::<SampleParams>("initialize", json!({ "limit": "bad" }))
+            .expect_err("malformed params should fail");
+        assert_eq!(err.code, INVALID_PARAMS);
+        assert!(err.message.contains("invalid initialize params"));
     }
 
     #[derive(Debug, Default, PartialEq, Eq, Deserialize)]

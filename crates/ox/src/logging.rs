@@ -193,11 +193,7 @@ struct RotatingFileWriter {
 impl RotatingFileWriter {
     /// Opens or creates `path` for appending, creating parent directories as needed.
     fn open(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            ox_fs::ensure_private_dir(parent)?;
-        }
+        ox_fs::ensure_private_parent_dir(&path)?;
 
         let file = open_log_file(&path)?;
         let current_size = file.metadata().map_or(0, |meta| meta.len());
