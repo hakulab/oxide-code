@@ -79,8 +79,7 @@ pub enum MemoryError {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MemoryMode {
-    /// Store project memory under `$XDG_DATA_HOME/ox/memory/<project-key>/` (fallback
-    /// `~/.local/share/ox/memory/<project-key>/`).
+    /// Store project memory under `$XDG_DATA_HOME/ox/memory/<project-key>/`.
     #[default]
     Global,
     /// Store project memory inside the repository at `<project-root>/.ox/memory/`.
@@ -110,10 +109,7 @@ pub struct MemoryEntry {
     pub is_index: bool,
 }
 
-/// Resolves the default root directory for all project memories.
-///
-/// Uses `$XDG_DATA_HOME/ox/memory` when `XDG_DATA_HOME` is non-empty, falling back to
-/// `$HOME/.local/share/ox/memory`.
+/// Resolves the default root directory for all project memories (`$XDG_DATA_HOME/ox/memory`).
 pub fn default_memory_root() -> Result<PathBuf, MemoryError> {
     xdg::data_home()
         .map(|dir| dir.join("ox").join("memory"))
@@ -183,8 +179,7 @@ impl MemoryStore {
     /// Resolution precedence:
     /// 1. `config.dir` when set (used as-is if absolute, or joined to `project_root` if relative).
     /// 2. `<project_root>/.ox/memory` when `config.mode` is [`MemoryMode::Local`].
-    /// 3. `$XDG_DATA_HOME/ox/memory/<project-key>` (or `~/.local/share/ox/memory/<project-key>`)
-    ///    when `config.mode` is [`MemoryMode::Global`].
+    /// 3. `$XDG_DATA_HOME/ox/memory/<project-key>` when `config.mode` is [`MemoryMode::Global`].
     pub fn resolve(
         project_root: impl AsRef<Path>,
         config: &MemoryConfig,

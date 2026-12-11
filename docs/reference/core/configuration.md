@@ -7,7 +7,9 @@ description: Read-only TOML configuration discovery, layering, drop-ins, and sch
 
 1. `-c` / `--config <path>`
 2. `OX_CONFIG` environment variable
-3. XDG auto-discovery (`$XDG_CONFIG_HOME/ox/config.toml`, falling back to `~/.config/ox/config.toml` when `$XDG_CONFIG_HOME` is unset or empty)
+3. `$XDG_CONFIG_HOME/ox/config.toml`
+
+Paths using `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, and `$XDG_STATE_HOME` follow the XDG Base Directory Specification (`~/.config`, `~/.local/share`, and `~/.local/state` when unset or empty).
 
 Configuration loading is strictly read-only: `ox` follows symlinks and never creates or mutates files inside its configuration directory, so Nix, Home Manager, or dotfile-managed read-only trees work without wrapper scripts.
 
