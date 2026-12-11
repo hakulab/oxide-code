@@ -17,6 +17,7 @@ use ox_core::config::{
 use ox_core::hooks::HookConfig;
 use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
+use ox_core::prompt::AGENTS_FILENAME;
 
 const CONFIG_DIR_NAME: &str = "ox";
 const CONFIG_FILENAME: &str = "config.toml";
@@ -40,6 +41,10 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) memory: MemoryConfig,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
+    pub(crate) user_skills_dir: Option<PathBuf>,
+    pub(crate) package_skill_dirs: Vec<PathBuf>,
+    pub(crate) prompt_dirs: Vec<PathBuf>,
+    pub(crate) instruction_files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Default)]
@@ -129,6 +134,11 @@ pub(crate) fn resolve_default_config_path() -> Option<PathBuf> {
 }
 
 pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<ResolvedRuntime> {
+    let default_config_dir = lookup
+        .default_config_path
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
     let user_catalog_path = user_catalog_path_from_config(lookup.default_config_path.as_deref());
     let catalog = load_model_catalog(user_catalog_path.as_deref(), lookup.project_root)?;
 
@@ -163,6 +173,17 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         .to_owned();
     let catalog_entry = catalog.get(&model);
     let reasoning_effort = catalog.clamp_reasoning_effort(&model, lookup.reasoning_effort_arg);
+    let mut extensions = WorkspaceExtensions::default();
+    if let Some(dir) = default_config_dir {
+        let prompts_dir = dir.join("prompts");
+        if prompts_dir.is_dir() {
+            extensions.prompt_dirs.push(prompts_dir);
+        }
+        let instructions_file = dir.join(AGENTS_FILENAME);
+        if instructions_file.is_file() {
+            extensions.instruction_files.push(instructions_file);
+        }
+    }
 
     Ok(ResolvedRuntime {
         model: ModelRuntime {
@@ -186,7 +207,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
             reasoning_effort,
             catalog_model: catalog_entry.cloned(),
         },
-        extensions: WorkspaceExtensions::default(),
+        extensions,
         tui: RawTuiConfig::default(),
     })
 }
@@ -216,6 +237,14 @@ fn resolve_runtime_from_config(
     } else {
         None
     };
+    let user_skills_dir = loaded.skills_dir.clone();
+    let package_skill_dirs = loaded
+        .package_roots
+        .iter()
+        .filter_map(|pkg| pkg.skills_dir.clone())
+        .collect();
+    let prompt_dirs = loaded.prompt_dirs();
+    let instruction_files = loaded.instruction_files();
     let cfg = loaded.config;
 
     let model_key = select_model_key(&cfg, path, lookup.model_arg, lookup.profile_arg)?;
@@ -262,6 +291,10 @@ fn resolve_runtime_from_config(
             memory: cfg.memory,
             attachments: cfg.attachments,
             compaction: cfg.compaction,
+            user_skills_dir,
+            package_skill_dirs,
+            prompt_dirs,
+            instruction_files,
         },
         tui: RawTuiConfig {
             source_path: Some(path.to_path_buf()),
@@ -840,6 +873,91 @@ mod tests {
         assert_eq!(runtime.model.provider.wire, ProviderWire::OpenAi);
         assert_eq!(runtime.model.provider.api_key.as_deref(), Some("dir-key"));
         assert_eq!(runtime.model.wire_model, TEST_MODEL);
+    }
+
+    #[tokio::test]
+    async fn resolve_provider_populates_resource_extensions_from_config_and_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        let pkg_a = dir.path().join("pkg-a");
+        let pkg_b = dir.path().join("pkg-b");
+        let user_root = dir.path().join("user");
+
+        std::fs::create_dir_all(pkg_a.join("skills")).expect("pkg_a skills");
+        std::fs::create_dir_all(pkg_a.join("prompts")).expect("pkg_a prompts");
+        std::fs::write(pkg_a.join("AGENTS.md"), "pkg-a").expect("pkg_a AGENTS.md");
+
+        std::fs::create_dir_all(pkg_b.join("skills")).expect("pkg_b skills");
+        std::fs::create_dir_all(user_root.join("skills")).expect("user skills");
+        std::fs::create_dir_all(user_root.join("prompts")).expect("user prompts");
+        std::fs::write(user_root.join("AGENTS.md"), "user").expect("user AGENTS.md");
+
+        let first_pkg = pkg_a.display();
+        let second_pkg = pkg_b.display();
+        std::fs::write(
+            user_root.join("config.toml"),
+            formatdoc! {r#"
+                default_model = "fast"
+                package_roots = ["{first_pkg}", "{second_pkg}"]
+
+                [providers.google]
+                wire = "google"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "google"
+                model = "{TEST_MODEL}"
+            "#},
+        )
+        .expect("write config.toml");
+
+        let runtime = resolve_provider(ProviderLookup {
+            config_path: Some(user_root.join("config.toml")),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("resolve runtime with package roots");
+        assert_eq!(
+            runtime.extensions.user_skills_dir,
+            Some(user_root.join("skills"))
+        );
+        assert_eq!(
+            runtime.extensions.package_skill_dirs,
+            vec![pkg_a.join("skills"), pkg_b.join("skills")]
+        );
+        assert_eq!(
+            runtime.extensions.prompt_dirs,
+            vec![pkg_a.join("prompts"), user_root.join("prompts")]
+        );
+        assert_eq!(
+            runtime.extensions.instruction_files,
+            vec![pkg_a.join("AGENTS.md"), user_root.join("AGENTS.md")]
+        );
+
+        let fallback_root = dir.path().join("fallback-user");
+        std::fs::create_dir_all(fallback_root.join("prompts")).expect("fallback prompts");
+        std::fs::write(fallback_root.join("AGENTS.md"), "fallback").expect("fallback AGENTS.md");
+
+        let fallback_runtime = resolve_provider(ProviderLookup {
+            default_config_path: Some(fallback_root.join("config.toml")),
+            model_arg: Some(TEST_MODEL),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("no-config fallback should still discover default prompts and AGENTS.md");
+        assert_eq!(fallback_runtime.extensions.user_skills_dir, None);
+        assert_eq!(
+            fallback_runtime.extensions.package_skill_dirs,
+            Vec::<PathBuf>::new()
+        );
+        assert_eq!(
+            fallback_runtime.extensions.prompt_dirs,
+            vec![fallback_root.join("prompts")]
+        );
+        assert_eq!(
+            fallback_runtime.extensions.instruction_files,
+            vec![fallback_root.join("AGENTS.md")]
+        );
     }
 
     #[tokio::test]

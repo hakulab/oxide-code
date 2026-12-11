@@ -1,6 +1,6 @@
 //! Skill discovery (`SKILL.md`), frontmatter parsing, and on-demand loading.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -175,7 +175,14 @@ impl SkillRegistry {
     /// aborting discovery. Earlier roots win on name collision.
     pub fn discover(roots: &[PathBuf]) -> Self {
         let mut registry = Self::new();
+        let mut seen_roots = BTreeSet::new();
         for root in roots {
+            let Ok(canonical) = std::fs::canonicalize(root) else {
+                continue;
+            };
+            if !seen_roots.insert(canonical) {
+                continue;
+            }
             let Ok(entries) = std::fs::read_dir(root) else {
                 continue;
             };

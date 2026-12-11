@@ -25,7 +25,10 @@ $XDG_CONFIG_HOME/ox/
 ├── hooks/<name>.toml      # One HookConfig per file, appended in filename order
 ├── plugins/<name>.toml    # One PluginConfig per file, appended in filename order
 ├── themes/<name>.toml     # Custom theme files, resolvable by bare stem name
-└── tui/<name>.toml        # Custom TUI preset files, resolvable by bare stem name
+├── tui/<name>.toml        # Custom TUI preset files, resolvable by bare stem name
+├── skills/                # User-scoped skill directories (`SKILL.md`)
+├── prompts/               # User-scoped prompt section overrides
+└── AGENTS.md              # User-scoped instructions
 ```
 
 Hidden files (leading `.`) and non-`.toml` files are ignored. Layers merge deterministically from lowest to highest precedence:
@@ -67,6 +70,7 @@ Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
+- **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` (in list order) and the user configuration root, deduplicated by canonical path. Skills resolve from highest to lowest precedence (trusted workspace, user configuration, then `package_roots` in reverse list order). `AGENTS.md` files concatenate from lowest to highest precedence before `--system`, and `prompts/` overrides apply from lowest to highest precedence (see [System Prompt]).
 - **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example
@@ -254,5 +258,6 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Project Memory]: ../extensions/memory.md#configuration
 [Provider Flags]: cli.md#provider-flags
 [Statusline]: ../tui/statusline.md
+[System Prompt]: system-prompt.md
 [Themes]: ../tui/themes.md
 [TUI]: ../tui/tui.md

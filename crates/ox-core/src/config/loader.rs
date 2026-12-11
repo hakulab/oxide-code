@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use super::{Config, ConfigError, deep_merge_table};
+use crate::prompt::AGENTS_FILENAME;
 
 /// Optional `package.toml` manifest inside a package root directory.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,12 @@ pub struct LoadedConfig {
     pub themes: BTreeMap<String, PathBuf>,
     /// Discovered `tui/<name>.toml` preset files across package roots and the config root.
     pub tui_presets: BTreeMap<String, PathBuf>,
+    /// Optional `skills/` directory inside the user configuration root.
+    pub skills_dir: Option<PathBuf>,
+    /// Optional `prompts/` directory inside the user configuration root.
+    pub prompts_dir: Option<PathBuf>,
+    /// Optional `AGENTS.md` instructions file inside the user configuration root.
+    pub instructions_file: Option<PathBuf>,
 }
 
 impl LoadedConfig {
@@ -64,31 +71,40 @@ impl LoadedConfig {
         self.tui_presets.get(name).map(PathBuf::as_path)
     }
 
-    /// Returns all discovered `skills/` directories from package roots in precedence order.
+    /// Returns all discovered `skills/` directories from package roots and the config root in
+    /// lowest-to-highest precedence order, deduplicated by canonical path.
     #[must_use]
     pub fn skill_dirs(&self) -> Vec<PathBuf> {
-        self.package_roots
-            .iter()
-            .filter_map(|pkg| pkg.skills_dir.clone())
-            .collect()
+        dedup_canonical_paths(
+            self.package_roots
+                .iter()
+                .filter_map(|pkg| pkg.skills_dir.clone())
+                .chain(self.skills_dir.clone()),
+        )
     }
 
-    /// Returns all discovered `prompts/` directories from package roots in precedence order.
+    /// Returns all discovered `prompts/` directories from package roots and the config root in
+    /// lowest-to-highest precedence order, deduplicated by canonical path.
     #[must_use]
     pub fn prompt_dirs(&self) -> Vec<PathBuf> {
-        self.package_roots
-            .iter()
-            .filter_map(|pkg| pkg.prompts_dir.clone())
-            .collect()
+        dedup_canonical_paths(
+            self.package_roots
+                .iter()
+                .filter_map(|pkg| pkg.prompts_dir.clone())
+                .chain(self.prompts_dir.clone()),
+        )
     }
 
-    /// Returns all discovered `AGENTS.md` files from package roots in precedence order.
+    /// Returns all discovered `AGENTS.md` files from package roots and the config root in
+    /// lowest-to-highest precedence order, deduplicated by canonical path.
     #[must_use]
     pub fn instruction_files(&self) -> Vec<PathBuf> {
-        self.package_roots
-            .iter()
-            .filter_map(|pkg| pkg.instructions_file.clone())
-            .collect()
+        dedup_canonical_paths(
+            self.package_roots
+                .iter()
+                .filter_map(|pkg| pkg.instructions_file.clone())
+                .chain(self.instructions_file.clone()),
+        )
     }
 }
 
@@ -167,6 +183,9 @@ fn load_layered_root(
     all_tui_presets.extend(user_tui_presets);
 
     let final_cfg: Config = toml::Value::Table(final_table).try_into()?;
+    let skills_dir = existing_dir(root_dir.join("skills"));
+    let prompts_dir = existing_dir(root_dir.join("prompts"));
+    let instructions_file = existing_file(root_dir.join(AGENTS_FILENAME));
 
     Ok(LoadedConfig {
         config: final_cfg,
@@ -174,6 +193,9 @@ fn load_layered_root(
         package_roots: discovered_packages,
         themes: all_themes,
         tui_presets: all_tui_presets,
+        skills_dir,
+        prompts_dir,
+        instructions_file,
     })
 }
 
@@ -220,7 +242,7 @@ fn load_package_root(
 
     let skills_dir = existing_dir(root.join("skills"));
     let prompts_dir = existing_dir(root.join("prompts"));
-    let instructions_file = existing_file(root.join("AGENTS.md"));
+    let instructions_file = existing_file(root.join(AGENTS_FILENAME));
 
     Ok(PackageRoot {
         name,
@@ -493,6 +515,18 @@ fn existing_dir(path: PathBuf) -> Option<PathBuf> {
 
 fn existing_file(path: PathBuf) -> Option<PathBuf> {
     path.is_file().then_some(path)
+}
+
+fn dedup_canonical_paths(paths: impl IntoIterator<Item = PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    let mut deduped = Vec::new();
+    for path in paths {
+        let key = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+        if seen.insert(key) {
+            deduped.push(path);
+        }
+    }
+    deduped
 }
 
 #[cfg(test)]

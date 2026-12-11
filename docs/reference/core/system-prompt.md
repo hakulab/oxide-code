@@ -19,6 +19,17 @@ Common section names follow a predictable order:
 
 `SystemPromptBuilder::with_section` appends a new section or replaces an existing section in place, preserving render order. `render()` trims outer whitespace from each section, skips blank sections, and joins the rest with a blank line (`\n\n`).
 
+## `AGENTS.md` Instruction Loading
+
+The `instructions` section is assembled before directory overrides run by concatenating `AGENTS.md` files from lowest to highest precedence, followed by `--system` when provided, joined with `\n\n`:
+
+1. `<package_root>/AGENTS.md` for each configured package root in list order (see [Package Roots]).
+2. `<config_root>/AGENTS.md` in the user configuration directory.
+3. `<workdir>/AGENTS.md` in the active workspace (requires workspace trust, see [Project Trust]).
+4. Explicit `--system` text passed on the CLI.
+
+Missing and whitespace-only files are skipped. Files resolving to the same canonical path are included once (first-seen wins), and unreadable or non-UTF-8 files log a warning without blocking sibling files.
+
 ## Programmatic Overrides
 
 Use `SystemPromptBuilder::apply_override(name, SectionOverride)` to modify a registered section:
@@ -42,14 +53,19 @@ Use `SystemPromptBuilder::apply_overrides_from_dir(dir, vars)` to load `<section
 └── tools.md         # empty file removes the `tools` section
 ```
 
-Project-local `.ox/` overrides require workspace trust via `--trust` or `trusted.toml` (see [Project Trust]), and `<package_root>/prompts/` directories from configured `package_roots` are also loaded (see [Package Roots]).
+Prompt override directories apply from lowest to highest precedence, deduplicated by canonical path so no directory is applied twice:
 
-Directory loading follows four rules:
+1. `<package_root>/prompts/` for each configured package root in list order (see [Package Roots]).
+2. `<config_root>/prompts/` in the user configuration directory.
+3. `<workdir>/.ox/prompts/` in the active workspace (requires workspace trust via `--trust` or `trusted.toml`, see [Project Trust]).
+
+Directory loading follows five rules:
 
 - Missing directories are ignored and return `Ok(0)`.
 - Only regular `.md` files in `dir` are read, sorted by file name.
 - An empty or whitespace-only `.md` file removes the matching section, and a non-empty file replaces it.
 - Files whose stem does not match a registered section are ignored.
+- Unreadable directories or non-UTF-8 override files log a warning and continue to sibling directories.
 
 ## Template Placeholders
 

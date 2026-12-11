@@ -405,7 +405,9 @@ mod tests {
     };
     use crate::test_support::mock_plugin_command;
     use crate::workspace::callback::WorkspaceHostCallback;
-    use crate::workspace::prompt::{build_system_prompt_and_refresher, discover_skills};
+    use crate::workspace::prompt::{
+        SystemPromptInputs, build_system_prompt_and_refresher, discover_skills,
+    };
 
     #[test]
     fn resolve_effective_plugins_prefers_sibling_exe_dir_over_path_and_skips_missing() {
@@ -715,7 +717,7 @@ mod tests {
                     "},
                 )
                 .expect("write SKILL.md");
-                discover_skills(dir.path(), TrustDecision::Allowed)
+                discover_skills(dir.path(), TrustDecision::Allowed, None, &[])
             } else {
                 Arc::new(ox_core::skills::SkillRegistry::default())
             };
@@ -856,32 +858,34 @@ mod tests {
         std::fs::write(prompts_dir.join("dyn_sec.md"), "Workspace override")
             .expect("write override");
 
-        let skills = discover_skills(dir.path(), TrustDecision::Untrusted);
-        let (untrusted_prompt, _) = build_system_prompt_and_refresher(
-            None,
-            dir.path().to_path_buf(),
-            None,
-            MemoryConfig::default(),
-            Arc::clone(&skills),
-            sections.clone(),
-            TrustDecision::Untrusted,
-        )
-        .expect("build untrusted prompt");
+        let skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
+        let (untrusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
+            explicit_system: None,
+            workdir: dir.path().to_path_buf(),
+            model: None,
+            memory_cfg: MemoryConfig::default(),
+            skills: Arc::clone(&skills),
+            plugin_sections: sections.clone(),
+            prompt_dirs: Vec::new(),
+            instruction_files: Vec::new(),
+            trust: TrustDecision::Untrusted,
+        });
         let untrusted_prompt = untrusted_prompt.expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Dynamic plugin section"));
         assert!(untrusted_prompt.contains("Manifest fallback section"));
         assert!(!untrusted_prompt.contains("Workspace override"));
 
-        let (trusted_prompt, _) = build_system_prompt_and_refresher(
-            None,
-            dir.path().to_path_buf(),
-            None,
-            MemoryConfig::default(),
+        let (trusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
+            explicit_system: None,
+            workdir: dir.path().to_path_buf(),
+            model: None,
+            memory_cfg: MemoryConfig::default(),
             skills,
-            sections,
-            TrustDecision::Allowed,
-        )
-        .expect("build trusted prompt");
+            plugin_sections: sections,
+            prompt_dirs: Vec::new(),
+            instruction_files: Vec::new(),
+            trust: TrustDecision::Allowed,
+        });
         let trusted_prompt = trusted_prompt.expect("non-empty prompt");
         assert!(trusted_prompt.contains("Workspace override"));
         assert!(!trusted_prompt.contains("Dynamic plugin section"));

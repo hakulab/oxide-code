@@ -67,7 +67,12 @@ impl AcpSessionFactory {
         };
         let trust_decision = resolve_workspace_trust(&workdir, self.trust_flag, false);
         let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
-        let skills = discover_skills(&workdir, trust_decision);
+        let skills = discover_skills(
+            &workdir,
+            trust_decision,
+            self.ws.runtime.extensions.user_skills_dir.as_deref(),
+            &self.ws.runtime.extensions.package_skill_dirs,
+        );
         let tools = build_tool_registry(
             &self.plugins.clients,
             &skills,
@@ -96,7 +101,7 @@ impl AcpSessionFactory {
             Arc::clone(&tools),
             skills,
             &self.plugins,
-        )?;
+        );
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.set_workdir(workdir.clone());
@@ -123,7 +128,12 @@ async fn build_chat_agent_with_default_config(
 ) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
     let mut ws =
         WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
-    let skills = discover_skills(&ws.workdir, ws.trust);
+    let skills = discover_skills(
+        &ws.workdir,
+        ws.trust,
+        ws.runtime.extensions.user_skills_dir.as_deref(),
+        &ws.runtime.extensions.package_skill_dirs,
+    );
     let state_store = open_state_store_gracefully();
     let state_db_path = state_store
         .as_ref()
@@ -350,19 +360,32 @@ mod tests {
     async fn acp_session_factory_gates_project_overrides_on_cwd_trust() {
         let default_dir = TempDir::new().expect("default dir");
         let session_dir = TempDir::new().expect("session dir");
+        let pkg_dir = TempDir::new().expect("package dir");
         let prompts_dir = session_dir.path().join(".ox").join("prompts");
         std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
-        std::fs::write(prompts_dir.join("instructions.md"), "TRUSTED_ACP_OVERRIDE")
-            .expect("write prompt override");
+        std::fs::write(
+            prompts_dir.join("instructions.md"),
+            "{{default}}\n\nTRUSTED_ACP_OVERRIDE",
+        )
+        .expect("write prompt override");
+        std::fs::write(session_dir.path().join("AGENTS.md"), "PROJECT_ACP_AGENTS")
+            .expect("write project AGENTS.md");
+        std::fs::write(pkg_dir.path().join("AGENTS.md"), "PKG_ACP_AGENTS")
+            .expect("write package AGENTS.md");
 
-        for (trust_flag, expect_override) in [(false, false), (true, true)] {
+        for (trust_flag, expect_project) in [(false, false), (true, true)] {
             let wire = Arc::new(ScriptedWire::from_turns([text_turn("ok")]));
             let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
+            let mut runtime = test_resolved_runtime();
+            runtime
+                .extensions
+                .instruction_files
+                .push(pkg_dir.path().join("AGENTS.md"));
             let factory = AcpSessionFactory {
                 ws: WorkspaceRuntime {
                     workdir: default_dir.path().to_path_buf(),
                     trust: TrustDecision::Untrusted,
-                    runtime: test_resolved_runtime(),
+                    runtime,
                     wire: Arc::clone(&wire_dyn),
                 },
                 plugins: WorkspacePlugins {
@@ -391,15 +414,23 @@ mod tests {
             let requests = wire.recorded_requests();
             assert_eq!(requests.len(), 1);
             let system = requests[0].system.as_deref().expect("system prompt");
-            assert_eq!(
-                system.contains("TRUSTED_ACP_OVERRIDE"),
-                expect_override,
-                "trust_flag={trust_flag}"
+            assert!(
+                system.contains("PKG_ACP_AGENTS"),
+                "package AGENTS.md should load regardless of workspace trust"
+            );
+            assert!(
+                system.contains("BASE_ACP_PROMPT"),
+                "explicit system prompt should be preserved"
             );
             assert_eq!(
-                system.contains("BASE_ACP_PROMPT"),
-                !expect_override,
-                "trust_flag={trust_flag}"
+                system.contains("PROJECT_ACP_AGENTS"),
+                expect_project,
+                "project AGENTS.md trust_flag={trust_flag}"
+            );
+            assert_eq!(
+                system.contains("TRUSTED_ACP_OVERRIDE"),
+                expect_project,
+                "project prompt override trust_flag={trust_flag}"
             );
         }
     }

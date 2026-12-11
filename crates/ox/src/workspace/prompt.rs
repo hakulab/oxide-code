@@ -1,66 +1,98 @@
 //! Skill discovery and system prompt assembly.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::Result;
 use ox_core::agent::SystemPromptRefresher;
 use ox_core::memory::{MemoryConfig, MemoryStore};
-use ox_core::prompt::{PromptSection, SystemPromptBuilder};
+use ox_core::prompt::{AGENTS_FILENAME, PromptSection, SystemPromptBuilder, load_instructions};
 use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
-struct SystemPromptInputs {
-    explicit_system: Option<String>,
-    workdir: PathBuf,
-    model: Option<String>,
-    memory_cfg: MemoryConfig,
-    skills: Arc<SkillRegistry>,
-    plugin_sections: Vec<PromptSection>,
-    trust: TrustDecision,
+pub(super) struct SystemPromptInputs {
+    pub(super) explicit_system: Option<String>,
+    pub(super) workdir: PathBuf,
+    pub(super) model: Option<String>,
+    pub(super) memory_cfg: MemoryConfig,
+    pub(super) skills: Arc<SkillRegistry>,
+    pub(super) plugin_sections: Vec<PromptSection>,
+    pub(super) prompt_dirs: Vec<PathBuf>,
+    pub(super) instruction_files: Vec<PathBuf>,
+    pub(super) trust: TrustDecision,
 }
 
-pub(crate) fn discover_skills(workdir: &Path, trust: TrustDecision) -> Arc<SkillRegistry> {
-    let roots = match trust {
-        TrustDecision::Allowed => SkillRegistry::default_roots(workdir),
-        TrustDecision::Untrusted => SkillRegistry::default_roots(workdir)
-            .into_iter()
-            .filter(|root| !root.starts_with(workdir))
-            .collect(),
-    };
+pub(crate) fn discover_skills(
+    workdir: &Path,
+    trust: TrustDecision,
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
+) -> Arc<SkillRegistry> {
+    let roots = assemble_skill_roots(
+        workdir,
+        trust,
+        SkillRegistry::default_roots(workdir),
+        user_skills_dir,
+        package_skill_dirs,
+    );
     Arc::new(SkillRegistry::discover(&roots))
 }
 
-pub(super) fn build_system_prompt_and_refresher(
-    explicit_system: Option<String>,
-    workdir: PathBuf,
-    model: Option<String>,
-    memory_cfg: MemoryConfig,
-    skills: Arc<SkillRegistry>,
-    plugin_sections: Vec<PromptSection>,
+fn assemble_skill_roots(
+    workdir: &Path,
     trust: TrustDecision,
-) -> Result<(Option<String>, SystemPromptRefresher)> {
-    let inputs = SystemPromptInputs {
-        explicit_system,
-        workdir,
-        model,
-        memory_cfg,
-        skills,
-        plugin_sections,
-        trust,
-    };
-    let system = build_system_prompt(&inputs)?;
-    let refresher = Arc::new(move || build_system_prompt(&inputs).ok().flatten());
-    Ok((system, refresher))
+    default_roots: Vec<PathBuf>,
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
+) -> Vec<PathBuf> {
+    let (project_roots, global_roots): (Vec<PathBuf>, Vec<PathBuf>) = default_roots
+        .into_iter()
+        .partition(|root| root.starts_with(workdir));
+
+    let mut roots = Vec::new();
+    if trust == TrustDecision::Allowed {
+        roots.extend(project_roots);
+    }
+    if let Some(dir) = user_skills_dir {
+        roots.push(dir.to_path_buf());
+    }
+    roots.extend(global_roots);
+    roots.extend(package_skill_dirs.iter().rev().cloned());
+    roots
 }
 
-fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<String>> {
+pub(super) fn build_system_prompt_and_refresher(
+    inputs: SystemPromptInputs,
+) -> (Option<String>, SystemPromptRefresher) {
+    let system = build_system_prompt(&inputs);
+    let refresher = Arc::new(move || build_system_prompt(&inputs));
+    (system, refresher)
+}
+
+fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
     let mut builder = SystemPromptBuilder::new();
 
-    if let Some(instructions) = inputs.explicit_system.as_deref()
-        && !instructions.trim().is_empty()
-    {
-        builder = builder.with_section("instructions", instructions);
+    let mut instruction_paths = inputs.instruction_files.clone();
+    if inputs.trust == TrustDecision::Allowed {
+        instruction_paths.push(inputs.workdir.join(AGENTS_FILENAME));
+    }
+    let loaded_instructions = load_instructions(&instruction_paths);
+    for err in &loaded_instructions.errors {
+        tracing::warn!(error = %err, "failed to load instruction file");
+    }
+
+    let mut instruction_parts = Vec::new();
+    if let Some(from_files) = loaded_instructions.content {
+        instruction_parts.push(from_files);
+    }
+    if let Some(explicit) = inputs.explicit_system.as_deref() {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            instruction_parts.push(trimmed.to_owned());
+        }
+    }
+    if !instruction_parts.is_empty() {
+        builder = builder.with_section("instructions", instruction_parts.join("\n\n"));
     }
 
     if let Ok(store) = MemoryStore::resolve(&inputs.workdir, &inputs.memory_cfg)
@@ -76,20 +108,49 @@ fn build_system_prompt(inputs: &SystemPromptInputs) -> Result<Option<String>> {
 
     builder.extend_sections(inputs.plugin_sections.iter().cloned());
 
+    let mut prompt_dirs = inputs.prompt_dirs.clone();
     if inputs.trust == TrustDecision::Allowed {
+        prompt_dirs.push(inputs.workdir.join(".ox").join("prompts"));
+    }
+    if !prompt_dirs.is_empty() {
         let cwd = inputs.workdir.to_string_lossy();
         let mut vars = vec![("cwd", cwd.as_ref())];
         if let Some(model) = inputs.model.as_deref() {
             vars.push(("model", model));
         }
-        builder.apply_overrides_from_dir(inputs.workdir.join(".ox").join("prompts"), &vars)?;
+
+        let mut seen_prompt_dirs = BTreeSet::new();
+        for dir in prompt_dirs {
+            let canonical = match std::fs::canonicalize(&dir) {
+                Ok(canonical) => canonical,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(err) => {
+                    tracing::warn!(
+                        path = %dir.display(),
+                        error = %err,
+                        "failed to resolve prompt override directory"
+                    );
+                    continue;
+                }
+            };
+            if !seen_prompt_dirs.insert(canonical) {
+                continue;
+            }
+            if let Err(err) = builder.apply_overrides_from_dir(&dir, &vars) {
+                tracing::warn!(
+                    path = %dir.display(),
+                    error = %err,
+                    "failed to apply prompt overrides from directory"
+                );
+            }
+        }
     }
 
     let rendered = builder.render();
     if rendered.is_empty() {
-        Ok(None)
+        None
     } else {
-        Ok(Some(rendered))
+        Some(rendered)
     }
 }
 
@@ -104,7 +165,7 @@ mod tests {
     use ox_core::trust::TrustDecision;
     use tempfile::TempDir;
 
-    use super::{SystemPromptInputs, build_system_prompt, discover_skills};
+    use super::{SystemPromptInputs, assemble_skill_roots, build_system_prompt, discover_skills};
 
     #[test]
     fn build_system_prompt_assembles_instructions_memory_skills_and_trust_gated_overrides() {
@@ -141,7 +202,7 @@ mod tests {
             dir: None,
         };
 
-        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed);
+        let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
@@ -150,9 +211,10 @@ mod tests {
             memory_cfg: memory_cfg.clone(),
             skills: trusted_skills,
             plugin_sections: Vec::new(),
+            prompt_dirs: Vec::new(),
+            instruction_files: Vec::new(),
             trust: TrustDecision::Allowed,
         })
-        .expect("build trusted system prompt")
         .expect("non-empty prompt");
         assert!(trusted_prompt.contains(&format!(
             "Overridden base for {TEST_MODEL} in {}",
@@ -162,7 +224,7 @@ mod tests {
         assert!(trusted_prompt.contains("Remember clippy rules"));
         assert!(trusted_prompt.contains("- demo: Demo skill"));
 
-        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted);
+        let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
         let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
             explicit_system: Some("Base instructions".to_owned()),
@@ -171,9 +233,10 @@ mod tests {
             memory_cfg,
             skills: untrusted_skills,
             plugin_sections: Vec::new(),
+            prompt_dirs: Vec::new(),
+            instruction_files: Vec::new(),
             trust: TrustDecision::Untrusted,
         })
-        .expect("build untrusted system prompt")
         .expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Base instructions"));
         assert!(!untrusted_prompt.contains("Overridden base"));
@@ -193,9 +256,276 @@ mod tests {
             },
             skills: Arc::new(SkillRegistry::new()),
             plugin_sections: Vec::new(),
+            prompt_dirs: Vec::new(),
+            instruction_files: Vec::new(),
             trust: TrustDecision::Allowed,
-        })
-        .expect("build empty prompt");
+        });
         assert_eq!(empty, None);
+    }
+
+    #[test]
+    fn discover_skills_respects_multi_root_precedence_and_trust_gating() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let pkg_a = dir.path().join("pkg-a-skills");
+        let pkg_b = dir.path().join("pkg-b-skills");
+        let user_skills = dir.path().join("user-skills");
+
+        let write_skill = |root: &std::path::Path, name: &str, desc: &str| {
+            let skill_dir = root.join(name);
+            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {desc}\n---\nBody for {desc}.\n"),
+            )
+            .expect("write SKILL.md");
+        };
+
+        write_skill(&pkg_a, "shared", "from pkg_a");
+        write_skill(&pkg_a, "only-a", "only in pkg_a");
+        write_skill(&pkg_b, "shared", "from pkg_b");
+        write_skill(&pkg_b, "pkg-winner", "from pkg_b");
+        write_skill(&user_skills, "shared", "from user");
+        write_skill(&user_skills, "user-winner", "from user");
+        write_skill(
+            &workdir.join(".ox").join("skills"),
+            "shared",
+            "from project",
+        );
+        write_skill(
+            &workdir.join(".ox").join("skills"),
+            "project-only",
+            "only in project",
+        );
+
+        let pkg_skill_dirs = vec![pkg_a, pkg_b];
+
+        let trusted = discover_skills(
+            &workdir,
+            TrustDecision::Allowed,
+            Some(&user_skills),
+            &pkg_skill_dirs,
+        );
+        assert_eq!(
+            trusted.get("shared").expect("shared").description,
+            "from project"
+        );
+        assert_eq!(
+            trusted.get("user-winner").expect("user-winner").description,
+            "from user"
+        );
+        assert_eq!(
+            trusted.get("pkg-winner").expect("pkg-winner").description,
+            "from pkg_b"
+        );
+        assert_eq!(
+            trusted.get("only-a").expect("only-a").description,
+            "only in pkg_a"
+        );
+        assert!(trusted.get("project-only").is_some());
+
+        let untrusted = discover_skills(
+            &workdir,
+            TrustDecision::Untrusted,
+            Some(&user_skills),
+            &pkg_skill_dirs,
+        );
+        assert_eq!(
+            untrusted.get("shared").expect("shared").description,
+            "from user"
+        );
+        assert_eq!(
+            untrusted.get("pkg-winner").expect("pkg-winner").description,
+            "from pkg_b"
+        );
+        assert_eq!(
+            untrusted.get("only-a").expect("only-a").description,
+            "only in pkg_a"
+        );
+        assert!(untrusted.get("project-only").is_none());
+    }
+
+    #[test]
+    fn custom_config_skills_dir_beats_default_xdg_fallback() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let xdg_skills = dir.path().join("xdg-ox-skills");
+        let custom_skills = dir.path().join("custom-config-skills");
+        let pkg_skills = dir.path().join("pkg-skills");
+
+        let write_skill = |root: &std::path::Path, name: &str, desc: &str| {
+            let skill_dir = root.join(name);
+            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+            std::fs::write(
+                skill_dir.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: {desc}\n---\nBody.\n"),
+            )
+            .expect("write SKILL.md");
+        };
+
+        write_skill(&xdg_skills, "shared", "from default XDG");
+        write_skill(&xdg_skills, "xdg-only", "from default XDG");
+        write_skill(&custom_skills, "shared", "from --config root");
+        write_skill(&pkg_skills, "shared", "from package");
+        write_skill(&pkg_skills, "xdg-only", "from package");
+
+        let default_roots = vec![workdir.join(".ox").join("skills"), xdg_skills];
+        let roots = assemble_skill_roots(
+            &workdir,
+            TrustDecision::Untrusted,
+            default_roots,
+            Some(&custom_skills),
+            &[pkg_skills],
+        );
+        let registry = SkillRegistry::discover(&roots);
+
+        assert_eq!(
+            registry.get("shared").expect("shared").description,
+            "from --config root"
+        );
+        assert_eq!(
+            registry.get("xdg-only").expect("xdg-only").description,
+            "from default XDG"
+        );
+    }
+
+    #[test]
+    fn build_system_prompt_composes_agents_md_and_layered_prompt_overrides_with_fault_isolation() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let pkg_a = dir.path().join("pkg-a");
+        let pkg_b = dir.path().join("pkg-b");
+        let user_root = dir.path().join("user");
+        let broken_prompts = dir.path().join("broken-prompts");
+
+        write_instruction_layer(&pkg_a, "prompts", "PKG_A_AGENTS", "OVERRIDE_PKG_A");
+        write_instruction_layer(&pkg_b, "prompts", "PKG_B_AGENTS", "OVERRIDE_PKG_B");
+        write_instruction_layer(&user_root, "prompts", "USER_AGENTS", "OVERRIDE_USER");
+        write_instruction_layer(
+            &workdir,
+            ".ox/prompts",
+            "PROJECT_AGENTS",
+            "OVERRIDE_PROJECT",
+        );
+
+        std::fs::create_dir_all(&broken_prompts).expect("broken prompts");
+        std::fs::write(broken_prompts.join("instructions.md"), [0xff, 0xfe])
+            .expect("broken override");
+
+        let pkg_a_prompts_link = dir.path().join("pkg-a-prompts-link");
+        std::os::unix::fs::symlink(pkg_a.join("prompts"), &pkg_a_prompts_link)
+            .expect("symlink pkg_a prompts");
+
+        let instruction_files = vec![
+            pkg_a.join("AGENTS.md"),
+            pkg_b.join("AGENTS.md"),
+            user_root.join("AGENTS.md"),
+        ];
+        let prompt_dirs = vec![
+            pkg_a.join("prompts"),
+            pkg_a_prompts_link,
+            broken_prompts,
+            pkg_b.join("prompts"),
+            user_root.join("prompts"),
+        ];
+
+        let trusted_inputs = test_prompt_inputs(
+            &workdir,
+            prompt_dirs.clone(),
+            instruction_files.clone(),
+            TrustDecision::Allowed,
+        );
+        let trusted = build_system_prompt(&trusted_inputs).expect("trusted prompt");
+        assert_eq!(
+            trusted,
+            indoc! {"
+                PKG_A_AGENTS
+
+                PKG_B_AGENTS
+
+                USER_AGENTS
+
+                PROJECT_AGENTS
+
+                CLI_SYSTEM
+
+                OVERRIDE_PKG_A
+
+                OVERRIDE_PKG_B
+
+                OVERRIDE_USER
+
+                OVERRIDE_PROJECT"
+            }
+        );
+        assert_eq!(
+            build_system_prompt(&trusted_inputs).as_deref(),
+            Some(trusted.as_str()),
+            "repeated calls must produce byte-identical output"
+        );
+
+        let untrusted = build_system_prompt(&test_prompt_inputs(
+            &workdir,
+            prompt_dirs,
+            instruction_files,
+            TrustDecision::Untrusted,
+        ))
+        .expect("untrusted prompt");
+        assert_eq!(
+            untrusted,
+            indoc! {"
+                PKG_A_AGENTS
+
+                PKG_B_AGENTS
+
+                USER_AGENTS
+
+                CLI_SYSTEM
+
+                OVERRIDE_PKG_A
+
+                OVERRIDE_PKG_B
+
+                OVERRIDE_USER"
+            }
+        );
+    }
+
+    fn write_instruction_layer(
+        root: &std::path::Path,
+        prompts_rel: &str,
+        agents_body: &str,
+        override_tag: &str,
+    ) {
+        let prompts_dir = root.join(prompts_rel);
+        std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
+        std::fs::write(root.join("AGENTS.md"), agents_body).expect("write AGENTS.md");
+        std::fs::write(
+            prompts_dir.join("instructions.md"),
+            format!("{{{{default}}}}\n\n{override_tag}"),
+        )
+        .expect("write instructions.md");
+    }
+
+    fn test_prompt_inputs(
+        workdir: &std::path::Path,
+        prompt_dirs: Vec<std::path::PathBuf>,
+        instruction_files: Vec<std::path::PathBuf>,
+        trust: TrustDecision,
+    ) -> SystemPromptInputs {
+        SystemPromptInputs {
+            explicit_system: Some("CLI_SYSTEM".to_owned()),
+            workdir: workdir.to_path_buf(),
+            model: Some(TEST_MODEL.to_owned()),
+            memory_cfg: MemoryConfig {
+                mode: MemoryMode::Local,
+                dir: None,
+            },
+            skills: Arc::new(SkillRegistry::new()),
+            plugin_sections: Vec::new(),
+            prompt_dirs,
+            instruction_files,
+            trust,
+        }
     }
 }

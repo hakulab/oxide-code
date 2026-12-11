@@ -368,6 +368,32 @@ fn discover_combines_default_and_extra_roots() {
 }
 
 #[test]
+fn discover_deduplicates_symlinked_roots_preserving_first_seen_path() {
+    let temp = TempDir::new().expect("tempdir");
+    let real_root = temp.path().join("real-skills");
+    let link_root = temp.path().join("linked-skills");
+
+    write_skill(
+        &real_root,
+        "demo",
+        indoc! {"
+            ---
+            name: demo
+            description: Demo skill
+            ---
+
+            Body.
+        "},
+    );
+    std::os::unix::fs::symlink(&real_root, &link_root).expect("symlink root");
+
+    let registry = SkillRegistry::discover(&[link_root.clone(), real_root]);
+    assert_eq!(registry.len(), 1);
+    let skill = registry.get("demo").expect("demo skill");
+    assert_eq!(skill.path, link_root.join("demo").join(SKILL_FILENAME));
+}
+
+#[test]
 fn registry_filters_always_active_and_matching_skills_deterministically() {
     let temp = TempDir::new().expect("tempdir");
     write_skill(

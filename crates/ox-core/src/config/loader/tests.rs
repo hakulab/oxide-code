@@ -441,6 +441,52 @@ fn load_package_roots_precedence_resources_and_dedup() {
 }
 
 #[test]
+fn load_user_root_resources_append_after_package_roots_and_deduplicate_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let pkg_a = dir.path().join("pkg-a");
+    let pkg_b = dir.path().join("pkg-b");
+    let user_root = dir.path().join("user");
+
+    fs::create_dir_all(pkg_a.join("skills")).unwrap();
+    fs::create_dir_all(pkg_a.join("prompts")).unwrap();
+    fs::write(pkg_a.join("AGENTS.md"), "# Pkg A").unwrap();
+
+    fs::create_dir_all(pkg_b.join("skills")).unwrap();
+    std::os::unix::fs::symlink(pkg_a.join("prompts"), pkg_b.join("prompts")).unwrap();
+    std::os::unix::fs::symlink(pkg_a.join("AGENTS.md"), pkg_b.join("AGENTS.md")).unwrap();
+
+    fs::create_dir_all(user_root.join("prompts")).unwrap();
+    std::os::unix::fs::symlink(pkg_a.join("skills"), user_root.join("skills")).unwrap();
+    fs::write(user_root.join("AGENTS.md"), "# User").unwrap();
+
+    let first_pkg = pkg_a.display();
+    let second_pkg = pkg_b.display();
+    fs::write(
+        user_root.join("config.toml"),
+        format!(r#"package_roots = ["{first_pkg}", "{second_pkg}"]"#),
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(&user_root).unwrap();
+    assert_eq!(loaded.skills_dir, Some(user_root.join("skills")));
+    assert_eq!(loaded.prompts_dir, Some(user_root.join("prompts")));
+    assert_eq!(loaded.instructions_file, Some(user_root.join("AGENTS.md")));
+
+    assert_eq!(
+        loaded.skill_dirs(),
+        vec![pkg_a.join("skills"), pkg_b.join("skills")]
+    );
+    assert_eq!(
+        loaded.prompt_dirs(),
+        vec![pkg_a.join("prompts"), user_root.join("prompts")]
+    );
+    assert_eq!(
+        loaded.instruction_files(),
+        vec![pkg_a.join("AGENTS.md"), user_root.join("AGENTS.md")]
+    );
+}
+
+#[test]
 fn load_package_roots_supports_relative_paths_and_valid_config_toml() {
     let dir = tempfile::tempdir().unwrap();
     let pkg = dir.path().join("pkg-rel");
