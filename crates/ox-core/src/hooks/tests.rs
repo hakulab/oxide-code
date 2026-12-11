@@ -345,7 +345,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
             HookConfig {
                 event: HookEvent::Stop,
                 matcher: None,
-                command: vec!["/bin/sh".into(), "-c".into(), "sleep 5".into()],
+                command: vec!["sh".into(), "-c".into(), "sleep 5".into()],
                 timeout_ms: Some(50),
                 on_error: HookErrorPolicy::default(),
             },
@@ -719,7 +719,7 @@ fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig 
     HookConfig {
         event,
         matcher: matcher.map(str::to_owned),
-        command: vec!["/bin/sh".into(), "-c".into(), script.into()],
+        command: vec!["sh".into(), "-c".into(), script.into()],
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }
