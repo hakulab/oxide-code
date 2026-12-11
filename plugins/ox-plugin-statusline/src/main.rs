@@ -13,13 +13,13 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
-    Stdio,
+    Version,
     Once,
     Socket {
         path: PathBuf,
         idle_timeout: Duration,
     },
-    Version,
+    Stdio,
 }
 
 #[tokio::main]
@@ -85,16 +85,16 @@ where
             write_stdout(&mut stdout, payload.as_bytes()).await
         }
 
-        Mode::Stdio => {
+        Mode::Socket { path, idle_timeout } => {
             let engine = Arc::new(StatuslineEngine::new());
-            serve_stdio(stdin, stdout, engine)
+            serve_socket(path, idle_timeout, engine)
                 .await
                 .map_err(|err| err.to_string())
         }
 
-        Mode::Socket { path, idle_timeout } => {
+        Mode::Stdio => {
             let engine = Arc::new(StatuslineEngine::new());
-            serve_socket(path, idle_timeout, engine)
+            serve_stdio(stdin, stdout, engine)
                 .await
                 .map_err(|err| err.to_string())
         }
@@ -114,8 +114,8 @@ async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Re
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     let mut iter = args.into_iter();
-    let mut once = false;
     let mut version = false;
+    let mut once = false;
     let mut socket: Option<PathBuf> = None;
     let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
     let mut saw_idle_timeout = false;
@@ -317,20 +317,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execute_stdio_serves_shutdown_request() {
-        let request = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}\n";
-        let mut stdout = Vec::new();
-        let mut stderr = Vec::new();
-
-        let code = execute([], request.as_slice(), &mut stdout, &mut stderr).await;
-
-        assert_eq!(code, ExitCode::SUCCESS);
-        let response = String::from_utf8(stdout).expect("utf-8 stdout");
-        assert!(response.contains("\"id\":1"));
-        assert_eq!(String::from_utf8_lossy(&stderr), "");
-    }
-
-    #[tokio::test]
     async fn execute_socket_exits_after_idle_timeout() {
         let dir = tempfile::tempdir().expect("tempdir");
         let sock_path = dir.path().join("statusline.sock");
@@ -350,6 +336,20 @@ mod tests {
         .await;
 
         assert_eq!(code, ExitCode::SUCCESS);
+        assert_eq!(String::from_utf8_lossy(&stderr), "");
+    }
+
+    #[tokio::test]
+    async fn execute_stdio_serves_shutdown_request() {
+        let request = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"shutdown\"}\n";
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+
+        let code = execute([], request.as_slice(), &mut stdout, &mut stderr).await;
+
+        assert_eq!(code, ExitCode::SUCCESS);
+        let response = String::from_utf8(stdout).expect("utf-8 stdout");
+        assert!(response.contains("\"id\":1"));
         assert_eq!(String::from_utf8_lossy(&stderr), "");
     }
 
@@ -378,10 +378,9 @@ mod tests {
     #[test]
     fn parse_args_handles_all_cli_modes_and_rejects_invalid_inputs() {
         let valid_cases: &[(&[&str], Mode)] = &[
-            (&[], Mode::Stdio),
-            (&["--once"], Mode::Once),
             (&["--version"], Mode::Version),
             (&["-V"], Mode::Version),
+            (&["--once"], Mode::Once),
             (
                 &["--socket", "/tmp/test.sock"],
                 Mode::Socket {
@@ -396,6 +395,7 @@ mod tests {
                     idle_timeout: Duration::from_secs(15),
                 },
             ),
+            (&[], Mode::Stdio),
         ];
 
         for (args, expected) in valid_cases {

@@ -366,9 +366,9 @@ pub(crate) fn build_tool_registry(
     .with_max_turns(subagent.max_turns)
     .with_max_stop_blocks(subagent.max_stop_blocks)
     .with_hooks(subagent.hooks.clone())
+    .with_skills(Arc::clone(skills))
     .with_model_resolver(subagent.model_resolver)
-    .with_profiles(subagent.profiles)
-    .with_skills(Arc::clone(skills));
+    .with_profiles(subagent.profiles);
 
     let mut root_registry = (*base_tools).clone();
     let allow_invoke = active_profile
@@ -867,9 +867,9 @@ mod tests {
                 ox_core::subagent::ResolvedModelTarget {
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
+                    context_window: None,
                     max_output_tokens: None,
                     reasoning_effort: None,
-                    context_window: None,
                 },
                 BTreeMap::new(),
                 BTreeMap::new(),
@@ -929,9 +929,9 @@ mod tests {
                 ox_core::subagent::ResolvedModelTarget {
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
+                    context_window: None,
                     max_output_tokens: None,
                     reasoning_effort: None,
-                    context_window: None,
                 },
                 BTreeMap::new(),
                 BTreeMap::new(),
@@ -1108,15 +1108,15 @@ mod tests {
 
         let skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         let (untrusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
-            explicit_system: None,
             workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Untrusted,
             model: None,
+            instruction_files: Vec::new(),
+            explicit_system: None,
             memory_cfg: MemoryConfig::default(),
             skills: Arc::clone(&skills),
             plugin_sections: sections.clone(),
             prompt_dirs: Vec::new(),
-            instruction_files: Vec::new(),
-            trust: TrustDecision::Untrusted,
         });
         let untrusted_prompt = untrusted_prompt.expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Dynamic plugin section"));
@@ -1124,15 +1124,15 @@ mod tests {
         assert!(!untrusted_prompt.contains("Workspace override"));
 
         let (trusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
-            explicit_system: None,
             workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
             model: None,
+            instruction_files: Vec::new(),
+            explicit_system: None,
             memory_cfg: MemoryConfig::default(),
             skills,
             plugin_sections: sections,
             prompt_dirs: Vec::new(),
-            instruction_files: Vec::new(),
-            trust: TrustDecision::Allowed,
         });
         let trusted_prompt = trusted_prompt.expect("non-empty prompt");
         assert!(trusted_prompt.contains("Workspace override"));

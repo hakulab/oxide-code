@@ -51,23 +51,23 @@ pub const DEFAULT_MAX_STOP_BLOCKS: usize = 3;
 pub struct AgentConfig {
     /// Wire model identifier passed in each completion request.
     pub model: String,
-    /// Optional system instruction sent with each turn.
-    pub system: Option<String>,
+    /// Optional model context window in tokens used to compute the auto-compaction threshold.
+    pub context_window: Option<u64>,
     /// Optional maximum output tokens per turn.
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level per turn.
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional system instruction sent with each turn.
+    pub system: Option<String>,
+    /// Skill names pinned at session start from the attached [`SkillRegistry`].
+    pub pinned_skills: Vec<String>,
     /// Maximum number of model turns before stopping.
     pub max_turns: usize,
     /// Maximum number of [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook blocks allowed
     /// before the agent stops anyway. Set to `0` to disable blocking `Stop` hooks.
     pub max_stop_blocks: usize,
-    /// Optional model context window in tokens used to compute the auto-compaction threshold.
-    pub context_window: Option<u64>,
     /// Conversation compaction settings.
     pub compaction: CompactionConfig,
-    /// Skill names pinned at session start from the attached [`SkillRegistry`].
-    pub pinned_skills: Vec<String>,
 }
 
 impl AgentConfig {
@@ -76,14 +76,14 @@ impl AgentConfig {
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
-            system: None,
+            context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
+            system: None,
+            pinned_skills: Vec::new(),
             max_turns: DEFAULT_MAX_TURNS,
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
-            context_window: None,
             compaction: CompactionConfig::default(),
-            pinned_skills: Vec::new(),
         }
     }
 }

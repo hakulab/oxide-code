@@ -322,29 +322,29 @@ pub struct StatusLineInput {
     pub cwd: String,
     /// Active model details.
     pub model: ModelInput,
+    /// Active reasoning effort level (lowercase string), when configured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     /// Context usage details.
     pub context: ContextInput,
-    /// Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).
-    #[serde(default = "default_status")]
-    pub status: String,
-    /// Available terminal width in display columns.
-    #[serde(default = "default_width")]
-    pub width: u16,
-    /// Whether collapsible tool outputs are currently expanded.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub expanded: bool,
     /// Cumulative estimated session cost in USD, when model pricing is configured.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
     /// Output token throughput (tokens / s) of the latest completed turn, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens_per_sec: Option<f64>,
+    /// Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).
+    #[serde(default = "default_status")]
+    pub status: String,
     /// Number of currently active subagents, omitted when zero.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_subagents: Option<u32>,
-    /// Active reasoning effort level (lowercase string), when configured.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reasoning_effort: Option<String>,
+    /// Available terminal width in display columns.
+    #[serde(default = "default_width")]
+    pub width: u16,
+    /// Whether collapsible tool outputs are currently expanded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub expanded: bool,
     /// Semantic theme palette and optional statusline overrides.
     #[serde(default)]
     pub theme: ThemeInput,
@@ -482,42 +482,42 @@ mod tests {
                 id: "test-model".into(),
                 display_name: None,
             },
+            reasoning_effort: None,
             context: ContextInput {
                 used_tokens: 100,
                 window_size: None,
             },
-            status: "idle".into(),
-            width: 80,
-            expanded: false,
             cost_usd: None,
             output_tokens_per_sec: None,
+            status: "idle".into(),
             active_subagents: None,
-            reasoning_effort: None,
+            width: 80,
+            expanded: false,
             theme: ThemeInput::default(),
             glyphs: GlyphsInput::default(),
             config: Value::Null,
         };
         let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal");
+        assert!(minimal_json.get("reasoning_effort").is_none());
         assert!(minimal_json.get("cost_usd").is_none());
         assert!(minimal_json.get("output_tokens_per_sec").is_none());
         assert!(minimal_json.get("active_subagents").is_none());
-        assert!(minimal_json.get("reasoning_effort").is_none());
         let decoded_minimal: StatusLineInput =
             serde_json::from_value(minimal_json).expect("deserialize minimal");
         assert_eq!(decoded_minimal, minimal);
 
         let enriched = StatusLineInput {
+            reasoning_effort: Some("high".into()),
             cost_usd: Some(0.0425),
             output_tokens_per_sec: Some(64.5),
             active_subagents: Some(2),
-            reasoning_effort: Some("high".into()),
             ..minimal
         };
         let enriched_json = serde_json::to_value(&enriched).expect("serialize enriched");
+        assert_eq!(enriched_json["reasoning_effort"], "high");
         assert_eq!(enriched_json["cost_usd"], 0.0425);
         assert_eq!(enriched_json["output_tokens_per_sec"], 64.5);
         assert_eq!(enriched_json["active_subagents"], 2);
-        assert_eq!(enriched_json["reasoning_effort"], "high");
         let decoded_enriched: StatusLineInput =
             serde_json::from_value(enriched_json).expect("deserialize enriched");
         assert_eq!(decoded_enriched, enriched);

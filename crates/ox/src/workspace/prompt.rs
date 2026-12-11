@@ -11,15 +11,15 @@ use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 
 pub(super) struct SystemPromptInputs {
-    pub(super) explicit_system: Option<String>,
     pub(super) workdir: PathBuf,
+    pub(super) trust: TrustDecision,
     pub(super) model: Option<String>,
+    pub(super) instruction_files: Vec<PathBuf>,
+    pub(super) explicit_system: Option<String>,
     pub(super) memory_cfg: MemoryConfig,
     pub(super) skills: Arc<SkillRegistry>,
     pub(super) plugin_sections: Vec<PromptSection>,
     pub(super) prompt_dirs: Vec<PathBuf>,
-    pub(super) instruction_files: Vec<PathBuf>,
-    pub(super) trust: TrustDecision,
 }
 
 pub(crate) fn discover_skills(
@@ -212,15 +212,15 @@ mod tests {
         let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
-            explicit_system: Some("Base instructions".to_owned()),
             workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
             model: Some(TEST_MODEL.to_owned()),
+            instruction_files: Vec::new(),
+            explicit_system: Some("Base instructions".to_owned()),
             memory_cfg: memory_cfg.clone(),
             skills: trusted_skills,
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
-            instruction_files: Vec::new(),
-            trust: TrustDecision::Allowed,
         })
         .expect("non-empty prompt");
         assert!(trusted_prompt.contains(&format!(
@@ -234,15 +234,15 @@ mod tests {
         let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         assert!(untrusted_skills.get("demo").is_none());
         let untrusted_prompt = build_system_prompt(&SystemPromptInputs {
-            explicit_system: Some("Base instructions".to_owned()),
             workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Untrusted,
             model: Some(TEST_MODEL.to_owned()),
+            instruction_files: Vec::new(),
+            explicit_system: Some("Base instructions".to_owned()),
             memory_cfg,
             skills: untrusted_skills,
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
-            instruction_files: Vec::new(),
-            trust: TrustDecision::Untrusted,
         })
         .expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Base instructions"));
@@ -254,9 +254,11 @@ mod tests {
     fn build_system_prompt_returns_none_when_all_sections_are_empty() {
         let dir = TempDir::new().expect("create temp workspace");
         let empty = build_system_prompt(&SystemPromptInputs {
-            explicit_system: Some("   \n\t ".to_owned()),
             workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
             model: Some(TEST_MODEL.to_owned()),
+            instruction_files: Vec::new(),
+            explicit_system: Some("   \n\t ".to_owned()),
             memory_cfg: MemoryConfig {
                 mode: MemoryMode::Local,
                 dir: None,
@@ -264,8 +266,6 @@ mod tests {
             skills: Arc::new(SkillRegistry::new()),
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
-            instruction_files: Vec::new(),
-            trust: TrustDecision::Allowed,
         });
         assert_eq!(empty, None);
     }
@@ -308,9 +308,11 @@ mod tests {
 
         let skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         let base_inputs = || SystemPromptInputs {
-            explicit_system: None,
             workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
             model: Some(TEST_MODEL.to_owned()),
+            instruction_files: Vec::new(),
+            explicit_system: None,
             memory_cfg: MemoryConfig {
                 mode: MemoryMode::Local,
                 dir: None,
@@ -318,8 +320,6 @@ mod tests {
             skills: Arc::clone(&skills),
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
-            instruction_files: Vec::new(),
-            trust: TrustDecision::Allowed,
         };
 
         let prompt = build_system_prompt(&base_inputs()).expect("non-empty prompt");
@@ -615,9 +615,11 @@ mod tests {
         trust: TrustDecision,
     ) -> SystemPromptInputs {
         SystemPromptInputs {
-            explicit_system: Some("CLI_SYSTEM".to_owned()),
             workdir: workdir.to_path_buf(),
+            trust,
             model: Some(TEST_MODEL.to_owned()),
+            instruction_files,
+            explicit_system: Some("CLI_SYSTEM".to_owned()),
             memory_cfg: MemoryConfig {
                 mode: MemoryMode::Local,
                 dir: None,
@@ -625,8 +627,6 @@ mod tests {
             skills: Arc::new(SkillRegistry::new()),
             plugin_sections: Vec::new(),
             prompt_dirs,
-            instruction_files,
-            trust,
         }
     }
 }

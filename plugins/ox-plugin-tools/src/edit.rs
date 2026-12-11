@@ -323,7 +323,10 @@ mod tests {
         let cases = [
             (
                 "no-op edit",
-                json!({ "path": "file.txt", "edits": [{ "old_text": "alpha", "new_text": "alpha" }] }),
+                json!({
+                    "path": "file.txt",
+                    "edits": [{ "old_text": "alpha", "new_text": "alpha" }]
+                }),
             ),
             (
                 "blank path",
@@ -353,7 +356,10 @@ mod tests {
             ),
             (
                 "unknown field in edit item",
-                json!({ "path": "file.txt", "edits": [{ "old_text": "a", "new_text": "b", "extra": true }] }),
+                json!({
+                    "path": "file.txt",
+                    "edits": [{ "old_text": "a", "new_text": "b", "extra": true }]
+                }),
             ),
         ];
         for (label, args) in cases {

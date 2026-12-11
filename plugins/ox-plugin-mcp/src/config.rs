@@ -348,11 +348,14 @@ fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), Confi
         ));
     }
 
-    for cert_path in &http.extra_ca_certs {
-        if is_empty_path(cert_path) {
+    for (key, path) in &http.header_files {
+        if key.trim().is_empty() {
+            return Err(invalid_server(name, "header_files keys must be non-empty"));
+        }
+        if is_empty_path(path) {
             return Err(invalid_server(
                 name,
-                "extra_ca_certs entries must be non-empty paths",
+                format!("header_files path for `{key}` must be non-empty"),
             ));
         }
     }
@@ -375,14 +378,11 @@ fn validate_http_server(name: &str, http: &HttpServerConfig) -> Result<(), Confi
         ));
     }
 
-    for (key, path) in &http.header_files {
-        if key.trim().is_empty() {
-            return Err(invalid_server(name, "header_files keys must be non-empty"));
-        }
-        if is_empty_path(path) {
+    for cert_path in &http.extra_ca_certs {
+        if is_empty_path(cert_path) {
             return Err(invalid_server(
                 name,
-                format!("header_files path for `{key}` must be non-empty"),
+                "extra_ca_certs entries must be non-empty paths",
             ));
         }
     }
@@ -702,9 +702,16 @@ mod tests {
                 }),
             ),
             (
-                "empty_ca_cert_path",
+                "empty_header_file_key",
                 McpServerConfig::Http(HttpServerConfig {
-                    extra_ca_certs: vec![PathBuf::new()],
+                    header_files: BTreeMap::from([(String::new(), PathBuf::from("/tmp/secret"))]),
+                    ..base_http.clone()
+                }),
+            ),
+            (
+                "empty_header_file_path",
+                McpServerConfig::Http(HttpServerConfig {
+                    header_files: BTreeMap::from([("X-Key".to_owned(), PathBuf::new())]),
                     ..base_http.clone()
                 }),
             ),
@@ -730,16 +737,9 @@ mod tests {
                 }),
             ),
             (
-                "empty_header_file_key",
+                "empty_ca_cert_path",
                 McpServerConfig::Http(HttpServerConfig {
-                    header_files: BTreeMap::from([(String::new(), PathBuf::from("/tmp/secret"))]),
-                    ..base_http.clone()
-                }),
-            ),
-            (
-                "empty_header_file_path",
-                McpServerConfig::Http(HttpServerConfig {
-                    header_files: BTreeMap::from([("X-Key".to_owned(), PathBuf::new())]),
+                    extra_ca_certs: vec![PathBuf::new()],
                     ..base_http
                 }),
             ),

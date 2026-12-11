@@ -531,24 +531,24 @@ impl ModelResolver for MapResolver {
             (Some("explorer"), None) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.fast_wire),
                 model: "fast-wire-model".to_owned(),
+                context_window: Some(64_000),
                 max_output_tokens: Some(2048),
                 reasoning_effort,
-                context_window: Some(64_000),
             }),
             (_, Some(explicit)) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.parent_wire),
                 model: explicit.to_owned(),
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort,
-                context_window: None,
             }),
             (Some(unknown), None) => Err(SpawnError::UnknownProfile(unknown.to_owned())),
             (None, None) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.parent_wire),
                 model: TEST_MODEL.to_owned(),
+                context_window: None,
                 max_output_tokens: None,
                 reasoning_effort,
-                context_window: None,
             }),
         }
     }
@@ -590,6 +590,8 @@ fn explorer_invoke_tool(
                 description: Some("Read-only searcher".to_owned()),
                 model: Some("fast".to_owned()),
                 reasoning_effort: Some(ReasoningEffort::Low),
+                system_prompt: Some("Explore only.".to_owned()),
+                skills: vec!["rust".to_owned(), "missing-skill".to_owned()],
                 tools: Some(vec![
                     "read".to_owned(),
                     "grep".to_owned(),
@@ -597,8 +599,6 @@ fn explorer_invoke_tool(
                 ]),
                 read_only: true,
                 max_turns: Some(5),
-                system_prompt: Some("Explore only.".to_owned()),
-                skills: vec!["rust".to_owned(), "missing-skill".to_owned()],
             },
         ),
         (
@@ -616,9 +616,9 @@ fn explorer_invoke_tool(
         fast_wire,
     });
     let spawner = AgentSpawner::new(parent_wire, tools, TEST_MODEL)
+        .with_skills(skills)
         .with_model_resolver(resolver)
-        .with_profiles(Arc::new(profiles))
-        .with_skills(skills);
+        .with_profiles(Arc::new(profiles));
     InvokeSubagentTool::new(spawner)
 }
 
@@ -711,9 +711,9 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
     let default_target = ResolvedModelTarget {
         wire: Arc::clone(&parent_wire),
         model: "parent-model".to_owned(),
+        context_window: Some(128_000),
         max_output_tokens: Some(8192),
         reasoning_effort: Some(ReasoningEffort::Low),
-        context_window: Some(128_000),
     };
 
     ConfigModelResolver::new(

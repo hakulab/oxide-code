@@ -67,12 +67,12 @@ pub struct HookInput {
     pub event: HookEvent,
     /// Working directory for the current agent session.
     pub cwd: PathBuf,
+    /// Active session identifier, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
     /// User prompt text, when firing [`HookEvent::UserPromptSubmit`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<String>,
-    /// 1-based turn counter, when firing [`HookEvent::TurnEnd`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub turn: Option<usize>,
     /// Tool name, when the event is tool-related.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
@@ -89,18 +89,15 @@ pub struct HookInput {
     /// [`HookEvent::PromptWait`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Kind of interactive input wait, when firing [`HookEvent::PromptWait`].
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wait_kind: Option<PromptWaitKind>,
-    /// Active session identifier, when available.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub session_id: Option<String>,
     /// Compaction trigger (`"manual"` or `"auto"`), when firing [`HookEvent::PreCompact`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trigger: Option<String>,
     /// Optional user-supplied focus instructions, when firing [`HookEvent::PreCompact`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_instructions: Option<String>,
+    /// 1-based turn counter, when firing [`HookEvent::TurnEnd`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<usize>,
     /// Latest assistant text message, when firing [`HookEvent::PostToolUse`], [`HookEvent::Stop`],
     /// or [`HookEvent::SubagentStop`].
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -108,17 +105,15 @@ pub struct HookInput {
     /// Number of times a [`HookEvent::Stop`] hook has already blocked completion in this run.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop_block_count: Option<usize>,
+    /// Kind of interactive input wait, when firing [`HookEvent::PromptWait`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_kind: Option<PromptWaitKind>,
 }
 
 impl HookInput {
     /// Constructs a [`HookEvent::SessionStart`] payload.
     pub fn session_start(cwd: impl Into<PathBuf>) -> Self {
         Self::bare(HookEvent::SessionStart, cwd)
-    }
-
-    /// Constructs a [`HookEvent::SessionEnd`] payload.
-    pub fn session_end(cwd: impl Into<PathBuf>) -> Self {
-        Self::bare(HookEvent::SessionEnd, cwd)
     }
 
     /// Constructs a [`HookEvent::UserPromptSubmit`] payload.
@@ -142,6 +137,21 @@ impl HookInput {
         }
     }
 
+    /// Constructs a [`HookEvent::PermissionRequest`] payload.
+    pub fn permission_request(
+        cwd: impl Into<PathBuf>,
+        tool_name: impl Into<String>,
+        tool_input: Value,
+        reason: Option<String>,
+    ) -> Self {
+        Self {
+            tool_name: Some(tool_name.into()),
+            tool_input: Some(tool_input),
+            reason,
+            ..Self::bare(HookEvent::PermissionRequest, cwd)
+        }
+    }
+
     /// Constructs a [`HookEvent::PostToolUse`] payload.
     pub fn post_tool_use(
         cwd: impl Into<PathBuf>,
@@ -156,21 +166,6 @@ impl HookInput {
             tool_output: Some(tool_output.into()),
             tool_is_error: Some(tool_is_error),
             ..Self::bare(HookEvent::PostToolUse, cwd)
-        }
-    }
-
-    /// Constructs a [`HookEvent::PermissionRequest`] payload.
-    pub fn permission_request(
-        cwd: impl Into<PathBuf>,
-        tool_name: impl Into<String>,
-        tool_input: Value,
-        reason: Option<String>,
-    ) -> Self {
-        Self {
-            tool_name: Some(tool_name.into()),
-            tool_input: Some(tool_input),
-            reason,
-            ..Self::bare(HookEvent::PermissionRequest, cwd)
         }
     }
 
@@ -210,12 +205,12 @@ impl HookInput {
     /// Constructs a [`HookEvent::PromptWait`] payload.
     pub fn prompt_wait(
         cwd: impl Into<PathBuf>,
-        wait_kind: PromptWaitKind,
         session_id: Option<String>,
+        wait_kind: PromptWaitKind,
     ) -> Self {
         Self {
-            wait_kind: Some(wait_kind),
             session_id,
+            wait_kind: Some(wait_kind),
             ..Self::bare(HookEvent::PromptWait, cwd)
         }
     }
@@ -229,13 +224,18 @@ impl HookInput {
         reason: Option<String>,
     ) -> Self {
         Self {
-            wait_kind: Some(PromptWaitKind::PermissionConfirm),
             session_id,
             tool_name: Some(tool_name.into()),
             tool_input: Some(tool_input),
             reason,
+            wait_kind: Some(PromptWaitKind::PermissionConfirm),
             ..Self::bare(HookEvent::PromptWait, cwd)
         }
+    }
+
+    /// Constructs a [`HookEvent::SessionEnd`] payload.
+    pub fn session_end(cwd: impl Into<PathBuf>) -> Self {
+        Self::bare(HookEvent::SessionEnd, cwd)
     }
 
     /// Attaches an active session identifier to this hook payload.
@@ -263,19 +263,19 @@ impl HookInput {
         Self {
             event,
             cwd: cwd.into(),
+            session_id: None,
             prompt: None,
-            turn: None,
             tool_name: None,
             tool_input: None,
             tool_output: None,
             tool_is_error: None,
             reason: None,
-            wait_kind: None,
-            session_id: None,
             trigger: None,
             custom_instructions: None,
+            turn: None,
             last_assistant_message: None,
             stop_block_count: None,
+            wait_kind: None,
         }
     }
 }
@@ -559,8 +559,8 @@ impl HookAccumulator {
                 if on_error == HookErrorPolicy::Block
                     && matches!(
                         self.input.event,
-                        HookEvent::PreToolUse
-                            | HookEvent::UserPromptSubmit
+                        HookEvent::UserPromptSubmit
+                            | HookEvent::PreToolUse
                             | HookEvent::PermissionRequest
                             | HookEvent::Stop
                     )

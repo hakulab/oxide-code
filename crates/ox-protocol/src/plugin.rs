@@ -110,16 +110,14 @@ pub enum InputModality {
 pub enum HookEvent {
     /// Fired when an agent session starts.
     SessionStart,
-    /// Fired when an agent session ends.
-    SessionEnd,
     /// Fired before a user prompt is sent to the model. May block or inject context.
     UserPromptSubmit,
     /// Fired before a tool call executes. May block, modify input, or inject context.
     PreToolUse,
-    /// Fired after a tool call finishes executing.
-    PostToolUse,
     /// Fired to decide whether a tool call is permitted. May allow, deny, or ask.
     PermissionRequest,
+    /// Fired after a tool call finishes executing.
+    PostToolUse,
     /// Fired before conversation compaction runs. May inject compaction guidance.
     PreCompact,
     /// Fired when a spawned subagent finishes executing.
@@ -130,6 +128,8 @@ pub enum HookEvent {
     Stop,
     /// Fired when the interactive UI transitions to waiting for user input.
     PromptWait,
+    /// Fired when an agent session ends.
+    SessionEnd,
 }
 
 /// Kind of interactive input wait reported on [`HookEvent::PromptWait`].
@@ -156,7 +156,7 @@ pub enum PermissionDecision {
 
 /// Policy controlling how hook execution errors are handled on blocking-capable events.
 ///
-/// Honored on [`HookEvent::PreToolUse`], [`HookEvent::UserPromptSubmit`],
+/// Honored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],
 /// [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -654,9 +654,6 @@ pub struct HostCompleteParams {
     /// Optional system prompt override for the completion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system: Option<String>,
-    /// Optional maximum output token limit.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_tokens: Option<u32>,
     /// Optional named model profile resolved from `[profiles]` in host configuration.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub profile: Option<String>,
@@ -666,6 +663,9 @@ pub struct HostCompleteParams {
     /// Optional reasoning effort level override.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional maximum output token limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
 }
 
 /// Result returned by the host for a `host/complete` callback request.

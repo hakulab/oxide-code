@@ -17,13 +17,13 @@ const ALLOWED_FRONTMATTER_KEYS: &[&str] = &[
     "description",
     "model",
     "reasoning_effort",
+    "skills",
     "tools",
     "read_only",
     "max_turns",
-    "skills",
 ];
 
-const LIST_FRONTMATTER_KEYS: &[&str] = &["tools", "skills"];
+const LIST_FRONTMATTER_KEYS: &[&str] = &["skills", "tools"];
 
 /// Unified named agent profile usable from CLI (`--profile`), subagents (`invoke_subagent`),
 /// and `host/complete`.
@@ -38,6 +38,12 @@ pub struct AgentProfile {
     /// Optional default reasoning effort level.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    /// Optional system prompt applied to the agent run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<String>,
+    /// Skill names pinned at session start from the skill registry.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
     /// Optional allowlist of tool names exposed to the agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
@@ -47,12 +53,6 @@ pub struct AgentProfile {
     /// Optional maximum turn cap.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_turns: Option<usize>,
-    /// Optional system prompt applied to the agent run.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub system_prompt: Option<String>,
-    /// Skill names pinned at session start from the skill registry.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub skills: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -61,13 +61,13 @@ struct AgentProfileTable {
     description: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
+    system_prompt: Option<String>,
+    #[serde(default)]
+    skills: Vec<String>,
     tools: Option<Vec<String>>,
     #[serde(default)]
     read_only: bool,
     max_turns: Option<usize>,
-    system_prompt: Option<String>,
-    #[serde(default)]
-    skills: Vec<String>,
 }
 
 impl<'de> Deserialize<'de> for AgentProfile {
@@ -111,11 +111,11 @@ impl<'de> Deserialize<'de> for AgentProfile {
                     description: normalize_optional_string(table.description),
                     model: normalize_optional_string(table.model),
                     reasoning_effort: table.reasoning_effort,
+                    system_prompt: normalize_optional_string(table.system_prompt),
+                    skills: normalize_string_list(table.skills),
                     tools: table.tools.map(normalize_string_list),
                     read_only: table.read_only,
                     max_turns: table.max_turns,
-                    system_prompt: normalize_optional_string(table.system_prompt),
-                    skills: normalize_string_list(table.skills),
                 })
             }
         }
@@ -217,8 +217,23 @@ pub fn parse_profile_content(
         None => None,
     };
 
-    let tools = parse_optional_list(&parsed, "tools");
+    let body = parsed.body.replace("\r\n", "\n");
+    let trimmed_body = body.trim();
+    let system_prompt = (!trimmed_body.is_empty()).then(|| trimmed_body.to_owned());
+
     let skills = parse_optional_list(&parsed, "skills").unwrap_or_default();
+    let tools = parse_optional_list(&parsed, "tools");
+
+    let read_only = match optional_trimmed(&parsed, "read_only").as_deref() {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(other) => {
+            return Err(ProfileError::MalformedFrontmatter {
+                path: path.to_path_buf(),
+                reason: format!("invalid read_only `{other}`: expected `true` or `false`"),
+            });
+        }
+    };
 
     let max_turns = match optional_trimmed(&parsed, "max_turns") {
         Some(raw) => {
@@ -246,32 +261,17 @@ pub fn parse_profile_content(
         None => None,
     };
 
-    let read_only = match optional_trimmed(&parsed, "read_only").as_deref() {
-        None | Some("false") => false,
-        Some("true") => true,
-        Some(other) => {
-            return Err(ProfileError::MalformedFrontmatter {
-                path: path.to_path_buf(),
-                reason: format!("invalid read_only `{other}`: expected `true` or `false`"),
-            });
-        }
-    };
-
-    let body = parsed.body.replace("\r\n", "\n");
-    let trimmed_body = body.trim();
-    let system_prompt = (!trimmed_body.is_empty()).then(|| trimmed_body.to_owned());
-
     Ok((
         name,
         AgentProfile {
             description,
             model,
             reasoning_effort,
+            system_prompt,
+            skills,
             tools,
             read_only,
             max_turns,
-            system_prompt,
-            skills,
         },
     ))
 }
@@ -490,17 +490,17 @@ mod tests {
             description = "  Read-only reviewer  "
             model = "  smart  "
             reasoning_effort = "high"
+            system_prompt = "  Review carefully.  "
+            skills = ["rust", " ", "security"]
             tools = ["read", " ", "grep"]
             read_only = true
             max_turns = 6
-            system_prompt = "  Review carefully.  "
-            skills = ["rust", " ", "security"]
 
             [profiles.empty_tools]
-            tools = []
             description = "   "
             model = " "
             system_prompt = ""
+            tools = []
         "#};
 
         let cfg = Config::from_toml(&raw).expect("parse profiles");
@@ -517,11 +517,11 @@ mod tests {
                 description: Some("Read-only reviewer".to_owned()),
                 model: Some("smart".to_owned()),
                 reasoning_effort: Some(ReasoningEffort::High),
+                system_prompt: Some("Review carefully.".to_owned()),
+                skills: vec!["rust".to_owned(), "security".to_owned()],
                 tools: Some(vec!["read".to_owned(), "grep".to_owned()]),
                 read_only: true,
                 max_turns: Some(6),
-                system_prompt: Some("Review carefully.".to_owned()),
-                skills: vec!["rust".to_owned(), "security".to_owned()],
             })
         );
         assert_eq!(
@@ -559,14 +559,14 @@ mod tests {
             description: Fast codebase explorer
             model: fast
             reasoning_effort: low
+            skills:
+              - rust
+              - architecture
             tools:
               - read
               - grep
             read_only: true
             max_turns: 8
-            skills:
-              - rust
-              - architecture
             ---
 
             Inspect files carefully.\r\nKeep notes concise.
@@ -581,19 +581,19 @@ mod tests {
         assert_eq!(parsed.model.as_deref(), Some("fast"));
         assert_eq!(parsed.reasoning_effort, Some(ReasoningEffort::Low));
         assert_eq!(
-            parsed.tools,
-            Some(vec!["read".to_owned(), "grep".to_owned()])
+            parsed.system_prompt.as_deref(),
+            Some("Inspect files carefully.\nKeep notes concise.")
         );
-        assert!(parsed.read_only);
-        assert_eq!(parsed.max_turns, Some(8));
         assert_eq!(
             parsed.skills,
             vec!["rust".to_owned(), "architecture".to_owned()]
         );
         assert_eq!(
-            parsed.system_prompt.as_deref(),
-            Some("Inspect files carefully.\nKeep notes concise.")
+            parsed.tools,
+            Some(vec!["read".to_owned(), "grep".to_owned()])
         );
+        assert!(parsed.read_only);
+        assert_eq!(parsed.max_turns, Some(8));
 
         let csv = indoc! {"
             ---

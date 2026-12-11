@@ -533,9 +533,9 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         description: "Already injected at session start".into(),
         path: PathBuf::from("/always/SKILL.md"),
         activation: SkillActivation::Always,
+        user_invocable: false,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        user_invocable: false,
     }));
     assert_eq!(registry.prompt_index(), None);
 
@@ -544,27 +544,27 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         description: "Last alphabetically".into(),
         path: PathBuf::from("/z/SKILL.md"),
         activation: SkillActivation::OnDemand,
+        user_invocable: true,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        user_invocable: true,
     }));
     assert!(registry.register(Skill {
         name: "alpha".into(),
         description: "First alphabetically".into(),
         path: PathBuf::from("/a/SKILL.md"),
         activation: SkillActivation::OnDemand,
+        user_invocable: true,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        user_invocable: true,
     }));
     assert!(!registry.register(Skill {
         name: "alpha".into(),
         description: "Duplicate ignored".into(),
         path: PathBuf::from("/dup/SKILL.md"),
         activation: SkillActivation::OnDemand,
+        user_invocable: true,
         on_files: Vec::new(),
         on_tools: Vec::new(),
-        user_invocable: true,
     }));
 
     let index = registry.prompt_index().expect("non-empty index");

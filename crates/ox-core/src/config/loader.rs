@@ -25,16 +25,16 @@ pub struct PackageRoot {
     pub root: PathBuf,
     /// Canonicalized path used for symlink-safe deduplication.
     pub canonical_root: PathBuf,
+    /// Theme files discovered under `themes/<name>.toml`, keyed by file stem.
+    pub themes: BTreeMap<String, PathBuf>,
+    /// TUI preset files discovered under `tui/<name>.toml`, keyed by file stem.
+    pub tui_presets: BTreeMap<String, PathBuf>,
     /// Optional `skills/` directory inside the package root.
     pub skills_dir: Option<PathBuf>,
     /// Optional `prompts/` directory inside the package root.
     pub prompts_dir: Option<PathBuf>,
     /// Optional `AGENTS.md` instructions file inside the package root.
     pub instructions_file: Option<PathBuf>,
-    /// Theme files discovered under `themes/<name>.toml`, keyed by file stem.
-    pub themes: BTreeMap<String, PathBuf>,
-    /// TUI preset files discovered under `tui/<name>.toml`, keyed by file stem.
-    pub tui_presets: BTreeMap<String, PathBuf>,
 }
 
 /// Result of loading a layered configuration root and any declared package roots.
@@ -243,11 +243,11 @@ fn load_package_root(
         name,
         root: root.to_path_buf(),
         canonical_root,
+        themes,
+        tui_presets,
         skills_dir,
         prompts_dir,
         instructions_file,
-        themes,
-        tui_presets,
     })
 }
 
@@ -323,12 +323,6 @@ fn load_root_fragments(
 fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
     for (key, value) in overlay {
         match key.as_str() {
-            "default_model" | "theme" => {
-                if value.as_str().is_some_and(|s| s.trim().is_empty()) {
-                    continue;
-                }
-                base.insert(key, value);
-            }
             "providers" | "models" | "profiles" => match (base.get_mut(&key), value) {
                 (Some(toml::Value::Table(base_map)), toml::Value::Table(overlay_map)) => {
                     base_map.extend(overlay_map);
@@ -337,14 +331,12 @@ fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
                     base.insert(key, value);
                 }
             },
-            "hooks" | "plugins" => match (base.get_mut(&key), value) {
-                (Some(toml::Value::Array(base_items)), toml::Value::Array(overlay_items)) => {
-                    base_items.extend(overlay_items);
+            "default_model" | "theme" => {
+                if value.as_str().is_some_and(|s| s.trim().is_empty()) {
+                    continue;
                 }
-                (_, value) => {
-                    base.insert(key, value);
-                }
-            },
+                base.insert(key, value);
+            }
             "package_roots" => match (base.get_mut(&key), value) {
                 (Some(toml::Value::Array(base_items)), toml::Value::Array(overlay_items)) => {
                     for item in overlay_items {
@@ -352,6 +344,14 @@ fn merge_config_table(base: &mut toml::Table, overlay: toml::Table) {
                             base_items.push(item);
                         }
                     }
+                }
+                (_, value) => {
+                    base.insert(key, value);
+                }
+            },
+            "hooks" | "plugins" => match (base.get_mut(&key), value) {
+                (Some(toml::Value::Array(base_items)), toml::Value::Array(overlay_items)) => {
+                    base_items.extend(overlay_items);
                 }
                 (_, value) => {
                     base.insert(key, value);

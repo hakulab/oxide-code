@@ -16,12 +16,12 @@ pub struct ResolvedModelTarget {
     pub wire: Arc<dyn Wire>,
     /// Wire-level model identifier.
     pub model: String,
+    /// Optional model context window in tokens.
+    pub context_window: Option<u64>,
     /// Optional maximum output tokens per turn.
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level clamped to the model catalog.
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// Optional model context window in tokens.
-    pub context_window: Option<u64>,
 }
 
 /// Resolves a subagent's optional `profile`, `model`, and `reasoning_effort` into a wire target.
@@ -111,10 +111,10 @@ impl ConfigModelResolver {
 
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
         let catalog_entry = self.catalog.get(&model_cfg.model);
+        let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
         let max_output_tokens = model_cfg
             .max_output_tokens
             .or_else(|| catalog_entry.map(|entry| entry.max_output_tokens));
-        let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
         let reasoning_effort = self.catalog.clamp_reasoning_effort(
             &model_cfg.model,
             reasoning_effort.or(model_cfg.reasoning_effort),
@@ -123,9 +123,9 @@ impl ConfigModelResolver {
         Ok(ResolvedModelTarget {
             wire,
             model: model_cfg.model.clone(),
+            context_window,
             max_output_tokens,
             reasoning_effort,
-            context_window,
         })
     }
 
@@ -160,11 +160,11 @@ impl ConfigModelResolver {
         ResolvedModelTarget {
             wire: Arc::clone(&self.parent_wire),
             model: wire_model.to_owned(),
+            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
             max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
             reasoning_effort: self
                 .catalog
                 .clamp_reasoning_effort(wire_model, reasoning_effort),
-            context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
         }
     }
 }

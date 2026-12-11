@@ -587,8 +587,8 @@ impl PromptWaitTracker {
         if self.was_busy && !is_busy {
             host.on_prompt_wait(HookInput::prompt_wait(
                 prompt_wait_cwd(app),
-                PromptWaitKind::IdlePrompt,
                 app.session_id().map(str::to_owned),
+                PromptWaitKind::IdlePrompt,
             ));
         }
         self.was_busy = is_busy;
@@ -846,7 +846,7 @@ fn handle_agent_event(
     };
     let immediate = matches!(
         event,
-        AgentEvent::Done { .. } | AgentEvent::Error(_) | AgentEvent::SteeringInjected { .. }
+        AgentEvent::SteeringInjected { .. } | AgentEvent::Done { .. } | AgentEvent::Error(_)
     );
     match &event {
         AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) => {
@@ -887,6 +887,12 @@ fn handle_agent_event(
             active_turn.reset_model_turn();
         }
 
+        AgentEvent::Compacted { .. } => {}
+
+        AgentEvent::Done { .. } => {
+            active_turn.clear_turn_metrics();
+        }
+
         AgentEvent::Error(_) => {
             let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
             record_turn_usage(
@@ -898,12 +904,6 @@ fn handle_agent_event(
             );
             active_turn.clear_turn_metrics();
         }
-
-        AgentEvent::Done { .. } => {
-            active_turn.clear_turn_metrics();
-        }
-
-        AgentEvent::Compacted { .. } => {}
     }
     app.apply_agent_event(event);
     immediate
@@ -1005,15 +1005,6 @@ fn record_tool_event(
     }
 }
 
-async fn next_permission_request(
-    rx: &mut Option<PermissionRequestReceiver>,
-) -> Option<PendingPermissionRequest> {
-    match rx.as_mut() {
-        Some(receiver) => receiver.recv().await,
-        None => None,
-    }
-}
-
 async fn next_plugin_hint(
     rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
 ) -> Option<(String, PluginHint)> {
@@ -1045,6 +1036,15 @@ fn handle_plugin_hint_event(
         None => {
             *plugin_hint_rx = None;
         }
+    }
+}
+
+async fn next_permission_request(
+    rx: &mut Option<PermissionRequestReceiver>,
+) -> Option<PendingPermissionRequest> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.recv().await,
+        None => None,
     }
 }
 

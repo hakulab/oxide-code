@@ -790,7 +790,13 @@ mod tests {
         let out = execute(
             &ctx,
             json!({
-                "command": r#"awk 'BEGIN { for (i = 0; i < 80000; i++) printf "e" > "/dev/stderr"; printf "TAIL_MARKER" > "/dev/stderr" }'; exit 1"#
+                "command": indoc! {r#"
+                    awk 'BEGIN {
+                        for (i = 0; i < 80000; i++) printf "e" > "/dev/stderr"
+                        printf "TAIL_MARKER" > "/dev/stderr"
+                    }'
+                    exit 1"#
+                }
             }),
         )
         .await

@@ -618,6 +618,91 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disables_stop_blocks()
+     {
+        use ox_core::plugin::{PluginHookSubscription, PluginManifest};
+        use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME};
+        use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
+        let guard_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "ox-plugin-guard".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::Stop,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+            })
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Result(json!({
+                    "block": true,
+                    "reason": "re-entrant guard should be excluded",
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect guard plugin"),
+        );
+
+        let hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::Stop,
+            matchers: Vec::new(),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r"printf 'always block\n' >&2; exit 2".into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }])
+        .with_plugins(vec![guard_plugin]);
+
+        let callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        callback.set_hooks(hooks.clone());
+        let spawner = AgentSpawner::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            TEST_MODEL,
+        )
+        .with_hooks(hooks);
+        callback.set_base_spawner(spawner);
+
+        // Config name ("guard") intentionally differs from manifest name ("ox-plugin-guard").
+        let scoped = ScopedHostCallback::new("guard".to_owned(), callback);
+        scoped.set_manifest_name("ox-plugin-guard".to_owned());
+        let val = scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": { "prompt": "verify diff" },
+                }),
+            )
+            .await
+            .expect("invoke_subagent callback should succeed");
+        let res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize subagent result");
+        assert!(!res.is_error);
+        assert_eq!(res.content, "subagent verified");
+        assert_eq!(wire.recorded_requests().len(), 1);
+    }
+
+    #[tokio::test]
     async fn workspace_host_callback_complete_forwards_request_and_concatenates_deltas() {
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([events_turn([
@@ -659,6 +744,117 @@ mod tests {
         assert_eq!(recorded[0].max_output_tokens, Some(512));
         assert_eq!(recorded[0].messages, vec![Message::user("Summarize this")]);
         assert_eq!(recorded[0].tools, []);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_complete_resolves_profile_model_and_reasoning_effort() {
+        use std::collections::BTreeMap;
+
+        use ox_core::catalog::ModelCatalog;
+        use ox_core::client::ReasoningEffort;
+        use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let default_wire = Arc::new(ScriptedWire::from_turns([text_turn("bare-ok")]));
+        let without_resolver = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&default_wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        );
+
+        let both_err = without_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "hi", "profile": "fast", "model": "other" }),
+            )
+            .await
+            .expect_err("setting both profile and model should fail");
+        assert_eq!(both_err.code, RPC_INVALID_PARAMS);
+
+        let no_resolver_profile_err = without_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "hi", "profile": "fast" }),
+            )
+            .await
+            .expect_err("profile without resolver should fail");
+        assert_eq!(no_resolver_profile_err.code, RPC_INVALID_PARAMS);
+
+        let bare_val = without_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({
+                    "prompt": "classify",
+                    "model": "custom-wire-model",
+                    "reasoning_effort": "low",
+                    "max_tokens": 128,
+                }),
+            )
+            .await
+            .expect("bare model without resolver should succeed");
+        let bare_res: HostCompleteResult =
+            serde_json::from_value(bare_val).expect("deserialize bare result");
+        assert_eq!(bare_res.content, "bare-ok");
+        let bare_requests = default_wire.recorded_requests();
+        assert_eq!(bare_requests.len(), 1);
+        assert_eq!(bare_requests[0].model, "custom-wire-model");
+        assert_eq!(
+            bare_requests[0].reasoning_effort,
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(bare_requests[0].max_output_tokens, Some(128));
+
+        let resolved_wire = Arc::new(ScriptedWire::from_turns([text_turn("profile-ok")]));
+        let fast_profile = ox_core::config::AgentProfile {
+            model: Some("fast-wire-model".to_owned()),
+            ..Default::default()
+        };
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&resolved_wire) as Arc<dyn Wire>,
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(&resolved_wire) as Arc<dyn Wire>,
+                model: TEST_MODEL.to_owned(),
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([("fast".to_owned(), fast_profile)]),
+            ModelCatalog::default(),
+        ));
+        let with_resolver = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&resolved_wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            Some(resolver),
+            None,
+        );
+
+        let profile_val = with_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({
+                    "prompt": "judge",
+                    "profile": "fast",
+                    "reasoning_effort": "minimal",
+                }),
+            )
+            .await
+            .expect("profile completion should succeed");
+        let profile_res: HostCompleteResult =
+            serde_json::from_value(profile_val).expect("deserialize profile result");
+        assert_eq!(profile_res.content, "profile-ok");
+        let resolved_requests = resolved_wire.recorded_requests();
+        assert_eq!(resolved_requests.len(), 1);
+        assert_eq!(resolved_requests[0].model, "fast-wire-model");
+        assert_eq!(
+            resolved_requests[0].reasoning_effort,
+            Some(ReasoningEffort::Minimal)
+        );
     }
 
     #[tokio::test]
@@ -950,202 +1146,6 @@ mod tests {
             .await
             .expect_err("unknown method should return method not found");
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_complete_resolves_profile_model_and_reasoning_effort() {
-        use std::collections::BTreeMap;
-
-        use ox_core::catalog::ModelCatalog;
-        use ox_core::client::ReasoningEffort;
-        use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
-
-        let dir = TempDir::new().expect("create temp dir");
-        let default_wire = Arc::new(ScriptedWire::from_turns([text_turn("bare-ok")]));
-        let without_resolver = WorkspaceHostCallback::new(
-            dir.path().to_path_buf(),
-            Arc::clone(&default_wire) as Arc<dyn Wire>,
-            TEST_MODEL.to_owned(),
-            None,
-            None,
-        );
-
-        let both_err = without_resolver
-            .handle_request(
-                HOST_METHOD_COMPLETE,
-                json!({ "prompt": "hi", "profile": "fast", "model": "other" }),
-            )
-            .await
-            .expect_err("setting both profile and model should fail");
-        assert_eq!(both_err.code, RPC_INVALID_PARAMS);
-
-        let no_resolver_profile_err = without_resolver
-            .handle_request(
-                HOST_METHOD_COMPLETE,
-                json!({ "prompt": "hi", "profile": "fast" }),
-            )
-            .await
-            .expect_err("profile without resolver should fail");
-        assert_eq!(no_resolver_profile_err.code, RPC_INVALID_PARAMS);
-
-        let bare_val = without_resolver
-            .handle_request(
-                HOST_METHOD_COMPLETE,
-                json!({
-                    "prompt": "classify",
-                    "model": "custom-wire-model",
-                    "reasoning_effort": "low",
-                    "max_tokens": 128,
-                }),
-            )
-            .await
-            .expect("bare model without resolver should succeed");
-        let bare_res: HostCompleteResult =
-            serde_json::from_value(bare_val).expect("deserialize bare result");
-        assert_eq!(bare_res.content, "bare-ok");
-        let bare_requests = default_wire.recorded_requests();
-        assert_eq!(bare_requests.len(), 1);
-        assert_eq!(bare_requests[0].model, "custom-wire-model");
-        assert_eq!(
-            bare_requests[0].reasoning_effort,
-            Some(ReasoningEffort::Low)
-        );
-        assert_eq!(bare_requests[0].max_output_tokens, Some(128));
-
-        let resolved_wire = Arc::new(ScriptedWire::from_turns([text_turn("profile-ok")]));
-        let fast_profile = ox_core::config::AgentProfile {
-            model: Some("fast-wire-model".to_owned()),
-            ..Default::default()
-        };
-        let resolver = Arc::new(ConfigModelResolver::new(
-            Arc::clone(&resolved_wire) as Arc<dyn Wire>,
-            None,
-            ResolvedModelTarget {
-                wire: Arc::clone(&resolved_wire) as Arc<dyn Wire>,
-                model: TEST_MODEL.to_owned(),
-                max_output_tokens: None,
-                reasoning_effort: None,
-                context_window: None,
-            },
-            BTreeMap::new(),
-            BTreeMap::new(),
-            BTreeMap::from([("fast".to_owned(), fast_profile)]),
-            ModelCatalog::default(),
-        ));
-        let with_resolver = WorkspaceHostCallback::new(
-            dir.path().to_path_buf(),
-            Arc::clone(&resolved_wire) as Arc<dyn Wire>,
-            TEST_MODEL.to_owned(),
-            Some(resolver),
-            None,
-        );
-
-        let profile_val = with_resolver
-            .handle_request(
-                HOST_METHOD_COMPLETE,
-                json!({
-                    "prompt": "judge",
-                    "profile": "fast",
-                    "reasoning_effort": "minimal",
-                }),
-            )
-            .await
-            .expect("profile completion should succeed");
-        let profile_res: HostCompleteResult =
-            serde_json::from_value(profile_val).expect("deserialize profile result");
-        assert_eq!(profile_res.content, "profile-ok");
-        let resolved_requests = resolved_wire.recorded_requests();
-        assert_eq!(resolved_requests.len(), 1);
-        assert_eq!(resolved_requests[0].model, "fast-wire-model");
-        assert_eq!(
-            resolved_requests[0].reasoning_effort,
-            Some(ReasoningEffort::Minimal)
-        );
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disables_stop_blocks()
-     {
-        use ox_core::plugin::{PluginHookSubscription, PluginManifest};
-        use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME};
-        use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
-
-        let dir = TempDir::new().expect("create temp dir");
-        let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
-        let guard_plugin = Arc::new(
-            ScriptedPlugin::new(PluginManifest {
-                name: "ox-plugin-guard".into(),
-                version: "0.1.0".into(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: vec![PluginHookSubscription {
-                    event: HookEvent::Stop,
-                    matchers: Vec::new(),
-                    on_error: HookErrorPolicy::Allow,
-                }],
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-            })
-            .on_request("hook/invoke", |_| {
-                ScriptedReply::Result(json!({
-                    "block": true,
-                    "reason": "re-entrant guard should be excluded",
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect guard plugin"),
-        );
-
-        let hooks = HookRunner::new(vec![HookConfig {
-            event: HookEvent::Stop,
-            matchers: Vec::new(),
-            command: vec![
-                "sh".into(),
-                "-c".into(),
-                r"printf 'always block\n' >&2; exit 2".into(),
-            ],
-            timeout_ms: Some(5_000),
-            on_error: HookErrorPolicy::default(),
-        }])
-        .with_plugins(vec![guard_plugin]);
-
-        let callback = Arc::new(WorkspaceHostCallback::new(
-            dir.path().to_path_buf(),
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            TEST_MODEL.to_owned(),
-            None,
-            None,
-        ));
-        callback.set_hooks(hooks.clone());
-        let spawner = AgentSpawner::new(
-            Arc::clone(&wire) as Arc<dyn Wire>,
-            Arc::new(ToolRegistry::new()),
-            TEST_MODEL,
-        )
-        .with_hooks(hooks);
-        callback.set_base_spawner(spawner);
-
-        // Config name ("guard") intentionally differs from manifest name ("ox-plugin-guard").
-        let scoped = ScopedHostCallback::new("guard".to_owned(), callback);
-        scoped.set_manifest_name("ox-plugin-guard".to_owned());
-        let val = scoped
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({
-                    "name": INVOKE_SUBAGENT_TOOL_NAME,
-                    "arguments": { "prompt": "verify diff" },
-                }),
-            )
-            .await
-            .expect("invoke_subagent callback should succeed");
-        let res: HostInvokeToolResult =
-            serde_json::from_value(val).expect("deserialize subagent result");
-        assert!(!res.is_error);
-        assert_eq!(res.content, "subagent verified");
-        assert_eq!(wire.recorded_requests().len(), 1);
     }
 
     fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
