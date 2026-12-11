@@ -173,7 +173,8 @@ fn prompt_section_renders_index_and_bounds_lines_and_bytes() {
     assert!(line_bounded.contains("[Truncated:"));
 
     let byte_bounded = store.prompt_section_bounded(10, 12).unwrap().unwrap();
-    assert!(byte_bounded.contains("- line 1\n- l"));
+    assert!(byte_bounded.contains("- line 1"));
+    assert!(!byte_bounded.contains("- line 2"));
     assert!(byte_bounded.contains("[Truncated:"));
 }
 
@@ -186,15 +187,4 @@ fn prompt_section_returns_none_when_missing_or_blank() {
 
     store.write_index("   \n\t\n").unwrap();
     assert_eq!(store.prompt_section(), None);
-}
-
-#[test]
-fn truncate_snippet_respects_utf8_boundaries() {
-    let (snippet, truncated) = truncate_snippet("你好世界", 10, 5);
-    assert!(truncated);
-    assert_eq!(snippet, "你");
-
-    let (no_dangling, no_dangling_truncated) = truncate_snippet("a\n你好", 10, 3);
-    assert!(no_dangling_truncated);
-    assert_eq!(no_dangling, "a");
 }

@@ -1,0 +1,700 @@
+//! Canonical plugin protocol constants, wire DTOs, and host callback parser.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::time::Duration;
+
+use ox_jsonrpc::RpcError;
+pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Plugin protocol version negotiated during `initialize`.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Environment variable injected into plugin subprocesses with the active SQLite state DB path.
+pub const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
+
+/// Default RPC request timeout for a plugin process (30 seconds).
+pub const DEFAULT_PLUGIN_TIMEOUT_MS: u64 = 30_000;
+
+/// Standardized host callback method for structured plugin log messages.
+pub const HOST_METHOD_LOG: &str = "host/log";
+
+/// Standardized host callback method for requesting a tool permission decision.
+pub const HOST_METHOD_ASK_PERMISSION: &str = "host/ask_permission";
+
+/// Standardized host callback method for invoking a registered host tool.
+pub const HOST_METHOD_INVOKE_TOOL: &str = "host/invoke_tool";
+
+/// Standardized host callback method for running a model completion through the host.
+pub const HOST_METHOD_COMPLETE: &str = "host/complete";
+
+/// Standardized host callback method for emitting a dynamic contextual TUI hint.
+pub const HOST_METHOD_EMIT_HINT: &str = "host/emit_hint";
+
+/// Input media modality accepted by a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputModality {
+    /// Plain text input.
+    Text,
+    /// Raster or vector image input.
+    Image,
+    /// PDF document input.
+    Pdf,
+    /// Audio input.
+    Audio,
+    /// Video input.
+    Video,
+}
+
+/// Lifecycle event at which a command or plugin hook executes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HookEvent {
+    /// Fired when an agent session starts.
+    SessionStart,
+    /// Fired when an agent session ends.
+    SessionEnd,
+    /// Fired before a user prompt is sent to the model. May block or inject context.
+    UserPromptSubmit,
+    /// Fired before a tool call executes. May block, modify input, or inject context.
+    PreToolUse,
+    /// Fired after a tool call finishes executing.
+    PostToolUse,
+    /// Fired to decide whether a tool call is permitted. May allow, deny, or ask.
+    PermissionRequest,
+    /// Fired before conversation compaction runs. May inject compaction guidance.
+    PreCompact,
+    /// Fired when a spawned subagent finishes executing.
+    SubagentStop,
+    /// Fired after each model turn completes.
+    TurnEnd,
+    /// Fired when the agent loop finishes.
+    Stop,
+}
+
+/// Decision returned by a permission hook or fallback permission handler.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    /// Allow the tool call to proceed without prompting.
+    Allow,
+    /// Deny and block the tool call.
+    Deny,
+    /// Defer to user approval or the fallback permission handler.
+    Ask,
+}
+
+/// Policy controlling how hook execution errors are handled on blocking-capable events.
+///
+/// Honored on [`HookEvent::PreToolUse`], [`HookEvent::UserPromptSubmit`], and
+/// [`HookEvent::PermissionRequest`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HookErrorPolicy {
+    /// Fail open and allow the operation to proceed (default).
+    #[default]
+    Allow,
+    /// Fail closed and block the operation as if the hook exited with code `2`.
+    Block,
+}
+
+/// Optional structured output parsed from a hook's stdout JSON or `hook/invoke` response.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HookSpecificOutput {
+    /// Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`]).
+    pub updated_input: Option<Value>,
+    /// Optional additional context or system message from the hook.
+    pub additional_context: Option<String>,
+    /// Optional permission decision (honored on [`HookEvent::PermissionRequest`]).
+    pub permission_decision: Option<PermissionDecision>,
+    /// Optional human-readable reason for [`Self::permission_decision`].
+    pub permission_decision_reason: Option<String>,
+}
+
+/// A single named section within a system prompt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSection {
+    /// Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).
+    pub name: String,
+    /// Markdown or plain-text body rendered for this section.
+    pub content: String,
+}
+
+impl PromptSection {
+    /// Constructs a named prompt section.
+    pub fn new(name: impl Into<String>, content: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            content: content.into(),
+        }
+    }
+}
+
+/// Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolDefinition {
+    /// Unique tool name.
+    pub name: String,
+    /// Natural-language description of what the tool does.
+    pub description: String,
+    /// JSON Schema describing the tool's input object.
+    pub input_schema: Value,
+    /// When `true`, the full schema is omitted from model requests until explicitly loaded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deferred: bool,
+    /// Optional argument key whose value summarizes a tool invocation in UI headers.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display_arg: Option<String>,
+}
+
+/// Configuration for a single long-lived stdio JSON-RPC plugin.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginConfig {
+    /// Human-readable plugin name.
+    pub name: String,
+    /// Executable and arguments used to launch the plugin process.
+    #[serde(default)]
+    pub command: Vec<String>,
+    /// Whether this plugin is enabled (defaults to `true` when omitted).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`],
+    /// or `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).
+    pub timeout_ms: Option<u64>,
+    /// Additional environment variables passed to the plugin process.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// Optional plugin-specific configuration forwarded verbatim in `initialize`.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub config: Value,
+}
+
+impl PluginConfig {
+    /// Returns whether this plugin is enabled (defaults to `true` when unset).
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// Returns the effective per-RPC timeout duration for this plugin, or `None` when
+    /// [`Self::timeout_ms`] is `Some(0)` (unbounded per-RPC timeout).
+    pub fn timeout(&self) -> Option<Duration> {
+        match self.timeout_ms {
+            Some(0) => None,
+            Some(ms) => Some(Duration::from_millis(ms)),
+            None => Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS)),
+        }
+    }
+}
+
+/// Argument declaration for a plugin-provided slash command.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandArg {
+    /// Argument name.
+    pub name: String,
+    /// Optional human-readable description.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Whether the argument must be supplied when invoking the command.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub required: bool,
+}
+
+/// Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommand {
+    /// Command name (without leading slash).
+    pub name: String,
+    /// Short description shown in command palettes or help output.
+    pub description: String,
+    /// Optional default keybinding hint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_keybinding: Option<String>,
+    /// Optional argument declarations accepted by `command/invoke`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub arguments: Vec<PluginCommandArg>,
+}
+
+/// How the host should present or handle output returned by `command/invoke`.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginCommandOutputMode {
+    /// Render the output as a Markdown message in the transcript.
+    #[default]
+    Markdown,
+    /// Render the output as a plain system notice in the transcript.
+    System,
+    /// Submit the output as a user prompt to the agent.
+    Prompt,
+}
+
+/// Snapshot of the active session's context window utilization and message breakdown.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionContextSnapshot {
+    /// Active wire model identifier.
+    pub model: String,
+    /// Active provider name, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Active session identifier, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Configured model context window size in tokens, if known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Latest provider-reported context fill in tokens.
+    #[serde(default)]
+    pub latest_context_tokens: u64,
+    /// Auto-compaction threshold percentage (`0..=100`), when enabled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_compact_threshold_pct: Option<u8>,
+    /// Estimated tokens occupied by the active system prompt.
+    #[serde(default)]
+    pub system_tokens: u64,
+    /// Estimated tokens occupied by active tool JSON schemas.
+    #[serde(default)]
+    pub tool_schema_tokens: u64,
+    /// Estimated tokens occupied by a leading compaction summary message.
+    #[serde(default)]
+    pub compaction_summary_tokens: u64,
+    /// Estimated tokens occupied by user text turns.
+    #[serde(default)]
+    pub user_tokens: u64,
+    /// Estimated tokens occupied by assistant text and tool call arguments.
+    #[serde(default)]
+    pub assistant_tokens: u64,
+    /// Estimated tokens occupied by tool result outputs.
+    #[serde(default)]
+    pub tool_output_tokens: u64,
+    /// Estimated tokens occupied by reasoning and redacted reasoning blocks.
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    /// Estimated tokens occupied by multimodal attachments.
+    #[serde(default)]
+    pub attachment_tokens: u64,
+    /// Number of human user turns in the active conversation history.
+    #[serde(default)]
+    pub user_turns: u64,
+    /// Number of assistant messages in the active conversation history.
+    #[serde(default)]
+    pub assistant_messages: u64,
+    /// Number of registered tools exposed to the model.
+    #[serde(default)]
+    pub tool_count: u64,
+    /// Number of deferred tool schemas currently loaded in the session.
+    #[serde(default)]
+    pub deferred_tools_loaded: u64,
+    /// Number of tool result blocks in the active conversation history.
+    #[serde(default)]
+    pub tool_result_count: u64,
+    /// Tool name and estimated token size of the largest tool result in the session, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub largest_tool_output: Option<(String, u64)>,
+}
+
+/// Runtime context passed to a plugin when invoking a slash command via `command/invoke`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandContext {
+    /// Path to the host's SQLite state database, when backed by a file on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_db_path: Option<PathBuf>,
+    /// Active session identifier, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Active workspace directory, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// Active wire model identifier, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Active provider name, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    /// Optional snapshot of the active session's context window breakdown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_context: Option<SessionContextSnapshot>,
+    /// Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<Value>,
+}
+
+/// Rendered output returned by a plugin in response to `command/invoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginCommandOutput {
+    /// Rendered prompt or text returned by the command.
+    pub content: String,
+    /// Optional short description of the rendered command output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Presentation or dispatch mode for [`Self::content`] (defaults to `markdown`).
+    #[serde(default)]
+    pub mode: PluginCommandOutputMode,
+    /// Optional opaque frontend view payload rendered by UI hosts when supported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub view: Option<Value>,
+}
+
+/// Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginHookSubscription {
+    /// Lifecycle event that triggers this hook.
+    pub event: HookEvent,
+    /// Optional tool name filter (exact name or `*` glob, such as `mcp__*`) for tool events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
+    /// Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`]).
+    #[serde(default)]
+    pub on_error: HookErrorPolicy,
+}
+
+impl PluginHookSubscription {
+    /// Returns `true` when this subscription applies to `event` and optional `tool_name`.
+    pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
+        self.event == event && matches_tool_matcher(self.matcher.as_deref(), tool_name)
+    }
+}
+
+/// Matches an optional `*`-wildcard `matcher` pattern against an optional `tool_name`.
+pub fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
+    match (matcher, tool_name) {
+        (None | Some("*"), _) => true,
+        (Some(pattern), Some(name)) => glob_matches(pattern, name),
+        (Some(_), None) => false,
+    }
+}
+
+/// Matches `text` against a `*`-wildcard glob `pattern`.
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    let pat_bytes = pattern.as_bytes();
+    let text_bytes = text.as_bytes();
+    let (mut p_idx, mut t_idx) = (0, 0);
+    let mut star_pattern_idx: Option<usize> = None;
+    let mut star_match_end = 0;
+
+    while t_idx < text_bytes.len() {
+        if p_idx < pat_bytes.len() && pat_bytes[p_idx] == text_bytes[t_idx] {
+            p_idx += 1;
+            t_idx += 1;
+        } else if p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
+            star_pattern_idx = Some(p_idx);
+            p_idx += 1;
+            star_match_end = t_idx;
+        } else if let Some(star_idx) = star_pattern_idx {
+            p_idx = star_idx + 1;
+            star_match_end += 1;
+            t_idx = star_match_end;
+        } else {
+            return false;
+        }
+    }
+
+    while p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
+        p_idx += 1;
+    }
+
+    p_idx == pat_bytes.len()
+}
+
+/// Result returned by a plugin in response to `hook/invoke`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginHookResult {
+    /// When `true`, blocks the operation with [`Self::reason`].
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub block: bool,
+    /// Optional human-readable reason when [`Self::block`] is `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// Optional system message injected when the hook allows the operation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_message: Option<String>,
+    /// Optional structured hook output for input mutation, context, or permission decisions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_specific_output: Option<HookSpecificOutput>,
+}
+
+/// Parameters sent to a plugin when querying dynamic system prompt sections via `prompt/sections`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptSectionsParams {
+    /// Optional working directory for the current session.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+}
+
+/// Parameters sent to a plugin when converting an attachment via `attachment/convert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentConvertParams {
+    /// MIME media type of the input attachment (for example `application/pdf`).
+    pub media_type: String,
+    /// Optional original filename.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filename: Option<String>,
+    /// Optional path to a local file on disk (preferred for large files such as videos or PDFs).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<PathBuf>,
+    /// Optional standard base64-encoded payload for in-memory or inline attachments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_base64: Option<String>,
+    /// Input modalities accepted by the target model so the plugin can tailor its output blocks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub target_modalities: Vec<InputModality>,
+}
+
+/// Contextual TUI hint advertised by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginHint {
+    /// Stable identifier used for rate limiting and dismissal persistence.
+    pub id: String,
+    /// Single-line tip text rendered in the TUI hint bar.
+    pub text: String,
+    /// Optional selection priority (higher values win, defaults to `0`).
+    #[serde(default)]
+    pub priority: i32,
+}
+
+/// Parameters sent to a compaction plugin via `compaction/compact`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRpcParams<M = Value> {
+    /// Older conversation messages selected for summarization.
+    pub messages: Vec<M>,
+    /// Prior compaction summary when performing an incremental compaction.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub previous_summary: Option<String>,
+    /// Optional user-supplied focus instructions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<String>,
+    /// Optional guidance injected by `PreCompact` hooks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hook_guidance: Option<String>,
+    /// Compaction trigger (`"manual"` or `"auto"`).
+    #[serde(default)]
+    pub trigger: String,
+    /// Active wire model identifier.
+    #[serde(default)]
+    pub model: String,
+    /// Active workspace directory used for prompt resolution and `{{cwd}}` rendering.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+    /// Optional custom compaction prompt file path from `[compaction].prompt_file`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_file: Option<PathBuf>,
+    /// Optional inline compaction prompt override from `[compaction].prompt`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prompt_override: Option<String>,
+    /// Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active_skills: Option<String>,
+}
+
+/// Result returned by a compaction plugin in response to `compaction/compact`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompactionRpcResult {
+    /// Summarized conversation body replacing the compacted prefix.
+    pub summary: String,
+}
+
+/// Parameters for the `tool/call` host request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallParams {
+    /// Tool name.
+    pub name: String,
+    /// JSON arguments passed to the tool.
+    #[serde(default = "default_tool_arguments")]
+    pub arguments: Value,
+    /// Optional working directory forwarded by the host.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
+}
+
+fn default_tool_arguments() -> Value {
+    Value::Object(serde_json::Map::new())
+}
+
+/// Result payload for the `tool/call` host request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolCallResult {
+    /// Text output returned to the model.
+    pub content: String,
+    /// Whether the tool reported an error.
+    #[serde(default)]
+    pub is_error: bool,
+    /// Optional opaque structured presentation payload for UI hosts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<Value>,
+}
+
+/// Capabilities and metadata returned by a plugin in response to `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginManifest {
+    /// Plugin identifier.
+    pub name: String,
+    /// Semantic version string reported by the plugin.
+    pub version: String,
+    /// Tools provided by the plugin.
+    #[serde(default)]
+    pub tools: Vec<ToolDefinition>,
+    /// Commands provided by the plugin.
+    #[serde(default)]
+    pub commands: Vec<PluginCommand>,
+    /// Lifecycle hooks subscribed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hooks: Vec<PluginHookSubscription>,
+    /// Static system prompt sections contributed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_sections: Vec<PromptSection>,
+    /// Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by
+    /// this plugin's `attachment/convert` RPC.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachment_converters: Vec<String>,
+    /// Static contextual hints contributed by the plugin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hints: Vec<PluginHint>,
+    /// Whether this plugin handles custom conversation compaction via `compaction/compact`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub compaction: bool,
+}
+
+/// Log severity for standardized `host/log` callbacks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostLogLevel {
+    /// Very fine-grained diagnostic trace output.
+    Trace,
+    /// Diagnostic debug output.
+    Debug,
+    /// Informational message.
+    Info,
+    /// Recoverable warning.
+    Warn,
+    /// Error condition.
+    Error,
+}
+
+/// Parameters for the standardized `host/log` callback request or notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostLogParams {
+    /// Severity level of the log entry.
+    pub level: HostLogLevel,
+    /// Human-readable log message.
+    pub message: String,
+    /// Optional subsystem or module target name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+}
+
+/// Parameters for the standardized `host/ask_permission` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostAskPermissionParams {
+    /// Name of the tool requesting permission.
+    pub tool_name: String,
+    /// Tool arguments being evaluated.
+    pub arguments: Value,
+    /// Optional human-readable reason for the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Result returned by the host for a `host/ask_permission` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostAskPermissionResult {
+    /// Permission decision rendered by the host.
+    pub decision: PermissionDecision,
+    /// Optional human-readable explanation for the decision.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Parameters for the standardized `host/invoke_tool` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInvokeToolParams {
+    /// Name of the registered host tool to invoke.
+    pub name: String,
+    /// JSON arguments passed to the tool.
+    pub arguments: Value,
+}
+
+/// Result returned by the host for a `host/invoke_tool` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostInvokeToolResult {
+    /// Text output returned by the tool.
+    pub content: String,
+    /// Whether the tool reported an error.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_error: bool,
+}
+
+/// Parameters for the standardized `host/complete` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCompleteParams {
+    /// User prompt sent to the model.
+    pub prompt: String,
+    /// Optional system prompt override for the completion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system: Option<String>,
+    /// Optional maximum output token limit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u32>,
+}
+
+/// Result returned by the host for a `host/complete` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostCompleteResult {
+    /// Text generated by the model.
+    pub content: String,
+}
+
+/// Parsed standardized plugin-to-host callback request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostRequest {
+    /// Structured log message (`host/log`).
+    Log(HostLogParams),
+    /// Tool permission check (`host/ask_permission`).
+    AskPermission(HostAskPermissionParams),
+    /// Host tool invocation (`host/invoke_tool`).
+    InvokeTool(HostInvokeToolParams),
+    /// Host model completion (`host/complete`).
+    Complete(HostCompleteParams),
+    /// Dynamic contextual TUI hint (`host/emit_hint`).
+    EmitHint(PluginHint),
+}
+
+impl HostRequest {
+    /// Parses a standardized `host/*` callback method and JSON params.
+    ///
+    /// Returns `Ok(None)` for methods outside the standardized `host/*` set, or `Err(RpcError)`
+    /// with [`ox_jsonrpc::INVALID_PARAMS`] when a known method receives invalid params.
+    pub fn parse(method: &str, params: Value) -> Result<Option<Self>, RpcError> {
+        fn parse_params<T: serde::de::DeserializeOwned>(
+            method: &str,
+            params: Value,
+        ) -> Result<T, RpcError> {
+            serde_json::from_value(params).map_err(|err| {
+                RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
+            })
+        }
+
+        match method {
+            HOST_METHOD_LOG => parse_params(method, params).map(|parsed| Some(Self::Log(parsed))),
+
+            HOST_METHOD_ASK_PERMISSION => {
+                parse_params(method, params).map(|parsed| Some(Self::AskPermission(parsed)))
+            }
+
+            HOST_METHOD_INVOKE_TOOL => {
+                parse_params(method, params).map(|parsed| Some(Self::InvokeTool(parsed)))
+            }
+
+            HOST_METHOD_COMPLETE => {
+                parse_params(method, params).map(|parsed| Some(Self::Complete(parsed)))
+            }
+
+            HOST_METHOD_EMIT_HINT => {
+                parse_params(method, params).map(|parsed| Some(Self::EmitHint(parsed)))
+            }
+
+            _ => Ok(None),
+        }
+    }
+}

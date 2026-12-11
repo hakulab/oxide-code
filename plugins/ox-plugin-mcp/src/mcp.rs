@@ -151,6 +151,7 @@ impl McpClient {
                         .input_schema
                         .unwrap_or_else(|| json!({"type": "object"})),
                     deferred,
+                    display_arg: None,
                 })
                 .collect();
             (tools, page.next_cursor)

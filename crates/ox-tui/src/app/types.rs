@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::message::ContentBlock;
 use ox_core::session::SessionSummary;
-use ox_core::tools::ToolDisplay;
+use ox_protocol::display::ToolDisplay;
 
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;

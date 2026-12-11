@@ -125,7 +125,11 @@ async fn multi_turn_tool_call_roundtrip() {
             if call_id == "call_1"
                 && name == "write"
                 && !is_error
-                && display.as_ref().and_then(|d| d.summary.as_deref()) == Some("note.txt")
+                && display
+                    .as_ref()
+                    .and_then(|d| d.get("summary"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("note.txt")
     ));
     assert_eq!(events[2], AgentEvent::TextDelta("Wrote note.txt.".into()));
 

@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::time::Duration;
 
 use indoc::indoc;
-use ox_core::tools::{DisplayBlock, DisplayField, ToolDisplay};
+use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use ratatui::style::Modifier;
 use ratatui::text::Line;
 use unicode_width::UnicodeWidthStr as _;

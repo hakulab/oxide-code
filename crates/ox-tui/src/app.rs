@@ -385,7 +385,7 @@ impl App {
     pub fn plugin_command_context(&self, viewport: Option<(u16, u16)>) -> PluginCommandContext {
         let render = viewport.and_then(|size| {
             let (body_w, body_h) = crate::render::plugin_render::plugin_view_body_size(size);
-            serde_json::to_value(crate::render::plugin_render::RenderContextInput::from_app(
+            serde_json::to_value(crate::render::plugin_render::render_context_from_app(
                 self, body_w, body_h,
             ))
             .ok()
@@ -711,7 +711,7 @@ impl App {
     /// Builds a [`StatusLineInput`] JSON payload describing the current UI state at `width`.
     #[must_use]
     pub fn statusline_input(&self, width: u16) -> StatusLineInput {
-        StatusLineInput::from_app(self, width)
+        crate::render::statusline::statusline_input_from_app(self, width)
     }
 
     /// Returns the currently active contextual hint, if any.

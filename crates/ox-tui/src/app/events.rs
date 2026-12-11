@@ -7,7 +7,8 @@ use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_core::state::now_millis;
-use ox_core::tools::ToolDisplay;
+use ox_protocol::display::ToolDisplay;
+use serde_json::Value;
 
 use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
@@ -165,14 +166,20 @@ impl App {
         name: String,
         content: String,
         is_error: bool,
-        display: Option<ToolDisplay>,
+        display: Option<Value>,
     ) {
         let next_status = if is_error {
             ToolCallStatus::Error(content)
         } else {
             ToolCallStatus::Ok(content)
         };
-        let next_display = display.filter(|d| !d.is_empty());
+        let next_display = display.and_then(|raw| match ToolDisplay::from_value(raw) {
+            Ok(parsed) => (!parsed.is_empty()).then_some(parsed),
+            Err(err) => {
+                tracing::debug!(tool = %name, error = %err, "ignoring invalid tool display payload");
+                None
+            }
+        });
         if let Some(TranscriptEntry::ToolCall {
             status,
             display,

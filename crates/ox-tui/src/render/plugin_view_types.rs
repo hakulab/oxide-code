@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 
 use anyhow::{Context as _, Result, bail};
+use ox_protocol::display::sanitize_single_line_checked;
+use ox_protocol::tui::PluginViewPayload;
+pub use ox_protocol::tui::ViewFilter;
 use ratatui::text::Line;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::render::plugin_render::parse_single_ansi_line;
@@ -26,17 +28,6 @@ pub const MAX_VIEW_TOTAL_BYTES: usize = 512 * 1024;
 
 /// Maximum Unicode scalar values retained in single-line chrome labels.
 pub const MAX_VIEW_LABEL_CHARS: usize = 120;
-
-/// Interactive filter preset shown in a plugin view header.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ViewFilter {
-    /// Stable filter identifier.
-    pub id: String,
-    /// Short display label for the filter.
-    pub label: String,
-    /// Raw command argument string passed to `command/invoke` when selected.
-    pub args: String,
-}
 
 /// Pre-parsed tab inside a [`CachedPluginView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,45 +63,13 @@ pub struct CachedPluginView {
     pub single_tab_shorthand: bool,
 }
 
-#[derive(Debug, Deserialize)]
-struct RawPluginView {
-    #[serde(default)]
-    title: String,
-    subtitle: Option<String>,
-    #[serde(default)]
-    filters: Vec<RawViewFilter>,
-    active_filter: Option<String>,
-    footer: Option<String>,
-    tabs: Option<Vec<RawViewTab>>,
-    lines: Option<Vec<String>>,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawViewFilter {
-    id: String,
-    label: String,
-    #[serde(default)]
-    args: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RawViewTab {
-    id: Option<String>,
-    label: String,
-    scope_label: Option<String>,
-    #[serde(default)]
-    filterable: bool,
-    #[serde(default)]
-    lines: Vec<String>,
-}
-
 impl CachedPluginView {
     /// Parses, validates, clamps, and ANSI-decodes a raw JSON `view` payload in a single pass.
     ///
     /// Supports both multi-tab views (`tabs: [{ label, lines, ... }]`) and minimal single-tab
     /// shorthand (`{ title?, lines: [...] }`).
     pub fn from_value(raw: Value) -> Result<Self> {
-        let parsed: RawPluginView =
+        let parsed: PluginViewPayload =
             serde_json::from_value(raw).context("invalid plugin view payload")?;
 
         let title = sanitize_label(&parsed.title).unwrap_or_default();
@@ -218,30 +177,7 @@ fn parse_tab_lines(raw_lines: &[String], remaining_bytes: &mut usize) -> Vec<Lin
 }
 
 fn sanitize_label(raw: &str) -> Option<String> {
-    let mut normalized = String::new();
-    let mut prev_ws = false;
-    for ch in raw.chars() {
-        if ch.is_control() || ch.is_whitespace() {
-            if !normalized.is_empty() && !prev_ws {
-                normalized.push(' ');
-                prev_ws = true;
-            }
-        } else {
-            normalized.push(ch);
-            prev_ws = false;
-        }
-    }
-    let trimmed = normalized.trim_end();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if trimmed.chars().count() <= MAX_VIEW_LABEL_CHARS {
-        return Some(trimmed.to_owned());
-    }
-    let keep = MAX_VIEW_LABEL_CHARS.saturating_sub(3);
-    let mut truncated: String = trimmed.chars().take(keep).collect();
-    truncated.push_str("...");
-    Some(truncated)
+    sanitize_single_line_checked(raw, MAX_VIEW_LABEL_CHARS).0
 }
 
 #[cfg(test)]

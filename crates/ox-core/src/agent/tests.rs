@@ -16,7 +16,7 @@ use crate::client::{ClientError, ResponseEvent, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
 use crate::message::ToolSpec;
 use crate::test_support::AgentTestBuilder;
-use crate::tools::{Tool, ToolContext, ToolDisplay, ToolError, ToolOutput, ToolRegistry};
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 fn empty_agent(cwd: &Path) -> Agent {
     AgentTestBuilder::new(cwd).build()
@@ -143,7 +143,7 @@ impl Tool for StubReadTool {
             .as_str()
             .ok_or_else(|| ToolError::InvalidArgs("missing path".into()))?;
         let content = std::fs::read_to_string(ctx.resolve_path(path))?;
-        let display = ToolDisplay::default().with_summary(path);
+        let display = json!({ "summary": path });
         Ok(ToolOutput::ok(content).with_display(display))
     }
 }
@@ -177,7 +177,7 @@ impl Tool for StubWriteTool {
             .as_str()
             .ok_or_else(|| ToolError::InvalidArgs("missing content".into()))?;
         std::fs::write(ctx.resolve_path(path), content)?;
-        let display = ToolDisplay::default().with_summary(path);
+        let display = json!({ "summary": path });
         Ok(ToolOutput::ok(format!("Wrote {path}")).with_display(display))
     }
 }

@@ -235,7 +235,11 @@ impl McpBridge {
             version: env!("CARGO_PKG_VERSION").to_owned(),
             tools,
             commands,
+            hooks: Vec::new(),
             prompt_sections,
+            attachment_converters: Vec::new(),
+            hints: Vec::new(),
+            compaction: false,
         })
     }
 

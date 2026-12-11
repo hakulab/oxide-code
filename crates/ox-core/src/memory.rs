@@ -6,6 +6,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use indoc::formatdoc;
+use ox_protocol::display::truncate_display_text;
 use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -352,7 +353,7 @@ impl MemoryStore {
             return Ok(None);
         }
 
-        let (snippet, truncated) = truncate_snippet(trimmed, max_lines, max_bytes);
+        let (snippet, truncated, _) = truncate_display_text(trimmed, max_lines, max_bytes);
         let dir = self.dir.display();
         let mut rendered = formatdoc! {"
             # Project Memory
@@ -391,39 +392,6 @@ fn normalize_topic_filename(name: &str) -> Result<String, MemoryError> {
     }
 
     Ok(format!("{stem}.md"))
-}
-
-fn truncate_snippet(content: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
-    let mut out = String::new();
-    let mut truncated = false;
-
-    for (line_idx, line) in content.lines().enumerate() {
-        if line_idx >= max_lines {
-            truncated = true;
-            break;
-        }
-
-        let separator_len = usize::from(!out.is_empty());
-        if out.len() + separator_len + line.len() > max_bytes {
-            let remaining = max_bytes.saturating_sub(out.len() + separator_len);
-            let boundary = line.floor_char_boundary(remaining);
-            if boundary > 0 {
-                if separator_len > 0 {
-                    out.push('\n');
-                }
-                out.push_str(&line[..boundary]);
-            }
-            truncated = true;
-            break;
-        }
-
-        if separator_len > 0 {
-            out.push('\n');
-        }
-        out.push_str(line);
-    }
-
-    (out, truncated)
 }
 
 #[cfg(test)]

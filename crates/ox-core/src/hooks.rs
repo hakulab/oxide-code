@@ -6,6 +6,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+pub use ox_protocol::plugin::{HookErrorPolicy, HookEvent, HookSpecificOutput, PermissionDecision};
+pub(crate) use ox_protocol::plugin::{glob_matches, matches_tool_matcher};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
@@ -16,43 +18,6 @@ use crate::plugin::PluginClient;
 /// Default execution timeout for a command hook (30 seconds).
 pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;
 
-/// Lifecycle event at which a command hook executes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum HookEvent {
-    /// Fired when an agent session starts.
-    SessionStart,
-    /// Fired when an agent session ends.
-    SessionEnd,
-    /// Fired before a user prompt is sent to the model. May block or inject context.
-    UserPromptSubmit,
-    /// Fired before a tool call executes. May block, modify input, or inject context.
-    PreToolUse,
-    /// Fired after a tool call finishes executing.
-    PostToolUse,
-    /// Fired to decide whether a tool call is permitted. May allow, deny, or ask.
-    PermissionRequest,
-    /// Fired before conversation compaction runs. May inject compaction guidance.
-    PreCompact,
-    /// Fired when a spawned subagent finishes executing.
-    SubagentStop,
-    /// Fired after each model turn completes.
-    TurnEnd,
-    /// Fired when the agent loop finishes.
-    Stop,
-}
-
-/// Decision returned by a permission hook or fallback permission handler.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionDecision {
-    /// Allow the tool call to proceed without prompting.
-    Allow,
-    /// Deny and block the tool call.
-    Deny,
-    /// Defer to user approval or the fallback permission handler.
-    Ask,
-}
-
 /// Outcome of evaluating the [`HookEvent::PermissionRequest`] hook chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionHookOutcome {
@@ -60,20 +25,6 @@ pub struct PermissionHookOutcome {
     pub decision: PermissionDecision,
     /// Optional human-readable reason for the decision.
     pub reason: Option<String>,
-}
-
-/// Policy controlling how hook execution errors are handled on blocking-capable events.
-///
-/// Honored on [`HookEvent::PreToolUse`], [`HookEvent::UserPromptSubmit`], and
-/// [`HookEvent::PermissionRequest`]. Other events report [`HookOutcome::Error`] and continue.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum HookErrorPolicy {
-    /// Fail open and allow the operation to proceed (default).
-    #[default]
-    Allow,
-    /// Fail closed and block the operation as if the hook exited with code `2`.
-    Block,
 }
 
 /// Configuration for a single out-of-process command hook.
@@ -102,45 +53,6 @@ impl HookConfig {
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_HOOK_TIMEOUT_MS))
     }
-}
-
-pub(crate) fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
-    match (matcher, tool_name) {
-        (None | Some("*"), _) => true,
-        (Some(pattern), Some(name)) => glob_matches(pattern, name),
-        (Some(_), None) => false,
-    }
-}
-
-pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
-    let pat_bytes = pattern.as_bytes();
-    let text_bytes = text.as_bytes();
-    let (mut p_idx, mut t_idx) = (0, 0);
-    let mut star_pattern_idx: Option<usize> = None;
-    let mut star_match_end = 0;
-
-    while t_idx < text_bytes.len() {
-        if p_idx < pat_bytes.len() && pat_bytes[p_idx] == text_bytes[t_idx] {
-            p_idx += 1;
-            t_idx += 1;
-        } else if p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
-            star_pattern_idx = Some(p_idx);
-            p_idx += 1;
-            star_match_end = t_idx;
-        } else if let Some(star_idx) = star_pattern_idx {
-            p_idx = star_idx + 1;
-            star_match_end += 1;
-            t_idx = star_match_end;
-        } else {
-            return false;
-        }
-    }
-
-    while p_idx < pat_bytes.len() && pat_bytes[p_idx] == b'*' {
-        p_idx += 1;
-    }
-
-    p_idx == pat_bytes.len()
 }
 
 /// Structured JSON payload delivered to a hook process on stdin.
@@ -295,20 +207,6 @@ impl HookInput {
             custom_instructions: None,
         }
     }
-}
-
-/// Optional structured output parsed from a hook's stdout JSON on exit code `0`.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct HookSpecificOutput {
-    /// Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`]).
-    pub updated_input: Option<Value>,
-    /// Optional additional context or system message from the hook.
-    pub additional_context: Option<String>,
-    /// Optional permission decision (honored on [`HookEvent::PermissionRequest`]).
-    pub permission_decision: Option<PermissionDecision>,
-    /// Optional human-readable reason for [`Self::permission_decision`].
-    pub permission_decision_reason: Option<String>,
 }
 
 /// Error produced while executing a command hook.

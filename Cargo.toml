@@ -2,6 +2,7 @@
 members = [
   "crates/ox-sys",
   "crates/ox-jsonrpc",
+  "crates/ox-protocol",
   "crates/ox-core",
   "crates/ox-acp",
   "crates/ox-tui-ansi",
@@ -63,6 +64,7 @@ ox-core = { path = "crates/ox-core" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }
 ox-plugin-compaction = { path = "plugins/ox-plugin-compaction" }
 ox-plugin-stats = { path = "plugins/ox-plugin-stats" }
+ox-protocol = { path = "crates/ox-protocol" }
 ox-sys = { path = "crates/ox-sys" }
 ox-tui = { path = "crates/ox-tui" }
 ox-tui-ansi = { path = "crates/ox-tui-ansi" }

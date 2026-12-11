@@ -246,25 +246,23 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
         display_arg: Some("target".into()),
     });
 
-    let oversized_lines = (0..crate::tools::MAX_DISPLAY_LINES + 25)
-        .map(|i| format!("row {i}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let expected_display = json!({
+        "summary": "  target\nname\t",
+        "preview": "225 lines",
+        "blocks": [{
+            "type": "text",
+            "title": "  stdout\n",
+            "content": "row 0\nrow 1",
+        }],
+    });
+    let reply_display = expected_display.clone();
 
     let client = ScriptedPlugin::new(manifest)
         .on_request("tool/call", move |_| {
             ScriptedReply::Result(json!({
                 "content": "raw model text",
                 "is_error": false,
-                "display": {
-                    "summary": "  target\nname\t",
-                    "preview": "225 lines",
-                    "blocks": [{
-                        "type": "text",
-                        "title": "  stdout\n",
-                        "content": oversized_lines,
-                    }],
-                },
+                "display": reply_display,
             }))
         })
         .connect()
@@ -286,25 +284,7 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
         .unwrap();
     assert_eq!(out.content, "raw model text");
     assert!(!out.is_error);
-    let display = out.display.expect("plugin display should be decoded");
-    assert_eq!(display.summary.as_deref(), Some("target name"));
-    assert_eq!(display.preview.as_deref(), Some("225 lines"));
-    match &display.blocks[0] {
-        DisplayBlock::Text {
-            title,
-            content,
-            is_error,
-            truncated,
-            omitted_lines,
-        } => {
-            assert_eq!(title.as_deref(), Some("stdout"));
-            assert_eq!(content.lines().count(), crate::tools::MAX_DISPLAY_LINES);
-            assert!(!*is_error);
-            assert!(*truncated);
-            assert_eq!(*omitted_lines, Some(25));
-        }
-        other => panic!("expected Text block, got {other:?}"),
-    }
+    assert_eq!(out.display, Some(expected_display));
 }
 
 #[tokio::test]

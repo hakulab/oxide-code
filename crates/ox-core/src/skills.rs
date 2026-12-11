@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use indoc::formatdoc;
+use ox_protocol::display::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
 use ox_sys::xdg;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -14,10 +15,7 @@ use serde_json::{Value, json};
 use crate::frontmatter::{self, Frontmatter, FrontmatterError};
 use crate::hooks::glob_matches;
 use crate::message::ToolSpec;
-use crate::tools::{
-    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, Tool, ToolContext, ToolDisplay, ToolError,
-    ToolOutput, truncate_display_text,
-};
+use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
 
 /// Filename searched inside each skill directory.
 pub const SKILL_FILENAME: &str = "SKILL.md";
@@ -340,16 +338,24 @@ impl Tool for LoadSkillTool {
                 let line_word = if line_count == 1 { "line" } else { "lines" };
                 let (snippet, truncated, omitted_lines) =
                     truncate_display_text(&body, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-                let mut display = ToolDisplay::default()
-                    .with_summary(name)
-                    .with_preview(format!("{line_count} {line_word}"));
-                if !snippet.is_empty() {
-                    display = display.with_block(DisplayBlock::Markdown {
-                        title: None,
-                        content: snippet,
-                        truncated,
-                        omitted_lines,
-                    });
+                let mut block = json!({
+                    "type": "markdown",
+                    "content": snippet,
+                });
+                if truncated && let Some(obj) = block.as_object_mut() {
+                    obj.insert("truncated".into(), json!(true));
+                    if let Some(omitted) = omitted_lines {
+                        obj.insert("omitted_lines".into(), json!(omitted));
+                    }
+                }
+                let mut display = json!({
+                    "summary": name,
+                    "preview": format!("{line_count} {line_word}"),
+                });
+                if !snippet.is_empty()
+                    && let Some(obj) = display.as_object_mut()
+                {
+                    obj.insert("blocks".into(), json!([block]));
                 }
                 Ok(ToolOutput::ok(body).with_display(display))
             }

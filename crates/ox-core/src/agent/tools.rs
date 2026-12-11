@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -11,8 +12,7 @@ use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
-    LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas, extract_display_summary,
-    load_tool_schemas_spec,
+    LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas, load_tool_schemas_spec,
 };
 
 pub(super) async fn execute_tools(
