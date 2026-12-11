@@ -234,3 +234,57 @@ fn render_skips_blank_sections_and_trims_outer_whitespace() {
 
     assert_eq!(builder.render(), expected);
 }
+
+#[test]
+fn load_instructions_orders_trims_skips_blank_or_missing_and_deduplicates_symlinks() {
+    let dir = TempDir::new().unwrap();
+    let first = dir.path().join("first.md");
+    let second = dir.path().join("second.md");
+    let blank = dir.path().join("blank.md");
+    let missing = dir.path().join("missing.md");
+    let link_to_first = dir.path().join("first-link.md");
+
+    fs::write(&first, "\n  First rule.  \n").unwrap();
+    fs::write(&second, "Second rule.\n").unwrap();
+    fs::write(&blank, "   \n\t  ").unwrap();
+    std::os::unix::fs::symlink(&first, &link_to_first).unwrap();
+
+    let paths = vec![missing, first, blank, link_to_first, second];
+    let loaded = load_instructions(&paths);
+    assert!(loaded.errors.is_empty());
+    assert_eq!(
+        loaded.content.as_deref(),
+        Some("First rule.\n\nSecond rule.")
+    );
+
+    let repeated = load_instructions(&paths);
+    assert_eq!(repeated.content, loaded.content);
+    assert!(repeated.errors.is_empty());
+
+    let empty = load_instructions(&[dir.path().join("nope.md"), dir.path().join("blank.md")]);
+    assert_eq!(empty.content, None);
+    assert!(empty.errors.is_empty());
+}
+
+#[test]
+fn load_instructions_isolates_invalid_utf8_and_loads_sibling_files() {
+    let dir = TempDir::new().unwrap();
+    let good_before = dir.path().join("before.md");
+    let bad = dir.path().join("bad.md");
+    let good_after = dir.path().join("after.md");
+
+    fs::write(&good_before, "Before rules.\n").unwrap();
+    fs::write(&bad, [0xff, 0xfe]).unwrap();
+    fs::write(&good_after, "After rules.\n").unwrap();
+
+    let loaded = load_instructions(&[good_before, bad.clone(), good_after]);
+    assert_eq!(
+        loaded.content.as_deref(),
+        Some("Before rules.\n\nAfter rules.")
+    );
+    assert_eq!(loaded.errors.len(), 1);
+    assert!(matches!(
+        &loaded.errors[0],
+        PromptError::ReadFile { path, .. } if path == &bad
+    ));
+}

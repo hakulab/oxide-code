@@ -9,6 +9,7 @@ Project-local workspace files can alter agent behavior or launch external MCP se
 
 When a workspace is untrusted, `ox` skips these project-local resources and uses only global user and package configuration:
 
+- **Instructions**: Repository-level `AGENTS.md` at the workspace root (see [System Prompt]).
 - **Skills**: `.agents/skills/` and `.ox/skills/` (see [Skills]).
 - **Local memory**: Memory directories resolved inside the working directory, such as `.ox/memory/` under `memory.mode = "local"` or a relative `[memory].dir` within the workspace (see [Memory]).
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).

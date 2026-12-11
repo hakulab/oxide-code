@@ -1,5 +1,6 @@
 //! Composable named system prompt sections and declarative overrides.
 
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -8,7 +9,10 @@ use ox_sys::fs as ox_fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Errors returned while loading declarative prompt section overrides.
+/// Filename searched for instruction documents at package, config, and workspace roots.
+pub const AGENTS_FILENAME: &str = "AGENTS.md";
+
+/// Errors returned while loading declarative prompt section overrides or instruction files.
 #[derive(Debug, Error)]
 pub enum PromptError {
     /// Failed to read the override directory.
@@ -189,6 +193,63 @@ impl SystemPromptBuilder {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+}
+
+/// Result of loading ordered `AGENTS.md` instruction files with per-file fault isolation.
+#[derive(Debug, Default)]
+pub struct LoadedInstructions {
+    /// Trimmed, non-empty instruction bodies joined with `\n\n`, or `None` when none produced
+    /// content.
+    pub content: Option<String>,
+    /// Per-file read errors recorded while skipping unreadable or non-UTF-8 files.
+    pub errors: Vec<PromptError>,
+}
+
+/// Loads and concatenates instruction files from `paths` in order.
+///
+/// Missing (`NotFound`) and whitespace-only files are skipped silently. Files that resolve to the
+/// same canonical path are included only once (first-seen wins). Unreadable or non-UTF-8 files
+/// record a [`PromptError::ReadFile`] in [`LoadedInstructions::errors`] without aborting sibling
+/// files.
+pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
+    let mut seen = BTreeSet::new();
+    let mut parts = Vec::new();
+    let mut errors = Vec::new();
+
+    for path in paths {
+        match fs::canonicalize(path) {
+            Ok(canonical) => {
+                if !seen.insert(canonical) {
+                    continue;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(source) => {
+                errors.push(PromptError::ReadFile {
+                    path: path.clone(),
+                    source,
+                });
+                continue;
+            }
+        }
+
+        match fs::read_to_string(path) {
+            Ok(raw) => {
+                let trimmed = raw.trim();
+                if !trimmed.is_empty() {
+                    parts.push(trimmed.to_owned());
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => errors.push(PromptError::ReadFile {
+                path: path.clone(),
+                source,
+            }),
+        }
+    }
+
+    let content = (!parts.is_empty()).then(|| parts.join("\n\n"));
+    LoadedInstructions { content, errors }
 }
 
 /// Renders `{{name}}` placeholders in `template` using a single-pass scanner.
