@@ -313,18 +313,18 @@ impl App {
     fn handle_overlay_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let delta = if matches!(mouse.kind, MouseEventKind::ScrollUp) {
-                    -1
-                } else {
-                    1
-                };
-                if let Some(active) = self.overlay.as_mut()
-                    && matches!(
-                        active.overlay,
-                        Overlay::Select { .. } | Overlay::Palette { .. }
-                    )
-                {
-                    active.overlay.move_selection(delta);
+                let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                if let Some(active) = self.overlay.as_mut() {
+                    match active.overlay {
+                        Overlay::Select { .. } | Overlay::Palette { .. } => {
+                            active.overlay.move_selection(if up { -1 } else { 1 });
+                        }
+                        Overlay::Info { .. } => {
+                            let step = self.tui_config.input.mouse.scroll_lines;
+                            active.overlay.scroll_info(step, up);
+                        }
+                        Overlay::Confirm { .. } | Overlay::Input { .. } => {}
+                    }
                 }
                 None
             }

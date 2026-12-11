@@ -266,7 +266,13 @@ fn build_session_title_line(
         session.title.as_str()
     };
     let marker = list_item_prefix(is_selected, gutter_width);
-    let marker_w = marker.width();
+    let branch_prefix = if is_fork {
+        if ascii { "`- " } else { "↳ " }
+    } else {
+        ""
+    };
+    let prefix = format!("{marker}{branch_prefix}");
+    let prefix_w = prefix.width();
     let title_style = if is_selected {
         view.render.theme.overlay.selected
     } else {
@@ -276,26 +282,26 @@ fn build_session_title_line(
     let badges_width =
         usize::from(is_current) * " [current]".width() + usize::from(is_fork) * " [fork]".width();
     let mut row1 = Vec::new();
-    let show_badges = if inner_width <= marker_w {
+    let show_badges = if inner_width <= prefix_w {
         row1.push(Span::styled(
-            truncate_to_width(&marker, inner_width, ascii),
+            truncate_to_width(&prefix, inner_width, ascii),
             title_style,
         ));
         false
-    } else if marker_w + title.width() + badges_width <= inner_width
-        || marker_w + badges_width + 4 <= inner_width
+    } else if prefix_w + title.width() + badges_width <= inner_width
+        || prefix_w + badges_width + 4 <= inner_width
     {
-        let title_budget = inner_width - marker_w - badges_width;
-        row1.push(Span::styled(marker, title_style));
+        let title_budget = inner_width - prefix_w - badges_width;
+        row1.push(Span::styled(prefix, title_style));
         row1.push(Span::styled(
             truncate_to_width(title, title_budget, ascii),
             title_style,
         ));
         true
     } else {
-        row1.push(Span::styled(marker, title_style));
+        row1.push(Span::styled(prefix, title_style));
         row1.push(Span::styled(
-            truncate_to_width(title, inner_width - marker_w, ascii),
+            truncate_to_width(title, inner_width - prefix_w, ascii),
             title_style,
         ));
         false

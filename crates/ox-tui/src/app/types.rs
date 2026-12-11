@@ -9,6 +9,7 @@ use ox_core::message::ContentBlock;
 use ox_core::session::SessionSummary;
 use ox_protocol::display::ToolDisplay;
 
+use crate::input::command::SideChatCmd;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
@@ -144,6 +145,10 @@ pub enum AppAction {
         /// Delivery mode (`Queue` or `Interrupt`).
         mode: SteeringMode,
     },
+    /// Ask an ephemeral read-only side question over the current conversation snapshot.
+    AskSideQuestion(String),
+    /// Cancel any in-flight `/btw` side question stream.
+    CancelSideQuestion,
     /// Rewind the conversation history to before the zero-based `turn_index`.
     Rewind {
         /// Zero-based user turn index to rewind before.
@@ -157,6 +162,8 @@ pub enum AppAction {
     ClearScreen,
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Manage side-chat session branches (`/side [topic | back | list]`).
+    SideChat(SideChatCmd),
     /// Switch the active session to `session_id` and reload its transcript.
     SwitchSession(String),
     /// Fork `session_id` into a new session and switch to the fork.
@@ -323,6 +330,8 @@ pub(super) enum OverlayKind {
     Generic,
     ReverseSearch,
     CopyCodeBlock { blocks: Vec<CodeBlockSnippet> },
+    SideQuestion,
+    SideChatList { session_ids: Vec<String> },
     PermissionConfirm,
 }
 

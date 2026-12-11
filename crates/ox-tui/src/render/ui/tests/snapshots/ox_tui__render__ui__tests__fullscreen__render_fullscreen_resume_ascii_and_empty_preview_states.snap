@@ -5,7 +5,7 @@ expression: "render_snapshot_matrix([(\"wide\", wide),\n(\"empty_preview_wide\",
 === wide ===
 ? Search sessions by title, id, model, or path...  [Current Folder] (3/3)
 --------------------------------------------------+-----------------------------------------------------------
-> (untitled) [fork]                               | (untitled)  (<fork-id>)
+> `- (untitled) [fork]                            | (untitled)  (<fork-id>)
   just now | test-model | 1 msg | .../c/ox        |
   (untitled) [current]                            | > only one
   just now | test-model | 1 msg | .../c/ox        |

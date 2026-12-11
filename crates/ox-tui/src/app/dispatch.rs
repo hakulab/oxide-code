@@ -13,7 +13,7 @@ use super::{
     App, AppAction, FullscreenMode, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
 };
 use crate::clipboard::is_remote_session;
-use crate::input::command::{CommandContext, CommandEffect};
+use crate::input::command::{CommandContext, CommandEffect, SideChatCmd};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
@@ -301,6 +301,10 @@ impl App {
 
     fn handle_overlay_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         let outcome = self.overlay.as_mut()?.overlay.handle_key(key)?;
+        if let OverlayOutcome::Copied(text) = outcome {
+            self.last_overlay_outcome = Some(OverlayOutcome::Copied(text.clone()));
+            return Some(AppAction::CopyToClipboard(text));
+        }
         self.complete_overlay(outcome, now)
     }
 
@@ -324,6 +328,15 @@ impl App {
                 blocks
                     .get(*index)
                     .map(|block| AppAction::CopyToClipboard(block.code.clone()))
+            }
+            (OverlayKind::SideQuestion, _) => Some(AppAction::CancelSideQuestion),
+            (OverlayKind::SideChatList { session_ids }, OverlayOutcome::Selected { index, .. }) => {
+                session_ids.get(*index).cloned().and_then(|session_id| {
+                    self.guard_idle(
+                        "Cannot switch sessions while the agent is busy.",
+                        AppAction::SwitchSession(session_id),
+                    )
+                })
             }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let decision = match outcome {
@@ -829,10 +842,24 @@ impl App {
                 },
             ),
 
+            CommandEffect::AskSideQuestion(question) => Some(AppAction::AskSideQuestion(question)),
+
             CommandEffect::Fork(turn) => self.guard_idle(
                 "Cannot fork while the agent is busy.",
                 AppAction::Fork(turn),
             ),
+
+            CommandEffect::SideChat(cmd) => match cmd {
+                SideChatCmd::Open(topic) => self.guard_idle(
+                    "Cannot open a side chat while the agent is busy.",
+                    AppAction::SideChat(SideChatCmd::Open(topic)),
+                ),
+                SideChatCmd::Back => self.guard_idle(
+                    "Cannot switch sessions while the agent is busy.",
+                    AppAction::SideChat(SideChatCmd::Back),
+                ),
+                SideChatCmd::List => Some(AppAction::SideChat(SideChatCmd::List)),
+            },
 
             CommandEffect::Compact(focus) => self.guard_idle(
                 "Cannot compact while the agent is busy.",

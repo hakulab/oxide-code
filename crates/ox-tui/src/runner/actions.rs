@@ -15,11 +15,12 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::{
-    ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome, LoopContext, LoopControl,
-    PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
+    ActiveBtw, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome, LoopContext,
+    LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
+use crate::input::command::SideChatCmd;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
 
@@ -50,6 +51,14 @@ where
             }
         }
 
+        AppAction::AskSideQuestion(question) => {
+            start_btw_question(ctx.app, &question, ctx.active_btw, ctx.host);
+        }
+
+        AppAction::CancelSideQuestion => {
+            ctx.active_btw.cancel_and_clear();
+        }
+
         AppAction::Rewind { turn_index, .. } => {
             if let Err(err) = ctx.host.on_rewind(turn_index) {
                 ctx.app
@@ -57,17 +66,7 @@ where
             }
         }
 
-        AppAction::OpenEditor => {
-            match ctx
-                .host
-                .open_editor(ctx.terminal, &ctx.app.expanded_input())?
-            {
-                EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
-                EditorOutcome::Failed(err) => {
-                    ctx.app.push_system_message(format!("editor failed: {err}"));
-                }
-            }
-        }
+        AppAction::OpenEditor => handle_open_editor(ctx)?,
 
         AppAction::ClearScreen => {
             ctx.terminal.clear()?;
@@ -75,6 +74,10 @@ where
 
         AppAction::Fork(turn) => {
             apply_fork_result(ctx.app, ctx.host.fork_session(turn));
+        }
+
+        AppAction::SideChat(cmd) => {
+            handle_side_chat(ctx.app, cmd, &mut |sid| ctx.host.switch_session(sid));
         }
 
         AppAction::SwitchSession(id) => {
@@ -135,6 +138,7 @@ where
         }
 
         AppAction::Quit => {
+            ctx.active_btw.cancel_and_clear();
             ctx.shell_cancel.cancel();
             return Ok(LoopControl::Break);
         }
@@ -157,6 +161,41 @@ fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     active_turn.tool_starts.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(host.start_turn(messages, rx, cancel));
+}
+
+fn start_btw_question<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    question: &str,
+    active_btw: &mut ActiveBtw,
+    host: &mut H,
+) {
+    active_btw.cancel_and_clear();
+    let cancel = CancellationToken::new();
+    let history = app.messages().to_vec();
+    match host.start_ephemeral_fork(history, question.to_owned(), cancel.clone()) {
+        Ok(stream) => {
+            app.open_side_question(question);
+            active_btw.cancel = Some(cancel);
+            active_btw.stream = Some(stream);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("side question failed: {err}"));
+        }
+    }
+}
+
+fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
+    match ctx
+        .host
+        .open_editor(ctx.terminal, &ctx.app.expanded_input())?
+    {
+        EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
+        EditorOutcome::Failed(err) => {
+            ctx.app.push_system_message(format!("editor failed: {err}"));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
@@ -222,6 +261,7 @@ fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Me
             if let Some(messages) = synced_messages {
                 app.replace_messages(messages);
             }
+            app.clear_side_return_stack();
             app.set_session_id(&new_id);
             app.push_system_message(format!("Forked session -> {new_id}"));
         }
@@ -236,12 +276,134 @@ fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Me
     }
 }
 
+fn handle_side_chat<W>(app: &mut App, cmd: SideChatCmd, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    match cmd {
+        SideChatCmd::Open(topic) => handle_side_open(app, topic.as_deref(), switch_session),
+        SideChatCmd::Back => handle_side_back(app, switch_session),
+        SideChatCmd::List => handle_side_list(app),
+    }
+}
+
+fn handle_side_open<W>(app: &mut App, topic: Option<&str>, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot open a side chat.");
+        return;
+    };
+    let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
+        app.push_system_message("Session persistence is disabled, cannot open a side chat.");
+        return;
+    };
+    let title = topic.unwrap_or("Side chat");
+    let forked = store
+        .lock()
+        .map_err(|_| "session store lock poisoned".to_owned())
+        .and_then(|guard| {
+            guard
+                .fork_session_with_title(&current_id, ForkPoint::Head, Some(title))
+                .map(|record| record.id)
+                .map_err(|err| err.to_string())
+        });
+    match forked {
+        Ok(new_id) => match switch_session(&new_id) {
+            Ok(messages) => {
+                app.push_side_return(current_id);
+                app.set_session_id(new_id.clone());
+                app.replace_messages(messages);
+                app.push_system_message(format!("Opened side chat '{title}' -> {new_id}"));
+            }
+
+            Err(err) => {
+                app.push_system_message(format!(
+                    "forked side chat {new_id}, but failed to switch: {err}"
+                ));
+            }
+        },
+
+        Err(err) => {
+            app.push_system_message(format!("failed to open side chat: {err}"));
+        }
+    }
+}
+
+fn handle_side_back<W>(app: &mut App, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    let target_id = app.pop_side_return().or_else(|| {
+        let store = app.session_store()?;
+        let current_id = app.session_id()?;
+        let guard = store.lock().ok()?;
+        guard
+            .get_session(current_id)
+            .ok()
+            .flatten()
+            .and_then(|record| record.parent_session_id)
+    });
+    let Some(parent_id) = target_id else {
+        app.push_system_message("No parent session to return to.");
+        return;
+    };
+    switch_session_preserving_stack(app, &parent_id, false, switch_session);
+}
+
+fn handle_side_list(app: &mut App) {
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        return;
+    };
+    let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
+        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        return;
+    };
+    let children = store
+        .lock()
+        .map_err(|_| "session store lock poisoned".to_owned())
+        .and_then(|guard| {
+            guard
+                .list_child_sessions(&current_id)
+                .map_err(|err| err.to_string())
+        });
+    match children {
+        Ok(list) if list.is_empty() => {
+            app.push_system_message("No side chats for this session.");
+        }
+
+        Ok(list) => {
+            app.open_side_chat_list(&list);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to list side chats: {err}"));
+        }
+    }
+}
+
 pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
 where
     W: FnMut(&str) -> Result<Vec<Message>>,
 {
+    switch_session_preserving_stack(app, session_id, true, switch_session);
+}
+
+fn switch_session_preserving_stack<W>(
+    app: &mut App,
+    session_id: &str,
+    clear_side_stack: bool,
+    switch_session: &mut W,
+) where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
     match switch_session(session_id) {
         Ok(messages) => {
+            if clear_side_stack {
+                app.clear_side_return_stack();
+            }
             app.set_session_id(session_id.to_owned());
             app.replace_messages(messages);
             app.push_system_message(format!("Resumed session {session_id}"));
@@ -272,6 +434,7 @@ where
     match forked {
         Ok(new_id) => match switch_session(&new_id) {
             Ok(messages) => {
+                app.clear_side_return_stack();
                 app.set_session_id(new_id.clone());
                 app.replace_messages(messages);
                 app.push_system_message(format!("Forked session {source_id} -> {new_id}"));

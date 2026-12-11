@@ -23,7 +23,7 @@ use ox_core::compaction::{estimate_message_tokens, extract_prior_summary};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
-use ox_core::session::{SessionStore, is_user_turn};
+use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
@@ -348,6 +348,27 @@ impl App {
     /// Updates the active session identifier (for example after `/fork`).
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         self.session.session_id = Some(session_id.into());
+    }
+
+    /// Pushes a parent session identifier onto the `/side` return stack.
+    pub fn push_side_return(&mut self, session_id: impl Into<String>) {
+        self.session.side_return_stack.push(session_id.into());
+    }
+
+    /// Pops the most recent parent session identifier from the `/side` return stack.
+    pub fn pop_side_return(&mut self) -> Option<String> {
+        self.session.side_return_stack.pop()
+    }
+
+    /// Clears all ancestor session identifiers from the `/side` return stack.
+    pub fn clear_side_return_stack(&mut self) {
+        self.session.side_return_stack.clear();
+    }
+
+    /// Returns the `/side` return stack of ancestor session identifiers.
+    #[must_use]
+    pub fn side_return_stack(&self) -> &[String] {
+        &self.session.side_return_stack
     }
 
     /// Returns the configured working directory path, if set.
@@ -704,6 +725,13 @@ impl App {
                 .subagents
                 .iter()
                 .any(|s| matches!(s.state, SubagentState::Running(_)))
+            || matches!(
+                self.overlay(),
+                Some(Overlay::Info {
+                    streaming: true,
+                    ..
+                })
+            )
     }
 
     /// Returns the timestamp when the active agent turn started, if any.
@@ -808,6 +836,84 @@ impl App {
     /// Opens an inline [`Overlay`] above the input box.
     pub fn open_overlay(&mut self, overlay: Overlay) {
         self.open_overlay_with_kind(overlay, OverlayKind::Generic);
+    }
+
+    /// Opens the streaming `/btw` side-question info overlay for `question`.
+    pub fn open_side_question(&mut self, question: &str) {
+        let title = format!("btw: {question}");
+        self.open_overlay_with_kind(Overlay::info(title, "", true), OverlayKind::SideQuestion);
+    }
+
+    /// Appends streamed text to the active `/btw` side-question overlay, if open.
+    pub fn append_side_question_delta(&mut self, delta: &str) {
+        if let Some(ActiveOverlay {
+            overlay: Overlay::Info { body, .. },
+            kind: OverlayKind::SideQuestion,
+        }) = self.overlay.as_mut()
+        {
+            body.push_str(delta);
+        }
+    }
+
+    /// Marks the active `/btw` side-question overlay as finished, recording any terminal error.
+    pub fn finish_side_question(&mut self, error: Option<&str>) {
+        if let Some(ActiveOverlay {
+            overlay: Overlay::Info {
+                body, streaming, ..
+            },
+            kind: OverlayKind::SideQuestion,
+        }) = self.overlay.as_mut()
+        {
+            *streaming = false;
+            if let Some(err) = error {
+                if !body.is_empty() {
+                    body.push_str("\n\n");
+                }
+                body.push_str("Error: ");
+                body.push_str(err);
+            } else if body.is_empty() {
+                body.push_str("(no response)");
+            }
+        }
+    }
+
+    /// Returns `true` when the `/btw` side-question overlay is currently open.
+    #[must_use]
+    pub const fn has_side_question_overlay(&self) -> bool {
+        matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::SideQuestion,
+                ..
+            })
+        )
+    }
+
+    /// Opens a selectable overlay listing direct child side-chat branches.
+    pub fn open_side_chat_list(&mut self, sessions: &[SessionSummary]) {
+        let mut items = Vec::with_capacity(sessions.len());
+        let mut session_ids = Vec::with_capacity(sessions.len());
+        for session in sessions {
+            let title = if session.title.trim().is_empty() {
+                "(untitled)"
+            } else {
+                session.title.as_str()
+            };
+            let msg_word = if session.message_count == 1 {
+                "msg"
+            } else {
+                "msgs"
+            };
+            items.push(format!(
+                "{title} ({} {msg_word}) [{}]",
+                session.message_count, session.id
+            ));
+            session_ids.push(session.id.clone());
+        }
+        self.open_overlay_with_kind(
+            Overlay::select("Side chats", items),
+            OverlayKind::SideChatList { session_ids },
+        );
     }
 
     fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {

@@ -17,6 +17,7 @@ use crate::render::markdown::CodeBlockSnippet;
 
 /// Core built-in commands that plugins and skills cannot shadow.
 const PROTECTED_BUILTINS: &[&str] = &[
+    "btw",
     "clear",
     "clear-screen",
     "compact",
@@ -28,6 +29,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "quit",
     "resume",
     "rewind",
+    "side",
 ];
 
 /// Origin of a registered slash command.
@@ -72,6 +74,17 @@ pub struct CommandContext<'a> {
     pub now_secs: u64,
 }
 
+/// Subcommand parsed from `/side [topic | back | list]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SideChatCmd {
+    /// Fork the active session into a side branch with an optional topic title.
+    Open(Option<String>),
+    /// Return to the previous parent session.
+    Back,
+    /// List direct child side-chat branches of the active session.
+    List,
+}
+
 /// Effect returned by executing a slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
@@ -98,8 +111,12 @@ pub enum CommandEffect {
     OpenOverlay(Overlay),
     /// Submit a prompt to the agent (for example, from a user-invocable skill slash command).
     SubmitPrompt(String),
+    /// Ask an ephemeral read-only side question without modifying conversation history.
+    AskSideQuestion(String),
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
+    /// Manage side-chat session branches (`/side [topic | back | list]`).
+    SideChat(SideChatCmd),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),
     /// Copy text to the system clipboard via OSC 52.
