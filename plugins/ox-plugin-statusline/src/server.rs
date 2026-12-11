@@ -246,14 +246,6 @@ mod tests {
         }
     }
 
-    async fn rpc_call(stream: &mut UnixStream, req: &Request) -> Response {
-        let (read_half, mut write_half) = stream.split();
-        let mut reader = BufReader::new(read_half);
-        send_request(&mut reader, &mut write_half, req)
-            .await
-            .expect("send request")
-    }
-
     #[tokio::test]
     async fn socket_shares_command_cache_rejects_shutdown_and_auto_exits_when_idle() {
         let dir = tempdir().expect("tempdir");
@@ -362,6 +354,14 @@ mod tests {
             .expect_err("non-socket path must return an error");
         assert_eq!(err.kind(), io::ErrorKind::AlreadyExists);
         assert!(regular_file.exists());
+    }
+
+    async fn rpc_call(stream: &mut UnixStream, req: &Request) -> Response {
+        let (read_half, mut write_half) = stream.split();
+        let mut reader = BufReader::new(read_half);
+        send_request(&mut reader, &mut write_half, req)
+            .await
+            .expect("send request")
     }
 
     fn sample_render_params(cwd: &str, config: &Value) -> Value {

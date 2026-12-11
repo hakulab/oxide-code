@@ -109,6 +109,17 @@ const fn powerline_pill_style(index: usize, theme: &ResolvedTheme) -> Style {
     }
 }
 
+const fn chevron_style(from_style: Style, to_style: Style) -> Style {
+    let mut style = Style::new();
+    if let Some(fg) = from_style.bg {
+        style = style.fg(fg);
+    }
+    if let Some(bg) = to_style.bg {
+        style = style.bg(bg);
+    }
+    style
+}
+
 fn build_powerline_content(
     slot: &SegmentSlot<RenderedSegment>,
     pill_style: Style,
@@ -141,17 +152,6 @@ fn resolve_powerline_content_style(
         } else if pill_style.bg == theme.selected.bg {
             style = style.fg(contrast_fg_for(bg, theme.selected.fg));
         }
-    }
-    style
-}
-
-const fn chevron_style(from_style: Style, to_style: Style) -> Style {
-    let mut style = Style::new();
-    if let Some(fg) = from_style.bg {
-        style = style.fg(fg);
-    }
-    if let Some(bg) = to_style.bg {
-        style = style.bg(bg);
     }
     style
 }

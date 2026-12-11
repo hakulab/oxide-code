@@ -165,7 +165,7 @@ struct RightAlignOpts {
     width: u16,
     trailing_pad: usize,
     min_gap: usize,
-    gap_style: Option<Style>,
+    gap_style: Style,
 }
 
 fn render_bar<T>(
@@ -216,7 +216,7 @@ fn render_bar<T>(
             width: ctx.width,
             trailing_pad: layout.trailing_pad,
             min_gap,
-            gap_style: Some(layout.gap_style),
+            gap_style: layout.gap_style,
         },
     );
     if let Some(fill) = layout.pad_fill {
@@ -347,11 +347,7 @@ fn append_right_aligned(
         .saturating_sub(opts.trailing_pad);
     let gap_len = pad.max(opts.min_gap);
     if gap_len > 0 {
-        let gap = " ".repeat(gap_len);
-        spans.push(match opts.gap_style {
-            Some(style) => StyledSpan::styled(gap, style),
-            None => StyledSpan::raw(gap),
-        });
+        spans.push(StyledSpan::styled(" ".repeat(gap_len), opts.gap_style));
     }
     spans.extend(right_spans);
 }

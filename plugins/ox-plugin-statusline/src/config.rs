@@ -199,26 +199,23 @@ enum SegmentRepr {
 impl From<StatusSegment> for SegmentRepr {
     fn from(seg: StatusSegment) -> Self {
         let is_bare = !seg.has_style_override() && seg.priority.is_none();
-        match (seg.kind, is_bare) {
-            (StatusSegmentKind::Model, true) => Self::Builtin(BuiltinSegmentName::Model),
-            (StatusSegmentKind::Context, true) => Self::Builtin(BuiltinSegmentName::Context),
-            (StatusSegmentKind::Expanded, true) => Self::Builtin(BuiltinSegmentName::Expanded),
-            (StatusSegmentKind::Status, true) => Self::Builtin(BuiltinSegmentName::Status),
-            (kind, _) => {
-                let (segment, command) = match kind {
-                    StatusSegmentKind::Model => (Some(BuiltinSegmentName::Model), None),
-                    StatusSegmentKind::Context => (Some(BuiltinSegmentName::Context), None),
-                    StatusSegmentKind::Expanded => (Some(BuiltinSegmentName::Expanded), None),
-                    StatusSegmentKind::Status => (Some(BuiltinSegmentName::Status), None),
-                    StatusSegmentKind::Command(cmd) => (None, Some(cmd)),
-                };
-                Self::Object {
-                    segment,
-                    command,
-                    style: seg.style,
-                    priority: seg.priority,
-                }
-            }
+        let (segment, command) = match seg.kind {
+            StatusSegmentKind::Model => (Some(BuiltinSegmentName::Model), None),
+            StatusSegmentKind::Context => (Some(BuiltinSegmentName::Context), None),
+            StatusSegmentKind::Expanded => (Some(BuiltinSegmentName::Expanded), None),
+            StatusSegmentKind::Status => (Some(BuiltinSegmentName::Status), None),
+            StatusSegmentKind::Command(cmd) => (None, Some(cmd)),
+        };
+        if let Some(name) = segment
+            && is_bare
+        {
+            return Self::Builtin(name);
+        }
+        Self::Object {
+            segment,
+            command,
+            style: seg.style,
+            priority: seg.priority,
         }
     }
 }

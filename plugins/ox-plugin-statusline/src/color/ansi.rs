@@ -153,21 +153,6 @@ fn apply_sgr_params(style: &mut Style, raw: &str) {
     }
 }
 
-fn parse_extended_color(rest: &[u16]) -> Option<(Color, usize)> {
-    match *rest {
-        [5, idx, ..] => Some((Color::Ansi256(Ansi256Color(u8::try_from(idx).ok()?)), 2)),
-        [2, r, g, b, ..] => Some((
-            Color::Rgb(RgbColor(
-                u8::try_from(r).ok()?,
-                u8::try_from(g).ok()?,
-                u8::try_from(b).ok()?,
-            )),
-            4,
-        )),
-        _ => None,
-    }
-}
-
 const fn ansi_color(index: u16) -> Option<Color> {
     let ansi = match index {
         0 => AnsiColor::Black,
@@ -189,6 +174,21 @@ const fn ansi_color(index: u16) -> Option<Color> {
         _ => return None,
     };
     Some(Color::Ansi(ansi))
+}
+
+fn parse_extended_color(rest: &[u16]) -> Option<(Color, usize)> {
+    match *rest {
+        [5, idx, ..] => Some((Color::Ansi256(Ansi256Color(u8::try_from(idx).ok()?)), 2)),
+        [2, r, g, b, ..] => Some((
+            Color::Rgb(RgbColor(
+                u8::try_from(r).ok()?,
+                u8::try_from(g).ok()?,
+                u8::try_from(b).ok()?,
+            )),
+            4,
+        )),
+        _ => None,
+    }
 }
 
 #[cfg(test)]
