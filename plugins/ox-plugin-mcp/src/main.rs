@@ -4,8 +4,7 @@ use std::path::PathBuf;
 
 use anyhow::Result;
 use clap::Parser;
-use ox_plugin_mcp::bridge::serve;
-use ox_plugin_mcp::config::McpConfig;
+use ox_plugin_mcp::{McpConfig, serve};
 
 /// CLI arguments for `ox-plugin-mcp`.
 #[derive(Debug, Parser)]

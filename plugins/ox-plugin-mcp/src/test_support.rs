@@ -4,8 +4,6 @@ use serde_json::{Value, json};
 use wiremock::matchers::{header, method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::mcp::MCP_PROTOCOL_VERSION;
-
 /// Builder for mounting a mock Streamable HTTP MCP JSON-RPC server on a [`MockServer`].
 #[derive(Default)]
 pub(crate) struct MockMcpServerBuilder {
@@ -13,7 +11,6 @@ pub(crate) struct MockMcpServerBuilder {
     required_headers: Vec<(String, String)>,
     session_id: Option<String>,
     tools: Vec<(String, String)>,
-    next_cursor: Option<String>,
     call_text_reply: Option<String>,
 }
 
@@ -46,11 +43,6 @@ impl MockMcpServerBuilder {
         self
     }
 
-    pub(crate) fn next_cursor(mut self, cursor: impl Into<String>) -> Self {
-        self.next_cursor = Some(cursor.into());
-        self
-    }
-
     pub(crate) fn call_text_reply(mut self, text: impl Into<String>) -> Self {
         self.call_text_reply = Some(text.into());
         self
@@ -77,7 +69,6 @@ impl MockMcpServerBuilder {
                 })
             })
             .collect();
-        let next_cursor = self.next_cursor;
         let call_text_reply = self.call_text_reply;
 
         mock.respond_with(move |req: &wiremock::Request| {
@@ -94,7 +85,7 @@ impl MockMcpServerBuilder {
                         "jsonrpc": "2.0",
                         "id": id,
                         "result": {
-                            "protocolVersion": MCP_PROTOCOL_VERSION,
+                            "protocolVersion": "2024-11-05",
                             "capabilities": { "tools": {} },
                             "serverInfo": { "name": "mock", "version": "1.0.0" }
                         }
@@ -103,17 +94,11 @@ impl MockMcpServerBuilder {
 
                 "notifications/initialized" => ResponseTemplate::new(202),
 
-                "tools/list" => {
-                    let mut result = json!({ "tools": tools });
-                    if let Some(ref cursor) = next_cursor {
-                        result["nextCursor"] = json!(cursor);
-                    }
-                    ResponseTemplate::new(200).set_body_json(json!({
-                        "jsonrpc": "2.0",
-                        "id": id,
-                        "result": result
-                    }))
-                }
+                "tools/list" => ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": tools }
+                })),
 
                 "tools/call" => match call_text_reply {
                     Some(ref text) => ResponseTemplate::new(200).set_body_json(json!({

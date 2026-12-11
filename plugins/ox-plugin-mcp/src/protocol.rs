@@ -2,49 +2,49 @@
 
 use std::collections::BTreeMap;
 
-pub use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
-pub use ox_protocol::display::{
+pub(crate) use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
+pub(crate) use ox_protocol::display::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
 };
-pub use ox_protocol::plugin::{
+pub(crate) use ox_protocol::plugin::{
     PluginCommand, PluginCommandArg, PluginManifest, PromptSection, ToolCallParams, ToolCallResult,
     ToolDefinition,
 };
 use serde::{Deserialize, Serialize};
 
 /// Separator placed between the MCP server name and the MCP tool name.
-pub const TOOL_NAME_SEPARATOR: &str = "__";
+pub(crate) const TOOL_NAME_SEPARATOR: &str = "__";
 
 /// Separator placed between the MCP server name and the MCP prompt name.
-pub const COMMAND_NAME_SEPARATOR: &str = ":";
+pub(crate) const COMMAND_NAME_SEPARATOR: &str = ":";
 
 /// Parameters for the `command/invoke` host request.
 #[derive(Debug, Clone, Deserialize)]
-pub struct CommandInvokeParams {
+pub(crate) struct CommandInvokeParams {
     /// Qualified command name (`<server>:<prompt>`).
-    pub name: String,
+    pub(crate) name: String,
     /// Named string arguments passed to the prompt template.
     #[serde(default)]
-    pub arguments: BTreeMap<String, String>,
+    pub(crate) arguments: BTreeMap<String, String>,
 }
 
 /// Result payload for the `command/invoke` host request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CommandInvokeResult {
+pub(crate) struct CommandInvokeResult {
     /// Rendered prompt text returned to the host.
-    pub content: String,
+    pub(crate) content: String,
     /// Optional short description returned by the MCP prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    pub(crate) description: Option<String>,
 }
 
 /// Namespaces an MCP tool name under its server identifier (`<server>__<tool>`).
-pub fn qualify_tool_name(server: &str, tool: &str) -> String {
+pub(crate) fn qualify_tool_name(server: &str, tool: &str) -> String {
     format!("{server}{TOOL_NAME_SEPARATOR}{tool}")
 }
 
 /// Splits a qualified tool name (`<server>__<tool>`) into `(server, tool)`.
-pub fn split_tool_name(qualified: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_tool_name(qualified: &str) -> Option<(&str, &str)> {
     let (server, tool) = qualified.split_once(TOOL_NAME_SEPARATOR)?;
     if server.is_empty() || tool.is_empty() {
         return None;
@@ -53,12 +53,12 @@ pub fn split_tool_name(qualified: &str) -> Option<(&str, &str)> {
 }
 
 /// Namespaces an MCP prompt name under its server identifier (`<server>:<prompt>`).
-pub fn qualify_command_name(server: &str, prompt: &str) -> String {
+pub(crate) fn qualify_command_name(server: &str, prompt: &str) -> String {
     format!("{server}{COMMAND_NAME_SEPARATOR}{prompt}")
 }
 
 /// Splits a qualified command name (`<server>:<prompt>`) into `(server, prompt)`.
-pub fn split_command_name(qualified: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_command_name(qualified: &str) -> Option<(&str, &str)> {
     let (server, prompt) = qualified.split_once(COMMAND_NAME_SEPARATOR)?;
     if server.is_empty() || prompt.is_empty() {
         return None;

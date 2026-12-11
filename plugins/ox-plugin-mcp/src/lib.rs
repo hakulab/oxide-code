@@ -1,8 +1,11 @@
 //! Out-of-process MCP bridge plugin for `oxide-code`.
 
-pub mod bridge;
-pub mod config;
-pub mod mcp;
-pub mod protocol;
+mod bridge;
+mod config;
+mod mcp;
+mod protocol;
 #[cfg(test)]
-pub(crate) mod test_support;
+mod test_support;
+
+pub use crate::bridge::serve;
+pub use crate::config::McpConfig;

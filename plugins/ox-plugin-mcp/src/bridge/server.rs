@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ox_jsonrpc::unix::{
-    SocketGuard, bind_private_unix_listener, reject_socket_shutdown, verify_peer_uid,
+    SocketGuard, bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket,
 };
 use ox_jsonrpc::{DispatchAction, serve_ndjson};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, oneshot};
+use tokio_util::sync::CancellationToken;
 
 use super::McpBridge;
 use crate::config::McpConfig;
@@ -100,8 +101,8 @@ where
 
 struct UnixSocketServer {
     _guard: SocketGuard,
-    accept_task: tokio::task::JoinHandle<()>,
-    tasks: Arc<Mutex<tokio::task::JoinSet<()>>>,
+    shutdown: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
 }
 
 impl UnixSocketServer {
@@ -115,37 +116,28 @@ impl UnixSocketServer {
             _ = tx.send(());
         }
 
-        let tasks = Arc::new(Mutex::new(tokio::task::JoinSet::new()));
-        let accept_tasks = Arc::clone(&tasks);
-        let accept_task = tokio::spawn(async move {
-            loop {
-                let Ok((stream, _)) = listener.accept().await else {
-                    break;
-                };
-                if verify_peer_uid(&stream).is_err() {
-                    drop(stream);
-                    continue;
-                }
+        let shutdown = CancellationToken::new();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            _ = serve_unix_socket(listener, None, Some(task_shutdown), move |stream| {
                 let conn_bridge = Arc::clone(&bridge);
-                let mut tasks = accept_tasks.lock().await;
-                while tasks.try_join_next().is_some() {}
-                tasks.spawn(async move {
+                async move {
                     let (read_half, write_half) = stream.into_split();
                     _ = serve_connection(read_half, write_half, conn_bridge, false).await;
-                });
-            }
+                }
+            })
+            .await;
         });
 
         Ok(Self {
             _guard: guard,
-            accept_task,
-            tasks,
+            shutdown,
+            task,
         })
     }
 
     async fn shutdown(self) {
-        self.accept_task.abort();
-        _ = self.accept_task.await;
-        self.tasks.lock().await.shutdown().await;
+        self.shutdown.cancel();
+        _ = self.task.await;
     }
 }
