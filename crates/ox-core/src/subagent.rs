@@ -18,7 +18,8 @@ pub use self::roles::{
     SubagentRole, SubagentRoleError, SubagentRoleRegistry, parse_role_content, parse_role_file,
 };
 use crate::agent::{
-    Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_TURNS, RunOptions,
+    Agent, AgentConfig, AgentEvent, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS,
+    RunOptions,
 };
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::hooks::{HookInput, HookRunner};
@@ -76,6 +77,8 @@ pub struct SpawnSpec {
     pub allowed_tools: Option<Vec<String>>,
     /// Optional turn cap override. Falls back to the spawner's default turn cap.
     pub max_turns: Option<usize>,
+    /// Optional consecutive `Stop` hook block cap override. Falls back to the spawner's default.
+    pub max_stop_blocks: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
     /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
@@ -96,6 +99,7 @@ impl SpawnSpec {
             system_prompt: None,
             allowed_tools: None,
             max_turns: None,
+            max_stop_blocks: None,
             max_depth: None,
             read_only: false,
         }
@@ -162,6 +166,7 @@ pub struct AgentSpawner {
     tools: Arc<ToolRegistry>,
     default_model: String,
     default_max_turns: usize,
+    default_max_stop_blocks: usize,
     default_max_depth: usize,
     current_depth: usize,
     hooks: HookRunner,
@@ -181,6 +186,7 @@ impl AgentSpawner {
             tools,
             default_model: default_model.into(),
             default_max_turns: DEFAULT_MAX_TURNS,
+            default_max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             default_max_depth: DEFAULT_MAX_DEPTH,
             current_depth: 0,
             hooks: HookRunner::default(),
@@ -193,6 +199,13 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_max_turns(mut self, max_turns: usize) -> Self {
         self.default_max_turns = max_turns;
+        self
+    }
+
+    /// Overrides the default maximum consecutive `Stop` hook blocks for spawned agents.
+    #[must_use]
+    pub fn with_max_stop_blocks(mut self, max_stop_blocks: usize) -> Self {
+        self.default_max_stop_blocks = max_stop_blocks;
         self
     }
 
@@ -257,6 +270,7 @@ impl AgentSpawner {
         config.max_output_tokens = target.max_output_tokens;
         config.reasoning_effort = target.reasoning_effort;
         config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
+        config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
         config.context_window = target.context_window;
 
         let agent =
@@ -313,9 +327,17 @@ impl AgentSpawner {
         }
 
         if !self.hooks.is_empty() {
+            let last_assistant_message = outcome
+                .as_ref()
+                .ok()
+                .map(|result| result.text.clone())
+                .filter(|text| !text.is_empty());
             _ = self
                 .hooks
-                .run(&HookInput::subagent_stop(&subagent_cwd))
+                .run(
+                    &HookInput::subagent_stop(&subagent_cwd)
+                        .with_last_assistant_message(last_assistant_message),
+                )
                 .await;
         }
 

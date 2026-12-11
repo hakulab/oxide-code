@@ -169,6 +169,9 @@ pub struct Config {
     pub profiles: BTreeMap<String, String>,
     /// Optional default model key into [`Config::models`].
     pub default_model: Option<String>,
+    /// Optional maximum number of consecutive [`HookEvent::Stop`](crate::hooks::HookEvent::Stop)
+    /// hook blocks allowed in a single agent run.
+    pub max_stop_blocks: Option<usize>,
     /// Optional TUI theme name (built-in palette) or path to a TOML theme file.
     pub theme: Option<String>,
     /// Opaque layered TUI configuration table (`[tui]` in `config.toml`), decoded by the TUI
@@ -217,7 +220,8 @@ impl Config {
     ///   overlay arrays and non-table values replacing base entries.
     /// - Lists (`hooks`, `plugins`) append overlay items in order.
     /// - `package_roots` appends unique paths while preserving first-seen order.
-    /// - Top-level scalars (`default_model`, `theme`) override when `Some` and non-empty.
+    /// - Top-level scalars (`default_model`, `max_stop_blocks`, `theme`) override when `Some`
+    ///   (and non-empty for strings).
     /// - `memory`, `attachments`, and `compaction` override individual fields when explicitly set,
     ///   and `attachments.converters` merges by key.
     pub fn merge(&mut self, overlay: Self) {
@@ -227,6 +231,9 @@ impl Config {
 
         if let Some(model) = overlay.default_model.filter(|s| !s.trim().is_empty()) {
             self.default_model = Some(model);
+        }
+        if overlay.max_stop_blocks.is_some() {
+            self.max_stop_blocks = overlay.max_stop_blocks;
         }
         if let Some(theme) = overlay.theme.filter(|s| !s.trim().is_empty()) {
             self.theme = Some(theme);
@@ -365,7 +372,7 @@ mod tests {
 
             [[hooks]]
             event = "PreToolUse"
-            matcher = "bash"
+            matchers = ["bash"]
             command = ["/bin/sh", "-c", "exit 0"]
             timeout_ms = 5000
 
@@ -396,7 +403,7 @@ mod tests {
         assert_eq!(Config::default().resolve_profile("flagship"), None);
         assert_eq!(cfg.hooks.len(), 1);
         assert_eq!(cfg.hooks[0].event, crate::hooks::HookEvent::PreToolUse);
-        assert_eq!(cfg.hooks[0].matcher.as_deref(), Some("bash"));
+        assert_eq!(cfg.hooks[0].matchers, vec!["bash"]);
         assert_eq!(cfg.hooks[0].timeout_ms, Some(5000));
         assert_eq!(cfg.plugins.len(), 1);
         assert_eq!(cfg.plugins[0].name, "demo");

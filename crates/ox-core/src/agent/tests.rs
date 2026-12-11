@@ -18,7 +18,7 @@ use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {
     HookConfig {
         event,
-        matcher: matcher.map(str::to_owned),
+        matchers: matcher.map(str::to_owned).into_iter().collect(),
         command: vec!["sh".into(), "-c".into(), script.into()],
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),

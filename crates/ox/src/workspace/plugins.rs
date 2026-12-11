@@ -245,27 +245,34 @@ fn is_non_empty_config(value: &Value) -> bool {
     }
 }
 
+pub(super) struct PluginSpawnInputs<'a> {
+    pub(super) workdir: &'a Path,
+    pub(super) plugins: &'a [PluginConfig],
+    pub(super) hooks: Vec<HookConfig>,
+    pub(super) state_db_path: Option<&'a Path>,
+    pub(super) wire: &'a Arc<dyn Wire>,
+    pub(super) wire_model: &'a str,
+    pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
+    pub(super) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+}
+
 pub(super) async fn spawn_plugins_and_hooks(
-    workdir: &Path,
-    plugins: &[PluginConfig],
-    hooks: Vec<HookConfig>,
-    state_db_path: Option<&Path>,
-    wire: &Arc<dyn Wire>,
-    wire_model: &str,
-    hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    inputs: PluginSpawnInputs<'_>,
 ) -> Result<(
     Arc<WorkspaceHostCallback>,
     HookRunner,
     Vec<Arc<PluginClient>>,
 )> {
     let callback = Arc::new(WorkspaceHostCallback::new(
-        workdir.to_path_buf(),
-        Arc::clone(wire),
-        wire_model.to_owned(),
-        hint_tx,
+        inputs.workdir.to_path_buf(),
+        Arc::clone(inputs.wire),
+        inputs.wire_model.to_owned(),
+        inputs.model_resolver,
+        inputs.hint_tx,
     ));
-    let clients = spawn_plugins(plugins, Arc::clone(&callback), state_db_path).await?;
-    let hook_runner = HookRunner::new(hooks).with_plugins(clients.clone());
+    let clients =
+        spawn_plugins(inputs.plugins, Arc::clone(&callback), inputs.state_db_path).await?;
+    let hook_runner = HookRunner::new(inputs.hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
     Ok((callback, hook_runner, clients))
 }
@@ -318,7 +325,7 @@ pub(crate) fn build_tool_registry(
     plugins: &[Arc<PluginClient>],
     skills: &Arc<SkillRegistry>,
     subagent: SubagentWiring<'_>,
-) -> Arc<ToolRegistry> {
+) -> (Arc<ToolRegistry>, AgentSpawner) {
     let mut base_registry = ToolRegistry::new();
     for client in plugins {
         register_plugin_tools(&mut base_registry, client);
@@ -340,9 +347,9 @@ pub(crate) fn build_tool_registry(
     .with_roles(subagent.roles);
 
     let mut root_registry = (*base_tools).clone();
-    root_registry.register(Arc::new(InvokeSubagentTool::new(spawner)));
+    root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
 
-    Arc::new(root_registry)
+    (Arc::new(root_registry), spawner)
 }
 
 pub(super) fn build_attachment_resolver(
@@ -751,7 +758,7 @@ mod tests {
                 BTreeMap::new(),
                 ox_core::catalog::ModelCatalog::default(),
             ));
-            let tools = build_tool_registry(
+            let (tools, _spawner) = build_tool_registry(
                 &[],
                 &skills,
                 SubagentWiring {
@@ -935,6 +942,7 @@ mod tests {
             workdir.to_path_buf(),
             Arc::new(EmptyWire),
             TEST_MODEL.to_owned(),
+            None,
             None,
         ))
     }

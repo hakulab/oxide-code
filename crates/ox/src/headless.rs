@@ -459,7 +459,7 @@ mod tests {
 
         let hooks = vec![HookConfig {
             event: HookEvent::PreToolUse,
-            matcher: Some("echo_plugin".into()),
+            matchers: vec!["echo_plugin".into()],
             command: vec![
                 "sh".into(),
                 "-c".into(),

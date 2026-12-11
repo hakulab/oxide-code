@@ -1,7 +1,9 @@
 //! Canonical plugin protocol constants, wire DTOs, and host callback parser.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 use std::time::Duration;
 
 use ox_jsonrpc::RpcError;
@@ -32,6 +34,60 @@ pub const HOST_METHOD_COMPLETE: &str = "host/complete";
 
 /// Standardized host callback method for emitting a dynamic contextual TUI hint.
 pub const HOST_METHOD_EMIT_HINT: &str = "host/emit_hint";
+
+/// Wire-neutral reasoning effort level requested from a model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ReasoningEffort {
+    /// Disable reasoning / thinking.
+    Off,
+    /// Minimal reasoning budget for ultra-fast responses.
+    Minimal,
+    /// Low reasoning budget for fast responses.
+    Low,
+    /// Balanced reasoning budget.
+    Medium,
+    /// Deep reasoning budget.
+    High,
+    /// Extra-high reasoning budget.
+    Xhigh,
+    /// Maximum reasoning budget supported by the provider.
+    Max,
+}
+
+impl fmt::Display for ReasoningEffort {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+        };
+        f.write_str(label)
+    }
+}
+
+impl FromStr for ReasoningEffort {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" => Ok(Self::Off),
+            "minimal" => Ok(Self::Minimal),
+            "low" => Ok(Self::Low),
+            "medium" => Ok(Self::Medium),
+            "high" => Ok(Self::High),
+            "xhigh" => Ok(Self::Xhigh),
+            "max" => Ok(Self::Max),
+            other => Err(format!(
+                "invalid reasoning effort `{other}`: expected one of off, minimal, low, medium, high, xhigh, max"
+            )),
+        }
+    }
+}
 
 /// Input media modality accepted by a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -88,8 +144,8 @@ pub enum PermissionDecision {
 
 /// Policy controlling how hook execution errors are handled on blocking-capable events.
 ///
-/// Honored on [`HookEvent::PreToolUse`], [`HookEvent::UserPromptSubmit`], and
-/// [`HookEvent::PermissionRequest`].
+/// Honored on [`HookEvent::PreToolUse`], [`HookEvent::UserPromptSubmit`],
+/// [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HookErrorPolicy {
@@ -341,9 +397,10 @@ pub struct PluginCommandOutput {
 pub struct PluginHookSubscription {
     /// Lifecycle event that triggers this hook.
     pub event: HookEvent,
-    /// Optional tool name filter (exact name or `*` glob, such as `mcp__*`) for tool events.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub matcher: Option<String>,
+    /// Tool name filters (exact names or `globset` globs, such as `["write", "edit", "mcp__*"]`).
+    /// Empty or containing `"*"` matches all invocations of [`Self::event`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matchers: Vec<String>,
     /// Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`]).
     #[serde(default)]
     pub on_error: HookErrorPolicy,
@@ -588,6 +645,15 @@ pub struct HostCompleteParams {
     /// Optional maximum output token limit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    /// Optional named model profile resolved from `[profiles]` in host configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    /// Optional model key or wire model identifier override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Optional reasoning effort level override.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 /// Result returned by the host for a `host/complete` callback request.

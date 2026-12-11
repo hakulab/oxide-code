@@ -89,7 +89,7 @@ impl AcpSessionFactory {
             .ws
             .runtime
             .build_model_resolver(Arc::clone(&self.ws.wire), reasoning_effort);
-        let tools = build_tool_registry(
+        let (tools, spawner) = build_tool_registry(
             &self.plugins.clients,
             &skills,
             SubagentWiring {
@@ -103,6 +103,7 @@ impl AcpSessionFactory {
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
+        self.plugins.host_callback.set_base_spawner(spawner.clone());
         let mut agent_cfg = self
             .ws
             .runtime
@@ -120,6 +121,7 @@ impl AcpSessionFactory {
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.set_workdir(workdir.clone());
             host_callback.set_tools(Arc::clone(&tools));
+            host_callback.set_base_spawner(spawner.clone());
         }))
     }
 }
@@ -410,6 +412,7 @@ mod tests {
                         wire_dyn,
                         TEST_MODEL.to_owned(),
                         None,
+                        None,
                     )),
                     hook_runner: HookRunner::new(Vec::new()),
                     clients: Vec::new(),
@@ -481,6 +484,7 @@ mod tests {
             dir_a.path().to_path_buf(),
             Arc::clone(&wire_dyn),
             TEST_MODEL.to_owned(),
+            None,
             None,
         ));
         let factory = AcpSessionFactory {

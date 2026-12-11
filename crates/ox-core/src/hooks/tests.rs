@@ -17,7 +17,7 @@ use crate::test_support::{
 struct MatchCase {
     label: &'static str,
     hook_event: HookEvent,
-    matcher: Option<&'static str>,
+    matchers: &'static [&'static str],
     input_event: HookEvent,
     tool_name: Option<&'static str>,
     expected: bool,
@@ -25,17 +25,17 @@ struct MatchCase {
 
 const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
-        label: "any tool matches bash",
+        label: "empty matchers matches bash",
         hook_event: HookEvent::PreToolUse,
-        matcher: None,
+        matchers: &[],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("bash"),
         expected: true,
     },
     MatchCase {
-        label: "any tool matches none",
+        label: "empty matchers matches none",
         hook_event: HookEvent::PreToolUse,
-        matcher: None,
+        matchers: &[],
         input_event: HookEvent::PreToolUse,
         tool_name: None,
         expected: true,
@@ -43,7 +43,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "different event never matches",
         hook_event: HookEvent::PreToolUse,
-        matcher: None,
+        matchers: &[],
         input_event: HookEvent::PostToolUse,
         tool_name: Some("bash"),
         expected: false,
@@ -51,15 +51,23 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "wildcard matches any tool",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("*"),
+        matchers: &["*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("read"),
         expected: true,
     },
     MatchCase {
+        label: "wildcard inside list matches none",
+        hook_event: HookEvent::PreToolUse,
+        matchers: &["bash", "*"],
+        input_event: HookEvent::PreToolUse,
+        tool_name: None,
+        expected: true,
+    },
+    MatchCase {
         label: "exact matches same tool",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("bash"),
+        matchers: &["bash"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("bash"),
         expected: true,
@@ -67,7 +75,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "exact rejects different tool",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("bash"),
+        matchers: &["bash"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("read"),
         expected: false,
@@ -75,15 +83,39 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "exact rejects none",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("bash"),
+        matchers: &["bash"],
         input_event: HookEvent::PreToolUse,
         tool_name: None,
         expected: false,
     },
     MatchCase {
+        label: "list matches any listed tool",
+        hook_event: HookEvent::PreToolUse,
+        matchers: &["write", "edit", "mcp__*"],
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("edit"),
+        expected: true,
+    },
+    MatchCase {
+        label: "list matches glob entry",
+        hook_event: HookEvent::PreToolUse,
+        matchers: &["write", "edit", "mcp__*"],
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("mcp__github__issue"),
+        expected: true,
+    },
+    MatchCase {
+        label: "list rejects unlisted tool",
+        hook_event: HookEvent::PreToolUse,
+        matchers: &["write", "edit", "mcp__*"],
+        input_event: HookEvent::PreToolUse,
+        tool_name: Some("read"),
+        expected: false,
+    },
+    MatchCase {
         label: "prefix glob matches suffix",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("mcp__*"),
+        matchers: &["mcp__*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("mcp__git_status"),
         expected: true,
@@ -91,7 +123,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "prefix glob matches empty suffix",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("mcp__*"),
+        matchers: &["mcp__*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("mcp__"),
         expected: true,
@@ -99,7 +131,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "prefix glob rejects unrelated",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("mcp__*"),
+        matchers: &["mcp__*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("bash"),
         expected: false,
@@ -107,7 +139,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "read glob matches exact",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("read*"),
+        matchers: &["read*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("read"),
         expected: true,
@@ -115,7 +147,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "read glob matches suffix",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("read*"),
+        matchers: &["read*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("read_file"),
         expected: true,
@@ -123,7 +155,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "read glob rejects write",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("read*"),
+        matchers: &["read*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("write"),
         expected: false,
@@ -131,7 +163,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "multi glob matches middle",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("*_edit_*"),
+        matchers: &["*_edit_*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("mcp_edit_file"),
         expected: true,
@@ -139,7 +171,7 @@ const MATCH_CASES: &[MatchCase] = &[
     MatchCase {
         label: "multi glob rejects missing underscores",
         hook_event: HookEvent::PreToolUse,
-        matcher: Some("*_edit_*"),
+        matchers: &["*_edit_*"],
         input_event: HookEvent::PreToolUse,
         tool_name: Some("edit"),
         expected: false,
@@ -149,7 +181,8 @@ const MATCH_CASES: &[MatchCase] = &[
 #[test]
 fn hook_config_matches_event_and_tool_name() {
     for case in MATCH_CASES {
-        let hook = sh_hook(case.hook_event, case.matcher, "exit 0");
+        let mut hook = sh_hook(case.hook_event, None, "exit 0");
+        hook.matchers = case.matchers.iter().map(|s| (*s).to_owned()).collect();
         assert_eq!(
             hook.matches(case.input_event, case.tool_name),
             case.expected,
@@ -298,12 +331,26 @@ async fn runner_honors_on_error_block_on_blocking_events() {
         HookOutcome::Block { reason } if reason.contains("policy error")
     ));
 
-    // Non-blocking events still report Error even when on_error = block.
-    let mut stop_hook = sh_hook(HookEvent::Stop, None, "exit 1");
+    let mut stop_hook = sh_hook(
+        HookEvent::Stop,
+        None,
+        "printf 'stop guard failed\\n' >&2; exit 1",
+    );
     stop_hook.on_error = HookErrorPolicy::Block;
     let stop_runner = HookRunner::new(vec![stop_hook]);
     assert!(matches!(
         stop_runner.run(&HookInput::stop(dir.path())).await,
+        HookOutcome::Block { reason } if reason.contains("stop guard failed")
+    ));
+
+    // Non-blocking events still report Error even when on_error = block.
+    let mut turn_end_hook = sh_hook(HookEvent::TurnEnd, None, "exit 1");
+    turn_end_hook.on_error = HookErrorPolicy::Block;
+    let turn_end_runner = HookRunner::new(vec![turn_end_hook]);
+    assert!(matches!(
+        turn_end_runner
+            .run(&HookInput::turn_end(dir.path(), 1))
+            .await,
         HookOutcome::Error { .. }
     ));
 }
@@ -322,7 +369,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
             "empty command",
             HookConfig {
                 event: HookEvent::Stop,
-                matcher: None,
+                matchers: Vec::new(),
                 command: Vec::new(),
                 timeout_ms: None,
                 on_error: HookErrorPolicy::default(),
@@ -333,7 +380,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
             "missing binary",
             HookConfig {
                 event: HookEvent::Stop,
-                matcher: None,
+                matchers: Vec::new(),
                 command: vec!["/nonexistent/ox-hook-binary".into()],
                 timeout_ms: None,
                 on_error: HookErrorPolicy::default(),
@@ -344,7 +391,7 @@ async fn runner_reports_error_on_non_zero_empty_spawn_or_timeout() {
             "timeout",
             HookConfig {
                 event: HookEvent::Stop,
-                matcher: None,
+                matchers: Vec::new(),
                 command: vec!["sh".into(), "-c".into(), "sleep 5".into()],
                 timeout_ms: Some(50),
                 on_error: HookErrorPolicy::default(),
@@ -372,7 +419,7 @@ async fn runner_hook_timeout_kills_grandchild() {
     let script = fixture_script("spawn_grandchild.sh");
     let hook = HookConfig {
         event: HookEvent::Stop,
-        matcher: None,
+        matchers: Vec::new(),
         command: vec![
             "sh".into(),
             script.to_string_lossy().into_owned(),
@@ -418,7 +465,7 @@ async fn runner_plugin_hooks_run_after_command_hooks_with_chaining_and_matcher()
             "chain",
             vec![PluginHookSubscription {
                 event: HookEvent::PreToolUse,
-                matcher: Some("mcp__*".into()),
+                matchers: vec!["mcp__*".into()],
                 on_error: HookErrorPolicy::Allow,
             }],
         ))
@@ -479,7 +526,7 @@ async fn runner_plugin_hooks_block_and_error_policies() {
             "blocker",
             vec![PluginHookSubscription {
                 event: HookEvent::PreToolUse,
-                matcher: Some("bash".into()),
+                matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Allow,
             }],
         ))
@@ -503,7 +550,7 @@ async fn runner_plugin_hooks_block_and_error_policies() {
             "fail-closed",
             vec![PluginHookSubscription {
                 event: HookEvent::PreToolUse,
-                matcher: Some("bash".into()),
+                matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Block,
             }],
         ))
@@ -525,7 +572,7 @@ async fn runner_plugin_hooks_block_and_error_policies() {
             "fail-open",
             vec![PluginHookSubscription {
                 event: HookEvent::PreToolUse,
-                matcher: Some("bash".into()),
+                matchers: vec!["bash".into()],
                 on_error: HookErrorPolicy::Allow,
             }],
         ))
@@ -715,10 +762,74 @@ async fn runner_plugin_permission_request_outcomes() {
     }
 }
 
+#[tokio::test]
+async fn runner_without_plugin_excludes_named_plugin_only() {
+    let dir = tempdir().expect("create tempdir");
+    let guard = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest(
+            "guard",
+            vec![PluginHookSubscription {
+                event: HookEvent::Stop,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            }],
+        ))
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({ "block": true, "reason": "guard blocked" }))
+        })
+        .connect()
+        .await
+        .expect("connect guard plugin"),
+    );
+    let observer = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest(
+            "observer",
+            vec![PluginHookSubscription {
+                event: HookEvent::Stop,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            }],
+        ))
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({ "systemMessage": "observed" }))
+        })
+        .connect()
+        .await
+        .expect("connect observer plugin"),
+    );
+
+    let runner = HookRunner::new(Vec::new()).with_plugins(vec![guard, observer]);
+    let filtered = runner.without_plugin("guard");
+    assert_eq!(
+        filtered.run(&HookInput::stop(dir.path())).await,
+        HookOutcome::Allow {
+            system_message: Some("observed".into()),
+            updated_input: None,
+        }
+    );
+}
+
+#[test]
+fn hook_input_builders_serialize_optional_context_fields() {
+    let payload = HookInput::stop("/workspace")
+        .with_session_id(Some("session-42".into()))
+        .with_last_assistant_message(Some("All done.".into()))
+        .with_stop_block_count(2);
+    let encoded = serde_json::to_value(&payload).expect("serialize HookInput");
+    assert_eq!(encoded["session_id"], "session-42");
+    assert_eq!(encoded["last_assistant_message"], "All done.");
+    assert_eq!(encoded["stop_block_count"], 2);
+
+    let bare = serde_json::to_value(HookInput::stop("/workspace")).expect("serialize bare");
+    assert!(bare.get("session_id").is_none());
+    assert!(bare.get("last_assistant_message").is_none());
+    assert!(bare.get("stop_block_count").is_none());
+}
+
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
     HookConfig {
         event,
-        matcher: matcher.map(str::to_owned),
+        matchers: matcher.map(str::to_owned).into_iter().collect(),
         command: vec!["sh".into(), "-c".into(), script.into()],
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
@@ -741,7 +852,7 @@ async fn permission_plugin(
         name,
         vec![PluginHookSubscription {
             event: HookEvent::PermissionRequest,
-            matcher: Some("mcp__*".into()),
+            matchers: vec!["mcp__*".into()],
             on_error,
         }],
     );

@@ -19,7 +19,7 @@ pub use tokio_util::sync::CancellationToken;
 
 use self::compaction::maybe_auto_compact;
 use self::hooks::{
-    finish_run_hooks, run_session_end_hook, run_session_start_hooks, run_turn_end_hook,
+    run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
 use self::steering::inject_steering;
 pub use self::steering::{
@@ -31,7 +31,7 @@ use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
-use crate::hooks::{HookRunner, PermissionDecision};
+use crate::hooks::{HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::session::SessionStore;
@@ -40,6 +40,11 @@ use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
+
+/// Default maximum number of consecutive [`HookEvent::Stop`] blocks allowed in a single run.
+///
+/// [`HookEvent::Stop`]: crate::hooks::HookEvent::Stop
+pub const DEFAULT_MAX_STOP_BLOCKS: usize = 3;
 
 /// Configuration for a multi-turn [`Agent`] run.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -54,6 +59,9 @@ pub struct AgentConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Maximum number of model turns before stopping.
     pub max_turns: usize,
+    /// Maximum number of consecutive [`HookEvent::Stop`](crate::hooks::HookEvent::Stop) hook
+    /// blocks allowed before the agent stops anyway. Set to `0` to disable blocking `Stop` hooks.
+    pub max_stop_blocks: usize,
     /// Optional model context window in tokens used to compute the auto-compaction threshold.
     pub context_window: Option<u64>,
     /// Conversation compaction settings.
@@ -61,7 +69,8 @@ pub struct AgentConfig {
 }
 
 impl AgentConfig {
-    /// Creates an [`AgentConfig`] for `model` with [`DEFAULT_MAX_TURNS`].
+    /// Creates an [`AgentConfig`] for `model` with [`DEFAULT_MAX_TURNS`] and
+    /// [`DEFAULT_MAX_STOP_BLOCKS`].
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
@@ -69,6 +78,7 @@ impl AgentConfig {
             max_output_tokens: None,
             reasoning_effort: None,
             max_turns: DEFAULT_MAX_TURNS,
+            max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             context_window: None,
             compaction: CompactionConfig::default(),
         }
@@ -347,6 +357,7 @@ impl Agent {
                 external_cancel,
                 active_deferred_tools: BTreeMap::new(),
                 turns: 0,
+                stop_block_count: 0,
                 loaded_skills: HashSet::new(),
                 last_context_fill: 0,
             }
@@ -360,6 +371,12 @@ impl Agent {
 pub(super) struct RunContext {
     pub(super) runtime: AgentRuntime,
     pub(super) tx: mpsc::UnboundedSender<AgentEvent>,
+}
+
+impl RunContext {
+    pub(super) fn session_id(&self) -> Option<String> {
+        self.runtime.session.as_ref().map(|(_, id)| id.clone())
+    }
 }
 
 struct ReceiverStream(mpsc::UnboundedReceiver<AgentEvent>);
@@ -386,6 +403,7 @@ struct LoopState {
     external_cancel: Option<CancellationToken>,
     active_deferred_tools: BTreeMap<String, usize>,
     turns: usize,
+    stop_block_count: usize,
     loaded_skills: HashSet<String>,
     last_context_fill: u64,
 }
@@ -417,7 +435,8 @@ impl LoopState {
             }
         }
 
-        finish_run_hooks(&self.ctx).await;
+        _ = run_stop_hook(&self.ctx, &self.messages, self.stop_block_count).await;
+        run_session_end_hook(&self.ctx).await;
         _ = self.ctx.tx.send(AgentEvent::Done {
             reason: AgentStopReason::MaxTurnsReached,
             turns: self.turns,
@@ -507,7 +526,28 @@ impl LoopState {
             }
         }
 
-        finish_run_hooks(&self.ctx).await;
+        if let HookOutcome::Block { reason } =
+            run_stop_hook(&self.ctx, &self.messages, self.stop_block_count).await
+        {
+            if self.stop_block_count < self.config.max_stop_blocks
+                && self.turns < self.config.max_turns
+            {
+                self.stop_block_count += 1;
+                self.messages
+                    .push(Message::user(format!("Stop blocked by hook: {reason}")));
+                return StepOutcome::Continue;
+            }
+            tracing::warn!(
+                stop_block_count = self.stop_block_count,
+                max_stop_blocks = self.config.max_stop_blocks,
+                turns = self.turns,
+                max_turns = self.config.max_turns,
+                reason = %reason,
+                "Stop hook blocked completion after reaching limit, allowing stop"
+            );
+        }
+
+        run_session_end_hook(&self.ctx).await;
         _ = self.ctx.tx.send(AgentEvent::Done {
             reason: AgentStopReason::Completed(stop_reason),
             turns: self.turns,

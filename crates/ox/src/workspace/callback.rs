@@ -13,7 +13,10 @@ use ox_core::plugin::{
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
     HostLogLevel, HostLogParams, HostRequest, PluginHint, RpcError,
 };
-use ox_core::tools::{ToolContext, ToolRegistry};
+use ox_core::subagent::{
+    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, SpawnError,
+};
+use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -21,8 +24,10 @@ pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
+    base_spawner: RwLock<Option<AgentSpawner>>,
     wire: Arc<dyn Wire>,
     model: String,
+    model_resolver: Option<Arc<dyn ModelResolver>>,
     hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
 }
 
@@ -31,14 +36,17 @@ impl WorkspaceHostCallback {
         workdir: PathBuf,
         wire: Arc<dyn Wire>,
         model: String,
+        model_resolver: Option<Arc<dyn ModelResolver>>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     ) -> Self {
         Self {
             workdir: RwLock::new(workdir),
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
+            base_spawner: RwLock::new(None),
             wire,
             model,
+            model_resolver,
             hint_tx,
         }
     }
@@ -64,6 +72,14 @@ impl WorkspaceHostCallback {
         *guard = Some(tools);
     }
 
+    pub(crate) fn set_base_spawner(&self, spawner: AgentSpawner) {
+        let mut guard = self
+            .base_spawner
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(spawner);
+    }
+
     async fn handle_request_for(
         &self,
         plugin_name: &str,
@@ -73,7 +89,9 @@ impl WorkspaceHostCallback {
         match HostRequest::parse(method, params)? {
             Some(HostRequest::Log(log_params)) => Ok(Self::handle_log(&log_params)),
             Some(HostRequest::AskPermission(perm)) => self.handle_ask_permission(perm).await,
-            Some(HostRequest::InvokeTool(invoke)) => self.handle_invoke_tool(invoke).await,
+            Some(HostRequest::InvokeTool(invoke)) => {
+                self.handle_invoke_tool(plugin_name, invoke).await
+            }
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
             None => Err(RpcError::method_not_found(method)),
@@ -117,23 +135,47 @@ impl WorkspaceHostCallback {
         })
     }
 
-    async fn handle_invoke_tool(&self, invoke: HostInvokeToolParams) -> Result<Value, RpcError> {
-        let tools = self
-            .tools
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let Some(tools) = tools else {
-            return Err(RpcError::internal_error("tool registry is not initialized"));
-        };
-        let Some(tool) = tools.get(&invoke.name) else {
-            return Err(RpcError::invalid_params(format!(
-                "tool not found: {}",
-                invoke.name
-            )));
-        };
+    async fn handle_invoke_tool(
+        &self,
+        plugin_name: &str,
+        invoke: HostInvokeToolParams,
+    ) -> Result<Value, RpcError> {
         let ctx = ToolContext::new(self.workdir());
-        let result = match tool.execute(&ctx, invoke.arguments).await {
+        let base_spawner = if invoke.name == INVOKE_SUBAGENT_TOOL_NAME {
+            self.base_spawner
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        } else {
+            None
+        };
+        let outcome = if let Some(mut spawner) = base_spawner {
+            if let Some(hooks) = self.hooks.get() {
+                spawner = spawner.with_hooks(hooks.without_plugin(plugin_name));
+            }
+            spawner = spawner.with_max_stop_blocks(0);
+            InvokeSubagentTool::new(spawner)
+                .execute(&ctx, invoke.arguments)
+                .await
+        } else {
+            let tools = self
+                .tools
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let Some(tools) = tools else {
+                return Err(RpcError::internal_error("tool registry is not initialized"));
+            };
+            let Some(tool) = tools.get(&invoke.name) else {
+                return Err(RpcError::invalid_params(format!(
+                    "tool not found: {}",
+                    invoke.name
+                )));
+            };
+            tool.execute(&ctx, invoke.arguments).await
+        };
+
+        let result = match outcome {
             Ok(output) => HostInvokeToolResult {
                 content: output.content,
                 is_error: output.is_error,
@@ -150,18 +192,66 @@ impl WorkspaceHostCallback {
     }
 
     async fn handle_complete(&self, complete: HostCompleteParams) -> Result<Value, RpcError> {
+        if complete.profile.is_some() && complete.model.is_some() {
+            return Err(RpcError::invalid_params(
+                "cannot specify both `profile` and `model` in `host/complete`",
+            ));
+        }
+
+        let (wire, model, max_output_tokens, reasoning_effort) =
+            if complete.profile.is_some() || complete.model.is_some() {
+                if let Some(resolver) = &self.model_resolver {
+                    let target = resolver
+                        .resolve(
+                            complete.profile.as_deref(),
+                            complete.model.as_deref(),
+                            complete.reasoning_effort,
+                        )
+                        .map_err(|err| match err {
+                            SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
+                                RpcError::invalid_params(err.to_string())
+                            }
+                            other => RpcError::internal_error(other.to_string()),
+                        })?;
+                    (
+                        target.wire,
+                        target.model,
+                        complete.max_tokens.or(target.max_output_tokens),
+                        target.reasoning_effort,
+                    )
+                } else if let Some(profile) = complete.profile {
+                    return Err(RpcError::invalid_params(format!(
+                        "unknown model profile `{profile}`"
+                    )));
+                } else {
+                    (
+                        Arc::clone(&self.wire),
+                        complete.model.unwrap_or_else(|| self.model.clone()),
+                        complete.max_tokens,
+                        complete.reasoning_effort,
+                    )
+                }
+            } else {
+                (
+                    Arc::clone(&self.wire),
+                    self.model.clone(),
+                    complete.max_tokens,
+                    complete.reasoning_effort,
+                )
+            };
+
         let req = Request {
-            model: self.model.clone(),
+            model,
             system: complete.system,
             messages: vec![Message::user(complete.prompt)],
             tools: Vec::new(),
-            max_output_tokens: complete.max_tokens,
-            reasoning_effort: None,
+            max_output_tokens,
+            reasoning_effort,
         };
-        let mut stream =
-            self.wire.stream(req).await.map_err(|err| {
-                RpcError::internal_error(format!("completion request failed: {err}"))
-            })?;
+        let mut stream = wire
+            .stream(req)
+            .await
+            .map_err(|err| RpcError::internal_error(format!("completion request failed: {err}")))?;
         let mut content = String::new();
         while let Some(event) = stream.next().await {
             let event = event.map_err(|err| {
@@ -323,7 +413,7 @@ mod tests {
         let hooks = HookRunner::new(vec![
             HookConfig {
                 event: HookEvent::PermissionRequest,
-                matcher: Some("allow_tool".into()),
+                matchers: vec!["allow_tool".into()],
                 command: vec![
                     "sh".into(),
                     "-c".into(),
@@ -335,7 +425,7 @@ mod tests {
             },
             HookConfig {
                 event: HookEvent::PermissionRequest,
-                matcher: Some("deny_tool".into()),
+                matchers: vec!["deny_tool".into()],
                 command: vec![
                     "sh".into(),
                     "-c".into(),
@@ -523,6 +613,7 @@ mod tests {
             Arc::clone(&wire) as Arc<dyn Wire>,
             TEST_MODEL.to_owned(),
             None,
+            None,
         );
 
         let val = callback
@@ -562,6 +653,7 @@ mod tests {
             dir.path().to_path_buf(),
             Arc::clone(&wire) as Arc<dyn Wire>,
             TEST_MODEL.to_owned(),
+            None,
             None,
         ));
 
@@ -625,8 +717,13 @@ mod tests {
                 Err(ClientError::StreamParse("mid-stream boom".into())),
             ]),
         ]));
-        let callback =
-            WorkspaceHostCallback::new(dir.path().to_path_buf(), wire, TEST_MODEL.to_owned(), None);
+        let callback = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            wire,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        );
 
         let wire_err = callback
             .handle_request(HOST_METHOD_COMPLETE, json!({ "prompt": "one" }))
@@ -651,6 +748,7 @@ mod tests {
             dir.path().to_path_buf(),
             Arc::new(ScriptedWire::from_turns([])),
             TEST_MODEL.to_owned(),
+            None,
             Some(tx),
         ));
         let scoped = ScopedHostCallback {
@@ -702,6 +800,7 @@ mod tests {
             dir.path().to_path_buf(),
             Arc::new(ScriptedWire::from_turns([])),
             TEST_MODEL.to_owned(),
+            None,
             Some(tx),
         ));
         let scoped = ScopedHostCallback {
@@ -743,11 +842,205 @@ mod tests {
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
     }
 
+    #[tokio::test]
+    async fn workspace_host_callback_complete_resolves_profile_model_and_reasoning_effort() {
+        use std::collections::BTreeMap;
+
+        use ox_core::catalog::ModelCatalog;
+        use ox_core::client::ReasoningEffort;
+        use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let default_wire = Arc::new(ScriptedWire::from_turns([text_turn("bare-ok")]));
+        let without_resolver = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&default_wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        );
+
+        let both_err = without_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "hi", "profile": "fast", "model": "other" }),
+            )
+            .await
+            .expect_err("setting both profile and model should fail");
+        assert_eq!(both_err.code, RPC_INVALID_PARAMS);
+
+        let no_resolver_profile_err = without_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "hi", "profile": "fast" }),
+            )
+            .await
+            .expect_err("profile without resolver should fail");
+        assert_eq!(no_resolver_profile_err.code, RPC_INVALID_PARAMS);
+
+        let bare_val = without_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({
+                    "prompt": "classify",
+                    "model": "custom-wire-model",
+                    "reasoning_effort": "low",
+                    "max_tokens": 128,
+                }),
+            )
+            .await
+            .expect("bare model without resolver should succeed");
+        let bare_res: HostCompleteResult =
+            serde_json::from_value(bare_val).expect("deserialize bare result");
+        assert_eq!(bare_res.content, "bare-ok");
+        let bare_requests = default_wire.recorded_requests();
+        assert_eq!(bare_requests.len(), 1);
+        assert_eq!(bare_requests[0].model, "custom-wire-model");
+        assert_eq!(
+            bare_requests[0].reasoning_effort,
+            Some(ReasoningEffort::Low)
+        );
+        assert_eq!(bare_requests[0].max_output_tokens, Some(128));
+
+        let resolved_wire = Arc::new(ScriptedWire::from_turns([text_turn("profile-ok")]));
+        let resolver = Arc::new(ConfigModelResolver::new(
+            Arc::clone(&resolved_wire) as Arc<dyn Wire>,
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(&resolved_wire) as Arc<dyn Wire>,
+                model: TEST_MODEL.to_owned(),
+                max_output_tokens: None,
+                reasoning_effort: None,
+                context_window: None,
+            },
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([("fast".to_owned(), "fast-wire-model".to_owned())]),
+            ModelCatalog::default(),
+        ));
+        let with_resolver = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&resolved_wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            Some(resolver),
+            None,
+        );
+
+        let profile_val = with_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({
+                    "prompt": "judge",
+                    "profile": "fast",
+                    "reasoning_effort": "minimal",
+                }),
+            )
+            .await
+            .expect("profile completion should succeed");
+        let profile_res: HostCompleteResult =
+            serde_json::from_value(profile_val).expect("deserialize profile result");
+        assert_eq!(profile_res.content, "profile-ok");
+        let resolved_requests = resolved_wire.recorded_requests();
+        assert_eq!(resolved_requests.len(), 1);
+        assert_eq!(resolved_requests[0].model, "fast-wire-model");
+        assert_eq!(
+            resolved_requests[0].reasoning_effort,
+            Some(ReasoningEffort::Minimal)
+        );
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disables_stop_blocks()
+     {
+        use ox_core::plugin::{PluginHookSubscription, PluginManifest};
+        use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME};
+        use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
+        let guard_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "guard".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::Stop,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+            })
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Result(json!({
+                    "block": true,
+                    "reason": "re-entrant guard should be excluded",
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect guard plugin"),
+        );
+
+        let hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::Stop,
+            matchers: Vec::new(),
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                "printf 'always block\\n' >&2; exit 2".into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }])
+        .with_plugins(vec![guard_plugin]);
+
+        let callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        callback.set_hooks(hooks.clone());
+        let spawner = AgentSpawner::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(ToolRegistry::new()),
+            TEST_MODEL,
+        )
+        .with_hooks(hooks);
+        callback.set_base_spawner(spawner);
+
+        let scoped = ScopedHostCallback {
+            plugin_name: "guard".to_owned(),
+            inner: callback,
+        };
+        let val = scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": { "prompt": "verify diff" },
+                }),
+            )
+            .await
+            .expect("invoke_subagent callback should succeed");
+        let res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize subagent result");
+        assert!(!res.is_error);
+        assert_eq!(res.content, "subagent verified");
+        assert_eq!(wire.recorded_requests().len(), 1);
+    }
+
     fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
         WorkspaceHostCallback::new(
             workdir.to_path_buf(),
             Arc::new(ScriptedWire::from_turns([])),
             TEST_MODEL.to_owned(),
+            None,
             None,
         )
     }

@@ -12,34 +12,73 @@ Declare hooks in `config.toml` as `[[hooks]]` entries:
 ```toml
 [[hooks]]
 event = "PreToolUse"
-matcher = "mcp__*"
+matchers = ["write", "edit", "mcp__*"]
 command = ["/usr/local/bin/guard-mcp.sh"]
 timeout_ms = 5000
 on_error = "block"
 ```
 
-| Field        | Type       | Default   | Description                                                                   |
-| ------------ | ---------- | --------- | ----------------------------------------------------------------------------- |
-| `event`      | `string`   | Required  | Lifecycle event name (`SessionStart`, `PreToolUse`, `Stop`, and others below) |
-| `command`    | `string[]` | Required  | Executable path and arguments invoked when the hook fires                     |
-| `matcher`    | `string`   | None      | Optional tool name filter supporting exact names and `*` globs (`mcp__*`)     |
-| `on_error`   | `string`   | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events      |
-| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed           |
+| Field        | Type       | Default   | Description                                                                             |
+| ------------ | ---------- | --------- | --------------------------------------------------------------------------------------- |
+| `event`      | `string`   | Required  | Lifecycle event name (`SessionStart`, `PreToolUse`, `Stop`, and others below)           |
+| `command`    | `string[]` | Required  | Executable path and arguments invoked when the hook fires                               |
+| `matchers`   | `string[]` | `[]`      | Optional tool name filters using exact names or `globset` globs (`["write", "mcp__*"]`) |
+| `on_error`   | `string`   | `"allow"` | Error policy (`"allow"` or `"block"`) honored on blocking-capable events                |
+| `timeout_ms` | `integer`  | `30000`   | Maximum execution time in milliseconds before the process is killed                     |
 
 ## Lifecycle Events
 
-| Event               | When It Fires                                              | Blocking | Context Injection               |
-| ------------------- | ---------------------------------------------------------- | -------- | ------------------------------- |
-| `SessionStart`      | Before the first turn of a session run                     | No       | Appended to system instruction  |
-| `UserPromptSubmit`  | Before the user prompt is sent to the model                | Yes      | Appended to latest user prompt  |
-| `PreToolUse`        | Before a tool call executes                                | Yes      | Appended to tool result         |
-| `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask | Yes      | Ignored                         |
-| `PostToolUse`       | After a tool call finishes executing                       | No       | Appended to tool result         |
-| `PreCompact`        | Before conversation compaction runs                        | No       | Returned as compaction guidance |
-| `SubagentStop`      | When a spawned subagent finishes executing                 | No       | Ignored                         |
-| `TurnEnd`           | After each model turn completes                            | No       | Ignored                         |
-| `Stop`              | When the agent loop finishes                               | No       | Ignored                         |
-| `SessionEnd`        | When a session run exits (normal or error)                 | No       | Ignored                         |
+| Event               | When It Fires                                              | Blocking | Context Injection                                               |
+| ------------------- | ---------------------------------------------------------- | -------- | --------------------------------------------------------------- |
+| `SessionStart`      | Before the first turn of a session run                     | No       | Appended to system instruction                                  |
+| `UserPromptSubmit`  | Before the user prompt is sent to the model                | Yes      | Appended to latest user prompt                                  |
+| `PreToolUse`        | Before a tool call executes                                | Yes      | Appended to tool result                                         |
+| `PermissionRequest` | Before a tool call executes, to decide allow, deny, or ask | Yes      | Ignored                                                         |
+| `PostToolUse`       | After a tool call finishes executing                       | No       | Appended to tool result                                         |
+| `PreCompact`        | Before conversation compaction runs                        | No       | Returned as compaction guidance                                 |
+| `SubagentStop`      | When a spawned subagent finishes executing                 | No       | Ignored                                                         |
+| `TurnEnd`           | After each model turn completes                            | No       | Ignored                                                         |
+| `Stop`              | When the agent loop prepares to finish                     | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
+| `SessionEnd`        | When a session run exits (normal or error)                 | No       | Ignored                                                         |
+
+```mermaid
+---
+config:
+  flowchart:
+    wrappingWidth: 360
+---
+flowchart TD
+  Start([Run Start]) --> SS[SessionStart]
+  SS --> UPS{UserPromptSubmit}
+  UPS -->|Block| SE[SessionEnd]
+  UPS -->|Allow| TurnCheck{turns < max_turns?}
+
+  TurnCheck -->|Yes| Compact[PreCompact if auto-compacting]
+  Compact --> Model[Model Turn]
+  Model --> TE[TurnEnd]
+  TE --> HasTools{Tool calls?}
+
+  HasTools -->|Yes| PreTool{PreToolUse}
+  PreTool -->|Block| ToolErr[Tool error result]
+  PreTool -->|Allow / Rewrite| Perm{PermissionRequest}
+  Perm -->|Deny| ToolErr
+  Perm -->|Allow| Exec[Execute Tool]
+  Exec -.->|invoke_subagent| SubStop[SubagentStop]
+  Exec --> PostTool[PostToolUse]
+  ToolErr --> TurnCheck
+  PostTool --> TurnCheck
+
+  HasTools -->|No| Steer{Queued steering?}
+  Steer -->|Yes| TurnCheck
+  Steer -->|No| StopHook{Stop}
+  StopHook -->|Block & under max_stop_blocks / max_turns| Inject[Inject block reason as user message]
+  Inject --> TurnCheck
+  StopHook -->|Allow or limit reached| SE
+
+  TurnCheck -->|No / MaxTurnsReached| StopObs[Stop observational]
+  StopObs --> SE
+  SE --> Done([Run Done])
+```
 
 ## Stdin Payload
 
@@ -49,6 +88,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 {
   "event": "PreToolUse",
   "cwd": "/workspace",
+  "session_id": "session-1",
   "tool_name": "bash",
   "tool_input": { "command": "ls -la" }
 }
@@ -56,11 +96,15 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 
 Event-specific optional fields are omitted when absent:
 
+- **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
 - **`turn`**: 1-based turn counter on `TurnEnd`.
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
 - **`reason`**: Optional reason string on `PermissionRequest`.
+- **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
+- **`last_assistant_message`**: Final assistant text blocks joined with `"\n"` on `Stop` and `SubagentStop` (omitted when empty).
+- **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
 
 ## Exit Codes and Stdout
 
@@ -83,10 +127,10 @@ Event-specific optional fields are omitted when absent:
   - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
   - Plain text or empty stdout on exit `0` is ignored.
 
-- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `PreToolUse`, `PermissionRequest`, and `UserPromptSubmit`. Trimmed stderr (falling back to stdout) is returned as the block reason.
+- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `PreToolUse`, `PermissionRequest`, `UserPromptSubmit`, and `Stop`. Trimmed stderr (falling back to stdout) is returned as the block reason. On `Stop`, when `stop_block_count < max_stop_blocks` (default `3`, configurable via top-level `max_stop_blocks` in `config.toml`) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
-- **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `PreToolUse`, `PermissionRequest`, or `UserPromptSubmit`, the error is converted into a block so guard hooks fail closed.
+- **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `PreToolUse`, `PermissionRequest`, `UserPromptSubmit`, or `Stop`, the error is converted into a block so guard hooks fail closed.
 
 ## Matcher Globs
 
-When `matcher` is omitted or `"*"`, the hook matches every invocation of its event. Otherwise, `matcher` matches the tool name using `*` as a wildcard for zero or more characters (for example, `mcp__*`, `read*`, or `*_edit_*`).
+When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`, such as `["write", "edit", "mcp__*"]`).

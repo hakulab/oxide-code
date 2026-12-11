@@ -75,7 +75,7 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
         root.join("hooks/01-gate.toml"),
         indoc! {r#"
             event = "PreToolUse"
-            matcher = "bash"
+            matchers = ["bash"]
             command = ["/bin/true"]
         "#},
     )

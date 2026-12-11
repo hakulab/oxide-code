@@ -5,20 +5,19 @@ pub mod google;
 pub mod openai;
 
 use std::collections::VecDeque;
-use std::fmt;
 use std::io::Cursor;
 use std::ops::AddAssign;
 use std::path::PathBuf;
 use std::pin::Pin;
-use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt as _, stream};
+pub use ox_protocol::plugin::ReasoningEffort;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sse_stream::SseByteStream;
 use thiserror::Error;
@@ -115,60 +114,6 @@ impl AddAssign for Usage {
         self.reasoning_tokens += rhs.reasoning_tokens;
         self.cache_read_tokens += rhs.cache_read_tokens;
         self.cache_write_tokens += rhs.cache_write_tokens;
-    }
-}
-
-/// Wire-neutral reasoning effort level requested from a model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ReasoningEffort {
-    /// Disable reasoning / thinking.
-    Off,
-    /// Minimal reasoning budget for ultra-fast responses.
-    Minimal,
-    /// Low reasoning budget for fast responses.
-    Low,
-    /// Balanced reasoning budget.
-    Medium,
-    /// Deep reasoning budget.
-    High,
-    /// Extra-high reasoning budget.
-    Xhigh,
-    /// Maximum reasoning budget supported by the provider.
-    Max,
-}
-
-impl fmt::Display for ReasoningEffort {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let label = match self {
-            Self::Off => "off",
-            Self::Minimal => "minimal",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Xhigh => "xhigh",
-            Self::Max => "max",
-        };
-        f.write_str(label)
-    }
-}
-
-impl FromStr for ReasoningEffort {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "off" => Ok(Self::Off),
-            "minimal" => Ok(Self::Minimal),
-            "low" => Ok(Self::Low),
-            "medium" => Ok(Self::Medium),
-            "high" => Ok(Self::High),
-            "xhigh" => Ok(Self::Xhigh),
-            "max" => Ok(Self::Max),
-            other => Err(format!(
-                "invalid reasoning effort `{other}`: expected one of off, minimal, low, medium, high, xhigh, max"
-            )),
-        }
     }
 }
 

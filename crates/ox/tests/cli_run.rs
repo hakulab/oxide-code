@@ -200,7 +200,7 @@ async fn run_with_hooks() {
         formatdoc! {r#"
             [[hooks]]
             event = "PreToolUse"
-            matcher = "write"
+            matchers = ["write"]
             command = ["sh", "-c", "echo blocked > '{marker_str}'; echo 'write blocked by hook' >&2; exit 2"]
         "#}
     })

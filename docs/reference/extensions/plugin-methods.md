@@ -152,7 +152,7 @@ The result may also include an optional `view` object carrying an opaque ANSI-re
 
 ## `hook/invoke`
 
-Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks.
+Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match the `HookInput` JSON payload delivered to command hooks (including optional `session_id`, `last_assistant_message`, and `stop_block_count`).
 
 Request:
 
@@ -164,6 +164,7 @@ Request:
   "params": {
     "event": "PreToolUse",
     "cwd": "/workspace",
+    "session_id": "session-1",
     "tool_name": "bash",
     "tool_input": { "command": "ls" }
   }

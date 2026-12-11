@@ -44,7 +44,7 @@ Merge behavior depends on value kind:
 
 - **Maps** (`providers`, `models`, `profiles`): override by key.
 - **Lists** (`hooks`, `plugins`): append in order.
-- **Scalars** (`default_model`, `theme`): take the highest-precedence non-empty value.
+- **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
 
 ## Package Roots
 
@@ -116,7 +116,7 @@ fast = "gemini-fast"
 
 [[hooks]]
 event = "PreToolUse"
-matcher = "mcp__*"
+matchers = ["mcp__*"]
 command = ["/path/to/check-mcp-tool.sh"]
 timeout_ms = 5000
 on_error = "block"
@@ -130,11 +130,12 @@ env = { RUST_LOG = "info" }
 
 ## Top-Level Fields
 
-| Field           | Type     | Default | Description                                                                                                                         |
-| --------------- | -------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `default_model` | `string` | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
-| `theme`         | `string` | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes]. |
-| `package_roots` | `path[]` | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
+| Field             | Type      | Default | Description                                                                                                                         |
+| ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `default_model`   | `string`  | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
+| `max_stop_blocks` | `integer` | `3`     | Maximum consecutive `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                           |
+| `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes]. |
+| `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 
 ## Models and Providers
 

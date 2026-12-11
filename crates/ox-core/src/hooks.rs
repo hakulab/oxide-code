@@ -33,8 +33,10 @@ pub struct PermissionHookOutcome {
 pub struct HookConfig {
     /// Lifecycle event that triggers this hook.
     pub event: HookEvent,
-    /// Optional tool name filter (exact name or `*` glob, such as `mcp__*`) for tool events.
-    pub matcher: Option<String>,
+    /// Optional tool name filters (exact names or `globset` globs, such as `["write", "edit"]`).
+    /// Empty or containing `"*"` matches all invocations of [`Self::event`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matchers: Vec<String>,
     /// Executable and arguments invoked when the hook fires.
     pub command: Vec<String>,
     /// Optional execution timeout in milliseconds (defaults to [`DEFAULT_HOOK_TIMEOUT_MS`]).
@@ -47,7 +49,7 @@ pub struct HookConfig {
 impl HookConfig {
     /// Returns `true` when this hook applies to `event` and optional `tool_name`.
     pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
-        self.event == event && matches_tool_matcher(self.matcher.as_deref(), tool_name)
+        self.event == event && matches_tool_matchers(&self.matchers, tool_name)
     }
 
     /// Returns the effective timeout duration for this hook.
@@ -93,6 +95,13 @@ pub struct HookInput {
     /// Optional user-supplied focus instructions, when firing [`HookEvent::PreCompact`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub custom_instructions: Option<String>,
+    /// Final assistant text message, when firing [`HookEvent::Stop`] or
+    /// [`HookEvent::SubagentStop`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_assistant_message: Option<String>,
+    /// Number of times a [`HookEvent::Stop`] hook has already blocked completion in this run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_block_count: Option<usize>,
 }
 
 impl HookInput {
@@ -192,6 +201,27 @@ impl HookInput {
         Self::bare(HookEvent::Stop, cwd)
     }
 
+    /// Attaches an active session identifier to this hook payload.
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
+        self.session_id = session_id;
+        self
+    }
+
+    /// Attaches the latest assistant text message to this hook payload.
+    #[must_use]
+    pub fn with_last_assistant_message(mut self, message: Option<String>) -> Self {
+        self.last_assistant_message = message;
+        self
+    }
+
+    /// Attaches the current consecutive `Stop` block count to this hook payload.
+    #[must_use]
+    pub fn with_stop_block_count(mut self, count: usize) -> Self {
+        self.stop_block_count = Some(count);
+        self
+    }
+
     fn bare(event: HookEvent, cwd: impl Into<PathBuf>) -> Self {
         Self {
             event,
@@ -206,6 +236,8 @@ impl HookInput {
             session_id: None,
             trigger: None,
             custom_instructions: None,
+            last_assistant_message: None,
+            stop_block_count: None,
         }
     }
 }
@@ -303,6 +335,21 @@ impl HookRunner {
     /// Appends a single plugin client to this runner.
     pub fn add_plugin(&mut self, plugin: Arc<PluginClient>) {
         self.plugins.push(plugin);
+    }
+
+    /// Returns a cloned runner excluding any plugin whose manifest name matches `plugin_name`.
+    #[must_use]
+    pub fn without_plugin(&self, plugin_name: &str) -> Self {
+        let plugins = self
+            .plugins
+            .iter()
+            .filter(|plugin| plugin.manifest().name != plugin_name)
+            .cloned()
+            .collect();
+        Self {
+            hooks: self.hooks.clone(),
+            plugins,
+        }
     }
 
     /// Returns `true` when neither command hooks nor plugin hook subscriptions are configured.
@@ -468,6 +515,7 @@ impl HookAccumulator {
                         HookEvent::PreToolUse
                             | HookEvent::UserPromptSubmit
                             | HookEvent::PermissionRequest
+                            | HookEvent::Stop
                     )
                 {
                     Some(HookOutcome::Block { reason: message })
@@ -525,16 +573,18 @@ pub(crate) fn subscription_matches(
     event: HookEvent,
     tool_name: Option<&str>,
 ) -> bool {
-    sub.event == event && matches_tool_matcher(sub.matcher.as_deref(), tool_name)
+    sub.event == event && matches_tool_matchers(&sub.matchers, tool_name)
 }
 
-/// Matches an optional glob `matcher` pattern against an optional `tool_name`.
-pub(crate) fn matches_tool_matcher(matcher: Option<&str>, tool_name: Option<&str>) -> bool {
-    match (matcher, tool_name) {
-        (None | Some("*"), _) => true,
-        (Some(pattern), Some(name)) => glob_matches(pattern, name),
-        (Some(_), None) => false,
+/// Matches a list of glob `matchers` patterns against an optional `tool_name`.
+pub(crate) fn matches_tool_matchers(matchers: &[String], tool_name: Option<&str>) -> bool {
+    if matchers.is_empty() || matchers.iter().any(|pattern| pattern == "*") {
+        return true;
     }
+    let Some(name) = tool_name else {
+        return false;
+    };
+    matchers.iter().any(|pattern| glob_matches(pattern, name))
 }
 
 /// Matches `text` against a glob `pattern` (`*`, `**`, `?`, `{a,b}`).
