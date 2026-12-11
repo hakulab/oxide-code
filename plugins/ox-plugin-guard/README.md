@@ -1,6 +1,6 @@
 # ox-plugin-guard
 
-`ox-plugin-guard` is the official declarative guard hooks plugin for `oxide-code`. It evaluates TOML `[[rules]]` on subscribed lifecycle events by delegating single-shot `prompt` checks to `host/complete` and multi-turn `agent` checks to `host/invoke_tool` (`invoke_subagent`).
+`ox-plugin-guard` is the official declarative guard hooks plugin for `oxide-code`. It implements `hook/invoke` over the [Plugin Methods] protocol to evaluate TOML `[[rules]]` on subscribed lifecycle events, delegating single-shot `prompt` checks to `host/complete` and multi-turn `agent` checks to `host/invoke_tool` (`invoke_subagent`). See [Command Hooks] for lifecycle events, blocking semantics, and `max_stop_blocks`.
 
 ## Building
 
@@ -9,6 +9,23 @@ cargo build --release -p ox-plugin-guard
 nix build '.#ox-plugin-guard'
 ```
 
+## Rule Evaluation
+
+Both `prompt` and `agent` rules expect a JSON verdict object returned as raw JSON or inside a fenced code block:
+
+```json
+{
+  "ok": false,
+  "reason": "Unit tests for the parser module are failing.",
+  "systemMessage": "Optional guidance injected when ok is true.",
+  "additionalContext": "Optional extra context appended when ok is true."
+}
+```
+
+- When `ok` is `false`, `ox-plugin-guard` short-circuits remaining rules and returns `block: true` with `reason`.
+- When `ok` is `true`, `ox-plugin-guard` accumulates `systemMessage` and `additionalContext` across matching rules in declaration order.
+- When a rule fails with an RPC error, timeout, tool error, or malformed verdict, `ox-plugin-guard` emits a `warn` log via `host/log` and either blocks (`on_error = "block"`) or continues (`on_error = "allow"`).
+
 ## Configuration
 
 `ox` auto-enables `ox-plugin-guard` under `name = "guard"` with `timeout_ms = 0` when the binary is installed and any of the following applies:
@@ -16,32 +33,49 @@ nix build '.#ox-plugin-guard'
 - A `guard.toml` file exists in a trusted `<workdir>/.ox/guard.toml` or `$XDG_CONFIG_HOME/ox/guard.toml` (project config takes precedence over user config).
 - Inline `[[plugins]]` configuration sets `config` or `enabled = true` for `name = "guard"`.
 
-To opt out of auto-enablement:
+To point to a custom config path:
 
 ```toml
 [[plugins]]
 name = "guard"
-enabled = false
+command = ["ox-plugin-guard", "--config", "/path/to/guard.toml"]
 ```
+
+Inline `[[plugins]].config.rules` entries follow the same schema as `guard.toml` and are merged after `--config` during `initialize`:
+
+```toml
+[[plugins]]
+name = "guard"
+
+[[plugins.config.rules]]
+name = "guard-bash"
+event = "PreToolUse"
+matchers = ["bash"]
+prompt = "Reject destructive shell commands: {{tool_input}}"
+```
+
+See [Official Plugins] to disable auto-enablement or override binary discovery.
+
+## Configuration File
+
+Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins]].config.rules`).
 
 ### Rule Schema
 
-Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins]].config.rules`):
-
 | Field              | Type       | Default        | Description                                                                     |
 | ------------------ | ---------- | -------------- | ------------------------------------------------------------------------------- |
-| `name`             | `string`   | Optional       | Identifier used in warning logs and error messages                              |
+| `name`             | `string`   | None           | Identifier used in warning logs and error messages                              |
 | `event`            | `string`   | Required       | Lifecycle event name (see [Lifecycle Events])                                   |
 | `kind`             | `string`   | `"prompt"`     | Evaluation mode: `"prompt"` (`host/complete`) or `"agent"` (`invoke_subagent`)  |
 | `matchers`         | `string[]` | `[]`           | Tool name filters using exact names or `globset` globs                          |
 | `on_error`         | `string`   | `"allow"`      | Error policy (`"allow"` or `"block"`) applied on RPC, timeout, or parse errors  |
 | `prompt`           | `string`   | Required       | Prompt template rendered with `{{field}}` placeholders from `HookInput`         |
 | `system`           | `string`   | Default prompt | Optional system prompt override (supports `{{field}}` placeholders)             |
-| `profile`          | `string`   | Optional       | Named model profile from host `[profiles]` (mutually exclusive with `model`)    |
-| `model`            | `string`   | Optional       | Model key or wire model identifier override (mutually exclusive with `profile`) |
-| `reasoning_effort` | `string`   | Optional       | Reasoning effort override (see [`reasoning_effort` levels][Configuration])      |
-| `max_tokens`       | `integer`  | Optional       | Maximum output token limit for `prompt` rules                                   |
-| `allowed_tools`    | `string[]` | Optional       | Tool allowlist for `agent` rules                                                |
+| `profile`          | `string`   | None           | Named model profile from host `[profiles]` (mutually exclusive with `model`)    |
+| `model`            | `string`   | None           | Model key or wire model identifier override (mutually exclusive with `profile`) |
+| `reasoning_effort` | `string`   | None           | Reasoning effort override (see [`reasoning_effort` levels][Configuration])      |
+| `max_tokens`       | `integer`  | None           | Maximum output token limit for `prompt` rules                                   |
+| `allowed_tools`    | `string[]` | None           | Tool allowlist for `agent` rules                                                |
 | `max_turns`        | `integer`  | `5`            | Maximum turn cap for `agent` rules (must be at least `1`)                       |
 | `timeout_ms`       | `integer`  | None           | Per-rule timeout in milliseconds (`0` or omitted leaves execution unbounded)    |
 
@@ -49,9 +83,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins
 
 `prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `session_id`, `prompt`, `tool_name`, `tool_input`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, and `wait_kind`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
 
-## Examples
-
-### Prompt Rule (Fast Pre-Tool Gate)
+### Prompt Rule Example
 
 ```toml
 [[rules]]
@@ -70,7 +102,7 @@ tool_input: {{tool_input}}
 """
 ```
 
-### Agent Rule (Stop Completeness Gate)
+### Agent Rule Example
 
 ```toml
 [[rules]]
@@ -88,21 +120,12 @@ Final response:
 """
 ```
 
-## JSON Verdict Schema
+## CLI Flags
 
-Both `prompt` and `agent` rules expect a JSON verdict object (raw JSON or inside a fenced code block):
-
-```json
-{
-  "ok": false,
-  "reason": "Unit tests for the parser module are failing.",
-  "systemMessage": "Optional guidance injected when ok is true."
-}
-```
-
-- When `ok` is `false`, `ox-plugin-guard` short-circuits remaining rules and returns `block: true` with `reason`.
-- When `ok` is `true`, `ox-plugin-guard` accumulates `systemMessage` (and optional `additionalContext`) across matching rules in declaration order.
-- When a rule fails with an RPC error, timeout, tool error, or malformed verdict, `ox-plugin-guard` emits a `warn` log via `host/log` and either blocks (`on_error = "block"`) or continues (`on_error = "allow"`).
+| Flag              | Value  | Description                                  |
+| ----------------- | ------ | -------------------------------------------- |
+| `-c`, `--config`  | `PATH` | Load rules from a TOML guard config file     |
+| `-V`, `--version` | None   | Print the plugin name and version, then exit |
 
 ## Protocol Behavior
 
@@ -110,9 +133,8 @@ Both `prompt` and `agent` rules expect a JSON verdict object (raw JSON or inside
 - **`hook/invoke`**: Evaluates matching rules in declaration order, short-circuiting on the first block and returning a [`PluginHookResult`][Plugin Methods].
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
-See [Command Hooks] for lifecycle events, blocking semantics, and `max_stop_blocks`.
-
 [Command Hooks]: ../../docs/reference/extensions/hooks.md
 [Configuration]: ../../docs/reference/core/configuration.md#modelsname
 [Lifecycle Events]: ../../docs/reference/extensions/hooks.md#lifecycle-events
+[Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Methods]: ../../docs/reference/extensions/plugin-methods.md#hookinvoke

@@ -72,7 +72,7 @@ warn_pct = 50
 error_pct = 80
 ```
 
-To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`][tui-chrome].
+To show turn status only in the statusline, include `"status"` in `left` or `right` and set `activity_indicator = false` under [`[tui.chrome]`][TUI Chrome].
 
 ### Segment Colors and Styling
 
@@ -110,4 +110,4 @@ Running `ox-plugin-statusline` with no arguments starts a private stdio NDJSON-R
 
 [Statusline]: ../../docs/reference/tui/statusline.md
 [Themes]: ../../docs/reference/tui/themes.md#color-values
-[tui-chrome]: ../../docs/reference/tui/tui.md#tuichrome
+[TUI Chrome]: ../../docs/reference/tui/tui.md#tuichrome

@@ -53,6 +53,8 @@ name = "mcp"
 command = ["npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
 ```
 
+See [Official Plugins] to disable auto-enablement or override binary discovery.
+
 ## Configuration File
 
 `ox-plugin-mcp` accepts TOML or JSON. In JSON, both `servers` and `mcpServers` top-level keys are supported.
@@ -130,12 +132,13 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 ## CLI Flags
 
-| Flag             | Value          | Description                                                                                    |
-| ---------------- | -------------- | ---------------------------------------------------------------------------------------------- |
-| `-c`, `--config` | `PATH`         | Load servers from a TOML or JSON config file                                                   |
-| `--http`         | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                  |
-| `--listen`       | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`][cli-ox-mcp] |
-| `--stdio`        | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                            |
+| Flag              | Value          | Description                                                                                       |
+| ----------------- | -------------- | ------------------------------------------------------------------------------------------------- |
+| `-c`, `--config`  | `PATH`         | Load servers from a TOML or JSON config file                                                      |
+| `--http`          | `NAME=URL`     | Add a Streamable HTTP MCP server (repeatable)                                                     |
+| `--listen`        | `PATH`         | Listen on a local Unix domain socket (also read from `OX_MCP_SOCK`) for [`ox mcp`][CLI Reference] |
+| `--stdio`         | `NAME=COMMAND` | Add a stdio MCP server (repeatable)                                                               |
+| `-V`, `--version` | None           | Print the plugin name and version, then exit                                                      |
 
 ## Protocol Behavior
 
@@ -169,5 +172,6 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 [^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.
 
-[cli-ox-mcp]: ../../docs/reference/core/cli.md#ox-mcp
+[CLI Reference]: ../../docs/reference/core/cli.md#ox-mcp
+[Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md

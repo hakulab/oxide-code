@@ -38,6 +38,13 @@ When `/stats` runs, `ox-plugin-stats`:
 
 `ox` auto-enables `ox-plugin-stats` under `name = "stats"` whenever the binary is available beside `ox` or on `PATH`. It accepts no CLI flags or `[[plugins]].config` options. See [Official Plugins] to disable auto-enablement or override binary discovery.
 
+## Protocol Behavior
+
+- **`initialize`**: Records any host-provided `state_db_path` and returns a `PluginManifest` advertising the `/stats` command and the `stats_command` TUI hint.
+- **`command/list`**: Returns `{ commands }` listing `/stats`.
+- **`command/invoke`**: Parses `/stats` arguments, resolves and queries the SQLite state database, and returns `{ content, description, mode }` alongside an interactive `view` payload unless `--plain` is passed.
+- **`shutdown`**: Replies `{}` and exits cleanly.
+
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../docs/reference/extensions/plugin-ui.md
