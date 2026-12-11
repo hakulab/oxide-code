@@ -21,7 +21,7 @@ When `/stats` runs, `ox-plugin-stats`:
 
 - Opens the host SQLite state database in read-only mode (`SQLITE_OPEN_READ_ONLY | SQLITE_OPEN_NO_MUTEX`), returning an empty report when the database file does not exist.
 - Aggregates `usage_events` and `tool_events` into overall KPIs (sessions, turns, tokens, cache hit rate, latency, output throughput, and estimated cost), a 24-week daily activity heatmap with streaks and peak day, per-model breakdowns, and per-tool breakdowns.
-- Renders pre-formatted ANSI SGR lines directly using `context.render` (viewport width, glyph capabilities, and theme slots) with zero TUI toolkit dependencies, returning a 4-tab view payload together with a Markdown fallback table for non-interactive hosts.
+- Renders pre-formatted ANSI SGR lines using `ratatui` widgets and `ox-tui-ansi` driven by `context.render` (viewport width, glyph capabilities, and theme slots), returning a 4-tab view payload together with a Markdown fallback table for non-interactive hosts.
 - Populates the `Context` tab from `context.session_context` with a unified layout combining a context window meter (with health status badge and auto-compaction threshold marker), a token breakdown table, and an actionable compaction notice.
 
 ## State Database Resolution

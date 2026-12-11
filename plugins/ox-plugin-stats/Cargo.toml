@@ -17,6 +17,8 @@ anyhow.workspace = true
 indoc.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
+ox-tui-ansi.workspace = true
+ratatui = { workspace = true, default-features = false }
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
