@@ -128,8 +128,12 @@ def measure-startup [
     0..<$runs
     | each {
       let start = (date now)
-      ^$binary --version | complete | ignore
-      ((date now) - $start) / 1ms
+      let result = (^$binary --version | complete)
+      let elapsed = (((date now) - $start) / 1ms)
+      if $result.exit_code != 0 {
+        error make {msg: $"($binary) --version failed with exit code ($result.exit_code)"}
+      }
+      $elapsed
     }
     | sort
   )
@@ -174,6 +178,9 @@ def measure-peak-rss [
     0..<$samples
     | each {
       let result = (^/usr/bin/time $time_flag $binary --version | complete)
+      if $result.exit_code != 0 {
+        error make {msg: $"/usr/bin/time ($time_flag) ($binary) --version failed with exit code ($result.exit_code)"}
+      }
       parse-peak-rss-mib $result.stderr $is_macos
     }
     | where { $in != null }
@@ -198,9 +205,12 @@ def measure-pty-idle-rss [
   wait_sec: int = 2
 ]: nothing -> oneof<float, nothing> {
   let is_macos = ($nu.os-info.name == "macos")
-  let linux_cmd = "exec " + (
-    [$binary ...$args] | each { shell-quote ($in | into string) } | str join " "
+  let quoted = (
+    [$binary ...$args]
+    | each { shell-quote ($in | into string) }
+    | str join " "
   )
+  let linux_cmd = $"exec ($quoted)"
 
   let probe = ($SCRIPT_DIR | path join "lib/measure-pty-idle-rss.sh")
   let result = (
