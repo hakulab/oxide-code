@@ -405,11 +405,11 @@ pub(super) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>
 pub(super) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
-    trusted: bool,
+    trust: TrustDecision,
 ) -> Vec<PromptSection> {
     let params = PromptSectionsParams {
         cwd: Some(workdir.to_path_buf()),
-        trusted: Some(trusted),
+        trusted: Some(trust == TrustDecision::Allowed),
     };
     let mut sections = Vec::new();
     for client in plugins {
@@ -1045,8 +1045,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn collect_plugin_prompt_sections_returns_dynamic_fallback_and_respects_overrides() {
+    async fn collect_plugin_prompt_sections_forwards_cwd_trust_and_falls_back_to_manifest() {
         let dir = TempDir::new().expect("create temp dir");
+        let expected_cwd = dir.path().to_str().expect("utf8 temp dir").to_owned();
         let callback: Arc<dyn HostCallback> = test_callback(dir.path());
 
         let dyn_client = Arc::new(
@@ -1062,7 +1063,11 @@ mod tests {
                 compaction: false,
             })
             .with_callback(Arc::clone(&callback))
-            .on_request("prompt/sections", |params| {
+            .on_request("prompt/sections", move |params| {
+                assert_eq!(
+                    params.get("cwd").and_then(Value::as_str),
+                    Some(expected_cwd.as_str())
+                );
                 let content = match params.get("trusted").and_then(Value::as_bool) {
                     Some(true) => "Dynamic plugin section",
                     Some(false) => "Untrusted dynamic plugin section",
@@ -1099,27 +1104,41 @@ mod tests {
         );
 
         let clients = vec![dyn_client, static_client];
-        let untrusted_sections = collect_plugin_prompt_sections(&clients, dir.path(), false).await;
+        let untrusted_sections =
+            collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Untrusted).await;
         assert_eq!(
-            untrusted_sections[0],
-            PromptSection::new("dyn_sec", "Untrusted dynamic plugin section")
+            untrusted_sections,
+            vec![
+                PromptSection::new("dyn_sec", "Untrusted dynamic plugin section"),
+                PromptSection::new("static_sec", "Manifest fallback section"),
+            ]
         );
 
-        let sections = collect_plugin_prompt_sections(&clients, dir.path(), true).await;
-        shutdown_plugins(&clients).await;
+        let trusted_sections =
+            collect_plugin_prompt_sections(&clients, dir.path(), TrustDecision::Allowed).await;
         assert_eq!(
-            sections,
+            trusted_sections,
             vec![
                 PromptSection::new("dyn_sec", "Dynamic plugin section"),
                 PromptSection::new("static_sec", "Manifest fallback section"),
             ]
         );
 
+        shutdown_plugins(&clients).await;
+    }
+
+    #[test]
+    fn build_system_prompt_gates_workspace_plugin_section_overrides_on_trust() {
+        let dir = TempDir::new().expect("create temp dir");
         let prompts_dir = dir.path().join(".ox").join("prompts");
         std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
         std::fs::write(prompts_dir.join("dyn_sec.md"), "Workspace override")
             .expect("write override");
 
+        let sections = vec![
+            PromptSection::new("dyn_sec", "Dynamic plugin section"),
+            PromptSection::new("static_sec", "Manifest fallback section"),
+        ];
         let skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
         let (untrusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
             explicit_system: None,
