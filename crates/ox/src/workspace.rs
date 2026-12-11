@@ -92,7 +92,8 @@ impl WorkspaceRuntime {
             hint_tx,
         })
         .await?;
-        let prompt_sections = collect_plugin_prompt_sections(&clients, &self.workdir).await;
+        let prompt_sections =
+            collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
         let attachment_resolver = build_attachment_resolver(
             self.runtime.extensions.attachments.clone(),
             self.runtime.model.catalog_model.clone(),

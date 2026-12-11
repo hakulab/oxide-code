@@ -214,10 +214,13 @@ Request:
   "id": 7,
   "method": "prompt/sections",
   "params": {
-    "cwd": "/workspace"
+    "cwd": "/workspace",
+    "trusted": true
   }
 }
 ```
+
+`cwd` and `trusted` are optional and omitted when unset. `trusted` indicates whether the host trusts `cwd` to load workspace-local instructions or configuration. Plugins that read workspace-local files should treat an omitted or `false` value as untrusted.
 
 Response:
 

@@ -450,12 +450,14 @@ async fn prompt_sections_returns_dynamic_rpc_sections() {
         .push(PromptSection::new("static", "ignored"));
     let client = ScriptedPlugin::new(manifest)
         .on_request("prompt/sections", |params| {
-            if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo") {
+            if params.get("cwd").and_then(Value::as_str) == Some("/workspace/demo")
+                && params.get("trusted").and_then(Value::as_bool) == Some(true)
+            {
                 ScriptedReply::Result(json!({
                     "sections": [{ "name": "plugin_dynamic", "content": "Dynamic body." }],
                 }))
             } else {
-                ScriptedReply::Error(RpcError::invalid_params("missing cwd"))
+                ScriptedReply::Error(RpcError::invalid_params("missing cwd or trusted"))
             }
         })
         .connect()
@@ -463,6 +465,7 @@ async fn prompt_sections_returns_dynamic_rpc_sections() {
         .unwrap();
     let params = PromptSectionsParams {
         cwd: Some(PathBuf::from("/workspace/demo")),
+        trusted: Some(true),
     };
 
     let sections = client.prompt_sections(&params).await.unwrap();

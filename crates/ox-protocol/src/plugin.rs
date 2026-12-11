@@ -442,6 +442,9 @@ pub struct PromptSectionsParams {
     /// Optional working directory for the current session.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// Whether the host trusts `cwd` to load project-local instructions or configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
 }
 
 /// Parameters sent to a plugin when converting an attachment via `attachment/convert`.
