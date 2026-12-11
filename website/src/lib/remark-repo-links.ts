@@ -6,9 +6,9 @@ import { visit } from 'unist-util-visit';
 
 export interface RemarkRepoLinksOptions {
   docsDir: string;
-  repoDir?: string;
-  repoUrl?: string;
-  repoRef?: string;
+  repoDir: string;
+  repoUrl: string;
+  repoRef: string;
 }
 
 interface VFileLike {
@@ -16,15 +16,10 @@ interface VFileLike {
   history?: string[];
 }
 
-export function remarkRepoLinks({
-  docsDir,
-  repoDir,
-  repoUrl,
-  repoRef = 'main',
-}: RemarkRepoLinksOptions) {
+export function remarkRepoLinks({ docsDir, repoDir, repoUrl, repoRef }: RemarkRepoLinksOptions) {
   const docsRoot = path.resolve(docsDir);
-  const repoRoot = repoDir ? path.resolve(repoDir) : undefined;
-  const normalizedRepoUrl = repoUrl?.replace(/\/+$/, '');
+  const repoRoot = path.resolve(repoDir);
+  const normalizedRepoUrl = repoUrl.replace(/\/+$/, '');
 
   return (tree: Root, file: VFileLike): void => {
     const filePath = file.path ?? file.history?.[0];
@@ -54,22 +49,20 @@ export function remarkRepoLinks({
       const resolvedTarget = path.resolve(fileDir, targetPath);
       const rel = path.relative(docsRoot, resolvedTarget).split(path.sep).join('/');
       if (rel === '..' || rel.startsWith('../') || path.isAbsolute(rel)) {
-        if (repoRoot && normalizedRepoUrl) {
-          const repoRel = path.relative(repoRoot, resolvedTarget).split(path.sep).join('/');
-          if (repoRel !== '..' && !repoRel.startsWith('../') && !path.isAbsolute(repoRel)) {
-            if (repoRel === '') {
-              return `${normalizedRepoUrl}${suffix}`;
-            }
-            let isDir = targetPath.endsWith('/');
-            if (!isDir) {
-              try {
-                isDir = fs.statSync(resolvedTarget).isDirectory();
-              } catch {
-                isDir = false;
-              }
-            }
-            return `${normalizedRepoUrl}/${isDir ? 'tree' : 'blob'}/${repoRef}/${repoRel}${suffix}`;
+        const repoRel = path.relative(repoRoot, resolvedTarget).split(path.sep).join('/');
+        if (repoRel !== '..' && !repoRel.startsWith('../') && !path.isAbsolute(repoRel)) {
+          if (repoRel === '') {
+            return `${normalizedRepoUrl}${suffix}`;
           }
+          let isDir = targetPath.endsWith('/');
+          if (!isDir) {
+            try {
+              isDir = fs.statSync(resolvedTarget).isDirectory();
+            } catch {
+              isDir = false;
+            }
+          }
+          return `${normalizedRepoUrl}/${isDir ? 'tree' : 'blob'}/${repoRef}/${repoRel}${suffix}`;
         }
         return url;
       }
