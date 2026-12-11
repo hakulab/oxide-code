@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
-use ox_core::client::Usage;
+use ox_core::catalog::ModelPricing;
+use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::PluginClient;
@@ -31,6 +32,7 @@ pub(super) struct SessionMeta {
     pub(super) model: String,
     pub(super) model_display_name: Option<String>,
     pub(super) provider: Option<String>,
+    pub(super) reasoning_effort: Option<ReasoningEffort>,
     pub(super) session_id: Option<String>,
     pub(super) cwd: Option<String>,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -45,6 +47,7 @@ impl SessionMeta {
             model,
             model_display_name: None,
             provider: None,
+            reasoning_effort: None,
             session_id: None,
             cwd: None,
             session_store: None,
@@ -385,12 +388,15 @@ pub(super) struct StatuslineState {
     pub(super) cached_lines: Vec<Line<'static>>,
 }
 
-/// Cumulative token usage and context window fill tracking.
+/// Cumulative token usage, cost estimation, throughput, and context window fill tracking.
 #[derive(Debug, Default)]
 pub(super) struct UsageState {
     pub(super) usage: Usage,
     pub(super) latest_context_tokens: u64,
     pub(super) context_window: Option<u64>,
+    pub(super) model_pricing: Option<ModelPricing>,
+    pub(super) session_cost_micros: Option<i64>,
+    pub(super) last_output_tokens_per_sec: Option<f64>,
     pub(super) auto_compact_threshold_pct: Option<u8>,
     pub(super) system_tokens: u64,
     pub(super) tool_schema_tokens: u64,
@@ -414,6 +420,31 @@ impl UsageState {
             .cache_write_tokens
             .saturating_add(turn.cache_write_tokens);
         self.latest_context_tokens = turn.context_fill();
+        if let Some(turn_cost) = self
+            .model_pricing
+            .and_then(|pricing| pricing.estimate_cost_micros(&turn))
+        {
+            self.session_cost_micros = Some(
+                self.session_cost_micros
+                    .unwrap_or(0)
+                    .saturating_add(turn_cost),
+            );
+        }
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "throughput is a display-only f64 rate in tokens per second"
+    )]
+    pub(super) fn record_throughput(&mut self, output_tokens: u64, duration_ms: Option<i64>) {
+        if output_tokens == 0 {
+            return;
+        }
+        let Some(ms) = duration_ms.filter(|&ms| ms > 0) else {
+            return;
+        };
+        let tps = (output_tokens as f64) / ((ms as f64) / 1000.0);
+        self.last_output_tokens_per_sec = tps.is_finite().then_some(tps);
     }
 
     pub(super) const fn reset_context(&mut self) {

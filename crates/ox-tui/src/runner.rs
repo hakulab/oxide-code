@@ -791,6 +791,7 @@ fn handle_agent_event(
 
         AgentEvent::TurnUsage(usage) => {
             let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
+            app.record_turn_throughput(usage.output_tokens, duration_ms);
             record_turn_usage(app, *usage, duration_ms, active_turn.ttft_ms.take(), false);
         }
 
@@ -867,6 +868,12 @@ fn record_turn_usage(
     let Some(store) = app.state_store() else {
         return;
     };
+    let cost_micros = if is_error {
+        None
+    } else {
+        app.model_pricing()
+            .and_then(|pricing| pricing.estimate_cost_micros(&usage))
+    };
     let event = UsageEvent {
         ts_ms: now_millis(),
         session_id: app.session_id().map(str::to_owned),
@@ -877,7 +884,7 @@ fn record_turn_usage(
         cache_read_tokens: usage.cache_read_tokens,
         cache_write_tokens: usage.cache_write_tokens,
         reasoning_tokens: usage.reasoning_tokens,
-        cost_micros: None,
+        cost_micros,
         duration_ms,
         ttft_ms,
         is_error,

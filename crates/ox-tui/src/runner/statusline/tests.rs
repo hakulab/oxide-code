@@ -57,6 +57,22 @@ fn width_only_change_detects_pure_resize() {
     app.set_expanded(true);
     let c = app.statusline_input(100);
     assert!(!is_width_only_change(&a, &c));
+
+    let mut cost_changed = b.clone();
+    cost_changed.cost_usd = Some(0.01);
+    assert!(!is_width_only_change(&a, &cost_changed));
+
+    let mut tps_changed = b.clone();
+    tps_changed.output_tokens_per_sec = Some(42.0);
+    assert!(!is_width_only_change(&a, &tps_changed));
+
+    let mut subagents_changed = b.clone();
+    subagents_changed.active_subagents = Some(2);
+    assert!(!is_width_only_change(&a, &subagents_changed));
+
+    let mut effort_changed = b;
+    effort_changed.reasoning_effort = Some("high".into());
+    assert!(!is_width_only_change(&a, &effort_changed));
 }
 
 #[tokio::test]

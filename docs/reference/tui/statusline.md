@@ -46,6 +46,10 @@ command = ["my-statusline", "--compact"]
   "status": "idle",
   "width": 104,
   "expanded": true,
+  "cost_usd": 0.0425,
+  "output_tokens_per_sec": 64.5,
+  "active_subagents": 1,
+  "reasoning_effort": "high",
   "theme": {
     "status_bar": { "fg": "#cdd6f4", "bg": "#313244" },
     "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true }
@@ -60,6 +64,10 @@ Optional field rules:
 - `model.display_name` is omitted when empty.
 - `context.window_size` is `null` when unknown.
 - `expanded` is omitted when `false`.
+- `cost_usd` is omitted when model pricing is unset or no turn cost has been estimated.
+- `output_tokens_per_sec` is omitted until a turn completes with positive output tokens and duration.
+- `active_subagents` is omitted when zero.
+- `reasoning_effort` is omitted when unset.
 
 ## ANSI SGR Parsing
 

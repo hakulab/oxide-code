@@ -609,6 +609,7 @@ pub fn test_catalog_model(
         supported_efforts: Vec::new(),
         input_modalities: modalities,
         max_attachment_bytes,
+        pricing: None,
     }
 }
 

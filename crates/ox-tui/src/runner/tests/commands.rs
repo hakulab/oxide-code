@@ -262,7 +262,40 @@ fn record_turn_usage_persists_usage_when_state_store_is_attached() {
     assert_eq!(events[0].cache_write_tokens, 5);
     assert_eq!(events[0].duration_ms, Some(250));
     assert_eq!(events[0].ttft_ms, Some(12));
+    assert_eq!(events[0].cost_micros, None);
     assert!(!events[0].is_error);
+
+    let priced_app = App::new(TEST_MODEL)
+        .with_provider(TEST_PROVIDER)
+        .with_session_id("session-priced")
+        .with_model_pricing(ox_core::catalog::ModelPricing {
+            input: 2.0,
+            output: 10.0,
+            cache_read: 0.5,
+            cache_write: 4.0,
+        })
+        .with_state_store(Arc::clone(&store));
+    record_turn_usage(
+        &priced_app,
+        Usage {
+            input_tokens: 1_000,
+            output_tokens: 500,
+            reasoning_tokens: 100,
+            cache_read_tokens: 200,
+            cache_write_tokens: 50,
+        },
+        Some(500),
+        Some(20),
+        false,
+    );
+    record_turn_usage(&priced_app, Usage::default(), Some(100), None, true);
+
+    let all_events = read_usage_events(&store.lock().expect("lock state store"));
+    assert_eq!(all_events.len(), 3);
+    assert_eq!(all_events[1].cost_micros, Some(7_300));
+    assert!(!all_events[1].is_error);
+    assert_eq!(all_events[2].cost_micros, None);
+    assert!(all_events[2].is_error);
 }
 
 #[test]

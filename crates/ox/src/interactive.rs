@@ -17,7 +17,8 @@ use ox_tui::{
 };
 
 use crate::runtime::{
-    RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort, resolve_workdir,
+    ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
+    resolve_workdir,
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
@@ -227,8 +228,7 @@ fn build_chat_app(
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         state_store,
-        model.display_name.clone(),
-        model.context_window,
+        model,
     );
     Ok(app)
 }
@@ -301,17 +301,22 @@ fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {
 fn apply_optional_app_metadata(
     mut app: App,
     state_store: Option<StateStore>,
-    model_display_name: Option<String>,
-    context_window: Option<u64>,
+    model: &ModelRuntime,
 ) -> App {
     if let Some(state_store) = state_store {
         app = app.with_state_store(Arc::new(Mutex::new(state_store)));
     }
-    if let Some(name) = model_display_name {
+    if let Some(name) = model.display_name.clone() {
         app = app.with_model_display_name(name);
     }
-    if let Some(window) = context_window {
+    if let Some(window) = model.context_window {
         app = app.with_context_window(window);
+    }
+    if let Some(pricing) = model.catalog_model.as_ref().and_then(|entry| entry.pricing) {
+        app = app.with_model_pricing(pricing);
+    }
+    if let Some(effort) = model.reasoning_effort {
+        app = app.with_reasoning_effort(effort);
     }
     app
 }
@@ -646,16 +651,36 @@ mod tests {
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
             .expect("write config");
+        let project_dir = tempfile::tempdir().expect("create temp project dir");
+        let ox_dir = project_dir.path().join(".ox");
+        tokio::fs::create_dir_all(&ox_dir)
+            .await
+            .expect("create .ox dir");
+        tokio::fs::write(
+            ox_dir.join("models.toml"),
+            formatdoc! {r#"
+                [[models]]
+                id = "{TEST_MODEL}"
+                provider_wire = "google"
+                context_window = 128000
+                max_output_tokens = 16384
+                supports_reasoning = true
+                pricing = {{ input = 2.5, output = 10.0, cache_read = 0.25, cache_write = 3.0 }}
+            "#},
+        )
+        .await
+        .expect("write project models.toml");
         let (_agent, app, plugins) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
                         config: Some(cfg_file.path().to_path_buf()),
+                        reasoning_effort: Some(ReasoningEffort::High),
                         ..ProviderArgs::default()
                     },
-                    cwd: None,
+                    cwd: Some(project_dir.path().to_path_buf()),
                     max_turns: DEFAULT_MAX_TURNS,
-                    trust: false,
+                    trust: true,
                 },
                 session: ephemeral_session_args(),
             },
@@ -668,6 +693,16 @@ mod tests {
         assert_eq!(
             app.theme(),
             &Theme::by_name("catppuccin-mocha").expect("builtin theme")
+        );
+        assert_eq!(app.reasoning_effort(), Some(ReasoningEffort::High));
+        assert_eq!(
+            app.model_pricing(),
+            Some(ox_core::catalog::ModelPricing {
+                input: 2.5,
+                output: 10.0,
+                cache_read: 0.25,
+                cache_write: 3.0,
+            })
         );
         assert!(plugins.is_empty());
     }
