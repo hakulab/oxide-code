@@ -62,6 +62,5 @@ Include unmapped DSH features with their tracking issues on `hakulab/oxide-code`
 
 - Desktop GUI frontend (`#1174`)
 - In-process Cordis plugins and compatibility bridges (`#1461`)
-- Multi-harness memory plugin (`#1482`)
 - OS-level sandboxing (`#133`)
 - Remote MCP OAuth 2.1 (`#1494`)

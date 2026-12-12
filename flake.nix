@@ -28,7 +28,11 @@
 
     agent-memory = {
       url = "github:hakulab/agent-memory";
-      inputs.nixpkgs.follows = "nixpkgs";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        devkit.follows = "devkit";
+        rust-overlay.follows = "rust-overlay";
+      };
     };
   };
 

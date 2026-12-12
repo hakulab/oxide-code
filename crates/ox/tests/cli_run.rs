@@ -250,10 +250,8 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
 
     let ox_dir = harness.path().join(".ox");
     let skill_dir = ox_dir.join("skills").join("secret-skill");
-    let memory_dir = ox_dir.join("memory");
     let prompts_dir = ox_dir.join("prompts");
     std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::create_dir_all(&memory_dir).expect("create memory dir");
     std::fs::create_dir_all(&prompts_dir).expect("create prompts dir");
 
     std::fs::write(
@@ -277,13 +275,6 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
         "},
     )
     .expect("write .ox/skills/secret-skill/SKILL.md");
-    std::fs::write(ox_dir.join("MEMORY.md"), "UNTRUSTED_ROOT_MEMORY_MARKER\n")
-        .expect("write .ox/MEMORY.md");
-    std::fs::write(
-        memory_dir.join("MEMORY.md"),
-        "UNTRUSTED_LOCAL_MEMORY_MARKER\n",
-    )
-    .expect("write .ox/memory/MEMORY.md");
     std::fs::write(
         prompts_dir.join("instructions.md"),
         "UNTRUSTED_PROMPT_OVERRIDE_MARKER\n",
@@ -308,14 +299,6 @@ async fn run_without_trust_ignores_project_local_ox_overrides() {
     assert!(
         !req_text.contains("UNTRUSTED_SKILL_MARKER"),
         "untrusted workspace must ignore .ox/skills: {req_text}"
-    );
-    assert!(
-        !req_text.contains("UNTRUSTED_ROOT_MEMORY_MARKER"),
-        "untrusted workspace must ignore .ox/MEMORY.md: {req_text}"
-    );
-    assert!(
-        !req_text.contains("UNTRUSTED_LOCAL_MEMORY_MARKER"),
-        "untrusted workspace must ignore .ox/memory/MEMORY.md: {req_text}"
     );
     assert!(
         !req_text.contains("UNTRUSTED_PROMPT_OVERRIDE_MARKER"),

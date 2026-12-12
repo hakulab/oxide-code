@@ -80,5 +80,4 @@ Include unmapped Pi / OMP features with their tracking issues on `hakulab/oxide-
 - Official Pi / OMP TypeScript extension bridge plugin (`#1460`)
 - Config migrator and compatibility plugins (`#1461`)
 - External model catalog sync (`#1478`)
-- Multi-harness memory plugin (`#1482`)
 - Web search / fetch plugins (`#309`)
