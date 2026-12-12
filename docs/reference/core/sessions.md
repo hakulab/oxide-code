@@ -22,7 +22,7 @@ description: SQLite conversation persistence, schema migrations, and rewind prim
 | `created_at`        | `INTEGER` | Creation timestamp in Unix epoch milliseconds                     |
 | `updated_at`        | `INTEGER` | Last modification timestamp in milliseconds                       |
 
-An index `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)` backs `SessionStore::list_sessions`.
+Indexes `idx_sessions_updated_at ON sessions (updated_at DESC, id ASC)` and `idx_sessions_parent_id ON sessions (parent_session_id, updated_at DESC, id ASC)` back `SessionStore::list_sessions` and child-session lookups.
 
 ### `messages`
 

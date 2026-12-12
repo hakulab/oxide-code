@@ -1,6 +1,6 @@
 ---
 title: Migrating from Pi / OMP
-description: Move from Pi or Oh-My-Pi (OMP) to oxide-code with prompt override mappings, package_roots, and out-of-process plugin comparisons.
+description: Move from Pi or Oh-My-Pi (OMP) to oxide-code with file mappings, agent-driven migration, and out-of-process plugin comparisons.
 sidebar:
   order: 4
 ---
@@ -9,83 +9,85 @@ This guide covers switching from Pi (`earendil-works/pi`) or Oh-My-Pi (`can1357/
 
 ## Why Switch
 
-- **Native Rust runtime without Bun bloat**: `ox` ships as a `12.92 MiB` stripped binary (`5.62 ms` median `--version` startup, `13.72 MiB` idle PTY RSS on 2026-12-11), compared to `omp`'s `239.77 MiB` bundled Bun executable (`13.45 ms` startup). This eliminates Bun segfaults (`oh-my-pi#10118`), multi-GB RSS leaks (`oh-my-pi#19040`), and `600` to `800 MiB` baseline memory growth reported in Pi (`pi#7730`).
-- **Process-isolated extensions**: Plugins run as standalone executables over stdio newline-delimited JSON-RPC 2.0 (`NDJSON`). A plugin bug cannot corrupt `ox`'s SQLite session store (`oh-my-pi#15586`), trigger `jiti` or ESM loader failures (`pi#7011`, `#12690`), or silently break prompt-cache state inside the host process (`pi#10956`).
-- **Minimal core with official plugins included**: Core capabilities (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`, `ox-plugin-statusline`) ship alongside `ox` as standalone executables outside `ox-core`. You get MCP, guard hooks, statuslines, and usage stats out of the box without bloating the core binary or assembling fragile third-party extension packs (`HN#49177124`).
-- **Declarative prompt customization and `package_roots`**: `SystemPromptBuilder` supports per-section Markdown overrides under `.ox/prompts/` (with `{{default}}`, `{{cwd}}`, and `{{model}}` placeholders), and `package_roots` bundles reusable configs, skills, profiles, themes, and plugins in read-only directories.
+- **Minimal, deterministic prompts without OMP bloat**: `ox` keeps the default system prompt lean and builds it from named sections in `SystemPromptBuilder`, with `.ox/prompts/<section>.md` overrides for full control (see [System Prompt Sections]).
 
-## Honest Tradeoffs
+  - Avoids OMP's roughly 40K-token default system prompt that [degrades tool reliability compared to vanilla Pi][oh-my-pi-1734] and [stacked completion rules that trap models in runaway loops][oh-my-pi-8038].
 
-- **No TypeScript extension runtime in `ox-core`**: Existing Pi / OMP TypeScript extensions do not run inside `ox-core`. An optional out-of-process compatibility bridge plugin is tracked in [#1460][Issue 1460].
-- **No in-process host monkey-patching**: Pi and OMP allow extensions to patch internal host state directly in TypeScript. `ox` restricts plugins to the documented [`ox-protocol`][Plugin Protocol] requests and `host/*` callbacks.
-- **Session branching UI**: `ox` supports SQLite `/fork`, `/rewind`, and non-destructive `/compact` epochs, while Pi's interactive `/tree` branch navigator provides a visual tree switcher that `ox` does not include.
+- **Simple file editing without `hashline` churn**: `ox-plugin-tools` uses direct exact-match edits without fragile custom line-hash machinery.
+
+  - Avoids OMP's over-engineered `hashline` regressions: [split-node edits left un-rolled-back on disk][oh-my-pi-15119], [valid braces deleted][oh-my-pi-16799], [stale-anchor retries overwriting unrelated lines][oh-my-pi-17874], and [rapid regression churn][oh-my-pi-2289].
+
+- **Stable SQLite persistence, responsive TUI, and isolated plugins**: `ox` compiles to a compact native Rust binary with transactional SQLite storage (`BEGIN IMMEDIATE`, WAL, 5-second busy timeout) and out-of-process stdio NDJSON-RPC 2.0 plugins (see [Performance] and [Sessions]).
+
+  - Avoids OMP's [silent prompt loss under SQLite WAL contention][oh-my-pi-13926], [`/resume` hangs][oh-my-pi-8486], [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), and [broken upstream Pi extension compatibility][oh-my-pi-8058] / [ESM loader failures][oh-my-pi-6173].
+
+- **Official plugins included with declarative `package_roots`**: `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`, and `ox-plugin-statusline` ship alongside `ox` as standalone executables outside `ox-core`.
+
+  - Bundle shared configs, skills, profiles, themes, and plugins in read-only `package_roots` directories without assembling fragile in-process extension packs.
 
 ## File and Concept Mapping
 
-| Pi / OMP                       | `oxide-code` (`ox`)                                         | Notes                                                                               |
-| ------------------------------ | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `AGENTS.md`                    | Layered `AGENTS.md`                                         | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`       |
-| `SYSTEM.md` / prompt overrides | `.ox/prompts/<section>.md`                                  | Override `instructions`, `memory`, `skills`, or plugin sections with `{{default}}`  |
-| Prompt templates               | `SKILL.md` with `user-invocable: true`                      | Invoked as `/<name> [args]` in the TUI                                              |
-| Skills (`SKILL.md`)            | `.agents/skills/` or `.ox/skills/`                          | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`              |
-| Packages                       | `package_roots` in `config.toml`                            | Read-only directories bundling configs, skills, profiles, themes, and plugins       |
-| TypeScript extensions          | `[[plugins]]` over `ox-protocol` v1                         | Standalone executables in any language                                              |
-| Custom UI / statusline         | [`ox-plugin-statusline`][Statusline Plugin] and [Plugin UI] | ANSI SGR statuslines and fullscreen interactive views with tabs and resize handling |
-| `/tree` and `/fork`            | `/fork`, `/rewind`, and `ox sessions`                       | Non-destructive SQLite epochs with `--full` and `--epoch` inspection                |
-| Multi-provider models          | `[providers]`, `[models]`, and `models.toml`                | Cross-provider `[profiles]` and subagent model resolution                           |
+| Pi / OMP                      | `oxide-code` (`ox`)                                                                         | Notes                                                                              |
+| ----------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| Multi-provider models / packs | `[providers]`, `[models]`, `package_roots` ([Configuration], [Models])                      | Cross-provider `[profiles]` and read-only bundle directories                       |
+| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `memory`, `skills`, or plugin sections with `{{default}}` |
+| Skills (`SKILL.md`)           | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`             |
+| Prompt templates              | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked as `/<name> [args]` in the TUI                                             |
+| Subagents / roles             | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                     |
+| Hooks                         | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`           |
+| MCP servers                   | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                    |
+| TypeScript extensions / UI    | `[[plugins]]` ([Plugin Protocol]), [`ox-plugin-statusline`][Statusline Plugin], [Plugin UI] | Standalone executables in any language with ANSI SGR statuslines and fullscreen UI |
+| `/tree` and `/fork`           | `/side`, `/btw`, `/fork`, `/rewind`, and `ox sessions` ([Commands], [Sessions])             | Named side branches, ephemeral side questions, and non-destructive SQLite epochs   |
 
-## Step-by-Step Migration
+## Migrate with an Agent Skill
 
-### 1. Port System Prompt Overrides
+You do not need to migrate from Pi or OMP by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run Pi / OMP (or `ox`) inside this repository, and invoke the project-scope skill `/migrate-from-pi` (`.agents/skills/migrate-from-pi/SKILL.md`).
 
-Keep your existing `AGENTS.md` files. If you customized `SYSTEM.md`, create `.ox/prompts/instructions.md` (trusted workspace) or `$XDG_CONFIG_HOME/ox/prompts/instructions.md` (see [System Prompt Sections]):
+The skill scans your local Pi and OMP configs, `SYSTEM.md` overrides, skills, prompt templates, packages, MCP definitions, and session transcripts, presents a concise migration plan for confirmation before writing any file, and migrates supported items on your behalf. Unsupported items (such as custom TypeScript extensions) are reported with tracking issues so you can re-run `/migrate-from-pi` incrementally after future `ox` releases or local config changes without clobbering existing `ox` customizations.
 
-```markdown
-{{default}}
-
-Working directory: {{cwd}}. Keep edits focused and run tests before finishing.
-```
-
-An empty `<section>.md` file removes that built-in section cleanly.
-
-### 2. Group Shared Configs with `package_roots`
-
-If you distribute shared skills, profiles, themes, and plugins across machines, point `package_roots` in `$XDG_CONFIG_HOME/ox/config.toml` at your read-only package directories (see [Configuration]):
-
-```toml
-default_model = "claude"
-package_roots = [
-  "/path/to/my-ox-pack",
-]
-
-[providers.anthropic]
-wire = "anthropic"
-api_key_file = "/path/to/anthropic.key"
-
-[models.claude]
-provider = "anthropic"
-model = "claude-sonnet-5-5"
-```
-
-### 3. Port Prompt Templates to `SKILL.md`
-
-Move Pi prompt templates into `$XDG_CONFIG_HOME/ox/skills/<name>/SKILL.md` with `user-invocable: true` so they appear as `/<name>` slash commands (see [Skills]).
-
-## For Extension Authors
+## For Plugin and Extension Authors
 
 Pi and OMP extensions run in-process inside Node or Bun via TypeScript loaders (`jiti` / ESM), which couples extension reliability to runtime versions, module resolution, and host internals.
 
 In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Protocol]:
 
-- **Any language, zero loader friction**: Ship a compiled Rust or Go binary, a Python script, or a Node / Bun CLI. `ox` talks only over stdin and stdout NDJSON.
-- **Built-in interactive UI protocol**: Emit ANSI SGR lines using the host-provided `RenderContext` (viewport size, glyph flags, and theme palette) for custom statuslines and fullscreen tabbed views (see [Plugin UI]).
-- **Safe failure boundaries**: Per-request `timeout_ms`, `$/cancelRequest` cancellation, and piped stderr logging prevent a misbehaving plugin from freezing the TUI or corrupting session storage (see [Building Plugins]).
+- **Any language, zero loader friction**: Ship a compiled Rust or Go binary, a Python script, or a Node / Bun CLI.
+
+  - `ox` communicates strictly over stdin and stdout NDJSON without module-loader coupling.
+
+- **Built-in interactive UI protocol**: Build custom statuslines and fullscreen tabbed views without touching host UI internals (see [Plugin UI]).
+
+  - Emit ANSI SGR lines using the host-provided `RenderContext` (viewport size, glyph flags, and theme palette).
+
+- **Safe failure boundaries**: Host-enforced execution limits keep the terminal responsive (see [Building Plugins]).
+
+  - Host-side `timeout_ms`, `$/cancelRequest` cancellation, and piped stderr logging prevent a misbehaving plugin from freezing the TUI or corrupting session storage.
 
 [Building Plugins]: ../building-plugins.md
+[Command Hooks]: ../../reference/extensions/hooks.md
+[Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
-[Issue 1460]: https://github.com/hakulab/oxide-code/issues/1460
+[Getting Started]: ../getting-started.md
+[Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
+[MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[Models]: ../../reference/core/models.md
+[oh-my-pi-12664]: https://github.com/can1357/oh-my-pi/issues/12664
+[oh-my-pi-13926]: https://github.com/can1357/oh-my-pi/issues/13926
+[oh-my-pi-15119]: https://github.com/can1357/oh-my-pi/issues/15119
+[oh-my-pi-16799]: https://github.com/can1357/oh-my-pi/issues/16799
+[oh-my-pi-1734]: https://github.com/can1357/oh-my-pi/issues/1734
+[oh-my-pi-17874]: https://github.com/can1357/oh-my-pi/issues/17874
+[oh-my-pi-2289]: https://github.com/can1357/oh-my-pi/issues/2289
+[oh-my-pi-2805]: https://github.com/can1357/oh-my-pi/issues/2805
+[oh-my-pi-6173]: https://github.com/can1357/oh-my-pi/issues/6173
+[oh-my-pi-8038]: https://github.com/can1357/oh-my-pi/issues/8038
+[oh-my-pi-8058]: https://github.com/can1357/oh-my-pi/issues/8058
+[oh-my-pi-8486]: https://github.com/can1357/oh-my-pi/issues/8486
+[Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md
+[Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline Plugin]: ../../../plugins/ox-plugin-statusline/README.md
+[Subagents]: ../../reference/extensions/subagents.md
 [System Prompt Sections]: ../../reference/core/system-prompt.md
