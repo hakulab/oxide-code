@@ -6,7 +6,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
-use ox_core::test_support::SessionSeed;
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
@@ -502,6 +502,35 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
 }
 
 #[test]
+fn resume_picker_chevron_click_toggles_expand_and_collapse() {
+    let store = make_resume_store();
+    store
+        .lock()
+        .unwrap()
+        .create_child_session(
+            "s-child",
+            "Nested Child",
+            TEST_MODEL,
+            "/work/proj-a",
+            "s-third",
+        )
+        .unwrap();
+    let mut app = open_resume_app(store);
+
+    let buf = render_buffer(&app, 120, 20);
+    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+
+    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert!(resume_state(&app).expanded_sessions.contains("s-third"));
+
+    let buf = render_buffer(&app, 120, 20);
+    let (chevron_col, chevron_row) = find_text(&buf, "▼");
+
+    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert!(!resume_state(&app).expanded_sessions.contains("s-third"));
+}
+
+#[test]
 fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
     let mut app = make_rewind_app();
 
@@ -925,35 +954,6 @@ fn resume_state(app: &App) -> &ResumeState {
         Some(FullscreenMode::Resume(state)) => state,
         _ => panic!("expected resume fullscreen"),
     }
-}
-
-#[test]
-fn resume_picker_chevron_click_toggles_expand_and_collapse() {
-    let store = make_resume_store();
-    store
-        .lock()
-        .unwrap()
-        .create_child_session(
-            "s-child",
-            "Nested Child",
-            ox_core::test_support::TEST_MODEL,
-            "/work/proj-a",
-            "s-third",
-        )
-        .unwrap();
-    let mut app = open_resume_app(store);
-
-    let buf = render_buffer(&app, 120, 20);
-    let (chevron_col, chevron_row) = find_text(&buf, "▶");
-
-    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
-    assert!(resume_state(&app).expanded_sessions.contains("s-third"));
-
-    let buf = render_buffer(&app, 120, 20);
-    let (chevron_col, chevron_row) = find_text(&buf, "▼");
-
-    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
-    assert!(!resume_state(&app).expanded_sessions.contains("s-third"));
 }
 
 fn make_rewind_app() -> App {

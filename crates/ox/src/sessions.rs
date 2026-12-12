@@ -222,14 +222,13 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
             &node.ancestor_continuations,
             node.is_last_sibling,
         );
-        let epoch_suffix = match session.compaction_count {
+        let compacted_suffix = match session.compaction_count {
             0 => String::new(),
-            1 => " [1 epoch]".to_owned(),
-            n => format!(" [{n} epochs]"),
+            n => format!(" [{n} compacted]"),
         };
         writeln!(
             stdout,
-            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {prefix}{}{epoch_suffix}",
+            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {prefix}{}{compacted_suffix}",
             session.id, session.model, updated, session.title
         )?;
     }
@@ -750,7 +749,7 @@ mod tests {
         assert_eq!(
             titles,
             vec![
-                "Root task [1 epoch]",
+                "Root task [1 compacted]",
                 "├─ Branch A",
                 "│  └─ Grandchild A1",
                 "└─ Branch B",

@@ -33,7 +33,7 @@ Open the searchable command palette with `/palette` (or `Ctrl+Shift+P` / `Cmd+Sh
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects. Use `←`/`→` (or click a fold chevron) to expand or collapse branches and compacted epochs, inspect read-only pre-compaction epoch transcripts in the preview pane, or filter by title, id, model, or path with dimmed ancestor chains preserved during search.
+Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects. Use `←` / `→` (or click a fold chevron) to expand or collapse branches and compacted epochs, inspect read-only pre-compaction epoch transcripts in the preview pane, or filter by title, id, model, or path with dimmed ancestor chains preserved during search.
 
 ![Fullscreen searchable session picker with split transcript preview](../../assets/tui/resume-picker.webp)
 

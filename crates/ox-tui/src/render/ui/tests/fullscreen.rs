@@ -2,7 +2,7 @@ use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
-use ox_core::test_support::SessionSeed;
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
@@ -235,7 +235,7 @@ fn render_fullscreen_resume_collapsible_tree_and_compacted_epochs() {
             .create_child_session(
                 "s-branch",
                 "OAuth Side Chat",
-                ox_core::test_support::TEST_MODEL,
+                TEST_MODEL,
                 "/work/ox",
                 "s-root",
             )

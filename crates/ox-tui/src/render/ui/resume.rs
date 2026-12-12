@@ -217,6 +217,13 @@ fn render_session_list(
     let sep = hint_separator(ascii);
     let gutter_width = search_icon_prefix(&view.config.glyphs.search).width();
     let meta_indent = list_item_prefix(false, gutter_width);
+    let layout = RowListLayout {
+        now,
+        gutter_width,
+        meta_indent: &meta_indent,
+        sep,
+        inner_width,
+    };
     let mut lines = Vec::with_capacity(range.len() * 2);
 
     for (offset, idx) in range.enumerate() {
@@ -227,16 +234,8 @@ fn render_session_list(
         let row_rect = Rect::new(area.x, row_y, area.width, 2).intersection(area);
         hits.push(row_rect, HitTarget::ResumeSessionRow(idx));
 
-        let (line_a, line_b, chevron_span) = render_resume_row(
-            view,
-            &rows[idx],
-            is_selected,
-            now,
-            gutter_width,
-            &meta_indent,
-            sep,
-            inner_width,
-        );
+        let (line_a, line_b, chevron_span) =
+            render_resume_row(view, &rows[idx], is_selected, layout);
         lines.push(line_a);
         lines.push(line_b);
 
@@ -254,19 +253,20 @@ fn render_session_list(
     frame.render_widget(Paragraph::new(lines), area);
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders a single 2-line session or epoch row directly from list state"
-)]
+#[derive(Clone, Copy)]
+struct RowListLayout<'a> {
+    now: i64,
+    gutter_width: usize,
+    meta_indent: &'a str,
+    sep: &'a str,
+    inner_width: usize,
+}
+
 fn render_resume_row(
     view: ResumeRenderCtx<'_>,
     row: &ResumeRow<'_>,
     is_selected: bool,
-    now: i64,
-    gutter_width: usize,
-    meta_indent: &str,
-    sep: &str,
-    inner_width: usize,
+    layout: RowListLayout<'_>,
 ) -> (Line<'static>, Line<'static>, Option<(usize, usize)>) {
     let ascii = view.config.glyphs.is_ascii();
     match row {
@@ -296,22 +296,14 @@ fn render_resume_row(
                     is_last_sibling: *is_last_sibling,
                     is_search_context: *is_search_context,
                     is_selected,
-                    gutter_width,
-                    inner_width,
+                    gutter_width: layout.gutter_width,
+                    inner_width: layout.inner_width,
                 },
             );
             let tree_meta =
                 tree_meta_prefix(*depth, ancestor_continuations, *is_last_sibling, ascii);
-            let meta_line = build_session_meta_line(
-                view,
-                summary,
-                *descendant_count,
-                now,
-                meta_indent,
-                &tree_meta,
-                sep,
-                inner_width,
-            );
+            let meta_line =
+                build_session_meta_line(view, summary, *descendant_count, &tree_meta, layout);
             (title_line, meta_line, chevron_span)
         }
 
@@ -329,9 +321,7 @@ fn render_resume_row(
                 ancestor_continuations,
                 *is_last_sibling,
                 is_selected,
-                gutter_width,
-                meta_indent,
-                inner_width,
+                layout,
             );
             (epoch_title, epoch_preview, None)
         }
@@ -355,58 +345,6 @@ struct SessionTitleLayout<'a> {
     is_selected: bool,
     gutter_width: usize,
     inner_width: usize,
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "formats a single session metadata line without allocating a wrapper struct"
-)]
-fn build_session_meta_line(
-    view: ResumeRenderCtx<'_>,
-    summary: &SessionSummary,
-    descendant_count: usize,
-    now: i64,
-    meta_indent: &str,
-    tree_meta: &str,
-    sep: &str,
-    inner_width: usize,
-) -> Line<'static> {
-    let ascii = view.config.glyphs.is_ascii();
-    let age = format_relative_age(now, summary.updated_at);
-    let msg_word = if summary.message_count == 1 {
-        "msg"
-    } else {
-        "msgs"
-    };
-    let branches_part = if descendant_count > 0 {
-        let word = if descendant_count == 1 {
-            "branch"
-        } else {
-            "branches"
-        };
-        format!("{sep}{descendant_count} {word}")
-    } else {
-        String::new()
-    };
-    let compactions_part = if summary.compaction_count > 0 {
-        let word = if summary.compaction_count == 1 {
-            "compaction"
-        } else {
-            "compactions"
-        };
-        format!("{sep}{} {word}", summary.compaction_count)
-    } else {
-        String::new()
-    };
-    let short_dir = shorten_path(&summary.working_dir, ascii);
-    let meta = format!(
-        "{meta_indent}{tree_meta}{age}{sep}{}{sep}{} {msg_word}{branches_part}{compactions_part}{sep}{short_dir}",
-        summary.model, summary.message_count
-    );
-    Line::from(Span::styled(
-        truncate_to_width(&meta, inner_width, ascii),
-        view.render.theme.chrome.muted,
-    ))
 }
 
 fn build_session_title_line(
@@ -508,10 +446,52 @@ fn build_session_title_line(
     (Line::from(row1), chevron_span)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "renders a single 2-line epoch row directly from ResumeRow::Epoch fields"
-)]
+fn build_session_meta_line(
+    view: ResumeRenderCtx<'_>,
+    summary: &SessionSummary,
+    descendant_count: usize,
+    tree_meta: &str,
+    layout: RowListLayout<'_>,
+) -> Line<'static> {
+    let ascii = view.config.glyphs.is_ascii();
+    let sep = layout.sep;
+    let age = format_relative_age(layout.now, summary.updated_at);
+    let msg_word = if summary.message_count == 1 {
+        "msg"
+    } else {
+        "msgs"
+    };
+    let branches_part = if descendant_count > 0 {
+        let word = if descendant_count == 1 {
+            "branch"
+        } else {
+            "branches"
+        };
+        format!("{sep}{descendant_count} {word}")
+    } else {
+        String::new()
+    };
+    let compactions_part = if summary.compaction_count > 0 {
+        let word = if summary.compaction_count == 1 {
+            "compaction"
+        } else {
+            "compactions"
+        };
+        format!("{sep}{} {word}", summary.compaction_count)
+    } else {
+        String::new()
+    };
+    let short_dir = shorten_path(&summary.working_dir, ascii);
+    let meta = format!(
+        "{}{tree_meta}{age}{sep}{}{sep}{} {msg_word}{branches_part}{compactions_part}{sep}{short_dir}",
+        layout.meta_indent, summary.model, summary.message_count
+    );
+    Line::from(Span::styled(
+        truncate_to_width(&meta, layout.inner_width, ascii),
+        view.render.theme.chrome.muted,
+    ))
+}
+
 fn build_epoch_lines(
     view: ResumeRenderCtx<'_>,
     epoch: &SessionEpoch,
@@ -519,13 +499,11 @@ fn build_epoch_lines(
     ancestor_continuations: &[bool],
     is_last_sibling: bool,
     is_selected: bool,
-    gutter_width: usize,
-    meta_indent: &str,
-    inner_width: usize,
+    layout: RowListLayout<'_>,
 ) -> (Line<'static>, Line<'static>) {
     let ascii = view.config.glyphs.is_ascii();
-    let sep = hint_separator(ascii);
-    let marker = list_item_prefix(is_selected, gutter_width);
+    let sep = layout.sep;
+    let marker = list_item_prefix(is_selected, layout.gutter_width);
     let tree_prefix = tree_row_prefix(depth, ancestor_continuations, is_last_sibling, ascii);
     let icon = if ascii { "" } else { "⏱ " };
     let msg_word = if epoch.message_count == 1 {
@@ -543,7 +521,7 @@ fn build_epoch_lines(
         view.render.theme.chrome.muted
     };
     let line1 = Line::from(Span::styled(
-        truncate_to_width(&label, inner_width, ascii),
+        truncate_to_width(&label, layout.inner_width, ascii),
         label_style,
     ));
 
@@ -553,9 +531,9 @@ fn build_epoch_lines(
         .as_deref()
         .or(epoch.summary_preview.as_deref())
         .unwrap_or("(no preview)");
-    let line2_text = format!("{meta_indent}{tree_meta}{preview}");
+    let line2_text = format!("{}{tree_meta}{preview}", layout.meta_indent);
     let line2 = Line::from(Span::styled(
-        truncate_to_width(&line2_text, inner_width, ascii),
+        truncate_to_width(&line2_text, layout.inner_width, ascii),
         view.render.theme.chrome.muted,
     ));
 
@@ -572,13 +550,7 @@ fn tree_row_prefix(
         return String::new();
     }
     let mut prefix = String::with_capacity(depth * 4);
-    for &continues in ancestor_continuations {
-        if continues {
-            prefix.push_str(if ascii { "|  " } else { "│  " });
-        } else {
-            prefix.push_str("   ");
-        }
-    }
+    push_ancestor_continuations(&mut prefix, ancestor_continuations, ascii);
     if is_last_sibling {
         prefix.push_str(if ascii { "`- " } else { "└─ " });
     } else {
@@ -597,6 +569,16 @@ fn tree_meta_prefix(
         return String::new();
     }
     let mut prefix = String::with_capacity(depth * 4);
+    push_ancestor_continuations(&mut prefix, ancestor_continuations, ascii);
+    if is_last_sibling {
+        prefix.push_str("   ");
+    } else {
+        prefix.push_str(if ascii { "|  " } else { "│  " });
+    }
+    prefix
+}
+
+fn push_ancestor_continuations(prefix: &mut String, ancestor_continuations: &[bool], ascii: bool) {
     for &continues in ancestor_continuations {
         if continues {
             prefix.push_str(if ascii { "|  " } else { "│  " });
@@ -604,12 +586,6 @@ fn tree_meta_prefix(
             prefix.push_str("   ");
         }
     }
-    if is_last_sibling {
-        prefix.push_str("   ");
-    } else {
-        prefix.push_str(if ascii { "|  " } else { "│  " });
-    }
-    prefix
 }
 
 fn render_preview_pane(

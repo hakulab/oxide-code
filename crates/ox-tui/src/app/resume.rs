@@ -327,92 +327,28 @@ impl ResumeState {
                 .then_with(|| id_a.cmp(id_b))
         });
 
+        let ctx = SearchTreeCtx {
+            sessions: &self.sessions,
+            tree,
+            children_by_tree,
+            scoped_indices,
+            match_tier: &match_tier,
+            best_tier: &best_tier,
+        };
         let mut rows = Vec::new();
         let root_count = matched_roots.len();
         for (pos, root_idx) in matched_roots.into_iter().enumerate() {
-            self.emit_search_rows(
+            emit_search_rows(
+                &ctx,
                 root_idx,
                 0,
                 None,
                 &[],
                 pos + 1 == root_count,
-                tree,
-                children_by_tree,
-                scoped_indices,
-                &match_tier,
-                &best_tier,
                 &mut rows,
             );
         }
         rows
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "internal search DFS mirrors tree emitter without allocating an extra struct"
-    )]
-    fn emit_search_rows<'a>(
-        &'a self,
-        tree_idx: usize,
-        depth: usize,
-        parent_row: Option<usize>,
-        ancestor_continuations: &[bool],
-        is_last_sibling: bool,
-        tree: &[SessionTreeNode],
-        children_by_tree: &[Vec<usize>],
-        scoped_indices: &[usize],
-        match_tier: &[Option<u8>],
-        best_tier: &[Option<u8>],
-        out: &mut Vec<ResumeRow<'a>>,
-    ) {
-        let node = &tree[tree_idx];
-        let summary = &self.sessions[scoped_indices[node.summary_index]];
-        let included_children: Vec<usize> = children_by_tree[tree_idx]
-            .iter()
-            .copied()
-            .filter(|&child| best_tier[child].is_some())
-            .collect();
-        let has_included_children = !included_children.is_empty();
-        let row_idx = out.len();
-
-        out.push(ResumeRow::Session {
-            summary,
-            depth,
-            parent_row,
-            expandable: has_included_children,
-            expanded: has_included_children,
-            descendant_count: node.descendant_count,
-            ancestor_continuations: ancestor_continuations.to_vec(),
-            is_last_sibling,
-            is_search_context: match_tier[tree_idx].is_none(),
-        });
-
-        if !has_included_children {
-            return;
-        }
-
-        let mut next_continuations = Vec::with_capacity(depth);
-        if depth > 0 {
-            next_continuations.extend_from_slice(ancestor_continuations);
-            next_continuations.push(!is_last_sibling);
-        }
-
-        let child_count = included_children.len();
-        for (pos, child_idx) in included_children.into_iter().enumerate() {
-            self.emit_search_rows(
-                child_idx,
-                depth + 1,
-                Some(row_idx),
-                &next_continuations,
-                pos + 1 == child_count,
-                tree,
-                children_by_tree,
-                scoped_indices,
-                match_tier,
-                best_tier,
-                out,
-            );
-        }
     }
 
     fn expand_ancestors(&mut self, session_id: &str, store: Option<&Arc<Mutex<SessionStore>>>) {
@@ -982,6 +918,70 @@ impl ResumeState {
 
             _ => {}
         }
+    }
+}
+
+struct SearchTreeCtx<'a, 'b> {
+    sessions: &'a [SessionSummary],
+    tree: &'b [SessionTreeNode],
+    children_by_tree: &'b [Vec<usize>],
+    scoped_indices: &'b [usize],
+    match_tier: &'b [Option<u8>],
+    best_tier: &'b [Option<u8>],
+}
+
+fn emit_search_rows<'a>(
+    ctx: &SearchTreeCtx<'a, '_>,
+    tree_idx: usize,
+    depth: usize,
+    parent_row: Option<usize>,
+    ancestor_continuations: &[bool],
+    is_last_sibling: bool,
+    out: &mut Vec<ResumeRow<'a>>,
+) {
+    let node = &ctx.tree[tree_idx];
+    let summary = &ctx.sessions[ctx.scoped_indices[node.summary_index]];
+    let included_children: Vec<usize> = ctx.children_by_tree[tree_idx]
+        .iter()
+        .copied()
+        .filter(|&child| ctx.best_tier[child].is_some())
+        .collect();
+    let has_included_children = !included_children.is_empty();
+    let row_idx = out.len();
+
+    out.push(ResumeRow::Session {
+        summary,
+        depth,
+        parent_row,
+        expandable: has_included_children,
+        expanded: has_included_children,
+        descendant_count: node.descendant_count,
+        ancestor_continuations: ancestor_continuations.to_vec(),
+        is_last_sibling,
+        is_search_context: ctx.match_tier[tree_idx].is_none(),
+    });
+
+    if !has_included_children {
+        return;
+    }
+
+    let mut next_continuations = Vec::with_capacity(depth);
+    if depth > 0 {
+        next_continuations.extend_from_slice(ancestor_continuations);
+        next_continuations.push(!is_last_sibling);
+    }
+
+    let child_count = included_children.len();
+    for (pos, child_idx) in included_children.into_iter().enumerate() {
+        emit_search_rows(
+            ctx,
+            child_idx,
+            depth + 1,
+            Some(row_idx),
+            &next_continuations,
+            pos + 1 == child_count,
+            out,
+        );
     }
 }
 

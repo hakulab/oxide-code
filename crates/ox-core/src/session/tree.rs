@@ -47,6 +47,7 @@ pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
     }
 
     let mut raw_children: Vec<Vec<usize>> = vec![Vec::new(); sessions.len()];
+    let mut parent_of: Vec<Option<usize>> = vec![None; sessions.len()];
     let mut candidate_roots = Vec::new();
     for (idx, session) in sessions.iter().enumerate() {
         if let Some(parent_id) = session.parent_session_id.as_deref()
@@ -54,6 +55,7 @@ pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
             && parent_idx != idx
         {
             raw_children[parent_idx].push(idx);
+            parent_of[idx] = Some(parent_idx);
         } else {
             candidate_roots.push(idx);
         }
@@ -70,19 +72,18 @@ pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
         }
     }
 
-    if visited.iter().any(|&v| !v) {
-        let mut unvisited: Vec<usize> = (0..sessions.len()).filter(|&i| !visited[i]).collect();
-        unvisited.sort_by(|&a, &b| {
-            Reverse(sessions[a].updated_at)
-                .cmp(&Reverse(sessions[b].updated_at))
-                .then_with(|| sessions[a].id.cmp(&sessions[b].id))
-        });
-        for idx in unvisited {
-            if !visited[idx] {
-                roots.push(idx);
-                build_spanning_tree(idx, &raw_children, &mut visited, &mut forest_children);
-            }
+    for start in 0..sessions.len() {
+        if visited[start] {
+            continue;
         }
+        let cycle_root = find_cycle_root(start, &parent_of, sessions);
+        roots.push(cycle_root);
+        build_spanning_tree(
+            cycle_root,
+            &raw_children,
+            &mut visited,
+            &mut forest_children,
+        );
     }
 
     let mut subtree_updated_at = vec![0i64; sessions.len()];
@@ -107,23 +108,56 @@ pub fn build_session_tree(sessions: &[SessionSummary]) -> Vec<SessionTreeNode> {
         children.sort_by(cmp_nodes);
     }
 
+    let ctx = PreorderCtx {
+        forest_children: &forest_children,
+        subtree_updated_at: &subtree_updated_at,
+        descendant_count: &descendant_count,
+    };
     let mut out = Vec::with_capacity(sessions.len());
     let root_count = roots.len();
     for (pos, root) in roots.into_iter().enumerate() {
-        emit_preorder(
-            root,
-            0,
-            None,
-            &[],
-            pos + 1 == root_count,
-            &forest_children,
-            &subtree_updated_at,
-            &descendant_count,
-            &mut out,
-        );
+        emit_preorder(&ctx, root, 0, None, &[], pos + 1 == root_count, &mut out);
     }
 
     out
+}
+
+struct PreorderCtx<'a> {
+    forest_children: &'a [Vec<usize>],
+    subtree_updated_at: &'a [i64],
+    descendant_count: &'a [usize],
+}
+
+fn find_cycle_root(
+    start: usize,
+    parent_of: &[Option<usize>],
+    sessions: &[SessionSummary],
+) -> usize {
+    let mut path = Vec::new();
+    let mut pos_in_path = HashMap::new();
+    let mut curr = start;
+
+    let cycle_start = loop {
+        if let Some(&pos) = pos_in_path.get(&curr) {
+            break pos;
+        }
+        pos_in_path.insert(curr, path.len());
+        path.push(curr);
+        let Some(parent) = parent_of[curr] else {
+            return curr;
+        };
+        curr = parent;
+    };
+
+    path[cycle_start..]
+        .iter()
+        .copied()
+        .min_by(|&a, &b| {
+            Reverse(sessions[a].updated_at)
+                .cmp(&Reverse(sessions[b].updated_at))
+                .then_with(|| sessions[a].id.cmp(&sessions[b].id))
+        })
+        .unwrap_or(start)
 }
 
 fn build_spanning_tree(
@@ -165,30 +199,24 @@ fn compute_subtree_metrics(
     descendant_count[node] = descendants;
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal DFS helper avoids allocating an intermediate context struct per recursion"
-)]
 fn emit_preorder(
+    ctx: &PreorderCtx<'_>,
     summary_index: usize,
     depth: usize,
     parent_index: Option<usize>,
     ancestor_continuations: &[bool],
     is_last_sibling: bool,
-    forest_children: &[Vec<usize>],
-    subtree_updated_at: &[i64],
-    descendant_count: &[usize],
     out: &mut Vec<SessionTreeNode>,
 ) {
-    let children = &forest_children[summary_index];
+    let children = &ctx.forest_children[summary_index];
     let node_index = out.len();
     out.push(SessionTreeNode {
         summary_index,
         depth,
         parent_index,
         has_children: !children.is_empty(),
-        descendant_count: descendant_count[summary_index],
-        subtree_updated_at: subtree_updated_at[summary_index],
+        descendant_count: ctx.descendant_count[summary_index],
+        subtree_updated_at: ctx.subtree_updated_at[summary_index],
         ancestor_continuations: ancestor_continuations.to_vec(),
         is_last_sibling,
     });
@@ -206,14 +234,12 @@ fn emit_preorder(
     let child_count = children.len();
     for (pos, &child) in children.iter().enumerate() {
         emit_preorder(
+            ctx,
             child,
             depth + 1,
             Some(node_index),
             &next_continuations,
             pos + 1 == child_count,
-            forest_children,
-            subtree_updated_at,
-            descendant_count,
             out,
         );
     }
@@ -327,7 +353,7 @@ mod tests {
             make_summary("self-loop", Some("self-loop"), 100),
             make_summary("cycle-a", Some("cycle-b"), 400),
             make_summary("cycle-b", Some("cycle-a"), 200),
-            make_summary("cycle-leaf", Some("cycle-b"), 250),
+            make_summary("cycle-leaf", Some("cycle-b"), 900),
         ];
 
         let tree = build_session_tree(&sessions);
@@ -339,8 +365,11 @@ mod tests {
         assert_eq!(ids.len(), 4);
         assert_eq!(ids, vec!["cycle-a", "cycle-b", "cycle-leaf", "self-loop"]);
         assert_eq!(tree[0].depth, 0);
+        assert_eq!(tree[0].subtree_updated_at, 900);
         assert_eq!(tree[1].depth, 1);
+        assert_eq!(tree[1].parent_index, Some(0));
         assert_eq!(tree[2].depth, 2);
+        assert_eq!(tree[2].parent_index, Some(1));
         assert_eq!(tree[2].ancestor_continuations, vec![false]);
         assert_eq!(tree[3].depth, 0);
     }
