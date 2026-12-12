@@ -78,12 +78,18 @@ export default defineConfig({
           label: 'Extensions',
           items: [{ autogenerate: { directory: `${DOCS_DIR}/reference/extensions` } }],
         },
-        { label: 'Official Plugins', slug: 'reference/plugins' },
+        {
+          label: 'Official Plugins',
+          slug: 'reference/plugins',
+        },
         {
           label: 'Architecture',
           items: [{ autogenerate: { directory: `${DOCS_DIR}/architecture` } }],
         },
-        { label: 'Contributing', items: [{ slug: 'conventions' }, { slug: 'testing' }] },
+        {
+          label: 'Contributing',
+          items: [{ slug: 'conventions' }, { slug: 'testing' }],
+        },
       ],
     }),
   ],

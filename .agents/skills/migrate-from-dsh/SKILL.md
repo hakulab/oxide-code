@@ -66,7 +66,7 @@ Check both user-global and project-local paths (in the user's target workspace, 
    - Run `ox sessions list` first if `${XDG_DATA_HOME:-~/.local/share}/ox/sessions.db` does not exist so `ox` initializes the database.
    - Verify `PRAGMA user_version` matches `CURRENT_SCHEMA_VERSION` in `crates/ox-core/src/session/schema.rs`, and map session messages to `ContentBlock` JSON per `crates/ox-core/src/message.rs`.
    - Assign deterministic `sessions.id` values (`dsh-<source-id>` or `dsh-<short-sha256>`).
-   - Upsert inside `BEGIN IMMEDIATE` transactions, updating `sessions` and replacing `messages` only when source `updated_at` or message count grew, while preserving any `ox` child or fork sessions (`parent_session_id`).
+   - Upsert inside `BEGIN IMMEDIATE` transactions using `INSERT ... ON CONFLICT(id) DO UPDATE` (never `INSERT OR REPLACE`, which deletes and re-inserts the row, triggering `ON DELETE SET NULL` on forked children's `parent_session_id` and `ON DELETE CASCADE` on `compactions` under `PRAGMA foreign_keys = ON`), updating `sessions` and replacing `messages` only when source `updated_at` or message count grew.
    - Enforce `0o700` permissions on the data directory and `0o600` on `sessions.db`.
 
 7. **Verify**: Check generated TOML and frontmatter syntax, confirm no secret values were written in plaintext, and run `ox sessions list` if sessions were imported. Report the final summary to the user.
