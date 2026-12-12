@@ -274,6 +274,7 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
             Local body.
         "},
     );
+
     write_skill(
         &local_root,
         "broken",
@@ -281,6 +282,7 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
             # No frontmatter here
         "},
     );
+
     write_skill(
         &global_root,
         "deploy",
@@ -293,6 +295,7 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
             Global body.
         "},
     );
+
     write_skill(
         &global_root,
         "review",
@@ -391,6 +394,7 @@ fn discover_deduplicates_symlinked_roots_preserving_first_seen_path() {
 #[test]
 fn registry_filters_always_active_and_matching_skills_deterministically() {
     let temp = TempDir::new().expect("tempdir");
+
     write_skill(
         temp.path(),
         "always-b",
@@ -404,6 +408,7 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             Always B body.
         "},
     );
+
     write_skill(
         temp.path(),
         "always-a",
@@ -417,6 +422,7 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             Always A body.
         "},
     );
+
     write_skill(
         temp.path(),
         "rust-files",
@@ -432,6 +438,7 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             Rust body.
         "},
     );
+
     write_skill(
         temp.path(),
         "edit-guard",
