@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-This guide covers switching from Pi (`earendil-works/pi`) or Oh-My-Pi (`can1357/oh-my-pi`, `OMP`) to `oxide-code` (`ox`). Both ecosystems value a minimal core and direct system-prompt control, while `ox` enforces a strict out-of-process boundary and a native Rust runtime.
+This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both ecosystems value a minimal core and direct system-prompt control, while `ox` enforces a strict out-of-process boundary and a native Rust runtime.
 
 ## Why Switch
 
@@ -71,6 +71,7 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
+[Oh-My-Pi]: https://github.com/can1357/oh-my-pi
 [oh-my-pi-12664]: https://github.com/can1357/oh-my-pi/issues/12664
 [oh-my-pi-13926]: https://github.com/can1357/oh-my-pi/issues/13926
 [oh-my-pi-15119]: https://github.com/can1357/oh-my-pi/issues/15119
@@ -84,6 +85,7 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [oh-my-pi-8058]: https://github.com/can1357/oh-my-pi/issues/8058
 [oh-my-pi-8486]: https://github.com/can1357/oh-my-pi/issues/8486
 [Performance]: ../../reference/core/performance.md
+[Pi]: https://github.com/earendil-works/pi
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md
 [Sessions]: ../../reference/core/sessions.md

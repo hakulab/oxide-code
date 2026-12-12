@@ -5,7 +5,7 @@ sidebar:
   order: 6
 ---
 
-This guide covers switching from DeepSeek Harness (`deepseek-ai/deepseek-harness`, `DSH`) to `oxide-code` (`ox`), focusing on native terminal stability, configuration safety, security boundaries, and plugin protocol stability.
+This guide covers switching from [DeepSeek Harness] to `oxide-code` (`ox`), focusing on native terminal stability, configuration safety, security boundaries, and plugin protocol stability.
 
 ## Why Switch
 
@@ -58,6 +58,7 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
+[DeepSeek Harness]: https://github.com/deepseek-ai/deepseek-harness
 [dsh-11074]: https://github.com/deepseek-ai/deepseek-harness/discussions/11074
 [dsh-13597]: https://github.com/deepseek-ai/deepseek-harness/discussions/13597
 [dsh-13748]: https://github.com/deepseek-ai/deepseek-harness/discussions/13748

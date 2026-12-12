@@ -5,7 +5,7 @@ sidebar:
   order: 3
 ---
 
-This guide covers switching from Codex CLI (`openai/codex`) to `oxide-code` (`ox`), focusing on rewind ergonomics, daemon-free operation, read-only configuration, and plugin authoring.
+This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on rewind ergonomics, daemon-free operation, read-only configuration, and plugin authoring.
 
 ## Why Switch
 
@@ -62,6 +62,7 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 
 [Building Plugins]: ../building-plugins.md
 [CLI]: ../../reference/core/cli.md
+[Codex CLI]: https://github.com/openai/codex
 [codex-11626]: https://github.com/openai/codex/issues/11626
 [codex-14708]: https://github.com/openai/codex/issues/14708
 [codex-26348]: https://github.com/openai/codex/issues/26348

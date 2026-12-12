@@ -5,7 +5,7 @@ sidebar:
   order: 5
 ---
 
-This guide covers switching from OpenCode (`anomalyco/opencode`) and Oh-My-OpenAgent (`code-yeongyu/oh-my-openagent`, `OMO`) to `oxide-code` (`ox`).
+This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] to `oxide-code` (`ox`).
 
 ## Why Switch
 
@@ -67,6 +67,7 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
+[Oh-My-OpenAgent]: https://github.com/code-yeongyu/oh-my-openagent
 [omo-10305]: https://github.com/code-yeongyu/oh-my-openagent/issues/10305
 [omo-3250]: https://github.com/code-yeongyu/oh-my-openagent/issues/3250
 [omo-379]: https://github.com/code-yeongyu/oh-my-openagent/issues/379
@@ -74,6 +75,7 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [omo-465]: https://github.com/code-yeongyu/oh-my-openagent/issues/465
 [omo-951]: https://github.com/code-yeongyu/oh-my-openagent/issues/951
 [omo-slim]: https://github.com/alvinunreal/oh-my-opencode-slim
+[OpenCode]: https://github.com/anomalyco/opencode
 [opencode-16697]: https://github.com/anomalyco/opencode/issues/16697
 [opencode-20695]: https://github.com/anomalyco/opencode/issues/20695
 [opencode-21098]: https://github.com/anomalyco/opencode/issues/21098

@@ -5,7 +5,7 @@ sidebar:
   order: 2
 ---
 
-This guide covers switching from Claude Code (`anthropics/claude-code`) to `oxide-code` (`ox`), including the everyday pain points `ox` resolves, file and concept mappings, and how to migrate automatically with a project-scope agent skill.
+This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including the everyday pain points `ox` resolves, file and concept mappings, and how to migrate automatically with a project-scope agent skill.
 
 ## Why Switch
 
@@ -69,6 +69,7 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 - **Declarative distribution**: Bundle plugins, skills, profiles, hooks, and `AGENTS.md` into a directory and include it in `package_roots` without a centralized marketplace manifest (see [Configuration]).
 
 [Building Plugins]: ../building-plugins.md
+[Claude Code]: https://github.com/anthropics/claude-code
 [claude-code-107757]: https://github.com/anthropics/claude-code/issues/107757
 [claude-code-24644]: https://github.com/anthropics/claude-code/issues/24644
 [claude-code-34178]: https://github.com/anthropics/claude-code/issues/34178

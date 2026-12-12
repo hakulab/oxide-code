@@ -9,13 +9,13 @@ sidebar:
 
 ## At a Glance
 
-| Dimension              | `oxide-code` (`ox`)                                                                 | Claude Code                                              | Codex CLI                                | Pi / OMP                          | OpenCode                                    | DSH                                     |
-| ---------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------- | --------------------------------- | ------------------------------------------- | --------------------------------------- |
-| Runtime                | Native Rust                                                                         | Bundled Bun (closed-source)                              | Native monolith + background daemon      | Bun / TypeScript                  | Bun / TypeScript                            | Electron / V8 (4 GB heap ceiling)       |
-| ACP & Headless         | Native `ox acp` + `ox run`                                                          | Headless `-p`, no native ACP                             | `codex exec` with `--output-schema`      | Headless CLI                      | Server + Web UI + CLI                       | Desktop GUI, no official TUI            |
-| Config Hygiene         | Read-only layered TOML, XDG-clean, follows symlinks                                 | Mutates `settings.json`, `EROFS` on symlinks             | Mutates `config.toml` with trust state   | Mutable JS / JSON config          | JSON config + `node_modules` in `~/.config` | Mutable YAML / GUI write-back           |
-| Extension Boundary     | Out-of-process `ox-protocol` v1 stdio NDJSON-RPC 2.0                                | Hooks + in-process JS mods + MCP                         | Declarative plugin bundles + hooks + MCP | In-process TS / `jiti` extensions | In-process Bun / Effect-TS plugins          | In-process Cordis plugins               |
-| Skill / Prompt Control | Layered `AGENTS.md`, deterministic `on-files` / `on-tools` `SKILL.md`, deferred MCP | `CLAUDE.md`, heuristic skill triggers, eager MCP schemas | `AGENTS.md`, skills, 32 KiB truncation   | Lean Pi prompt vs ~40K OMP prompt | `AGENTS.md`, heavy OMO orchestration layer  | 1-level skill scan, 110 KB catalog copy |
+| Dimension              | `oxide-code` (`ox`)                                                                 | [Claude Code]                                            | [Codex CLI]                              | [Pi] / [OMP]                      | [OpenCode]                                   | [DSH]                                   |
+| ---------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------- | --------------------------------- | -------------------------------------------- | --------------------------------------- |
+| Runtime                | Native Rust                                                                         | Bundled Bun (closed-source)                              | Native monolith + background daemon      | Bun / TypeScript                  | Bun / TypeScript                             | Electron / V8 (4 GB heap ceiling)       |
+| ACP & Headless         | Native `ox acp` + `ox run`                                                          | Headless `-p`, no native ACP                             | `codex exec` with `--output-schema`      | Headless CLI                      | Server + Web UI + CLI                        | Desktop GUI, no official TUI            |
+| Config Hygiene         | Read-only layered TOML, XDG-clean, follows symlinks                                 | Mutates `settings.json`, `EROFS` on symlinks             | Mutates `config.toml` with trust state   | Mutable JS / JSON config          | JSON config + `node_modules` in `~/.config`  | Mutable YAML / GUI write-back           |
+| Extension Boundary     | Out-of-process `ox-protocol` v1 stdio NDJSON-RPC 2.0                                | Hooks + in-process JS mods + MCP                         | Declarative plugin bundles + hooks + MCP | In-process TS / `jiti` extensions | In-process Bun / Effect-TS plugins           | In-process Cordis plugins               |
+| Skill / Prompt Control | Layered `AGENTS.md`, deterministic `on-files` / `on-tools` `SKILL.md`, deferred MCP | `CLAUDE.md`, heuristic skill triggers, eager MCP schemas | `AGENTS.md`, skills, 32 KiB truncation   | Lean Pi prompt vs ~40K OMP prompt | `AGENTS.md`, heavy [OMO] orchestration layer | 1-level skill scan, 110 KB catalog copy |
 
 ## End-User Perspective
 
@@ -54,8 +54,11 @@ Each skill scans local configs and session stores, presents a concise migration 
 
 [Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
+[Claude Code]: https://github.com/anthropics/claude-code
+[Codex CLI]: https://github.com/openai/codex
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
+[DSH]: https://github.com/deepseek-ai/deepseek-harness
 [Getting Started]: ../getting-started.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Migrating from Claude Code]: from-claude-code.md
@@ -64,7 +67,11 @@ Each skill scans local configs and session stores, presents a concise migration 
 [Migrating from OpenCode]: from-opencode.md
 [Migrating from Pi / OMP]: from-pi.md
 [Nix]: ../nix.md
+[OMO]: https://github.com/code-yeongyu/oh-my-openagent
+[OMP]: https://github.com/can1357/oh-my-pi
+[OpenCode]: https://github.com/anomalyco/opencode
 [Performance]: ../../reference/core/performance.md
+[Pi]: https://github.com/earendil-works/pi
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md
 [Project Trust]: ../../reference/core/trust.md
