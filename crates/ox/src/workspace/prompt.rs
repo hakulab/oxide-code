@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ox_core::agent::SystemPromptRefresher;
-use ox_core::memory::{MemoryConfig, MemoryStore};
 use ox_core::prompt::{AGENTS_FILENAME, PromptSection, SystemPromptBuilder, load_instructions};
 use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
@@ -16,7 +15,6 @@ pub(super) struct SystemPromptInputs {
     pub(super) model: Option<String>,
     pub(super) instruction_files: Vec<PathBuf>,
     pub(super) explicit_system: Option<String>,
-    pub(super) memory_cfg: MemoryConfig,
     pub(super) skills: Arc<SkillRegistry>,
     pub(super) plugin_sections: Vec<PromptSection>,
     pub(super) prompt_dirs: Vec<PathBuf>,
@@ -95,13 +93,6 @@ fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
         builder = builder.with_section("instructions", instruction_parts.join("\n\n"));
     }
 
-    if let Ok(store) = MemoryStore::resolve(&inputs.workdir, &inputs.memory_cfg)
-        && (inputs.trust == TrustDecision::Allowed || !store.dir().starts_with(&inputs.workdir))
-        && let Some(memory) = store.prompt_section()
-    {
-        builder = builder.with_section("memory", memory);
-    }
-
     let mut skill_parts = Vec::new();
     if let Some(always_skills) = inputs.skills.always_active_prompt() {
         skill_parts.push(always_skills);
@@ -166,7 +157,6 @@ mod tests {
     use std::sync::Arc;
 
     use indoc::{formatdoc, indoc};
-    use ox_core::memory::{MemoryConfig, MemoryMode};
     use ox_core::skills::SkillRegistry;
     use ox_core::test_support::TEST_MODEL;
     use ox_core::trust::TrustDecision;
@@ -175,12 +165,8 @@ mod tests {
     use super::{SystemPromptInputs, assemble_skill_roots, build_system_prompt, discover_skills};
 
     #[test]
-    fn build_system_prompt_assembles_instructions_memory_skills_and_trust_gated_overrides() {
+    fn build_system_prompt_assembles_instructions_skills_and_trust_gated_overrides() {
         let dir = TempDir::new().expect("create temp workspace");
-        let memory_dir = dir.path().join(".ox").join("memory");
-        std::fs::create_dir_all(&memory_dir).expect("create memory dir");
-        std::fs::write(memory_dir.join("MEMORY.md"), "- Remember clippy rules\n")
-            .expect("write MEMORY.md");
 
         let skill_dir = dir.path().join(".ox").join("skills").join("demo");
         std::fs::create_dir_all(&skill_dir).expect("create skill dir");
@@ -204,11 +190,6 @@ mod tests {
         )
         .expect("write prompt override");
 
-        let memory_cfg = MemoryConfig {
-            mode: MemoryMode::Local,
-            dir: None,
-        };
-
         let trusted_skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
         assert!(trusted_skills.get("demo").is_some());
         let trusted_prompt = build_system_prompt(&SystemPromptInputs {
@@ -217,7 +198,6 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files: Vec::new(),
             explicit_system: Some("Base instructions".to_owned()),
-            memory_cfg: memory_cfg.clone(),
             skills: trusted_skills,
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
@@ -228,7 +208,6 @@ mod tests {
             dir.path().display()
         )));
         assert!(!trusted_prompt.contains("Base instructions"));
-        assert!(trusted_prompt.contains("Remember clippy rules"));
         assert!(trusted_prompt.contains("- demo: Demo skill"));
 
         let untrusted_skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
@@ -239,7 +218,6 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files: Vec::new(),
             explicit_system: Some("Base instructions".to_owned()),
-            memory_cfg,
             skills: untrusted_skills,
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
@@ -247,7 +225,6 @@ mod tests {
         .expect("non-empty prompt");
         assert!(untrusted_prompt.contains("Base instructions"));
         assert!(!untrusted_prompt.contains("Overridden base"));
-        assert!(!untrusted_prompt.contains("Remember clippy rules"));
     }
 
     #[test]
@@ -259,10 +236,6 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files: Vec::new(),
             explicit_system: Some("   \n\t ".to_owned()),
-            memory_cfg: MemoryConfig {
-                mode: MemoryMode::Local,
-                dir: None,
-            },
             skills: Arc::new(SkillRegistry::new()),
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
@@ -313,10 +286,6 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files: Vec::new(),
             explicit_system: None,
-            memory_cfg: MemoryConfig {
-                mode: MemoryMode::Local,
-                dir: None,
-            },
             skills: Arc::clone(&skills),
             plugin_sections: Vec::new(),
             prompt_dirs: Vec::new(),
@@ -620,10 +589,6 @@ mod tests {
             model: Some(TEST_MODEL.to_owned()),
             instruction_files,
             explicit_system: Some("CLI_SYSTEM".to_owned()),
-            memory_cfg: MemoryConfig {
-                mode: MemoryMode::Local,
-                dir: None,
-            },
             skills: Arc::new(SkillRegistry::new()),
             plugin_sections: Vec::new(),
             prompt_dirs,

@@ -159,7 +159,7 @@ pub(crate) struct WorkspaceArgs {
     #[arg(long, value_parser = clap::builder::RangedU64ValueParser::<usize>::new().range(1..))]
     pub(crate) max_turns: Option<usize>,
     /// Trust the working directory (enables project-local AGENTS.md, skills, profiles, MCP
-    /// configs, memory, models, and prompts).
+    /// configs, models, and prompts).
     #[arg(long)]
     pub(crate) trust: bool,
 }

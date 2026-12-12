@@ -46,7 +46,7 @@ Merge behavior depends on value kind:
 
 - **Named maps** (`providers`, `models`, `profiles`): replace whole entries by key.
 - **Lists** (`hooks`, `plugins`): append in order (`package_roots` appends unique entries).
-- **Nested tables** (`[tui]`, `[statusline]`, `[compaction]`, `[attachments]`, `[memory]`, `[keybindings]`): merge recursively by key.
+- **Nested tables** (`[tui]`, `[statusline]`, `[compaction]`, `[attachments]`, `[keybindings]`): merge recursively by key.
 - **Scalars** (`default_model`, `max_stop_blocks`, `theme`): take the highest-precedence non-empty value.
 
 ## Package Roots
@@ -76,7 +76,7 @@ Package roots follow these rules:
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
 - **Reusable definitions**: Package roots supply named providers, models, profiles, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
-- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `[memory]`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
+- **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
 ## Example
 
@@ -200,10 +200,6 @@ Both top-level CLI (`--profile <name>`) and `invoke_subagent` resolve profiles s
 
 ## Agent Behavior
 
-### `[memory]`
-
-Optional per-project memory directory settings. See [Project Memory] for the field schema, storage layout, and prompt injection behavior.
-
 ### `[attachments]`
 
 Optional multimodal attachment resolution settings controlling how non-text attachments are validated, passed through natively, or converted by plugins.
@@ -264,7 +260,6 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
 [Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
-[Project Memory]: ../extensions/memory.md#configuration
 [Provider Flags]: cli.md#provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
 [Skills]: ../extensions/skills.md

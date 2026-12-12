@@ -21,7 +21,7 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
   - Avoids OMP's [silent prompt loss under SQLite WAL contention][oh-my-pi-13926], [`/resume` hangs][oh-my-pi-8486], [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), [severe typing and scroll stutter][oh-my-pi-12423], [UI stalls during thought streams][oh-my-pi-3629], [broken upstream Pi extension compatibility][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` and `linkedom` CJS loads][oh-my-pi-5658], and [community plugin ESM resolution failures][oh-my-pi-6173].
 
-- **Official plugins included with declarative `package_roots`**: `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`, and `ox-plugin-statusline` ship alongside `ox` as standalone executables outside `ox-core`.
+- **Official plugins included with declarative `package_roots`**: `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`, and `ox-plugin-statusline` run as standalone executables outside `ox-core`.
 
   - Bundle shared configs, skills, profiles, themes, and plugins in read-only `package_roots` directories without assembling fragile in-process extension packs.
   - External model catalog and pricing sync[^model-catalog] and an official Pi / OMP extension bridge plugin[^pi-bridge] are planned outside `ox-core` following [Architectural Principles].
@@ -33,7 +33,7 @@ Each Pi and OMP concept maps onto `ox`'s orthogonal core primitives or out-of-pr
 | Pi / OMP                      | `oxide-code` (`ox`)                                                                         | Notes                                                                                               |
 | ----------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Multi-provider models / packs | `[providers]`, `[models]`, `package_roots` ([Configuration], [Models])                      | Cross-provider `[profiles]`, read-only bundle directories, and planned catalog sync[^model-catalog] |
-| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `memory`, `skills`, or plugin sections with `{{default}}`                  |
+| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `skills`, or plugin sections with `{{default}}`                            |
 | Skills (`SKILL.md`)           | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`                              |
 | Prompt templates              | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked as `/<name> [args]` in the TUI                                                              |
 | Subagents / roles             | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                      |

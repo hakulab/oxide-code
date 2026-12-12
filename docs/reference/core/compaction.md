@@ -42,7 +42,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 Critical session state is reconstructed deterministically alongside the model-generated summary:
 
-- **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, project memory index, and `always` skills current.
+- **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, and `always` skills current.
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt and passed to the compaction plugin via `active_skills`:
 

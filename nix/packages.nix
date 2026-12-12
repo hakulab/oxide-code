@@ -7,6 +7,7 @@
   rustPlatform,
   version,
   src,
+  externalPluginPackages ? { },
 }:
 let
   mkPackage =
@@ -54,14 +55,18 @@ let
     ];
   };
 
-  pluginPackages = pkgs.lib.mapAttrs (
+  workspacePlugins = pkgs.lib.filterAttrs (_: plugin: !(plugin.external or false)) plugins;
+
+  workspacePluginPackages = pkgs.lib.mapAttrs (
     pname: plugin:
     mkPackage {
       inherit pname;
       inherit (plugin) description;
       buildInputs = extraBuildInputs.${pname} or [ ];
     }
-  ) plugins;
+  ) workspacePlugins;
+
+  pluginPackages = workspacePluginPackages // externalPluginPackages;
 
   oxWithPlugins = pkgs.symlinkJoin {
     name = "ox-${version}";

@@ -25,6 +25,15 @@
       url = "github:hakulab/devkit/v6";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+
+    agent-memory = {
+      url = "github:hakulab/agent-memory";
+      inputs = {
+        nixpkgs.follows = "nixpkgs";
+        devkit.follows = "devkit";
+        rust-overlay.follows = "rust-overlay";
+      };
+    };
   };
 
   # ------------------------------------------------------------------------------------------------
@@ -36,6 +45,7 @@
       nixpkgs,
       rust-overlay,
       devkit,
+      agent-memory,
     }:
     let
       cargoToml = builtins.fromTOML (builtins.readFile ./Cargo.toml);
@@ -107,6 +117,9 @@
             version
             ;
           src = pkgs.lib.cleanSource ./.;
+          externalPluginPackages = {
+            ox-plugin-memory = agent-memory.packages.${system}.ox-plugin-memory;
+          };
         };
 
         # ------------------------------------------------------------------------------------------

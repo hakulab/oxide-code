@@ -52,6 +52,12 @@ const OFFICIAL_PLUGINS: &[OfficialPluginSpec] = &[
         default_timeout_ms: None,
     },
     OfficialPluginSpec {
+        name: "memory",
+        binary: "ox-plugin-memory",
+        policy: AutoEnablePolicy::Always,
+        default_timeout_ms: None,
+    },
+    OfficialPluginSpec {
         name: "stats",
         binary: "ox-plugin-stats",
         policy: AutoEnablePolicy::Always,
@@ -442,7 +448,6 @@ mod tests {
     use ox_core::agent::{DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
     use ox_core::client::{ClientError, EventStream, Request, Wire};
     use ox_core::hooks::HookRunner;
-    use ox_core::memory::MemoryConfig;
     use ox_core::plugin::{HostCallback, PluginConfig, PluginManifest};
     use ox_core::prompt::PromptSection;
     use ox_core::test_support::{ScriptedPlugin, ScriptedReply, TEST_MODEL};
@@ -697,6 +702,56 @@ mod tests {
             super::resolve_effective_plugins_with_ctx(&force_enabled, &no_files_ctx);
         assert_eq!(forced_resolved.len(), 1);
         assert_eq!(forced_resolved[0].command, vec![mcp_bin_str]);
+    }
+
+    #[test]
+    fn resolve_effective_plugins_auto_enables_memory_and_supports_opt_out_and_override() {
+        let workdir = TempDir::new().expect("workdir");
+        let exe_dir = TempDir::new().expect("exe dir");
+        let memory_bin = write_executable(exe_dir.path(), "ox-plugin-memory");
+        let memory_bin_str = memory_bin.to_string_lossy().into_owned();
+
+        let ctx = super::PluginDiscoveryContext {
+            workdir: workdir.path(),
+            trust: TrustDecision::Untrusted,
+            exe_dir: Some(exe_dir.path()),
+            path_env: None,
+            xdg_config_home: None,
+        };
+
+        let auto = super::resolve_effective_plugins_with_ctx(&[], &ctx);
+        assert_eq!(auto.len(), 1);
+        assert_eq!(auto[0].name, "memory");
+        assert_eq!(auto[0].command, vec![memory_bin_str]);
+        assert_eq!(auto[0].timeout_ms, None);
+
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry("memory")
+        }];
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&disabled, &ctx),
+            []
+        );
+
+        let custom = vec![PluginConfig {
+            command: vec!["/custom/memory".to_owned()],
+            ..plugin_entry("memory")
+        }];
+        let overridden = super::resolve_effective_plugins_with_ctx(&custom, &ctx);
+        assert_eq!(overridden.len(), 1);
+        assert_eq!(overridden[0].name, "memory");
+        assert_eq!(overridden[0].command, vec!["/custom/memory"]);
+        assert_eq!(overridden[0].timeout_ms, None);
+
+        let missing_ctx = super::PluginDiscoveryContext {
+            exe_dir: None,
+            ..ctx
+        };
+        assert_eq!(
+            super::resolve_effective_plugins_with_ctx(&[], &missing_ctx),
+            []
+        );
     }
 
     #[test]
@@ -1146,7 +1201,6 @@ mod tests {
             model: None,
             instruction_files: Vec::new(),
             explicit_system: None,
-            memory_cfg: MemoryConfig::default(),
             skills: Arc::clone(&skills),
             plugin_sections: sections.clone(),
             prompt_dirs: Vec::new(),
@@ -1162,7 +1216,6 @@ mod tests {
             model: None,
             instruction_files: Vec::new(),
             explicit_system: None,
-            memory_cfg: MemoryConfig::default(),
             skills,
             plugin_sections: sections,
             prompt_dirs: Vec::new(),

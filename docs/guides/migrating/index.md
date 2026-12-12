@@ -29,7 +29,7 @@ sidebar:
 `ox` moves every extension surface across an out-of-process stdio newline-delimited JSON-RPC 2.0 (`NDJSON`) boundary defined by [`ox-protocol`][Plugin Protocol]:
 
 - **Process isolation in any language**: Write plugins in Rust, Python, TypeScript, Go, or shell scripts. A plugin crash terminates only its child process, and stderr logs cleanly to `$XDG_STATE_HOME/ox/logs/ox.log`.
-- **Same contract for official and third-party plugins**: Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`) ship as standalone executables using the same wire protocol as third-party code (see [Building Plugins]).
+- **Same contract for official and third-party plugins**: Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`) ship as standalone executables using the same wire protocol as third-party code (see [Building Plugins]).
 - **Single protocol across surfaces**: One executable can register tools, slash commands, lifecycle hooks, prompt sections, compaction handlers, and fullscreen ANSI SGR views under host-enforced `timeout_ms` and `$/cancelRequest` (see [Plugin UI]).
 
 ## Migrate with an Agent Skill

@@ -51,20 +51,20 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 | [Hooks]           | Out-of-process command hooks, lifecycle events, and error policy |
 | [Skills]          | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
 | [Subagents]       | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
-| [Memory]          | Per-project Markdown memory directory and prompt index injection |
 | [ACP]             | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
 
 ### Official Plugins
 
-| Document                                       | Topic                                                                  |
-| ---------------------------------------------- | ---------------------------------------------------------------------- |
-| [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules          |
-| [`ox-plugin-compaction`][ox-plugin-compaction] | `ox-plugin-compaction` summarization, file tracking, and prompt config |
-| [`ox-plugin-guard`][ox-plugin-guard]           | `ox-plugin-guard` declarative TOML prompt and agent lifecycle hooks    |
-| [`ox-plugin-mcp`][ox-plugin-mcp]               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration     |
-| [`ox-plugin-stats`][ox-plugin-stats]           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports  |
-| [`ox-plugin-statusline`][ox-plugin-statusline] | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC  |
-| [`ox-plugin-tools`][ox-plugin-tools]           | `ox-plugin-tools` core `read`, `write`, `edit`, and `bash` tools       |
+| Document                                       | Topic                                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------------ |
+| [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules            |
+| [`ox-plugin-compaction`][ox-plugin-compaction] | `ox-plugin-compaction` summarization, file tracking, and prompt config   |
+| [`ox-plugin-guard`][ox-plugin-guard]           | `ox-plugin-guard` declarative TOML prompt and agent lifecycle hooks      |
+| [`ox-plugin-mcp`][ox-plugin-mcp]               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration       |
+| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`) |
+| [`ox-plugin-stats`][ox-plugin-stats]           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports    |
+| [`ox-plugin-statusline`][ox-plugin-statusline] | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC    |
+| [`ox-plugin-tools`][ox-plugin-tools]           | `ox-plugin-tools` core `read`, `write`, `edit`, and `bash` tools         |
 
 ## Architecture
 
@@ -91,7 +91,6 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [Getting Started]: guides/getting-started.md
 [Hooks]: reference/extensions/hooks.md
 [Keybindings]: reference/tui/keybindings.md
-[Memory]: reference/extensions/memory.md
 [Models]: reference/core/models.md
 [Nix]: guides/nix.md
 [Official Plugins]: reference/plugins/index.md
@@ -99,6 +98,7 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [ox-plugin-compaction]: ../plugins/ox-plugin-compaction/README.md
 [ox-plugin-guard]: ../plugins/ox-plugin-guard/README.md
 [ox-plugin-mcp]: ../plugins/ox-plugin-mcp/README.md
+[ox-plugin-memory]: https://github.com/hakulab/agent-memory
 [ox-plugin-stats]: ../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md

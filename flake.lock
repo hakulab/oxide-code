@@ -1,5 +1,31 @@
 {
   "nodes": {
+    "agent-memory": {
+      "inputs": {
+        "devkit": [
+          "devkit"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "rust-overlay": [
+          "rust-overlay"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797111993,
+        "narHash": "sha256-nxL1zya6Q5zWSj68jHH3K6xgEs+jvqs2025wKiJf2g8=",
+        "owner": "hakulab",
+        "repo": "agent-memory",
+        "rev": "0dbbcdae39dab69e46263aae1acc579883a10021",
+        "type": "github"
+      },
+      "original": {
+        "owner": "hakulab",
+        "repo": "agent-memory",
+        "type": "github"
+      }
+    },
     "devkit": {
       "inputs": {
         "git-hooks-nix": "git-hooks-nix",
@@ -95,6 +121,7 @@
     },
     "root": {
       "inputs": {
+        "agent-memory": "agent-memory",
         "devkit": "devkit",
         "nixpkgs": "nixpkgs",
         "rust-overlay": "rust-overlay"

@@ -13,7 +13,6 @@ use ox_core::config::{
     ProviderConfig, ProviderWire, discover_profiles_in_dir,
 };
 use ox_core::hooks::HookConfig;
-use ox_core::memory::MemoryConfig;
 use ox_core::plugin::PluginConfig;
 use ox_core::prompt::AGENTS_FILENAME;
 use ox_core::subagent::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
@@ -38,7 +37,6 @@ pub(crate) struct WorkspaceExtensions {
     pub(crate) hooks: Vec<HookConfig>,
     pub(crate) max_stop_blocks: Option<usize>,
     pub(crate) plugins: Vec<PluginConfig>,
-    pub(crate) memory: MemoryConfig,
     pub(crate) attachments: AttachmentsConfig,
     pub(crate) compaction: CompactionConfig,
     pub(crate) user_skills_dir: Option<PathBuf>,
@@ -392,7 +390,6 @@ fn resolve_runtime_from_config(
             hooks: cfg.hooks,
             max_stop_blocks: cfg.max_stop_blocks,
             plugins: cfg.plugins,
-            memory: cfg.memory,
             attachments: cfg.attachments,
             compaction: cfg.compaction,
             user_skills_dir,

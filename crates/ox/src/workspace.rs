@@ -164,7 +164,6 @@ impl WorkspaceRuntime {
             model: Some(agent_cfg.model.clone()),
             instruction_files: self.runtime.extensions.instruction_files.clone(),
             explicit_system: agent_cfg.system.clone(),
-            memory_cfg: self.runtime.extensions.memory.clone(),
             skills: Arc::clone(&skills),
             plugin_sections: plugins.prompt_sections.clone(),
             prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),

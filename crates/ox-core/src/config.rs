@@ -12,7 +12,6 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::hooks::HookConfig;
-use crate::memory::{MemoryConfig, MemoryMode};
 use crate::plugin::PluginConfig;
 
 pub use compaction::{
@@ -202,9 +201,6 @@ pub struct Config {
     /// Optional long-lived stdio JSON-RPC plugins.
     #[serde(default)]
     pub plugins: Vec<PluginConfig>,
-    /// Per-project memory directory configuration.
-    #[serde(default)]
-    pub memory: MemoryConfig,
     /// Multimodal attachment resolution configuration (`[attachments]` in `config.toml`).
     #[serde(default)]
     pub attachments: AttachmentsConfig,
@@ -228,8 +224,8 @@ impl Config {
     ///   overlay arrays and non-table values replacing base entries.
     /// - `package_roots` appends unique paths while preserving first-seen order.
     /// - Lists (`hooks`, `plugins`) append overlay items in order.
-    /// - `memory`, `attachments`, and `compaction` override individual fields when explicitly set,
-    ///   and `attachments.converters` merges by key.
+    /// - `attachments` and `compaction` override individual fields when explicitly set, and
+    ///   `attachments.converters` merges by key.
     pub fn merge(&mut self, overlay: Self) {
         self.providers.extend(overlay.providers);
         self.models.extend(overlay.models);
@@ -257,13 +253,6 @@ impl Config {
 
         self.hooks.extend(overlay.hooks);
         self.plugins.extend(overlay.plugins);
-
-        if overlay.memory.mode != MemoryMode::default() {
-            self.memory.mode = overlay.memory.mode;
-        }
-        if overlay.memory.dir.is_some() {
-            self.memory.dir = overlay.memory.dir;
-        }
 
         if overlay.attachments.policy != AttachmentPolicy::default() {
             self.attachments.policy = overlay.attachments.policy;
@@ -343,7 +332,6 @@ mod tests {
 
     use super::*;
     use crate::client::ReasoningEffort;
-    use crate::memory::MemoryMode;
     use crate::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
     #[test]
@@ -422,34 +410,6 @@ mod tests {
             cfg.plugins[0].env.get("DEMO_FLAG").map(String::as_str),
             Some("1")
         );
-    }
-
-    #[test]
-    fn merge_preserves_local_memory_mode_on_default_overlay_and_overrides_on_local() {
-        let mut local_base = Config {
-            memory: MemoryConfig {
-                mode: MemoryMode::Local,
-                dir: Some(PathBuf::from(".ox/mem")),
-            },
-            ..Config::default()
-        };
-
-        local_base.merge(Config::default());
-        assert_eq!(local_base.memory.mode, MemoryMode::Local);
-        assert_eq!(local_base.memory.dir, Some(PathBuf::from(".ox/mem")));
-
-        let mut global_base = Config::default();
-        let local_overlay = Config {
-            memory: MemoryConfig {
-                mode: MemoryMode::Local,
-                dir: Some(PathBuf::from(".ox/override")),
-            },
-            ..Config::default()
-        };
-
-        global_base.merge(local_overlay);
-        assert_eq!(global_base.memory.mode, MemoryMode::Local);
-        assert_eq!(global_base.memory.dir, Some(PathBuf::from(".ox/override")));
     }
 
     #[test]

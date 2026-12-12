@@ -12,7 +12,7 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **Instructions**: Repository-level `AGENTS.md` at the workspace root (see [System Prompt]).
 - **Skills**: `.agents/skills/` and `.ox/skills/` (see [Skills]).
 - **Agent profiles**: Project-local TOML and Markdown profiles under `.ox/profiles/` (see [Configuration] and [Subagents]).
-- **Local memory**: Local memory directories under the working directory, whether from `memory.mode = "local"` or a relative `[memory].dir` (see [Memory]).
+- **Plugin prompt sections**: Plugins receive `trusted` in `prompt/sections` requests so external plugins (such as `ox-plugin-memory`) can gate workspace-local resources (see [Plugin Methods]).
 - **System prompt overrides**: Markdown overrides under `.ox/prompts/` (see [System Prompt]).
 - **Model catalog overrides**: Project-local model definitions in `.ox/models.toml` (see [Models]).
 - **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
@@ -48,8 +48,8 @@ trusted_roots = [
 [Configuration]: configuration.md#profiles
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
-[Memory]: ../extensions/memory.md
 [Models]: models.md
+[Plugin Methods]: ../extensions/plugin-methods.md
 [Skills]: ../extensions/skills.md
 [Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md
