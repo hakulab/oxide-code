@@ -76,7 +76,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.
 
-- `ox sessions list`: List persisted sessions ordered by last update time.
+- `ox sessions list`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]`.
 
 - `ox sessions show <id>`: Print messages for a persisted session (displays the active post-compaction history by default):
 

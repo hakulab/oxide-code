@@ -2,7 +2,7 @@ use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
-use ox_core::test_support::SessionSeed;
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
@@ -213,6 +213,52 @@ fn render_fullscreen_resume_omits_dividers_on_short_terminals() {
 
     // Height 5 gives content_area.height == 4, restoring both top and bottom dividers.
     assert_snapshot!(render_snapshot(&app, 110, 5));
+}
+
+#[test]
+fn render_fullscreen_resume_collapsible_tree_and_compacted_epochs() {
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-root")
+        .title("Auth Refactor")
+        .working_dir("/work/ox")
+        .messages([
+            Message::user("early auth prompt"),
+            Message::assistant("early auth reply"),
+            Message::user("active prompt"),
+            Message::assistant("active reply"),
+        ])]);
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .record_compaction("s-root", 1, "Compacted early auth", "manual")
+            .unwrap();
+        guard
+            .create_child_session(
+                "s-branch",
+                "OAuth Side Chat",
+                TEST_MODEL,
+                "/work/ox",
+                "s-root",
+            )
+            .unwrap();
+    }
+    app = app.with_cwd("/work/ox").with_session_id("s-root");
+
+    type_text(&mut app, "/resume");
+    app.handle_key(key(KeyCode::Enter));
+
+    let collapsed = render_snapshot(&app, 110, 14);
+
+    app.handle_key(key(KeyCode::Right));
+    let expanded = render_snapshot(&app, 110, 14);
+
+    app.handle_key(key(KeyCode::Right));
+    let epoch_selected = render_snapshot(&app, 110, 14);
+
+    assert_snapshot!(render_snapshot_matrix([
+        ("collapsed", collapsed),
+        ("expanded", expanded),
+        ("epoch_selected", epoch_selected),
+    ]));
 }
 
 fn open_ascii_resume_app() -> (App, String) {

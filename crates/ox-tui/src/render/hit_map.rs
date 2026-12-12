@@ -44,6 +44,7 @@ pub(crate) enum HitTarget {
     ResumeListPane,
     ResumePreviewPane,
     ResumeSessionRow(usize),
+    ResumeChevron(usize),
     ResumeScopeToggle,
     ResumeAction(ResumeFooterAction),
     RewindTranscriptPane,

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::session::{ForkPoint, SessionStore, generate_session_id};
+use ox_core::session::{ForkPoint, SessionStore, build_session_tree, generate_session_id};
 
 use crate::SessionShowArgs;
 
@@ -184,14 +184,17 @@ pub(crate) fn persist_new_messages(
     Ok(())
 }
 
-/// Lists persisted sessions ordered by `updated_at` descending.
+/// Lists persisted sessions as a parent-child tree ordered by subtree recency descending.
 pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) -> Result<()> {
-    let sessions = store.list_sessions().context("failed to list sessions")?;
+    let sessions = store
+        .list_session_summaries()
+        .context("failed to list sessions")?;
     if sessions.is_empty() {
         writeln!(stdout, "No sessions found.")?;
         return Ok(());
     }
 
+    let tree = build_session_tree(&sessions);
     let id_width = sessions
         .iter()
         .map(|session| session.id.len())
@@ -211,15 +214,45 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
         "{:<id_width$}  {:<model_width$}  {:<updated_width$}  TITLE",
         "ID", "MODEL", "UPDATED"
     )?;
-    for session in sessions {
+    for node in &tree {
+        let session = &sessions[node.summary_index];
         let updated = format_timestamp_millis(session.updated_at);
+        let prefix = session_tree_prefix(
+            node.depth,
+            &node.ancestor_continuations,
+            node.is_last_sibling,
+        );
+        let compacted_suffix = match session.compaction_count {
+            0 => String::new(),
+            n => format!(" [{n} compacted]"),
+        };
         writeln!(
             stdout,
-            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {}",
+            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {prefix}{}{compacted_suffix}",
             session.id, session.model, updated, session.title
         )?;
     }
     Ok(())
+}
+
+fn session_tree_prefix(
+    depth: usize,
+    ancestor_continuations: &[bool],
+    is_last_sibling: bool,
+) -> String {
+    if depth == 0 {
+        return String::new();
+    }
+    let mut prefix = String::with_capacity(depth * 4);
+    for &continues in ancestor_continuations {
+        prefix.push_str(if continues { "│  " } else { "   " });
+    }
+    prefix.push_str(if is_last_sibling {
+        "└─ "
+    } else {
+        "├─ "
+    });
+    prefix
 }
 
 /// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
@@ -666,6 +699,62 @@ mod tests {
         assert!(output.contains(long_model));
         assert!(output.contains("session-2"));
         assert!(output.contains(TEST_MODEL_ALT));
+    }
+
+    #[test]
+    fn run_sessions_list_renders_tree_connectors_and_epoch_counts() {
+        let store = SessionStore::open_in_memory().expect("open in-memory store");
+        store
+            .create_session("s-root", "Root task", TEST_MODEL, "/tmp")
+            .expect("create root");
+        persist_new_messages(
+            &store,
+            "s-root",
+            &[
+                Message::user("first"),
+                Message::assistant("reply"),
+                Message::user("second"),
+            ],
+        )
+        .expect("persist root messages");
+        store
+            .record_compaction("s-root", 1, "Summary 1", "manual")
+            .expect("record compaction");
+        store
+            .create_child_session("s-branch-a", "Branch A", TEST_MODEL, "/tmp", "s-root")
+            .expect("create branch a");
+        store
+            .create_child_session(
+                "s-branch-a1",
+                "Grandchild A1",
+                TEST_MODEL,
+                "/tmp",
+                "s-branch-a",
+            )
+            .expect("create grandchild");
+        store
+            .create_child_session("s-branch-b", "Branch B", TEST_MODEL, "/tmp", "s-root")
+            .expect("create branch b");
+        persist_new_messages(&store, "s-branch-a1", &[Message::user("latest")])
+            .expect("bump grandchild timestamp");
+
+        let mut stdout = Vec::new();
+        run_sessions_list(&store, &mut stdout).expect("list tree");
+        let output = String::from_utf8(stdout).expect("utf8");
+        let lines: Vec<&str> = output.lines().collect();
+        assert_eq!(lines.len(), 5, "expected header + 4 rows:\n{output}");
+
+        let title_col = lines[0].find("TITLE").expect("TITLE header column");
+        let titles: Vec<&str> = lines[1..].iter().map(|line| &line[title_col..]).collect();
+        assert_eq!(
+            titles,
+            vec![
+                "Root task [1 compacted]",
+                "├─ Branch A",
+                "│  └─ Grandchild A1",
+                "└─ Branch B",
+            ]
+        );
     }
 
     #[test]

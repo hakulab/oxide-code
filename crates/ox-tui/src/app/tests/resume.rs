@@ -1,8 +1,10 @@
 use crossterm::event::KeyCode;
 use ox_core::message::Message;
-use ox_core::test_support::SessionSeed;
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
-use super::super::{App, AppAction, FullscreenMode, ResumeState, TranscriptEntry};
+use super::super::{
+    App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeRow, ResumeState, TranscriptEntry,
+};
 use super::{ctrl, key, test_app, test_app_with_sessions, type_text};
 
 fn resume_state(app: &App) -> &ResumeState {
@@ -347,4 +349,216 @@ fn resume_picker_page_navigation_uses_list_page_size() {
     resume_state(&app).list_page_size.set(0);
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(resume_state(&app).selected, 1);
+}
+
+#[test]
+fn resume_picker_tree_expands_active_ancestors_folds_and_promotes_on_parent_delete() {
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-root-a")
+            .title("Root A")
+            .working_dir("/repo/ox"),
+        SessionSeed::new("s-root-b")
+            .title("Root B")
+            .working_dir("/repo/ox"),
+    ]);
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_child_session("s-child-a", "Child A", TEST_MODEL, "/repo/ox", "s-root-a")
+            .unwrap();
+        guard
+            .create_child_session(
+                "s-grandchild-a",
+                "Grandchild A",
+                TEST_MODEL,
+                "/repo/ox",
+                "s-child-a",
+            )
+            .unwrap();
+        guard
+            .create_child_session("s-child-b", "Child B", TEST_MODEL, "/repo/ox", "s-root-b")
+            .unwrap();
+    }
+    app = app.with_cwd("/repo/ox").with_session_id("s-grandchild-a");
+
+    open_resume_picker(&mut app);
+
+    let state = resume_state(&app);
+    assert!(state.expanded_sessions.contains("s-root-a"));
+    assert!(state.expanded_sessions.contains("s-child-a"));
+    assert!(!state.expanded_sessions.contains("s-root-b"));
+
+    let ids: Vec<&str> = state
+        .filtered_sessions(app.cwd())
+        .into_iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    assert!(ids.contains(&"s-grandchild-a"));
+    assert!(!ids.contains(&"s-child-b"));
+
+    let root_b_idx = ids.iter().position(|&id| id == "s-root-b").unwrap();
+    for _ in 0..root_b_idx {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(
+        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        "s-root-b"
+    );
+
+    app.handle_key(key(KeyCode::Right));
+    assert!(resume_state(&app).expanded_sessions.contains("s-root-b"));
+    assert_eq!(
+        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        "s-root-b"
+    );
+
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(
+        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        "s-child-b"
+    );
+
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(
+        resume_state(&app).selected_session(app.cwd()).unwrap().id,
+        "s-root-b"
+    );
+
+    app.handle_key(key(KeyCode::Left));
+    assert!(!resume_state(&app).expanded_sessions.contains("s-root-b"));
+
+    app.handle_key(ctrl('d'));
+    app.handle_key(key('y'));
+
+    let state = resume_state(&app);
+    let promoted = state
+        .sessions
+        .iter()
+        .find(|s| s.id == "s-child-b")
+        .expect("child-b promoted to root");
+    assert_eq!(promoted.parent_session_id, None);
+    assert!(!state.expanded_sessions.contains("s-root-b"));
+}
+
+#[test]
+fn resume_picker_search_includes_dimmed_ancestors_without_mutating_fold_state() {
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-parent")
+        .title("Auth Refactor")
+        .working_dir("/repo/ox")
+        .messages([Message::user("early"), Message::assistant("reply")])]);
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .record_compaction("s-parent", 1, "Summary of early", "manual")
+            .unwrap();
+        guard
+            .create_child_session(
+                "s-child-match",
+                "OAuth Token Fix",
+                TEST_MODEL,
+                "/repo/ox",
+                "s-parent",
+            )
+            .unwrap();
+    }
+    app = app.with_cwd("/repo/ox").with_session_id("s-parent");
+
+    open_resume_picker(&mut app);
+    assert!(resume_state(&app).expanded_sessions.is_empty());
+
+    type_text(&mut app, "oauth");
+    let state = resume_state(&app);
+    assert!(state.expanded_sessions.is_empty());
+
+    let rows = state.visible_rows(app.cwd());
+    assert_eq!(rows.len(), 2);
+    assert!(matches!(
+        &rows[0],
+        ResumeRow::Session {
+            summary,
+            is_search_context: true,
+            ..
+        } if summary.id == "s-parent"
+    ));
+    assert!(matches!(
+        &rows[1],
+        ResumeRow::Session {
+            summary,
+            is_search_context: false,
+            ..
+        } if summary.id == "s-child-match"
+    ));
+}
+
+#[test]
+fn resume_picker_expands_archived_epochs_and_enforces_read_only_actions() {
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-comp")
+        .title("Compacted Session")
+        .working_dir("/repo/ox")
+        .messages([
+            Message::user("epoch 1 question"),
+            Message::assistant("epoch 1 answer"),
+            Message::user("current question"),
+            Message::assistant("current answer"),
+        ])]);
+    store
+        .lock()
+        .unwrap()
+        .record_compaction("s-comp", 1, "Compacted epoch 1 summary", "manual")
+        .unwrap();
+    app = app.with_cwd("/repo/ox").with_session_id("s-comp");
+
+    open_resume_picker(&mut app);
+    assert!(resume_state(&app).cached_epochs.is_empty());
+
+    app.handle_key(key(KeyCode::Right));
+    let state = resume_state(&app);
+    assert!(state.expanded_sessions.contains("s-comp"));
+    assert!(state.cached_epochs.contains_key("s-comp"));
+
+    let rows = state.visible_rows(app.cwd());
+    assert_eq!(rows.len(), 2);
+    assert!(matches!(
+        &rows[1],
+        ResumeRow::Epoch { epoch, .. } if epoch.epoch_index == 1 && !epoch.is_current
+    ));
+
+    app.handle_key(key(KeyCode::Right));
+    let state = resume_state(&app);
+    assert_eq!(state.selected, 1);
+    assert_eq!(
+        state.preview_target,
+        Some(ResumePreviewTarget::Epoch {
+            session_id: "s-comp".into(),
+            epoch_index: 1,
+        })
+    );
+    assert_eq!(
+        state.preview_entries,
+        vec![
+            TranscriptEntry::User("epoch 1 question".into()),
+            TranscriptEntry::Assistant("epoch 1 answer".into()),
+        ]
+    );
+
+    assert_eq!(app.handle_key(ctrl('f')), None);
+    app.handle_key(ctrl('r'));
+    assert!(resume_state(&app).renaming.is_none());
+    app.handle_key(ctrl('d'));
+    assert!(resume_state(&app).confirm_delete.is_none());
+
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(
+        resume_state(&app)
+            .notice
+            .as_deref()
+            .is_some_and(|n| n.contains("read-only"))
+    );
+
+    resume_state(&app).is_narrow.set(true);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(resume_state(&app).show_preview);
+
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(resume_state(&app).selected, 0);
 }

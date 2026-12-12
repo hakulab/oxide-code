@@ -18,7 +18,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
+↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
 
 === narrow_list ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
@@ -36,7 +36,7 @@ expression: "render_snapshot_matrix([(\"wide_split\", wide_split),\n(\"narrow_li
 
 
 ────────────────────────────────────────────────────────────────────────────────
-↑/↓ select · Tab scope · Enter resume · Ctrl+E preview · Ctrl+F fork · Esc close
+↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close
 
 === narrow_preview ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
@@ -54,4 +54,4 @@ preview reply
 
 
 ────────────────────────────────────────────────────────────────────────────────
-↑/↓ select · Tab scope · Enter resume · Ctrl+E preview · Ctrl+F fork · Esc close
+↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+E preview · Esc close

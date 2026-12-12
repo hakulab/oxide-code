@@ -3,6 +3,7 @@
 mod branch;
 mod compaction;
 mod schema;
+mod tree;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,6 +17,7 @@ use thiserror::Error;
 
 pub use self::branch::{ForkPoint, RewindTarget};
 use self::schema::{migrate, store_message_blobs};
+pub use self::tree::{SessionTreeNode, build_session_tree};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 use crate::sqlite::{self, now_millis};
 

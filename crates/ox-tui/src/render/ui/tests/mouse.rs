@@ -6,12 +6,12 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::SessionStore;
-use ox_core::test_support::SessionSeed;
+use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
 use super::{key, render_buffer, test_app, type_text};
-use crate::app::{App, AppAction, FullscreenMode, ResumeState};
+use crate::app::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::parse_ansi_lines;
 use crate::test_support::buffer_text;
@@ -326,8 +326,8 @@ fn resume_picker_click_and_double_click_behavior_in_wide_and_narrow_layouts() {
         let state = resume_state(&app);
         assert_eq!(state.selected, 1, "{label}: selected row");
         assert_eq!(
-            state.preview_session_id.as_deref(),
-            Some(row1_id.as_str()),
+            state.preview_target,
+            Some(ResumePreviewTarget::Session(row1_id.clone())),
             "{label}: preview updated on single-click"
         );
 
@@ -499,6 +499,35 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     let (close_col, close_row) = find_text(&buf, "Esc close");
     assert_eq!(app.handle_mouse(left_click(close_col, close_row)), None);
     assert!(app.fullscreen().is_none());
+}
+
+#[test]
+fn resume_picker_chevron_click_toggles_expand_and_collapse() {
+    let store = make_resume_store();
+    store
+        .lock()
+        .unwrap()
+        .create_child_session(
+            "s-child",
+            "Nested Child",
+            TEST_MODEL,
+            "/work/proj-a",
+            "s-third",
+        )
+        .unwrap();
+    let mut app = open_resume_app(store);
+
+    let buf = render_buffer(&app, 120, 20);
+    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+
+    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert!(resume_state(&app).expanded_sessions.contains("s-third"));
+
+    let buf = render_buffer(&app, 120, 20);
+    let (chevron_col, chevron_row) = find_text(&buf, "▼");
+
+    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+    assert!(!resume_state(&app).expanded_sessions.contains("s-third"));
 }
 
 #[test]
