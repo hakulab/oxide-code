@@ -7,7 +7,7 @@ description: SQLite conversation persistence, schema migrations, and rewind prim
 
 ## SQLite Schema
 
-`SessionStore::open` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `2`).
+`SessionStore::open` enables `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and a 5-second busy timeout, then applies idempotent migrations tracked by `PRAGMA user_version` (currently `1`).
 
 ### `sessions`
 
