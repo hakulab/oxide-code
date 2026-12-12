@@ -12,7 +12,6 @@ description: Ordered named prompt sections assembled via SystemPromptBuilder and
 | Section         | Purpose                                                              |
 | --------------- | -------------------------------------------------------------------- |
 | `instructions`  | Layered `AGENTS.md` files and explicit CLI `--system` text           |
-| `memory`        | Project memory index and recall guidance                             |
 | `skills`        | Always-active skill bodies and on-demand skill index                 |
 | Plugin sections | Static `PluginManifest.prompt_sections` or dynamic `prompt/sections` |
 

@@ -26,7 +26,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 - **Everything-as-a-Plugin**
 
   - Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools, hooks, commands, compaction, prompt sections, hints, and attachment converters (see [Building Plugins]).
-  - Core filesystem and shell tools (`ox-plugin-tools`), MCP servers (`ox-plugin-mcp`), and compaction (`ox-plugin-compaction`) ship out of process, keeping `ox-core` minimal (see [Official Plugins]).
+  - Core filesystem and shell tools (`ox-plugin-tools`), MCP servers (`ox-plugin-mcp`), compaction (`ox-plugin-compaction`), and persistent memory (`ox-plugin-memory`) ship out of process, keeping `ox-core` minimal (see [Official Plugins]).
 
 - **Declarative, Reproducible Control**
 

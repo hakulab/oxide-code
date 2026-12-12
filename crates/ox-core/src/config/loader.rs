@@ -418,11 +418,10 @@ fn reject_package_scalars(
     table: &toml::Table,
 ) -> Result<(), ConfigError> {
     let attachments = table.get("attachments").and_then(toml::Value::as_table);
-    let disallowed: [(&'static str, bool); 7] = [
+    let disallowed: [(&'static str, bool); 6] = [
         ("default_model", table.contains_key("default_model")),
         ("max_stop_blocks", table.contains_key("max_stop_blocks")),
         ("theme", table.contains_key("theme")),
-        ("memory", table.contains_key("memory")),
         (
             "attachments.policy",
             attachments.is_some_and(|a| a.contains_key("policy")),

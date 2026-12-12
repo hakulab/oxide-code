@@ -1,12 +1,10 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::PathBuf;
 
 use indoc::{formatdoc, indoc};
 
 use super::super::ProviderWire;
 use super::*;
-use crate::memory::MemoryMode;
 
 #[test]
 fn load_layered_config_with_drop_ins_and_per_kind_files() {
@@ -18,9 +16,6 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
         indoc! {r#"
             default_model = "base-model"
             theme = "default"
-
-            [memory]
-            mode = "global"
         "#},
     )
     .unwrap();
@@ -31,10 +26,6 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
         indoc! {r#"
             default_model = "fast"
             theme = "solarized"
-
-            [memory]
-            mode = "local"
-            dir = ".ox/custom-memory"
         "#},
     )
     .unwrap();
@@ -97,11 +88,6 @@ fn load_layered_config_with_drop_ins_and_per_kind_files() {
     let loaded = Config::load_from_file(&root.join("config.toml")).unwrap();
     assert_eq!(loaded.config.default_model.as_deref(), Some("fast"));
     assert_eq!(loaded.config.theme.as_deref(), Some("solarized"));
-    assert_eq!(loaded.config.memory.mode, MemoryMode::Local);
-    assert_eq!(
-        loaded.config.memory.dir,
-        Some(PathBuf::from(".ox/custom-memory"))
-    );
     assert_eq!(loaded.config.providers["corp"].wire, ProviderWire::OpenAi);
     assert_eq!(loaded.config.models["fast"].model, "corp-fast-1");
     assert_eq!(
@@ -227,7 +213,7 @@ fn load_from_read_only_directory_and_symlinked_config() {
 }
 
 #[test]
-fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
+fn merge_preserves_non_empty_scalars_across_layers() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
 
@@ -236,9 +222,6 @@ fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
         indoc! {r#"
             default_model = "primary"
             theme = "catppuccin-mocha"
-
-            [memory]
-            mode = "local"
         "#},
     )
     .unwrap();
@@ -248,9 +231,6 @@ fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
         indoc! {r#"
             default_model = "   "
             theme = ""
-
-            [memory]
-            mode = "global"
         "#},
     )
     .unwrap();
@@ -258,7 +238,6 @@ fn merge_preserves_non_empty_scalars_and_allows_global_memory_override() {
     let loaded = Config::load_from_dir(root).unwrap();
     assert_eq!(loaded.config.default_model.as_deref(), Some("primary"));
     assert_eq!(loaded.config.theme.as_deref(), Some("catppuccin-mocha"));
-    assert_eq!(loaded.config.memory.mode, MemoryMode::Global);
 }
 
 #[test]
@@ -584,14 +563,6 @@ fn package_root_rejects_scalar_overrides() {
         ),
         ("max_stop_blocks", "config.toml", "max_stop_blocks = 10"),
         ("theme", "config.toml", r#"theme = "hijack""#),
-        (
-            "memory",
-            "config.toml",
-            indoc! {r#"
-                [memory]
-                mode = "global"
-            "#},
-        ),
         (
             "attachments.policy",
             "config.toml",

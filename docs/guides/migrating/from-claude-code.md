@@ -38,20 +38,20 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 Each Claude Code surface maps onto one of `ox`'s orthogonal primitives or out-of-process plugins (see [Architectural Principles]).
 
-| Claude Code                                  | `oxide-code` (`ox`)                                                                        | Notes                                                                                                  |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------ |
-| `~/.claude/settings.json` / `~/.claude.json` | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration])                    | Strictly read-only TOML, with trust in `$XDG_STATE_HOME/ox/trusted.toml` and sessions in `sessions.db` |
-| `CLAUDE.md`                                  | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                        | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                          |
-| `.claude/rules/*.md`                         | `SKILL.md` with `on-files` / `on-tools` ([Skills])                                         | Deterministic glob matching before tool execution                                                      |
-| `.claude/skills/<name>/SKILL.md`             | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                | Also discovered in `$XDG_CONFIG_HOME/ox/skills/` and `package_roots`                                   |
-| `.claude/commands/*.md`                      | `SKILL.md` with `user-invocable: true` ([Skills])                                          | Exposed as `/<name>` slash commands in the TUI                                                         |
-| `.claude/agents/<name>.md`                   | `.ox/profiles/<name>.md` or `$XDG_CONFIG_HOME/ox/profiles/<name>.md` ([Subagents])         | Shared by `ox --profile` and `invoke_subagent`                                                         |
-| Command hooks (`settings.json`)              | `[[hooks]]` in `config.toml` or `hooks/<name>.toml` ([Command Hooks])                      | Same exit `0` / exit `2` and `hookSpecificOutput` convention                                           |
-| Prompt / agent hooks                         | `guard.toml` via [`ox-plugin-guard`][Guard Plugin]                                         | Auto-enabled when `.ox/guard.toml` or `$XDG_CONFIG_HOME/ox/guard.toml` exists                          |
-| `.mcp.json`                                  | `.ox/mcp.json` or `.ox/mcp.toml` via [`ox-plugin-mcp`][MCP Plugin]                         | Accepts Claude Code's `mcpServers` JSON key verbatim with `defer_tools = true`                         |
-| `WebSearch` / `WebFetch`                     | External web plugins[^web-tools]                                                           | Keeps network search and fetch outside `ox-core` via minimal provider passthrough                      |
-| Statusline script                            | `[statusline]` via [`ox-plugin-statusline`][Statusline Plugin] or `command` ([Statusline]) | Receives enriched `StatusLineInput` JSON on stdin or RPC                                               |
-| `/btw`, rewind, and `MEMORY.md`              | `/btw`, `/side`, `/fork`, `/rewind` ([Commands], [Sessions]) and `[memory]` ([Memory])     | Non-destructive SQLite history (file snapshots[^snapshots]) and `MEMORY.md` (plugin[^memory-plugin])   |
+| Claude Code                                  | `oxide-code` (`ox`)                                                                                  | Notes                                                                                                         |
+| -------------------------------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| `~/.claude/settings.json` / `~/.claude.json` | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration])                              | Strictly read-only TOML, with trust in `$XDG_STATE_HOME/ox/trusted.toml` and sessions in `sessions.db`        |
+| `CLAUDE.md`                                  | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                                  | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                                 |
+| `.claude/rules/*.md`                         | `SKILL.md` with `on-files` / `on-tools` ([Skills])                                                   | Deterministic glob matching before tool execution                                                             |
+| `.claude/skills/<name>/SKILL.md`             | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                          | Also discovered in `$XDG_CONFIG_HOME/ox/skills/` and `package_roots`                                          |
+| `.claude/commands/*.md`                      | `SKILL.md` with `user-invocable: true` ([Skills])                                                    | Exposed as `/<name>` slash commands in the TUI                                                                |
+| `.claude/agents/<name>.md`                   | `.ox/profiles/<name>.md` or `$XDG_CONFIG_HOME/ox/profiles/<name>.md` ([Subagents])                   | Shared by `ox --profile` and `invoke_subagent`                                                                |
+| Command hooks (`settings.json`)              | `[[hooks]]` in `config.toml` or `hooks/<name>.toml` ([Command Hooks])                                | Same exit `0` / exit `2` and `hookSpecificOutput` convention                                                  |
+| Prompt / agent hooks                         | `guard.toml` via [`ox-plugin-guard`][Guard Plugin]                                                   | Auto-enabled when `.ox/guard.toml` or `$XDG_CONFIG_HOME/ox/guard.toml` exists                                 |
+| `.mcp.json`                                  | `.ox/mcp.json` or `.ox/mcp.toml` via [`ox-plugin-mcp`][MCP Plugin]                                   | Accepts Claude Code's `mcpServers` JSON key verbatim with `defer_tools = true`                                |
+| `WebSearch` / `WebFetch`                     | External web plugins[^web-tools]                                                                     | Keeps network search and fetch outside `ox-core` via minimal provider passthrough                             |
+| Statusline script                            | `[statusline]` via [`ox-plugin-statusline`][Statusline Plugin] or `command` ([Statusline])           | Receives enriched `StatusLineInput` JSON on stdin or RPC                                                      |
+| `/btw`, rewind, and `MEMORY.md`              | `/btw`, `/side`, `/fork`, `/rewind` ([Commands], [Sessions]) and [`ox-plugin-memory`][Memory Plugin] | Non-destructive SQLite history (file snapshots[^snapshots]) and multi-harness memory (`hakulab/agent-memory`) |
 
 ## Migrate with an Agent Skill
 
@@ -81,8 +81,6 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [^claude-bridge]: Planned official Claude Code compatibility bridge plugin for hooks and plugins, tracked in [#1459][Issue 1459].
 
 [^mcp-oauth]: Planned remote MCP OAuth 2.1, pagination caps, and auto-reconnect in `ox-plugin-mcp`, tracked in [#1494][Issue 1494].
-
-[^memory-plugin]: Planned extraction of persistent memory into an external multi-harness `ox-plugin-memory` plugin, tracked in [#1482][Issue 1482].
 
 [^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
 
@@ -129,13 +127,12 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [hn-47584540]: https://news.ycombinator.com/item?id=47584540
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 1459]: https://github.com/hakulab/oxide-code/issues/1459
-[Issue 1482]: https://github.com/hakulab/oxide-code/issues/1482
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 309]: https://github.com/hakulab/oxide-code/issues/309
 [Issue 999]: https://github.com/hakulab/oxide-code/issues/999
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
-[Memory]: ../../reference/extensions/memory.md
+[Memory Plugin]: https://github.com/hakulab/agent-memory
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Sessions]: ../../reference/core/sessions.md

@@ -12,7 +12,7 @@ sidebar:
 - **Context Unit**
 
   - Assembles ordered named prompt sections through `SystemPromptBuilder` and a shared template renderer.
-  - Feeds `AGENTS.md`, `SKILL.md`, `.ox/prompts/*.md` overrides, `MEMORY.md`, plugin sections, and CLI `--system` text through one pipeline. See [System Prompt], [Skills], and [Memory].
+  - Feeds `AGENTS.md`, `SKILL.md`, `.ox/prompts/*.md` overrides, plugin sections, and CLI `--system` text through one pipeline. See [System Prompt] and [Skills].
 
 - **Tool**
 
@@ -59,7 +59,7 @@ Coding-agent harnesses often introduce separate subsystems for rules, skills, wo
 | Command hooks                  | Claude Code / Codex / DSH hooks                                                        | **Lifecycle Hook**: deterministic shell interceptor declared under `[[hooks]]` on agent-loop events                                               |
 | Prompt and agent guardrails    | Claude Code prompt / agent hooks, Codex `execpolicy`, permission rules                 | **Lifecycle Hook + Plugin Protocol**: LLM policy checks in `ox-plugin-guard` via `hook/invoke`, `host/complete`, `host/invoke_tool`               |
 | MCP servers                    | Claude Code / Codex / DSH / OpenCode MCP, `mcp.json`                                   | **Tool + Plugin Protocol**: external tool and prompt bridge in `ox-plugin-mcp` via `tool/call` and `command/invoke`                               |
-| Persistent memory              | Claude Code / Codex memories, `MEMORY.md`                                              | **Context Unit**: cross-session project notes injected through the `memory` section from `[memory]`                                               |
+| Persistent memory              | Claude Code / Codex memories, `MEMORY.md`                                              | **Plugin Protocol**: cross-session persistent memory via external [`ox-plugin-memory`][ox-plugin-memory] (`hakulab/agent-memory`)                 |
 | Statusline and custom UI       | Pi custom UI, statusline scripts                                                       | **Plugin Protocol**: live footer via `ox-plugin-statusline` and interactive [Plugin UI] views                                                     |
 | Packages and extensions        | Claude Code plugins / marketplaces, Pi extensions and packages, DSH / OpenCode plugins | **Plugin Protocol + Config**: out-of-process `ox-protocol` v1 `[[plugins]]` and declarative `package_roots`                                       |
 
@@ -83,8 +83,8 @@ If the first or second answer is yes, keep it outside `ox-core`.
 [Guard Plugin]: ../../plugins/ox-plugin-guard/README.md
 [Hooks]: ../reference/extensions/hooks.md
 [Issue 1474]: https://github.com/hakulab/oxide-code/issues/1474
-[Memory]: ../reference/extensions/memory.md
 [Official Plugins]: ../reference/plugins/index.md
+[ox-plugin-memory]: https://github.com/hakulab/agent-memory
 [Plugin Protocol]: ../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../reference/extensions/plugin-ui.md
 [Sessions]: ../reference/core/sessions.md

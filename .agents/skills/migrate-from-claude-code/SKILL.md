@@ -14,10 +14,7 @@ Migrate a user's Claude Code setup (`~/.claude/`, `~/.claude.json`, and project-
 
 - Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
 
-- Read the Claude Code migration guide and memory reference before scanning or translating:
-
-  - `docs/guides/migrating/from-claude-code.md`
-  - `docs/reference/extensions/memory.md`
+- Read the Claude Code migration guide before scanning or translating: `docs/guides/migrating/from-claude-code.md`.
 
 ## Source Paths to Scan
 
@@ -77,7 +74,6 @@ Check both user-global and project-local paths (in the user's target workspace, 
 Include unmapped Claude Code features with their tracking issues on `hakulab/oxide-code` in the migration plan, and note that the user can re-run `/migrate-from-claude-code` after future `ox` releases:
 
 - Claude Code plugin / hook compatibility bridge (`#1459`)
-- Multi-harness memory plugin (`#1482`)
 - OS-level sandboxing (`#133`)
 - Auto-mode permission classifier (`#999`)
 - Pre-edit file snapshots (`#292`)
