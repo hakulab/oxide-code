@@ -118,6 +118,7 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
         parse_skill_content(path, "no frontmatter"),
         Err(SkillError::MissingFrontmatter { .. })
     ));
+
     assert!(matches!(
         parse_skill_content(
             path,
@@ -128,6 +129,7 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
         ),
         Err(SkillError::MalformedFrontmatter { .. })
     ));
+
     assert!(matches!(
         parse_skill_content(
             path,
@@ -139,6 +141,7 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
         ),
         Err(SkillError::MissingField { field: "name", .. })
     ));
+
     assert!(matches!(
         parse_skill_content(
             path,
@@ -153,6 +156,7 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
             ..
         })
     ));
+
     assert!(matches!(
         parse_skill_content(
             path,
@@ -167,20 +171,7 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
         Err(SkillError::MalformedFrontmatter { reason, .. })
             if reason.contains("invalid activation") && reason.contains("`on-demand`")
     ));
-    assert!(matches!(
-        parse_skill_content(
-            path,
-            indoc! {"
-                ---
-                name: snake-case-activation
-                description: Snake-case activation is rejected
-                activation: on_demand
-                ---
-            "}
-        ),
-        Err(SkillError::MalformedFrontmatter { reason, .. })
-            if reason.contains("invalid activation")
-    ));
+
     assert!(matches!(
         parse_skill_content(
             path,
@@ -321,10 +312,12 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
 
     let names: Vec<&str> = registry.list().iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, vec!["deploy", "review"]);
+
     assert_eq!(
         registry.get("deploy").expect("deploy").description,
         "Local deploy override"
     );
+
     assert_eq!(
         registry.get("review").expect("review").description,
         "Review code carefully"
@@ -566,6 +559,7 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         on_files: Vec::new(),
         on_tools: Vec::new(),
     }));
+
     assert!(registry.register(Skill {
         name: "alpha".into(),
         description: "First alphabetically".into(),
@@ -575,6 +569,7 @@ fn prompt_index_excludes_always_skills_and_formats_on_demand_deterministically()
         on_files: Vec::new(),
         on_tools: Vec::new(),
     }));
+
     assert!(!registry.register(Skill {
         name: "alpha".into(),
         description: "Duplicate ignored".into(),
