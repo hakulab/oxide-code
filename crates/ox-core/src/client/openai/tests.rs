@@ -448,7 +448,7 @@ fn maps_reasoning_effort_levels() {
 #[test]
 fn serializes_supported_attachments_and_rejects_invalid_ones() {
     let req = Request {
-        model: "gpt-6.2-astra".into(),
+        model: "gpt-6.3-astra".into(),
         system: None,
         messages: vec![Message {
             role: Role::User,
@@ -543,7 +543,7 @@ fn serializes_supported_attachments_and_rejects_invalid_ones() {
 #[test]
 fn flushes_attachment_parts_around_non_message_blocks() {
     let req = Request {
-        model: "gpt-6.2-astra".into(),
+        model: "gpt-6.3-astra".into(),
         system: None,
         messages: vec![Message {
             role: Role::Assistant,
