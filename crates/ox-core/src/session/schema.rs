@@ -12,7 +12,7 @@ use super::SessionError;
 use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite;
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub(super) const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -39,6 +39,9 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
 
             CREATE INDEX IF NOT EXISTS idx_sessions_updated_at
                 ON sessions (updated_at DESC, id ASC);
+
+            CREATE INDEX IF NOT EXISTS idx_sessions_parent_id
+                ON sessions (parent_session_id, updated_at DESC, id ASC);
 
             CREATE TABLE IF NOT EXISTS messages (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -71,15 +74,6 @@ pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
                 ON compactions (session_id, up_to_seq DESC, id DESC);
 
             PRAGMA user_version = 1;
-        "})?;
-    }
-
-    if version < 2 {
-        tx.execute_batch(indoc! {"
-            CREATE INDEX IF NOT EXISTS idx_sessions_parent_id
-                ON sessions (parent_session_id, updated_at DESC, id ASC);
-
-            PRAGMA user_version = 2;
         "})?;
     }
 
@@ -135,40 +129,22 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
     use rusqlite::Connection;
 
     use super::{CURRENT_SCHEMA_VERSION, SessionError, migrate};
 
     #[test]
-    fn migrates_v1_database_to_v2_and_preserves_rows() {
+    fn initializes_fresh_database_idempotently() {
         let mut conn = Connection::open_in_memory().expect("open in-memory connection");
-        conn.execute_batch(indoc! {"
-            CREATE TABLE sessions (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                model TEXT NOT NULL,
-                working_dir TEXT NOT NULL,
-                parent_session_id TEXT REFERENCES sessions(id) ON DELETE SET NULL,
-                forked_from_seq INTEGER,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-            CREATE INDEX idx_sessions_updated_at
-                ON sessions (updated_at DESC, id ASC);
-            INSERT INTO sessions (id, title, model, working_dir, created_at, updated_at)
-            VALUES ('s1', 'Existing', 'model-a', '/work', 100, 200);
-            PRAGMA user_version = 1;
-        "})
-            .expect("seed v1 schema");
 
-        migrate(&mut conn).expect("migrate v1 to v2");
-        migrate(&mut conn).expect("v2 migration is idempotent");
+        migrate(&mut conn).expect("initialize schema");
+        migrate(&mut conn).expect("schema initialization is idempotent");
 
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
         assert_eq!(version, CURRENT_SCHEMA_VERSION);
+        assert_eq!(version, 1);
 
         let index_exists: i64 = conn
             .query_row(
@@ -178,13 +154,6 @@ mod tests {
             )
             .expect("check index");
         assert_eq!(index_exists, 1);
-
-        let title: String = conn
-            .query_row("SELECT title FROM sessions WHERE id = 's1'", [], |row| {
-                row.get(0)
-            })
-            .expect("existing row preserved");
-        assert_eq!(title, "Existing");
     }
 
     #[test]
