@@ -26,6 +26,16 @@ supports_reasoning = true
 input_modalities = ["text", "image", "pdf"]
 
 [[models]]
+id = "gpt-6.3-astra"
+name = "GPT-6.3 Astra"
+provider_wire = "openai"
+context_window = 1050000
+max_output_tokens = 128000
+supports_reasoning = true
+supported_efforts = ["low", "medium", "high", "xhigh", "max"]
+input_modalities = ["text", "image", "pdf"]
+
+[[models]]
 id = "gpt-6.2-astra"
 name = "GPT-6.2 Astra"
 provider_wire = "openai"
@@ -41,6 +51,16 @@ provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
 supports_reasoning = true
+input_modalities = ["text", "image", "pdf"]
+
+[[models]]
+id = "gpt-6.1-terra"
+name = "GPT-6.1 Terra"
+provider_wire = "openai"
+context_window = 1050000
+max_output_tokens = 128000
+supports_reasoning = true
+supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"]
 input_modalities = ["text", "image", "pdf"]
 
 [[models]]
