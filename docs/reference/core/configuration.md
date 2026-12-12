@@ -174,12 +174,12 @@ If none of these fields are set in the provider entry, `--api-key` from the CLI 
 
 Each table under `[models.<name>]` binds a provider name to a wire-level model identifier.
 
-| Field               | Type      | Default  | Description                                  |
-| ------------------- | --------- | -------- | -------------------------------------------- |
-| `provider`          | `string`  | Required | Key into `[providers.<name>]`                |
-| `model`             | `string`  | Required | Wire-level model identifier                  |
-| `max_output_tokens` | `integer` | None     | Default maximum output token cap             |
-| `reasoning_effort`  | `string`  | None     | Default [reasoning effort][reasoning-effort] |
+| Field               | Type      | Default  | Description                      |
+| ------------------- | --------- | -------- | -------------------------------- |
+| `provider`          | `string`  | Required | Key into `[providers.<name>]`    |
+| `model`             | `string`  | Required | Wire-level model identifier      |
+| `max_output_tokens` | `integer` | None     | Default maximum output token cap |
+| `reasoning_effort`  | `string`  | None     | Default [reasoning effort]       |
 
 ### `[profiles]`
 
@@ -266,7 +266,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
 [Project Memory]: ../extensions/memory.md#configuration
 [Provider Flags]: cli.md#provider-flags
-[reasoning-effort]: models.md#reasoning-effort-clamping
+[reasoning effort]: models.md#reasoning-effort-clamping
 [Skills]: ../extensions/skills.md
 [Statusline]: ../tui/statusline.md
 [Subagents]: ../extensions/subagents.md

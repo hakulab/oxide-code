@@ -55,6 +55,7 @@ provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
 supports_reasoning = true
+supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"]
 input_modalities = ["text", "image", "pdf"]
 
 [[models]]
@@ -64,6 +65,7 @@ provider_wire = "openai"
 context_window = 1050000
 max_output_tokens = 128000
 supports_reasoning = true
+supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"]
 input_modalities = ["text", "image", "pdf"]
 
 [[models]]
@@ -93,4 +95,5 @@ provider_wire = "anthropic"
 context_window = 1000000
 max_output_tokens = 128000
 supports_reasoning = true
+supported_efforts = ["off", "low", "medium", "high", "xhigh", "max"]
 input_modalities = ["text", "image", "pdf"]

@@ -349,22 +349,30 @@ fn emit_plugin_log(params: &HostLogParams) {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::time::Duration;
 
     use async_trait::async_trait;
-    use indoc::indoc;
-    use ox_core::client::{ClientError, ResponseEvent, StopReason, Wire};
-    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
+    use indoc::{formatdoc, indoc};
+    use ox_core::catalog::ModelCatalog;
+    use ox_core::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Wire};
+    use ox_core::hooks::{
+        HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision,
+    };
     use ox_core::message::{Message, ToolSpec};
     use ox_core::plugin::{
         CompactionRpcParams, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
         HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionResult,
-        HostCallback, HostCompleteResult, HostInvokeToolResult, PluginClient, RPC_INVALID_PARAMS,
-        RPC_METHOD_NOT_FOUND,
+        HostCallback, HostCompleteResult, HostInvokeToolResult, PluginClient,
+        PluginHookSubscription, PluginManifest, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
+    };
+    use ox_core::subagent::{
+        AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, ResolvedModelTarget,
     };
     use ox_core::test_support::{
-        ScriptedWire, TEST_MODEL, error_turn, events_turn, stream_events_turn, text_turn,
+        ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn, events_turn,
+        stream_events_turn, text_turn,
     };
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use ox_jsonrpc::INTERNAL_ERROR;
@@ -619,10 +627,6 @@ mod tests {
     #[tokio::test]
     async fn workspace_host_callback_invoke_subagent_strips_calling_plugin_and_disables_stop_blocks()
      {
-        use ox_core::plugin::{PluginHookSubscription, PluginManifest};
-        use ox_core::subagent::{AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME};
-        use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
-
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
         let guard_plugin = Arc::new(
@@ -747,8 +751,6 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_host_callback_complete_accepts_a_raw_model_without_a_resolver() {
-        use ox_core::client::ReasoningEffort;
-
         let dir = TempDir::new().expect("create temp dir");
         let default_wire = Arc::new(ScriptedWire::from_turns([text_turn("bare-ok")]));
         let without_resolver = WorkspaceHostCallback::new(
@@ -804,13 +806,6 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_host_callback_complete_resolves_profile_and_inherited_effort() {
-        use std::collections::BTreeMap;
-
-        use indoc::formatdoc;
-        use ox_core::catalog::ModelCatalog;
-        use ox_core::client::ReasoningEffort;
-        use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
-
         let dir = TempDir::new().expect("create temp dir");
         let resolved_wire = Arc::new(ScriptedWire::from_turns([
             text_turn("profile-ok"),
@@ -963,9 +958,6 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_host_callback_drives_ox_plugin_guard_end_to_end() {
-        use ox_core::hooks::HookInput;
-        use ox_core::subagent::AgentSpawner;
-
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([
             text_turn(r#"{"ok": false, "reason": "Blocked dangerous bash command"}"#),
