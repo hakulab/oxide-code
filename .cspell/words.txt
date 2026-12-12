@@ -1,6 +1,4 @@
-anomalyco
 anstyle
-anthropics
 astrojs
 BADF
 bwrap
@@ -16,7 +14,6 @@ devkit
 direnv
 doas
 dorny
-earendil
 envrc
 EROFS
 esac
@@ -102,4 +99,3 @@ webpki
 workerd
 xclip
 xhigh
-yeongyu

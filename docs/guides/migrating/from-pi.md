@@ -5,7 +5,7 @@ sidebar:
   order: 4
 ---
 
-This guide covers switching from Pi (`earendil-works/pi`) or Oh-My-Pi (`can1357/oh-my-pi`, `OMP`) to `oxide-code` (`ox`). Both ecosystems value a minimal core and direct system-prompt control, while `ox` enforces a strict out-of-process boundary and a native Rust runtime.
+This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both ecosystems value a minimal core and direct system-prompt control, while `ox` enforces a strict out-of-process boundary and a native Rust runtime.
 
 ## Why Switch
 
@@ -19,25 +19,28 @@ This guide covers switching from Pi (`earendil-works/pi`) or Oh-My-Pi (`can1357/
 
 - **Stable SQLite persistence, responsive TUI, and isolated plugins**: `ox` compiles to a compact native Rust binary with transactional SQLite storage (`BEGIN IMMEDIATE`, WAL, 5-second busy timeout) and out-of-process stdio NDJSON-RPC 2.0 plugins (see [Performance] and [Sessions]).
 
-  - Avoids OMP's [silent prompt loss under SQLite WAL contention][oh-my-pi-13926], [`/resume` hangs][oh-my-pi-8486], [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), and [broken upstream Pi extension compatibility][oh-my-pi-8058] / [ESM loader failures][oh-my-pi-6173].
+  - Avoids OMP's [silent prompt loss under SQLite WAL contention][oh-my-pi-13926], [`/resume` hangs][oh-my-pi-8486], [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), [severe typing and scroll stutter][oh-my-pi-12423], [UI stalls during thought streams][oh-my-pi-3629], [broken upstream Pi extension compatibility][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` and `linkedom` CJS loads][oh-my-pi-5658], and [community plugin ESM resolution failures][oh-my-pi-6173].
 
 - **Official plugins included with declarative `package_roots`**: `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-stats`, and `ox-plugin-statusline` ship alongside `ox` as standalone executables outside `ox-core`.
 
   - Bundle shared configs, skills, profiles, themes, and plugins in read-only `package_roots` directories without assembling fragile in-process extension packs.
+  - External model catalog and pricing sync[^model-catalog] and an official Pi / OMP extension bridge plugin[^pi-bridge] are planned outside `ox-core` following [Architectural Principles].
 
 ## File and Concept Mapping
 
-| Pi / OMP                      | `oxide-code` (`ox`)                                                                         | Notes                                                                              |
-| ----------------------------- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
-| Multi-provider models / packs | `[providers]`, `[models]`, `package_roots` ([Configuration], [Models])                      | Cross-provider `[profiles]` and read-only bundle directories                       |
-| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `memory`, `skills`, or plugin sections with `{{default}}` |
-| Skills (`SKILL.md`)           | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`             |
-| Prompt templates              | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked as `/<name> [args]` in the TUI                                             |
-| Subagents / roles             | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                     |
-| Hooks                         | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`           |
-| MCP servers                   | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                    |
-| TypeScript extensions / UI    | `[[plugins]]` ([Plugin Protocol]), [`ox-plugin-statusline`][Statusline Plugin], [Plugin UI] | Standalone executables in any language with ANSI SGR statuslines and fullscreen UI |
-| `/tree` and `/fork`           | `/side`, `/btw`, `/fork`, `/rewind`, and `ox sessions` ([Commands], [Sessions])             | Named side branches, ephemeral side questions, and non-destructive SQLite epochs   |
+Each Pi and OMP concept maps onto `ox`'s orthogonal core primitives or out-of-process plugins (see [Architectural Principles]).
+
+| Pi / OMP                      | `oxide-code` (`ox`)                                                                         | Notes                                                                                               |
+| ----------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Multi-provider models / packs | `[providers]`, `[models]`, `package_roots` ([Configuration], [Models])                      | Cross-provider `[profiles]`, read-only bundle directories, and planned catalog sync[^model-catalog] |
+| `AGENTS.md` / `SYSTEM.md`     | Layered `AGENTS.md` + `.ox/prompts/<section>.md` ([System Prompt Sections])                 | Override `instructions`, `memory`, `skills`, or plugin sections with `{{default}}`                  |
+| Skills (`SKILL.md`)           | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`                              |
+| Prompt templates              | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked as `/<name> [args]` in the TUI                                                              |
+| Subagents / roles             | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                      |
+| Hooks                         | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                            |
+| MCP servers                   | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                                     |
+| TypeScript extensions / UI    | `[[plugins]]` ([Plugin Protocol]), [`ox-plugin-statusline`][Statusline Plugin], [Plugin UI] | Standalone executables in any language with ANSI SGR UI and a planned extension bridge[^pi-bridge]  |
+| `/tree` and `/fork`           | `/side`, `/btw`, `/fork`, `/rewind`, and `ox sessions` ([Commands], [Sessions])             | Named side branches, ephemeral side questions, and non-destructive SQLite epochs                    |
 
 ## Migrate with an Agent Skill
 
@@ -63,14 +66,23 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 
   - Host-side `timeout_ms`, `$/cancelRequest` cancellation, and piped stderr logging prevent a misbehaving plugin from freezing the TUI or corrupting session storage.
 
+[^model-catalog]: Planned official model catalog and pricing sync plugin backed by `models.dev` and `/v1/models`, tracked in [#1478][Issue 1478].
+
+[^pi-bridge]: Planned official Pi / OMP extension bridge plugin, tracked in [#1460][Issue 1460].
+
+[Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
 [Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
+[Issue 1460]: https://github.com/hakulab/oxide-code/issues/1460
+[Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
+[Oh-My-Pi]: https://github.com/can1357/oh-my-pi
+[oh-my-pi-12423]: https://github.com/can1357/oh-my-pi/issues/12423
 [oh-my-pi-12664]: https://github.com/can1357/oh-my-pi/issues/12664
 [oh-my-pi-13926]: https://github.com/can1357/oh-my-pi/issues/13926
 [oh-my-pi-15119]: https://github.com/can1357/oh-my-pi/issues/15119
@@ -79,11 +91,14 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [oh-my-pi-17874]: https://github.com/can1357/oh-my-pi/issues/17874
 [oh-my-pi-2289]: https://github.com/can1357/oh-my-pi/issues/2289
 [oh-my-pi-2805]: https://github.com/can1357/oh-my-pi/issues/2805
+[oh-my-pi-3629]: https://github.com/can1357/oh-my-pi/issues/3629
+[oh-my-pi-5658]: https://github.com/can1357/oh-my-pi/issues/5658
 [oh-my-pi-6173]: https://github.com/can1357/oh-my-pi/issues/6173
 [oh-my-pi-8038]: https://github.com/can1357/oh-my-pi/issues/8038
 [oh-my-pi-8058]: https://github.com/can1357/oh-my-pi/issues/8058
 [oh-my-pi-8486]: https://github.com/can1357/oh-my-pi/issues/8486
 [Performance]: ../../reference/core/performance.md
+[Pi]: https://github.com/earendil-works/pi
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md
 [Sessions]: ../../reference/core/sessions.md

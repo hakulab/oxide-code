@@ -5,13 +5,14 @@ sidebar:
   order: 3
 ---
 
-This guide covers switching from Codex CLI (`openai/codex`) to `oxide-code` (`ox`), focusing on rewind ergonomics, daemon-free operation, read-only configuration, and plugin authoring.
+This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on rewind ergonomics, daemon-free operation, read-only configuration, and plugin authoring.
 
 ## Why Switch
 
 - **Ergonomic rewind, branching, and mid-stream steering**: `ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on a single SQLite session store and persists mid-stream steering messages inside normal conversation history (see [Commands] and [Sessions]).
 
-  - Avoids Codex's rewind traps where [mid-turn `steer` messages cannot be rewound][codex-60063] or [branched][codex-38865], conversation rewind [leaves workspace edits dirty][codex-11626] ([repeatedly reported across workflows][codex-27636]), [accidental double-`Esc` rewinds without confirmation][codex-26348], and [rewind forces a new forked thread][codex-42189].
+  - Avoids Codex's rewind traps where [mid-turn `steer` messages cannot be rewound][codex-60063] or [branched][codex-38865], [desktop replay and fork hide steered user messages][codex-19975], [mid-run steering derails the primary task][codex-11062], conversation rewind [leaves workspace edits dirty][codex-11626] ([repeatedly reported across workflows][codex-27636]), [accidental double-`Esc` rewinds without confirmation][codex-26348], and [rewind forces a new forked thread][codex-42189].
+  - Pre-edit file snapshots[^snapshots] are planned so `/rewind` can restore workspace edits alongside transcript state.
 
 - **No silent background daemon or self-updater bloat**: `ox` runs as a single compact foreground binary with zero background daemons and no auto-updater (see [Performance]).
 
@@ -19,7 +20,8 @@ This guide covers switching from Codex CLI (`openai/codex`) to `oxide-code` (`ox
 
 - **Predictable TUI, permissions, and instruction loading**: `ox` keeps terminal input, approval prompts, compaction, and layered `AGENTS.md` loading explicit and bounded.
 
-  - Avoids [single `Ctrl+C` instant kills][codex-14708], [broken macOS clipboard copy][codex-48122], [opaque sandbox approval lockouts][codex-54368], [auto-compaction loops][codex-61126], and [silent `AGENTS.md` truncation at 32 KiB][codex-7138].
+  - Avoids [single `Ctrl+C` instant kills][codex-14708], [broken macOS clipboard copy][codex-48122], [mouse-wheel scrolling stopping][codex-36099], [approval prompts blocking chat scrolling][codex-47865], [opaque sandbox approval lockouts][codex-54368] ([and repeated lockout loops][codex-58745]), [auto-compaction loops][codex-61126], and [silent `AGENTS.md` truncation at 32 KiB][codex-7138] ([across layered instruction files][codex-13386]).
+  - OS-level tool sandboxing[^sandbox] and an auto-mode permission classifier[^auto-mode] are planned on top of `ox`'s hook and permission gates.
 
 - **Strictly read-only `config.toml` and multi-provider control**: `ox` never mutates configuration files at runtime and stores workspace trust approvals separately in `$XDG_STATE_HOME/ox/trusted.toml`.
 
@@ -27,17 +29,19 @@ This guide covers switching from Codex CLI (`openai/codex`) to `oxide-code` (`ox
 
 ## File and Concept Mapping
 
-| Codex CLI                          | `oxide-code` (`ox`)                                                                         | Notes                                                                            |
-| ---------------------------------- | ------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `~/.codex/config.toml`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])           | Read-only TOML, with trust approvals stored in `$XDG_STATE_HOME/ox/trusted.toml` |
-| `AGENTS.md` / `AGENTS.override.md` | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Package, user, and trusted workspace layers merge deterministically              |
-| Skills (`SKILL.md`)                | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`           |
-| Custom prompts                     | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked via `/<name>` in the TUI                                                 |
-| `[profiles.<name>]`                | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                   |
-| Hooks                              | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`         |
-| MCP servers                        | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                  |
-| Plugins / UI                       | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Out-of-process NDJSON-RPC 2.0 plugins and custom ANSI SGR views                  |
-| Sessions and `codex exec`          | `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands]) and `ox run -p` ([CLI])        | Non-destructive SQLite epochs and headless runs with `--profile` and `--attach`  |
+Each Codex CLI surface projects onto `ox`'s orthogonal core primitives or out-of-process plugins (see [Architectural Principles]).
+
+| Codex CLI                          | `oxide-code` (`ox`)                                                                         | Notes                                                                                               |
+| ---------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `~/.codex/config.toml`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])           | Read-only TOML, with trust approvals stored in `$XDG_STATE_HOME/ox/trusted.toml`                    |
+| `AGENTS.md` / `AGENTS.override.md` | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Package, user, and trusted workspace layers merge deterministically                                 |
+| Skills (`SKILL.md`)                | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`                              |
+| Custom prompts                     | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked via `/<name>` in the TUI                                                                    |
+| `[profiles.<name>]`                | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                      |
+| Hooks                              | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                            |
+| MCP servers                        | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                   | Deferred tool schemas enabled by default (`defer_tools = true`)                                     |
+| Plugins / UI                       | `[[plugins]]` ([Plugin Protocol]), [Plugin UI], [`ox-plugin-statusline`][Statusline Plugin] | Out-of-process NDJSON-RPC 2.0 plugins, custom ANSI SGR views, and planned desktop GUI[^desktop-gui] |
+| Sessions and `codex exec`          | `/rewind`, `/fork`, `/side`, `/btw` ([Sessions], [Commands]) and `ox run -p` ([CLI])        | Non-destructive SQLite epochs (file snapshots[^snapshots]) and headless runs with `--profile`       |
 
 ## Migrate with an Agent Skill
 
@@ -60,17 +64,33 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
   - Forwards opaque `[[plugins]].config` and `env` maps in `initialize`.
   - Enforces host-side `timeout_ms` and sends `$/cancelRequest` and `shutdown` cleanly.
 
+[^auto-mode]: Planned auto-mode small-model permission classifier, tracked in [#999][Issue 999].
+
+[^desktop-gui]: Planned ACP-backed desktop GUI frontend reusing `ox-core`, tracked in [#1174][Issue 1174].
+
+[^sandbox]: Planned OS-level sandboxing for bash and file tools, tracked in [#133][Issue 133].
+
+[^snapshots]: Planned pre-edit file snapshots so `/rewind` can restore workspace files alongside transcript state, tracked in [#292][Issue 292].
+
+[Architectural Principles]: ../../architecture/principles.md
 [Building Plugins]: ../building-plugins.md
 [CLI]: ../../reference/core/cli.md
+[Codex CLI]: https://github.com/openai/codex
+[codex-11062]: https://github.com/openai/codex/issues/11062
 [codex-11626]: https://github.com/openai/codex/issues/11626
+[codex-13386]: https://github.com/openai/codex/issues/13386
 [codex-14708]: https://github.com/openai/codex/issues/14708
+[codex-19975]: https://github.com/openai/codex/issues/19975
 [codex-26348]: https://github.com/openai/codex/issues/26348
 [codex-27636]: https://github.com/openai/codex/issues/27636
+[codex-36099]: https://github.com/openai/codex/issues/36099
 [codex-38865]: https://github.com/openai/codex/issues/38865
 [codex-42189]: https://github.com/openai/codex/issues/42189
+[codex-47865]: https://github.com/openai/codex/issues/47865
 [codex-48122]: https://github.com/openai/codex/issues/48122
 [codex-48195]: https://github.com/openai/codex/issues/48195
 [codex-54368]: https://github.com/openai/codex/issues/54368
+[codex-58745]: https://github.com/openai/codex/issues/58745
 [codex-60063]: https://github.com/openai/codex/issues/60063
 [codex-61126]: https://github.com/openai/codex/issues/61126
 [codex-7138]: https://github.com/openai/codex/issues/7138
@@ -80,6 +100,10 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-50060694]: https://news.ycombinator.com/item?id=50060694
+[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
+[Issue 133]: https://github.com/hakulab/oxide-code/issues/133
+[Issue 292]: https://github.com/hakulab/oxide-code/issues/292
+[Issue 999]: https://github.com/hakulab/oxide-code/issues/999
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md
