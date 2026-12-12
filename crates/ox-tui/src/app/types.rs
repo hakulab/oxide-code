@@ -1,12 +1,13 @@
 //! Value types, enums, and internal state wrappers for [`super::App`].
 
 use std::cell::Cell;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::message::ContentBlock;
-use ox_core::session::SessionSummary;
+use ox_core::session::{SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
 use crate::input::command::SideChatCmd;
@@ -259,6 +260,20 @@ pub struct RewindState {
     pub needs_scroll_to_selected: Cell<bool>,
 }
 
+/// Target currently loaded in [`ResumeState::preview_entries`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResumePreviewTarget {
+    /// Active conversation preview for a session.
+    Session(String),
+    /// Archived pre-compaction epoch preview for a session.
+    Epoch {
+        /// Identifier of the owning session.
+        session_id: String,
+        /// One-based chronological epoch index within the session.
+        epoch_index: usize,
+    },
+}
+
 /// State for the fullscreen searchable `/resume` session picker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeState {
@@ -266,19 +281,25 @@ pub struct ResumeState {
     pub sessions: Vec<SessionSummary>,
     /// Live search query filtering sessions by title, id, model, or working directory.
     pub query: String,
-    /// Index of the currently highlighted session within the filtered list.
+    /// Index of the currently highlighted row within the visible tree list.
     pub selected: usize,
     /// Whether to show sessions across all projects (`true`) or only the current folder (`false`).
     pub all_projects: bool,
     /// Whether the preview pane is toggled on for narrow terminals (`< 100` cols).
     pub show_preview: bool,
-    /// Identifier of the session whose preview is currently cached in [`Self::preview_entries`].
-    pub preview_session_id: Option<String>,
-    /// Recent transcript entries cached for the currently selected session.
+    /// Whether the last rendered frame used the narrow single-column layout (`< 100` cols).
+    pub is_narrow: Cell<bool>,
+    /// Session identifiers currently expanded in the collapsible history tree.
+    pub expanded_sessions: HashSet<String>,
+    /// Lazily loaded chronological epochs keyed by session identifier.
+    pub cached_epochs: HashMap<String, Vec<SessionEpoch>>,
+    /// Session or epoch whose preview is currently cached in [`Self::preview_entries`].
+    pub preview_target: Option<ResumePreviewTarget>,
+    /// Recent transcript entries cached for the currently selected session or epoch.
     pub preview_entries: Vec<TranscriptEntry>,
     /// Vertical scroll offset in lines from the top of the preview pane (`0` = top).
     pub preview_scroll: Cell<u16>,
-    /// Number of session rows visible in the list viewport, updated on each render.
+    /// Number of rows visible in the list viewport, updated on each render.
     pub list_page_size: Cell<usize>,
     /// Session identifier awaiting inline `y/n` delete confirmation, if any.
     pub confirm_delete: Option<String>,

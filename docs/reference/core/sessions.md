@@ -91,6 +91,8 @@ Compaction records in the `compactions` table partition a session's messages int
 
 - `SessionSummary::compaction_count` reports the number of persisted compaction records for each session in `SessionStore::list_session_summaries`.
 
+- `build_session_tree` arranges flat `SessionSummary` slices into a pre-order parent-child forest (`SessionTreeNode`) sorted by subtree recency (`subtree_updated_at DESC, id ASC`), promoting orphans and guarding against cycles for both TUI `/resume` and CLI `ox sessions list`.
+
 - When compaction persists a summary for a session, `ox-core` appends an `<archived-transcript>` pointer inside `<compaction-summary>`, which `parse_compaction_summary` extracts into a `CompactionSummaryView`:
 
   ```xml

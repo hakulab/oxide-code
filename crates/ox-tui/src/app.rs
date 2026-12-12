@@ -33,6 +33,7 @@ use tokio::sync::mpsc;
 
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
+pub use self::resume::ResumeRow;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
@@ -41,8 +42,8 @@ use self::types::{
 };
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
-    PluginViewState, QUIT_CONFIRM_WINDOW, ResumeState, RewindState, SubagentState, SubagentStatus,
-    ToolCallStatus, TranscriptEntry,
+    PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState,
+    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;

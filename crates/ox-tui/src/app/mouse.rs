@@ -245,12 +245,22 @@ impl App {
         }
 
         let outcome = match hit {
+            Some(HitTarget::ResumeChevron(idx)) => {
+                self.last_click = None;
+                _ = state.toggle_expand_row(idx, cwd, store);
+                return None;
+            }
+
             Some(HitTarget::ResumeSessionRow(idx)) => {
                 if !state.select_row(idx, cwd, store) {
                     return None;
                 }
-                let selected = state.confirm_selected(cwd);
                 if self.is_double_click(HitTarget::ResumeSessionRow(idx), now) {
+                    let cwd = self.session.cwd.as_deref();
+                    let Some(FullscreenMode::Resume(state)) = self.fullscreen.as_mut() else {
+                        return None;
+                    };
+                    let selected = state.confirm_selected(cwd);
                     return self.apply_resume_outcome(selected);
                 }
                 return None;
