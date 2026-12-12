@@ -11,7 +11,7 @@ This guide covers switching from Claude Code (`anthropics/claude-code`) to `oxid
 
 - **Minimal native footprint**: `ox` ships as a `12.92 MiB` stripped Rust binary (`5.62 ms` median `--version` startup, `13.72 MiB` idle PTY RSS on 2026-12-11) compared to Claude Code's `393.29 MiB` bundled Bun executable (`13.99 ms` startup), avoiding the multi-GB memory leaks (`claude-code#67433`, `#24644`) and TUI flicker (`claude-code#769`, `#826`) reported in long sessions.
 - **Read-only, symlink-safe configuration**: `ox` reads layered TOML under `$XDG_CONFIG_HOME/ox/` and follows symlinks without writing back to configuration files, avoiding the `EROFS` failures and deleted symlinks reported on Nix and Home Manager setups (`claude-code#78162`, `#88307`).
-- **Deterministic instructions and skills**: `ox` loads layered `AGENTS.md` natively (avoiding `CLAUDE.md` lock-in, `claude-code#6235`) and triggers `SKILL.md` files deterministically via `activation: always`, `on_files` / `on_tools` matchers, explicit `/<name>` invocation, or `load_skill` (avoiding heuristic auto-trigger misses, `claude-code#30387`).
+- **Deterministic instructions and skills**: `ox` loads layered `AGENTS.md` natively (avoiding `CLAUDE.md` lock-in, `claude-code#6235`) and triggers `SKILL.md` files deterministically via `activation: always`, `on-files` / `on-tools` matchers, explicit `/<name>` invocation, or `load_skill` (avoiding heuristic auto-trigger misses, `claude-code#30387`).
 - **Deferred MCP schemas by default**: `ox-plugin-mcp` sets `defer_tools = true` out of the box, sending only a compact tool index until the model calls `load_tool_schemas` and avoiding the 30% to 50% startup context tax of eager MCP schemas (`claude-code#49593`).
 - **Native ACP and enterprise TLS**: `ox acp` speaks Agent Client Protocol natively (`claude-code#6686`), and `[providers.<name>]` supports `extra_ca_certs`, `no_proxy`, `base_url`, and `auth_command` for corporate gateways (`claude-code#55760`).
 - **Bounded, fail-closed hooks**: Every `[[hooks]]` entry enforces parent `timeout_ms` (`claude-code#85250`) and explicit `on_error = "allow" | "block"`, and `ox-plugin-guard` provides declarative `prompt` and `agent` guard hooks outside `ox-core`.
@@ -27,9 +27,9 @@ This guide covers switching from Claude Code (`anthropics/claude-code`) to `oxid
 | Claude Code                      | `oxide-code` (`ox`)                                                  | Notes                                                                                 |
 | -------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------- |
 | `CLAUDE.md`                      | `AGENTS.md`                                                          | Layered across `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`      |
-| `.claude/rules/*.md`             | `SKILL.md` with `on_files` / `on_tools`                              | Deterministic glob matching before tool execution                                     |
+| `.claude/rules/*.md`             | `SKILL.md` with `on-files` / `on-tools`                              | Deterministic glob matching before tool execution                                     |
 | `.claude/skills/<name>/SKILL.md` | `.ox/skills/<name>/SKILL.md` or `.agents/skills/<name>/SKILL.md`     | Also discovered in `$XDG_CONFIG_HOME/ox/skills/` and `package_roots`                  |
-| `.claude/commands/*.md`          | `SKILL.md` with `user_invocable: true`                               | Exposed as `/<name>` slash commands in the TUI                                        |
+| `.claude/commands/*.md`          | `SKILL.md` with `user-invocable: true`                               | Exposed as `/<name>` slash commands in the TUI                                        |
 | `.claude/agents/<name>.md`       | `.ox/profiles/<name>.md` or `$XDG_CONFIG_HOME/ox/profiles/<name>.md` | Shared by `ox --profile` and `invoke_subagent`                                        |
 | `~/.claude/settings.json`        | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml`                | Strictly read-only TOML, with trust state stored in `$XDG_STATE_HOME/ox/trusted.toml` |
 | Command hooks (`settings.json`)  | `[[hooks]]` in `config.toml` or `hooks/<name>.toml`                  | Same exit `0` / exit `2` and `hookSpecificOutput` convention                          |
@@ -58,7 +58,7 @@ model = "claude-sonnet-5-5"
 
 ### 2. Move Instructions, Rules, and Subagents
 
-Rename or symlink `CLAUDE.md` to `AGENTS.md` at the repository root (and place user-global instructions at `$XDG_CONFIG_HOME/ox/AGENTS.md`). Convert path-scoped `.claude/rules/` files into `SKILL.md` files with `on_files` globs, and convert `.claude/agents/<name>.md` into `profiles/<name>.md` (see [Skills] and [Subagents]):
+Rename or symlink `CLAUDE.md` to `AGENTS.md` at the repository root (and place user-global instructions at `$XDG_CONFIG_HOME/ox/AGENTS.md`). Convert path-scoped `.claude/rules/` files into `SKILL.md` files with `on-files` globs, and convert `.claude/agents/<name>.md` into `profiles/<name>.md` (see [Skills] and [Subagents]):
 
 ```markdown
 ---

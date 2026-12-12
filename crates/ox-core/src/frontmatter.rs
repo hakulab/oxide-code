@@ -172,7 +172,7 @@ mod tests {
             count: 42
             ratio: 1.5
             empty_scalar:
-            on_files:
+            on-files:
               - "*.rs"
               - Cargo.toml
               -
@@ -192,7 +192,7 @@ mod tests {
         assert_eq!(parsed.get("empty_scalar"), None);
         assert_eq!(parsed.get("missing"), None);
         assert_eq!(
-            parsed.get_list("on_files"),
+            parsed.get_list("on-files"),
             Some(&["*.rs".to_owned(), "Cargo.toml".to_owned(), String::new()][..])
         );
         assert_eq!(

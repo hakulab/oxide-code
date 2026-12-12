@@ -49,7 +49,7 @@ Critical session state is reconstructed deterministically alongside the model-ge
   1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills).
   2. Formats the reloaded bodies within a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`) using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills whose allocated budget falls below `64` characters as `load_skill("<name>")` pointers.
-  4. Resets `loaded_skills` after compaction so `on_files` and `on_tools` skills re-fire when matching activity recurs.
+  4. Resets `loaded_skills` after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
 
 ## Plugin Dispatch and Customization
 

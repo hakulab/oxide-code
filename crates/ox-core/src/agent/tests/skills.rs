@@ -186,7 +186,7 @@ fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillR
                 name: always-policy
                 description: Always active session rules
                 activation: always
-                on_tools: read
+                on-tools: read
                 ---
 
                 Always verify outputs.
@@ -198,7 +198,7 @@ fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillR
                 ---
                 name: rust-files
                 description: Rust file rules
-                on_files: '*.rs'
+                on-files: '*.rs'
                 ---
 
                 Follow clippy lints.
@@ -210,7 +210,7 @@ fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillR
                 ---
                 name: read-tool
                 description: Read tool guidance
-                on_tools: read
+                on-tools: read
                 ---
 
                 Inspect context around matches.
@@ -222,7 +222,7 @@ fn write_test_skills(skills_root: &std::path::Path) -> Arc<crate::skills::SkillR
                 ---
                 name: manual-first
                 description: Loaded explicitly before matcher runs
-                on_tools: read
+                on-tools: read
                 ---
 
                 Manual guidance.

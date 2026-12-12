@@ -55,7 +55,7 @@ Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` 
 | `!cmd`  | Line-start | Execute `sh -c <cmd>` locally in `cwd` (bounded to 64 KiB) and inject output into context when `shell_inject_default = true` |
 | `!!cmd` | Line-start | Execute `sh -c <cmd>` locally and invert `shell_inject_default` (local-only by default)                                      |
 | `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                       |
-| `$name` | Inline     | Skill completion and submit-time expansion for known `user_invocable` skills (unknown tokens like `$HOME` stay untouched)    |
+| `$name` | Inline     | Skill completion and submit-time expansion for known `user-invocable` skills (unknown tokens like `$HOME` stay untouched)    |
 
 When `skill` and `command` share the same prefix, line-start completion merges `[cmd]` and `[skill]` candidates into one popup (commands win exact name collisions), while mid-prompt completion shows only `[skill]` candidates.
 

@@ -24,9 +24,9 @@ Each skill lives in `<root>/<dir>/SKILL.md` and begins with a `---` [YAML 1.2] f
 ---
 name: rust-review
 description: Check Rust changes for idioms, error handling, and test coverage.
-activation: on_demand
-on_files: ['*.rs', 'Cargo.toml']
-on_tools: ['edit', 'write']
+activation: on-demand
+on-files: ['*.rs', 'Cargo.toml']
+on-tools: ['edit', 'write']
 ---
 
 # Rust Review
@@ -38,20 +38,20 @@ Run `cargo clippy --all-targets -- -D warnings` before approving changes.
 | ---------------- | ----------------- | ------------------------------------ | ----------------------------------------------------------------------- |
 | `name`           | `string`          | Required                             | Unique skill identifier                                                 |
 | `description`    | `string`          | Required                             | Short summary rendered in the system prompt index                       |
-| `activation`     | `string`          | `on_demand`                          | `on_demand` or `always` (auto-injected into the system prompt at start) |
-| `on_files`       | `list` / `string` | None                                 | File globs matched against `path` / `file_path` tool arguments          |
-| `on_tools`       | `list` / `string` | None                                 | Tool name globs matched before tool execution                           |
-| `user_invocable` | `boolean`         | `true` for `on_demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command          |
+| `activation`     | `string`          | `on-demand`                          | `on-demand` or `always` (auto-injected into the system prompt at start) |
+| `on-files`       | `list` / `string` | None                                 | File globs matched against `path` / `file_path` tool arguments          |
+| `on-tools`       | `list` / `string` | None                                 | Tool name globs matched before tool execution                           |
+| `user-invocable` | `boolean`         | `true` for `on-demand`, else `false` | Whether the TUI exposes the skill as a `/<name>` slash command          |
 
-List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user_invocable` values fail parsing.
+List fields accept YAML sequences or comma-separated strings. Unknown frontmatter keys are ignored. Invalid `activation` or `user-invocable` values fail parsing.
 
 ## Progressive Disclosure and Auto-Loading
 
 - **Prompt index**: `SkillRegistry::prompt_index` returns `None` when no on-demand skills are registered, or a deterministic `- <name>: <description>` list of on-demand skills for system prompt injection (excluding `activation: always` skills).
 - **On-demand loading**: `LoadSkillTool` implements `Tool` under the name `load_skill` with schema `{ "name": string }`. Calling it reads the matching `SKILL.md` file from disk, strips its frontmatter, and returns the Markdown body. Unknown skill names return a tool error.
-- **Session-start injection**: `SkillRegistry::always_active_prompt` renders `<skill name="...">...</skill>` blocks for all `activation: always` skills in deterministic name order. `ox` places these blocks before the on-demand index inside the `skills` section of `SystemPromptBuilder` so `prompts/skills.md` overrides apply uniformly, and `Agent` pre-marks them as loaded so `on_files` and `on_tools` matchers do not re-inject them.
-- **Matcher-driven injection**: Before each tool executes, `Agent` evaluates `on_files` against the tool call's `path` / `file_path` argument and `on_tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.
-- **User-invocable slash commands**: Calling `CommandRegistry::register_skills` or `App::with_skills` in `ox-tui` registers every skill with `user_invocable: true` as `/<name>` with its frontmatter description, skipping names that collide with existing commands or aliases. Dispatching `/<name> [args]` loads the skill body, wraps it in `<skill name="...">...</skill>` with any trailing user arguments, and returns `CommandEffect::SubmitPrompt`.
+- **Session-start injection**: `SkillRegistry::always_active_prompt` renders `<skill name="...">...</skill>` blocks for all `activation: always` skills in deterministic name order. `ox` places these blocks before the on-demand index inside the `skills` section of `SystemPromptBuilder` so `prompts/skills.md` overrides apply uniformly, and `Agent` pre-marks them as loaded so `on-files` and `on-tools` matchers do not re-inject them.
+- **Matcher-driven injection**: Before each tool executes, `Agent` evaluates `on-files` against the tool call's `path` / `file_path` argument and `on-tools` against the tool name. Matching skills not yet loaded are injected into the tool context and marked loaded so each skill is injected at most once per session.
+- **User-invocable slash commands**: Calling `CommandRegistry::register_skills` or `App::with_skills` in `ox-tui` registers every skill with `user-invocable: true` as `/<name>` with its frontmatter description, skipping names that collide with existing commands or aliases. Dispatching `/<name> [args]` loads the skill body, wraps it in `<skill name="...">...</skill>` with any trailing user arguments, and returns `CommandEffect::SubmitPrompt`.
 
 [Package Roots]: ../core/configuration.md#package-roots
 [Project Trust]: ../core/trust.md

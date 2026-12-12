@@ -225,7 +225,7 @@ fn write_sample_skills(root: &Path) {
                 ---
                 name: hidden
                 description: Hidden on-demand skill
-                user_invocable: false
+                user-invocable: false
                 ---
 
                 Hidden body.

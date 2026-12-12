@@ -28,8 +28,8 @@ This guide covers switching from OpenCode (`anomalyco/opencode`) and Oh-My-OpenA
 | `AGENTS.md`                 | Layered `AGENTS.md`                                               | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/` |
 | `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml`             | Strictly read-only TOML with per-kind drop-in directories                     |
 | Custom agents and Plan mode | `[profiles.<name>]` or `profiles/<name>.md`                       | Set `read_only = true` to strip `write`, `edit`, and `bash`                   |
-| Custom commands             | `SKILL.md` with `user_invocable: true` or plugin `command/invoke` | Exposed as `/<name>` slash commands in the TUI                                |
-| Skills (`SKILL.md`)         | `.agents/skills/` or `.ox/skills/`                                | Deterministic `on_files` / `on_tools` matchers and `load_skill`               |
+| Custom commands             | `SKILL.md` with `user-invocable: true` or plugin `command/invoke` | Exposed as `/<name>` slash commands in the TUI                                |
+| Skills (`SKILL.md`)         | `.agents/skills/` or `.ox/skills/`                                | Deterministic `on-files` / `on-tools` matchers and `load_skill`               |
 | MCP servers                 | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin] | Deferred tool schemas enabled by default                                      |
 | Bun / Effect-TS plugins     | `[[plugins]]` over `ox-protocol` v1                               | Out-of-process stdio NDJSON-RPC 2.0 in any language                           |
 | `/undo`                     | `/rewind` and `/fork`                                             | Non-destructive SQLite session history                                        |
