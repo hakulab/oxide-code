@@ -561,11 +561,6 @@ fn maps_reasoning_effort_levels() {
     let cases = [
         (ReasoningEffort::Off, json!({ "type": "disabled" }), None),
         (
-            ReasoningEffort::Minimal,
-            json!({ "type": "adaptive", "display": "summarized" }),
-            Some("low"),
-        ),
-        (
             ReasoningEffort::Low,
             json!({ "type": "adaptive", "display": "summarized" }),
             Some("low"),

@@ -376,7 +376,7 @@ impl<'a> AnthropicRequest<'a> {
         let output_config = req.reasoning_effort.and_then(|effort| {
             let effort = match effort {
                 ReasoningEffort::Off => return None,
-                ReasoningEffort::Minimal | ReasoningEffort::Low => "low",
+                ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
                 ReasoningEffort::High => "high",
                 ReasoningEffort::Xhigh => "xhigh",

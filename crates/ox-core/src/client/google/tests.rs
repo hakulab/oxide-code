@@ -352,10 +352,6 @@ fn maps_reasoning_effort_levels() {
     let cases = [
         (ReasoningEffort::Off, json!({ "thinkingBudget": 0 })),
         (
-            ReasoningEffort::Minimal,
-            json!({ "thinkingLevel": "MINIMAL", "includeThoughts": true }),
-        ),
-        (
             ReasoningEffort::Low,
             json!({ "thinkingLevel": "LOW", "includeThoughts": true }),
         ),

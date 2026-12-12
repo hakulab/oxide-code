@@ -617,7 +617,6 @@ mod tests {
             (ReasoningEffort::Xhigh, ReasoningEffort::High),
             (ReasoningEffort::Max, ReasoningEffort::High),
             (ReasoningEffort::Medium, ReasoningEffort::Low),
-            (ReasoningEffort::Minimal, ReasoningEffort::Low),
             (ReasoningEffort::Off, ReasoningEffort::Low),
         ];
         for (requested, expected) in clamp_cases {

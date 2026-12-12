@@ -199,47 +199,46 @@ impl WorkspaceHostCallback {
             ));
         }
 
-        let (wire, model, max_output_tokens, reasoning_effort) =
-            if complete.profile.is_some() || complete.model.is_some() {
-                if let Some(resolver) = &self.model_resolver {
-                    let target = resolver
-                        .resolve(
-                            complete.profile.as_deref(),
-                            complete.model.as_deref(),
-                            complete.reasoning_effort,
-                        )
-                        .map_err(|err| match err {
-                            SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
-                                RpcError::invalid_params(err.to_string())
-                            }
-                            other => RpcError::internal_error(other.to_string()),
-                        })?;
-                    (
-                        target.wire,
-                        target.model,
-                        complete.max_tokens.or(target.max_output_tokens),
-                        target.reasoning_effort,
-                    )
-                } else if let Some(profile) = complete.profile {
-                    return Err(RpcError::invalid_params(format!(
-                        "unknown profile `{profile}`"
-                    )));
-                } else {
-                    (
-                        Arc::clone(&self.wire),
-                        complete.model.unwrap_or_else(|| self.model.clone()),
-                        complete.max_tokens,
-                        complete.reasoning_effort,
-                    )
-                }
-            } else {
-                (
-                    Arc::clone(&self.wire),
-                    self.model.clone(),
-                    complete.max_tokens,
+        let has_target = complete.profile.is_some() || complete.model.is_some();
+        let (wire, model, max_output_tokens, reasoning_effort) = if let Some(resolver) =
+            &self.model_resolver
+            && (has_target || complete.reasoning_effort.is_some())
+        {
+            let target = resolver
+                .resolve(
+                    complete.profile.as_deref(),
+                    complete.model.as_deref(),
                     complete.reasoning_effort,
                 )
+                .map_err(|err| match err {
+                    SpawnError::UnknownProfile(_) | SpawnError::UnknownProvider { .. } => {
+                        RpcError::invalid_params(err.to_string())
+                    }
+                    other => RpcError::internal_error(other.to_string()),
+                })?;
+            let max_output_tokens = if has_target {
+                complete.max_tokens.or(target.max_output_tokens)
+            } else {
+                complete.max_tokens
             };
+            (
+                target.wire,
+                target.model,
+                max_output_tokens,
+                target.reasoning_effort,
+            )
+        } else if let Some(profile) = complete.profile {
+            return Err(RpcError::invalid_params(format!(
+                "unknown profile `{profile}`"
+            )));
+        } else {
+            (
+                Arc::clone(&self.wire),
+                complete.model.unwrap_or_else(|| self.model.clone()),
+                complete.max_tokens,
+                complete.reasoning_effort,
+            )
+        };
 
         let req = Request {
             model,
@@ -747,12 +746,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_complete_resolves_profile_model_and_reasoning_effort() {
-        use std::collections::BTreeMap;
-
-        use ox_core::catalog::ModelCatalog;
+    async fn workspace_host_callback_complete_accepts_a_raw_model_without_a_resolver() {
         use ox_core::client::ReasoningEffort;
-        use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
 
         let dir = TempDir::new().expect("create temp dir");
         let default_wire = Arc::new(ScriptedWire::from_turns([text_turn("bare-ok")]));
@@ -805,26 +800,50 @@ mod tests {
             Some(ReasoningEffort::Low)
         );
         assert_eq!(bare_requests[0].max_output_tokens, Some(128));
+    }
 
-        let resolved_wire = Arc::new(ScriptedWire::from_turns([text_turn("profile-ok")]));
+    #[tokio::test]
+    async fn workspace_host_callback_complete_resolves_profile_and_inherited_effort() {
+        use std::collections::BTreeMap;
+
+        use indoc::formatdoc;
+        use ox_core::catalog::ModelCatalog;
+        use ox_core::client::ReasoningEffort;
+        use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let resolved_wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("profile-ok"),
+            text_turn("inherited-ok"),
+        ]));
         let fast_profile = ox_core::config::AgentProfile {
             model: Some("fast-wire-model".to_owned()),
             ..Default::default()
         };
+        let catalog = ModelCatalog::from_toml(&formatdoc! {r#"
+            [[models]]
+            id = "{TEST_MODEL}"
+            provider_wire = "openai"
+            context_window = 4096
+            max_output_tokens = 512
+            supports_reasoning = true
+            supported_efforts = ["low", "high"]
+        "#})
+        .unwrap();
         let resolver = Arc::new(ConfigModelResolver::new(
             Arc::clone(&resolved_wire) as Arc<dyn Wire>,
             None,
             ResolvedModelTarget {
                 wire: Arc::clone(&resolved_wire) as Arc<dyn Wire>,
                 model: TEST_MODEL.to_owned(),
-                context_window: None,
-                max_output_tokens: None,
+                context_window: Some(4096),
+                max_output_tokens: Some(512),
                 reasoning_effort: None,
             },
             BTreeMap::new(),
             BTreeMap::new(),
             BTreeMap::from([("fast".to_owned(), fast_profile)]),
-            ModelCatalog::default(),
+            catalog,
         ));
         let with_resolver = WorkspaceHostCallback::new(
             dir.path().to_path_buf(),
@@ -840,21 +859,39 @@ mod tests {
                 json!({
                     "prompt": "judge",
                     "profile": "fast",
-                    "reasoning_effort": "minimal",
+                    "reasoning_effort": "low",
                 }),
             )
             .await
             .expect("profile completion should succeed");
         let profile_res: HostCompleteResult =
             serde_json::from_value(profile_val).expect("deserialize profile result");
-        assert_eq!(profile_res.content, "profile-ok");
+
+        let inherited_val = with_resolver
+            .handle_request(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "classify", "reasoning_effort": "max" }),
+            )
+            .await
+            .expect("inherited completion should succeed");
+        let inherited_res: HostCompleteResult =
+            serde_json::from_value(inherited_val).expect("deserialize inherited result");
+
         let resolved_requests = resolved_wire.recorded_requests();
-        assert_eq!(resolved_requests.len(), 1);
+        assert_eq!(resolved_requests.len(), 2);
+        assert_eq!(profile_res.content, "profile-ok");
         assert_eq!(resolved_requests[0].model, "fast-wire-model");
         assert_eq!(
             resolved_requests[0].reasoning_effort,
-            Some(ReasoningEffort::Minimal)
+            Some(ReasoningEffort::Low)
         );
+        assert_eq!(inherited_res.content, "inherited-ok");
+        assert_eq!(resolved_requests[1].model, TEST_MODEL);
+        assert_eq!(
+            resolved_requests[1].reasoning_effort,
+            Some(ReasoningEffort::High)
+        );
+        assert_eq!(resolved_requests[1].max_output_tokens, None);
     }
 
     #[tokio::test]

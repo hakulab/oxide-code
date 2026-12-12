@@ -90,7 +90,6 @@ impl SseParser for RecordingParser {
 fn reasoning_effort_parses_and_formats() {
     let cases = [
         ("off", ReasoningEffort::Off),
-        ("minimal", ReasoningEffort::Minimal),
         ("low", ReasoningEffort::Low),
         ("medium", ReasoningEffort::Medium),
         ("high", ReasoningEffort::High),

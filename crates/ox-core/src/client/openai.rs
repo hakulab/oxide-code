@@ -335,7 +335,6 @@ impl<'a> ResponsesRequest<'a> {
                         summary: None,
                     };
                 }
-                ReasoningEffort::Minimal => "minimal",
                 ReasoningEffort::Low => "low",
                 ReasoningEffort::Medium => "medium",
                 ReasoningEffort::High => "high",

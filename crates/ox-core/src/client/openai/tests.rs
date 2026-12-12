@@ -392,11 +392,6 @@ fn maps_reasoning_effort_levels() {
     let cases = [
         (ReasoningEffort::Off, json!({ "effort": "none" }), None),
         (
-            ReasoningEffort::Minimal,
-            json!({ "effort": "minimal", "summary": "auto" }),
-            Some(json!(["reasoning.encrypted_content"])),
-        ),
-        (
             ReasoningEffort::Low,
             json!({ "effort": "low", "summary": "auto" }),
             Some(json!(["reasoning.encrypted_content"])),
