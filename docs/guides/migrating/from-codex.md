@@ -28,8 +28,8 @@ This guide covers switching from Codex CLI (`openai/codex`) to `oxide-code` (`ox
 | `AGENTS.md` / `AGENTS.override.md` | Layered `AGENTS.md` + `.ox/prompts/*.md`                  | Package, user, and trusted workspace layers merge deterministically              |
 | `~/.codex/config.toml`             | `$XDG_CONFIG_HOME/ox/config.toml`                         | Read-only TOML, with trust approvals stored in `$XDG_STATE_HOME/ox/trusted.toml` |
 | `[profiles.<name>]`                | `[profiles.<name>]` or `profiles/<name>.md`               | Shared by `ox --profile` and `invoke_subagent`                                   |
-| Custom prompts                     | `SKILL.md` with `user_invocable: true`                    | Invoked via `/<name>` in the TUI                                                 |
-| Skills (`SKILL.md`)                | `.agents/skills/` or `.ox/skills/`                        | Supports `activation: always`, `on_demand`, `on_files`, and `on_tools`           |
+| Custom prompts                     | `SKILL.md` with `user-invocable: true`                    | Invoked via `/<name>` in the TUI                                                 |
+| Skills (`SKILL.md`)                | `.agents/skills/` or `.ox/skills/`                        | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`           |
 | Hooks                              | `[[hooks]]` + [`ox-plugin-guard`][Guard Plugin]           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`         |
 | MCP servers                        | `mcp.toml` / `mcp.json` via [`ox-plugin-mcp`][MCP Plugin] | Deferred tool schemas enabled by default (`defer_tools = true`)                  |
 | `codex exec "<prompt>"`            | `ox run -p "<prompt>"`                                    | Supports `--profile`, `--model`, `--continue`, and `--attach`                    |

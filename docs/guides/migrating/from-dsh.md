@@ -12,7 +12,7 @@ This guide covers switching from DeepSeek Harness (`deepseek-ai/deepseek-harness
 - **Native Rust TUI with no Electron / V8 heap ceiling**: `ox` ships an official terminal UI inside a `12.92 MiB` stripped Rust binary (`5.62 ms` startup, `13.72 MiB` idle PTY RSS on 2026-12-11), avoiding DSH's 4 GB V8 / Electron OOM crashes (`dsh#7414`, `#14006`), missing official TUI (`dsh#5496`), and leaked `ELECTRON_RUN_AS_NODE` environment variables (`dsh#9599`).
 - **Process-isolated plugins**: In DSH, a single throwing in-process Cordis plugin can force the entire Host into a crash-restart loop (`dsh#14959`). In `ox`, every plugin runs in its own child process over stdio newline-delimited JSON-RPC 2.0 (`NDJSON`), and plugin stderr goes to `$XDG_STATE_HOME/ox/logs/ox.log` without crashing the host or corrupting the terminal.
 - **No unauthenticated loopback HTTP control port**: `ox-core` plugins communicate over private stdio pipes, `ox-tui` launches `ox-plugin-statusline` over a shared user-only Unix socket (`0o700` directory, `0o600` socket) by default, and `ox-plugin-mcp --listen` is opt-in, avoiding DSH's loopback HTTP auth-bypass exposure (`GHSA-8m2g-8cgm-3vcp` / `CVE-2026-82533`).
-- **Compact skill discovery without per-turn catalog duplication**: `ox` injects a concise on-demand `- <name>: <description>` index and loads full `SKILL.md` bodies via `load_skill` or deterministic `on_files` / `on_tools` matchers, avoiding DSH's 110 KB per-turn skill catalog duplication (`dsh#14006`).
+- **Compact skill discovery without per-turn catalog duplication**: `ox` injects a concise on-demand `- <name>: <description>` index and loads full `SKILL.md` bodies via `load_skill` or deterministic `on-files` / `on-tools` matchers, avoiding DSH's 110 KB per-turn skill catalog duplication (`dsh#14006`).
 - **Open issue tracking and MIT license**: `oxide-code` is MIT-licensed with public GitHub Issues and PRs.
 
 ## Honest Tradeoffs
@@ -26,7 +26,7 @@ This guide covers switching from DeepSeek Harness (`deepseek-ai/deepseek-harness
 | DeepSeek Harness (DSH)   | `oxide-code` (`ox`)                                               | Notes                                                                                       |
 | ------------------------ | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | Workspace instructions   | Layered `AGENTS.md` + `.ox/prompts/*.md`                          | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`               |
-| Skills                   | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md`  | Progressive disclosure via `load_skill`, `/<name>`, and `on_files` / `on_tools`             |
+| Skills                   | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md`  | Progressive disclosure via `load_skill`, `/<name>`, and `on-files` / `on-tools`             |
 | Lifecycle hooks          | `[[hooks]]` and [`ox-plugin-guard`][Guard Plugin]                 | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                    |
 | MCP servers              | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin] | Supports stdio and Streamable HTTP with `defer_tools = true`                                |
 | DeepSeek / OpenAI relays | `[providers.<name>]` (`wire = "openai"`)                          | Configure `base_url`, `api_key_file`, `auth_command`, `extra_headers`, and `extra_ca_certs` |
@@ -58,7 +58,7 @@ reserve_tokens = 24576
 
 ### 2. Move Skills, Hooks, and MCP Servers
 
-Place each skill in `.agents/skills/<name>/SKILL.md` or `$XDG_CONFIG_HOME/ox/skills/<name>/SKILL.md` with YAML frontmatter (`name`, `description`, and optional `activation`, `on_files`, `on_tools`). Configure MCP servers in `$XDG_CONFIG_HOME/ox/mcp.toml` or trusted `.ox/mcp.toml` (see [Skills] and [MCP Plugin]).
+Place each skill in `.agents/skills/<name>/SKILL.md` or `$XDG_CONFIG_HOME/ox/skills/<name>/SKILL.md` with YAML frontmatter (`name`, `description`, and optional `activation`, `on-files`, `on-tools`). Configure MCP servers in `$XDG_CONFIG_HOME/ox/mcp.toml` or trusted `.ox/mcp.toml` (see [Skills] and [MCP Plugin]).
 
 ## For Plugin Authors
 

@@ -391,7 +391,7 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
             ---
             name: pinned-write
             description: Pinned and tool-matched skill
-            on_tools:
+            on-tools:
               - write
             ---
             PINNED_BODY

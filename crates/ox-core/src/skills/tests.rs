@@ -11,11 +11,11 @@ fn parse_skill_content_parses_activation_and_matchers() {
         name: rust-rules
         description: Rust coding rules
         activation: always
-        on_files:
+        on-files:
           - '*.rs'
           - Cargo.toml
           - 'docs/*'
-        on_tools:
+        on-tools:
           - edit
           - write
           - 'mcp__*'
@@ -37,13 +37,13 @@ fn parse_skill_content_parses_activation_and_matchers() {
             name: always-invocable
             description: Always active yet user-invocable
             activation: always
-            user_invocable: true
+            user-invocable: true
             ---
 
             Body.
         "},
     )
-    .expect("parse explicit user_invocable true");
+    .expect("parse explicit user-invocable true");
     assert!(explicit_true.user_invocable);
 
     let (explicit_false, _) = parse_skill_content(
@@ -52,13 +52,15 @@ fn parse_skill_content_parses_activation_and_matchers() {
             ---
             name: hidden-skill
             description: On-demand but not user-invocable
-            user_invocable: false
+            activation: on-demand
+            user-invocable: false
             ---
 
             Body.
         "},
     )
-    .expect("parse explicit user_invocable false");
+    .expect("parse explicit user-invocable false");
+    assert_eq!(explicit_false.activation, SkillActivation::OnDemand);
     assert!(!explicit_false.user_invocable);
 
     assert!(skill.matches_file("src/main.rs"));
@@ -86,10 +88,10 @@ fn parse_skill_content_supports_yaml_block_scalars_and_sequences() {
             description: >-
               Check Rust changes for idioms, error handling,
               and test coverage.
-            on_files:
+            on-files:
               - '*.rs'
               - Cargo.toml
-            on_tools:
+            on-tools:
               - edit
               - write
             ---
@@ -162,7 +164,22 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
                 ---
             "}
         ),
-        Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid activation")
+        Err(SkillError::MalformedFrontmatter { reason, .. })
+            if reason.contains("invalid activation") && reason.contains("`on-demand`")
+    ));
+    assert!(matches!(
+        parse_skill_content(
+            path,
+            indoc! {"
+                ---
+                name: snake-case-activation
+                description: Snake-case activation is rejected
+                activation: on_demand
+                ---
+            "}
+        ),
+        Err(SkillError::MalformedFrontmatter { reason, .. })
+            if reason.contains("invalid activation")
     ));
     assert!(matches!(
         parse_skill_content(
@@ -170,12 +187,13 @@ fn parse_skill_content_validates_required_fields_and_maps_errors() {
             indoc! {"
                 ---
                 name: bad-invocable
-                description: Invalid user_invocable flag
-                user_invocable: maybe
+                description: Invalid user-invocable flag
+                user-invocable: maybe
                 ---
             "}
         ),
-        Err(SkillError::MalformedFrontmatter { reason, .. }) if reason.contains("invalid user_invocable")
+        Err(SkillError::MalformedFrontmatter { reason, .. })
+            if reason.contains("invalid user-invocable")
     ));
 }
 
@@ -413,7 +431,7 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             ---
             name: rust-files
             description: Triggered on Rust files
-            on_files:
+            on-files:
               - '*.rs'
               - Cargo.toml
             ---
@@ -428,7 +446,7 @@ fn registry_filters_always_active_and_matching_skills_deterministically() {
             ---
             name: edit-guard
             description: Triggered on edit tools
-            on_tools:
+            on-tools:
               - edit
               - write
             ---

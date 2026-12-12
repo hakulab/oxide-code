@@ -457,30 +457,30 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         .to_owned();
 
     let activation = match parsed.get("activation") {
-        None | Some("on_demand") => SkillActivation::OnDemand,
+        None | Some("on-demand") => SkillActivation::OnDemand,
         Some("always") => SkillActivation::Always,
         Some(other) => {
             return Err(SkillError::MalformedFrontmatter {
                 path: path.to_path_buf(),
-                reason: format!("invalid activation `{other}`: expected `on_demand` or `always`"),
+                reason: format!("invalid activation `{other}`: expected `on-demand` or `always`"),
             });
         }
     };
 
-    let user_invocable = match parsed.get("user_invocable") {
+    let user_invocable = match parsed.get("user-invocable") {
         None => activation == SkillActivation::OnDemand,
         Some("true") => true,
         Some("false") => false,
         Some(other) => {
             return Err(SkillError::MalformedFrontmatter {
                 path: path.to_path_buf(),
-                reason: format!("invalid user_invocable `{other}`: expected `true` or `false`"),
+                reason: format!("invalid user-invocable `{other}`: expected `true` or `false`"),
             });
         }
     };
 
-    let on_files = parse_list_field(&parsed, "on_files");
-    let on_tools = parse_list_field(&parsed, "on_tools");
+    let on_files = parse_list_field(&parsed, "on-files");
+    let on_tools = parse_list_field(&parsed, "on-tools");
 
     let body = parsed.body.replace("\r\n", "\n");
     let skill = Skill {

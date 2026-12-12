@@ -26,8 +26,8 @@ This guide covers switching from Pi (`earendil-works/pi`) or Oh-My-Pi (`can1357/
 | ------------------------------ | ----------------------------------------------------------- | ----------------------------------------------------------------------------------- |
 | `AGENTS.md`                    | Layered `AGENTS.md`                                         | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`       |
 | `SYSTEM.md` / prompt overrides | `.ox/prompts/<section>.md`                                  | Override `instructions`, `memory`, `skills`, or plugin sections with `{{default}}`  |
-| Prompt templates               | `SKILL.md` with `user_invocable: true`                      | Invoked as `/<name> [args]` in the TUI                                              |
-| Skills (`SKILL.md`)            | `.agents/skills/` or `.ox/skills/`                          | Supports `activation: always`, `on_demand`, `on_files`, and `on_tools`              |
+| Prompt templates               | `SKILL.md` with `user-invocable: true`                      | Invoked as `/<name> [args]` in the TUI                                              |
+| Skills (`SKILL.md`)            | `.agents/skills/` or `.ox/skills/`                          | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`              |
 | Packages                       | `package_roots` in `config.toml`                            | Read-only directories bundling configs, skills, profiles, themes, and plugins       |
 | TypeScript extensions          | `[[plugins]]` over `ox-protocol` v1                         | Standalone executables in any language                                              |
 | Custom UI / statusline         | [`ox-plugin-statusline`][Statusline Plugin] and [Plugin UI] | ANSI SGR statuslines and fullscreen interactive views with tabs and resize handling |
@@ -69,7 +69,7 @@ model = "claude-sonnet-5-5"
 
 ### 3. Port Prompt Templates to `SKILL.md`
 
-Move Pi prompt templates into `$XDG_CONFIG_HOME/ox/skills/<name>/SKILL.md` with `user_invocable: true` so they appear as `/<name>` slash commands (see [Skills]).
+Move Pi prompt templates into `$XDG_CONFIG_HOME/ox/skills/<name>/SKILL.md` with `user-invocable: true` so they appear as `/<name>` slash commands (see [Skills]).
 
 ## For Extension Authors
 
