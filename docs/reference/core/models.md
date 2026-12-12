@@ -75,7 +75,7 @@ Every rate must be a finite non-negative number, and unknown keys are rejected. 
 
 ## Reasoning Effort Clamping
 
-Before sending a request, `ox` clamps the effective `reasoning_effort` against the loaded catalog via `ModelCatalog::clamp_reasoning_effort` (and `CatalogModel::clamp_reasoning_effort`):
+Use `off`, `low`, `medium`, `high`, `xhigh`, or `max` to request a reasoning effort. The [built-in catalog][models-catalog] lists the supported levels for each model.
 
 - If `supports_reasoning` is `false`, `reasoning_effort` is omitted (`None`).
 - If `supported_efforts` is non-empty and the requested level is unsupported, it clamps downward to the highest supported level not exceeding the request. When every supported level exceeds the request, it clamps to the lowest supported level.

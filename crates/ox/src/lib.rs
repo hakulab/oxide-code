@@ -76,7 +76,7 @@ pub(crate) struct ProviderArgs {
     /// Optional API key fallback used when no credential is set in the config file.
     #[arg(long)]
     pub(crate) api_key: Option<String>,
-    /// Optional reasoning effort level (off, minimal, low, medium, high, xhigh, max).
+    /// Optional reasoning effort level (off, low, medium, high, xhigh, max).
     #[arg(long)]
     pub(crate) reasoning_effort: Option<ReasoningEffort>,
 }

@@ -18,7 +18,7 @@ Model-backed commands (`acp`, `chat`, `complete`, and `run`) accept these flags:
 | `-c`, `--config <path>`    | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
 | `-m`, `--model <name>`     | Model key in the config file, or a wire model ID when no config file is loaded |
 | `--profile <name>`         | Named agent profile from config or `profiles/` (fails fast when missing)       |
-| `--reasoning-effort <lvl>` | Reasoning effort: `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max` |
+| `--reasoning-effort <lvl>` | Requested [reasoning effort]                                                   |
 | `-s`, `--system <text>`    | Optional system instruction                                                    |
 
 When `--config` and `OX_CONFIG` are unset, `ox` loads `$XDG_CONFIG_HOME/ox/config.toml`. If no configuration file is found, `ox` requires `--model <id>` and defaults to the `google` wire. An explicit `--config` or `OX_CONFIG` path that does not exist returns an error.
@@ -120,5 +120,6 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [Keybindings]: ../tui/keybindings.md
 [Project Trust]: trust.md
 [provider-flags]: #provider-flags
+[reasoning effort]: models.md#reasoning-effort-clamping
 [session-flags]: #session-flags
 [workspace-flags]: #workspace-flags

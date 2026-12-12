@@ -271,7 +271,6 @@ impl<'a> GeminiRequest<'a> {
                         include_thoughts: None,
                     };
                 }
-                ReasoningEffort::Minimal => "MINIMAL",
                 ReasoningEffort::Low => "LOW",
                 ReasoningEffort::Medium => "MEDIUM",
                 ReasoningEffort::High => "HIGH",

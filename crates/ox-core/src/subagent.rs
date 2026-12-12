@@ -773,7 +773,7 @@ impl Tool for InvokeSubagentTool {
                     },
                     "reasoning_effort": {
                         "type": "string",
-                        "enum": ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
+                        "enum": ["off", "low", "medium", "high", "xhigh", "max"],
                         "description": "Optional reasoning effort level override for the subagent."
                     },
                     "system_prompt": {
