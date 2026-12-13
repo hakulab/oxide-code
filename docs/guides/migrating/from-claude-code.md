@@ -26,18 +26,20 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
   - [Silent prompt-cache TTL drops][claude-code-46829] and [full cache rebuilds on `--resume`][claude-code-34629]
   - [Multi-GB memory leaks][claude-code-67433] and [long-session RAM growth][claude-code-24644] in Claude Code's bundled Bun executable
 
-- **Compaction preservation, clean XDG state separation, and predictable permissions**: `ox` refreshes instructions from disk on every compaction epoch, keeps read-only TOML config (`$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml`) separate from runtime trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and transactional SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), and renders terminal frames cleanly. This avoids:
+- **Customizable compaction, clean XDG state separation, and predictable permissions**: `ox` delegates compaction to the open, replaceable [`ox-plugin-compaction`][Compaction Plugin] plugin with non-destructive SQLite epochs and on-disk instruction refresh, enforces transparent declarative `[[hooks]]` and `guard.toml` rules (with a customizable auto-mode classifier planned[^auto-mode]), keeps read-only TOML config (`$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml`) separate from runtime trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), and renders terminal frames cleanly. This avoids:
 
   - Dumping user preferences, per-project state, trust flags, MCP servers, caches, and history into one mutable `~/.claude.json` prone to [unbounded bloat][claude-code-5024], [concurrent-write corruption across parallel sessions][claude-code-29217], and [silently wiped user-scope `mcpServers`][claude-code-73590]
+  - Hardcoded, non-customizable auto-compaction [prompts][claude-code-13043] and [strategies][claude-code-27461] ([with no way to customize the compaction flow][claude-code-25528]) in a closed-source binary users cannot patch without risking account enforcement
   - [Post-compaction instruction amnesia][claude-code-98747] and [lost subagent outputs on compaction][claude-code-32099]
   - [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix and Home Manager setups
   - [Silent hook bricking on invalid matchers][claude-code-75071] and [interactive TUI flicker][claude-code-769]
+  - An overly defensive, non-customizable server-side auto-mode classifier that [false-positively blocks routine operations][claude-code-104811] (121 of 149 denials benign) and silently overrides [explicit `allow` rules][claude-code-64128] and [user approvals][claude-code-104794] with [un-overridable hard denies][claude-code-92279]
   - [Mid-session permission amnesia][claude-code-19062], [subagent `WebFetch` ignoring mid-session allow rules][claude-code-80621], and saving approved shell commands (along with any embedded plaintext secrets) verbatim into `.claude/settings.local.json`
 
 - **Deferred MCP, native ACP, corporate TLS, and bounded fail-closed hooks**: `ox-plugin-mcp` sets `defer_tools = true` by default, `ox acp` speaks Agent Client Protocol natively, and every `[[hooks]]` entry enforces host-side `timeout_ms` and explicit `on_error = "allow" | "block"`.
 
   - Keeps startup context lean while supporting corporate TLS (`extra_ca_certs`, `no_proxy`, `base_url`, `auth_command`) and declarative `prompt` / `agent` guards via [`ox-plugin-guard`][Guard Plugin], avoiding corporate MITM proxies breaking MCP OAuth when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
-  - Planned capabilities extend this boundary with remote MCP OAuth 2.1[^mcp-oauth], OS-level tool sandboxing[^sandbox], and an auto-mode small-model permission classifier[^auto-mode].
+  - Planned capabilities extend this boundary with remote MCP OAuth 2.1[^mcp-oauth] and OS-level tool sandboxing[^sandbox].
 
 ## File and Concept Mapping
 
@@ -99,10 +101,13 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [claude-code-769]: https://github.com/anthropics/claude-code/issues/769
 [claude-code-5024]: https://github.com/anthropics/claude-code/issues/5024
 [claude-code-5088]: https://github.com/anthropics/claude-code/issues/5088
+[claude-code-13043]: https://github.com/anthropics/claude-code/issues/13043
 [claude-code-16157]: https://github.com/anthropics/claude-code/issues/16157
 [claude-code-19062]: https://github.com/anthropics/claude-code/issues/19062
 [claude-code-24644]: https://github.com/anthropics/claude-code/issues/24644
+[claude-code-25528]: https://github.com/anthropics/claude-code/issues/25528
 [claude-code-26160]: https://github.com/anthropics/claude-code/issues/26160
+[claude-code-27461]: https://github.com/anthropics/claude-code/issues/27461
 [claude-code-29217]: https://github.com/anthropics/claude-code/issues/29217
 [claude-code-32099]: https://github.com/anthropics/claude-code/issues/32099
 [claude-code-34178]: https://github.com/anthropics/claude-code/issues/34178
@@ -114,18 +119,23 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [claude-code-50513]: https://github.com/anthropics/claude-code/issues/50513
 [claude-code-55760]: https://github.com/anthropics/claude-code/issues/55760
 [claude-code-58383]: https://github.com/anthropics/claude-code/issues/58383
+[claude-code-64128]: https://github.com/anthropics/claude-code/issues/64128
 [claude-code-67433]: https://github.com/anthropics/claude-code/issues/67433
 [claude-code-73590]: https://github.com/anthropics/claude-code/issues/73590
 [claude-code-75071]: https://github.com/anthropics/claude-code/issues/75071
 [claude-code-78162]: https://github.com/anthropics/claude-code/issues/78162
 [claude-code-80621]: https://github.com/anthropics/claude-code/issues/80621
 [claude-code-88307]: https://github.com/anthropics/claude-code/issues/88307
+[claude-code-92279]: https://github.com/anthropics/claude-code/issues/92279
 [claude-code-98747]: https://github.com/anthropics/claude-code/issues/98747
+[claude-code-104794]: https://github.com/anthropics/claude-code/issues/104794
+[claude-code-104811]: https://github.com/anthropics/claude-code/issues/104811
 [claude-code-107147]: https://github.com/anthropics/claude-code/issues/107147
 [claude-code-107757]: https://github.com/anthropics/claude-code/issues/107757
 [claude-private]: https://github.com/ultrmgns/claude-private
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
+[Compaction Plugin]: ../../../plugins/ox-plugin-compaction/README.md
 [Configuration]: ../../reference/core/configuration.md
 [Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
