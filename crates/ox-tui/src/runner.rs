@@ -26,8 +26,9 @@ use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger}
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
+use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
-use ox_core::subagent::{AgentSpawner, SpawnSpec};
+use ox_core::subagent::{AgentSpawner, ForkedSession, SpawnSpec};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -42,8 +43,8 @@ use self::actions::{
     write_file_and_report,
 };
 use self::actions::{
-    apply_clipboard_paste_outcome, apply_plugin_command_outcome, fork_agent_session,
-    handle_app_action, rewind_agent_session, switch_agent_session,
+    apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
+    rewind_agent_session, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
@@ -124,8 +125,10 @@ trait RunnerHost<B: Backend> {
 
     fn fork_session(
         &mut self,
-        turn: Option<usize>,
-    ) -> Result<Option<(String, Option<Vec<Message>>)>>;
+        source_id: Option<&str>,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<Option<ForkedSession>>;
 
     fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>>;
 
@@ -192,9 +195,16 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn fork_session(
         &mut self,
-        turn: Option<usize>,
-    ) -> Result<Option<(String, Option<Vec<Message>>)>> {
-        fork_agent_session(&mut self.agent, turn)
+        source_id: Option<&str>,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<Option<ForkedSession>> {
+        let Some((_, active_id)) = self.agent.session() else {
+            return Ok(None);
+        };
+        let source_id = source_id.unwrap_or(active_id);
+        let forked = AgentSpawner::from_agent(&self.agent).fork_session(source_id, at, title)?;
+        Ok(Some(forked))
     }
 
     fn switch_session(&mut self, session_id: &str) -> Result<Vec<Message>> {

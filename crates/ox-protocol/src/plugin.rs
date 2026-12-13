@@ -35,6 +35,12 @@ pub const HOST_METHOD_COMPLETE: &str = "host/complete";
 /// Standardized host callback method for emitting a dynamic contextual TUI hint.
 pub const HOST_METHOD_EMIT_HINT: &str = "host/emit_hint";
 
+/// Standardized host callback method for delivering a peer message through the active mailbox.
+pub const HOST_METHOD_SEND_MESSAGE: &str = "host/send_message";
+
+/// Standardized host callback method for listing registered peers in the active mailbox.
+pub const HOST_METHOD_LIST_PEERS: &str = "host/list_peers";
+
 /// Wire-neutral reasoning effort level requested from a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -674,6 +680,36 @@ pub struct HostCompleteResult {
     pub content: String,
 }
 
+/// Parameters for the standardized `host/send_message` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSendMessageParams {
+    /// Target peer identifier, or `"*"` to broadcast to all peers other than the sender.
+    pub to: String,
+    /// Message text payload delivered to the recipient(s).
+    pub body: String,
+    /// Optional sender identifier override. Defaults to the calling plugin's name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+}
+
+/// Result returned by the host for a `host/send_message` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostSendMessageResult {
+    /// Peer identifiers that received the message.
+    pub delivered_to: Vec<String>,
+}
+
+/// Parameters for the standardized `host/list_peers` callback request.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostListPeersParams {}
+
+/// Result returned by the host for a `host/list_peers` callback request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostListPeersResult {
+    /// Registered peer identifiers in deterministic sorted order.
+    pub peers: Vec<String>,
+}
+
 /// Parsed standardized plugin-to-host callback request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostRequest {
@@ -687,6 +723,10 @@ pub enum HostRequest {
     Complete(HostCompleteParams),
     /// Dynamic contextual TUI hint (`host/emit_hint`).
     EmitHint(PluginHint),
+    /// Peer mailbox message delivery (`host/send_message`).
+    SendMessage(HostSendMessageParams),
+    /// Registered mailbox peer discovery (`host/list_peers`).
+    ListPeers(HostListPeersParams),
 }
 
 impl HostRequest {
@@ -723,7 +763,106 @@ impl HostRequest {
                 parse_params(method, params).map(|parsed| Some(Self::EmitHint(parsed)))
             }
 
+            HOST_METHOD_SEND_MESSAGE => {
+                parse_params(method, params).map(|parsed| Some(Self::SendMessage(parsed)))
+            }
+
+            HOST_METHOD_LIST_PEERS => {
+                if params.is_null() {
+                    Ok(Some(Self::ListPeers(HostListPeersParams::default())))
+                } else {
+                    parse_params(method, params).map(|parsed| Some(Self::ListPeers(parsed)))
+                }
+            }
+
             _ => Ok(None),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ox_jsonrpc::INVALID_PARAMS;
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    #[test]
+    fn host_send_message_and_list_peers_round_trip() {
+        let minimal = HostSendMessageParams {
+            to: "reviewer".into(),
+            body: "please check diff".into(),
+            from: None,
+        };
+        let minimal_json = serde_json::to_value(&minimal).expect("serialize send params");
+        assert!(minimal_json.get("from").is_none());
+        let decoded: HostSendMessageParams =
+            serde_json::from_value(minimal_json).expect("deserialize send params");
+        assert_eq!(decoded, minimal);
+
+        let with_from = HostSendMessageParams {
+            to: "*".into(),
+            body: "sync".into(),
+            from: Some("coordinator".into()),
+        };
+        let encoded = serde_json::to_value(&with_from).expect("serialize send params with from");
+        assert_eq!(encoded.get("from"), Some(&json!("coordinator")));
+        let decoded: HostSendMessageParams =
+            serde_json::from_value(encoded).expect("deserialize send params with from");
+        assert_eq!(decoded, with_from);
+
+        let send_result = HostSendMessageResult {
+            delivered_to: vec!["a".into(), "b".into()],
+        };
+        let send_result_json = serde_json::to_value(&send_result).expect("serialize send result");
+        assert_eq!(
+            serde_json::from_value::<HostSendMessageResult>(send_result_json)
+                .expect("deserialize send result"),
+            send_result
+        );
+
+        let list_result = HostListPeersResult {
+            peers: vec!["lead".into(), "worker".into()],
+        };
+        let list_result_json = serde_json::to_value(&list_result).expect("serialize list result");
+        assert_eq!(
+            serde_json::from_value::<HostListPeersResult>(list_result_json)
+                .expect("deserialize list result"),
+            list_result
+        );
+    }
+
+    #[test]
+    fn host_request_parse_handles_mailbox_methods_and_invalid_params() {
+        let send_parsed = HostRequest::parse(
+            HOST_METHOD_SEND_MESSAGE,
+            json!({ "to": "reviewer", "body": "ready", "from": "worker" }),
+        )
+        .expect("parse host/send_message");
+        assert_eq!(
+            send_parsed,
+            Some(HostRequest::SendMessage(HostSendMessageParams {
+                to: "reviewer".into(),
+                body: "ready".into(),
+                from: Some("worker".into()),
+            }))
+        );
+
+        assert_eq!(
+            HostRequest::parse(HOST_METHOD_LIST_PEERS, json!({})).expect("parse empty object"),
+            Some(HostRequest::ListPeers(HostListPeersParams::default()))
+        );
+        assert_eq!(
+            HostRequest::parse(HOST_METHOD_LIST_PEERS, Value::Null).expect("parse null"),
+            Some(HostRequest::ListPeers(HostListPeersParams::default()))
+        );
+
+        let send_err = HostRequest::parse(HOST_METHOD_SEND_MESSAGE, json!({})).unwrap_err();
+        assert_eq!(send_err.code, INVALID_PARAMS);
+        assert!(send_err.message.contains(HOST_METHOD_SEND_MESSAGE));
+
+        let list_err = HostRequest::parse(HOST_METHOD_LIST_PEERS, json!("bad")).unwrap_err();
+        assert_eq!(list_err.code, INVALID_PARAMS);
+        assert!(list_err.message.contains(HOST_METHOD_LIST_PEERS));
     }
 }

@@ -1,4 +1,5 @@
 use std::io;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crossterm::event::Event;
@@ -7,6 +8,8 @@ use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::compaction::CompactionError;
 use ox_core::hooks::HookInput;
 use ox_core::message::Message;
+use ox_core::session::{ForkPoint, SessionRecord, SessionStore};
+use ox_core::subagent::ForkedSession;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
@@ -84,8 +87,9 @@ type BoxedEphemeralFork<'a> = Box<
 type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
 type BoxedEditor<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome> + 'a>;
-type BoxedFork<'a> =
-    Box<dyn FnMut(Option<usize>) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> + 'a>;
+type BoxedFork<'a> = Box<
+    dyn FnMut(Option<&str>, ForkPoint, Option<&str>) -> anyhow::Result<Option<ForkedSession>> + 'a,
+>;
 type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
 type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
@@ -111,7 +115,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             start_ephemeral_fork: Box::new(|_, _, _| Ok(Box::pin(stream::empty()))),
             on_rewind: Box::new(|_| Ok(())),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
-            fork_session: Box::new(|_| Ok(None)),
+            fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| anyhow::bail!("no session store configured")),
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
             on_suspend: Box::new(|_| Ok(())),
@@ -154,9 +158,11 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn fork_session(
         &mut self,
-        turn: Option<usize>,
-    ) -> anyhow::Result<Option<(String, Option<Vec<Message>>)>> {
-        (self.fork_session)(turn)
+        source_id: Option<&str>,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> anyhow::Result<Option<ForkedSession>> {
+        (self.fork_session)(source_id, at, title)
     }
 
     fn switch_session(&mut self, session_id: &str) -> anyhow::Result<Vec<Message>> {
@@ -178,6 +184,34 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
     fn on_prompt_wait(&mut self, input: HookInput) {
         (self.on_prompt_wait)(input);
     }
+}
+
+fn test_forked_session(id: &str, messages: Vec<Message>) -> ForkedSession {
+    ForkedSession {
+        record: SessionRecord {
+            id: id.to_owned(),
+            title: "Forked".to_owned(),
+            model: ox_core::test_support::TEST_MODEL.to_owned(),
+            working_dir: ".".to_owned(),
+            parent_session_id: None,
+            forked_from_seq: None,
+            created_at: 0,
+            updated_at: 0,
+        },
+        messages,
+    }
+}
+
+fn fork_from_store(
+    store: &Arc<Mutex<SessionStore>>,
+    source_id: &str,
+    at: ForkPoint,
+    title: Option<&str>,
+) -> anyhow::Result<Option<ForkedSession>> {
+    let guard = store.lock().expect("lock store");
+    let record = guard.fork_session_with_title(source_id, at, title)?;
+    let messages = guard.load_hydrated_active_messages(&record.id)?;
+    Ok(Some(ForkedSession { record, messages }))
 }
 
 async fn run_test_loop<'a, B, S, F, R, E>(

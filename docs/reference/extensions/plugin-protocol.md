@@ -170,13 +170,15 @@ The host handles each incoming request, writes the JSON-RPC response (`result` o
 
 Standardized `host/*` callback methods (see [Host Callbacks] in [Plugin Methods] for full request and response schemas):
 
-| Method                                 | Purpose                                                          |
-| -------------------------------------- | ---------------------------------------------------------------- |
-| [`host/log`][host-log]                 | Emit structured diagnostic logs to the host log stream           |
-| [`host/ask_permission`][host-ask-perm] | Prompt the host permission gate before sensitive tool operations |
-| [`host/invoke_tool`][host-invoke-tool] | Invoke another registered tool through the host tool registry    |
-| [`host/complete`][host-complete]       | Request a one-shot LLM completion using host profiles or models  |
-| [`host/emit_hint`][host-emit-hint]     | Queue a dynamic contextual hint for the TUI hint bar             |
+| Method                                   | Purpose                                                          |
+| ---------------------------------------- | ---------------------------------------------------------------- |
+| [`host/log`][host-log]                   | Emit structured diagnostic logs to the host log stream           |
+| [`host/ask_permission`][host-ask-perm]   | Prompt the host permission gate before sensitive tool operations |
+| [`host/invoke_tool`][host-invoke-tool]   | Invoke another registered tool through the host tool registry    |
+| [`host/complete`][host-complete]         | Request a one-shot LLM completion using host profiles or models  |
+| [`host/emit_hint`][host-emit-hint]       | Queue a dynamic contextual hint for the TUI hint bar             |
+| [`host/send_message`][host-send-message] | Deliver a direct or broadcast message through the agent mailbox  |
+| [`host/list_peers`][host-list-peers]     | List registered peer identifiers in the active agent mailbox     |
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 
@@ -206,7 +208,9 @@ Plugins should abort any in-flight work associated with `id` when practical. A p
 [host-complete]: plugin-methods.md#hostcomplete
 [host-emit-hint]: plugin-methods.md#hostemit_hint
 [host-invoke-tool]: plugin-methods.md#hostinvoke_tool
+[host-list-peers]: plugin-methods.md#hostlist_peers
 [host-log]: plugin-methods.md#hostlog
+[host-send-message]: plugin-methods.md#hostsend_message
 [Plugin Methods]: plugin-methods.md
 [prompt-sections]: plugin-methods.md#promptsections
 [tool-call]: plugin-methods.md#toolcall

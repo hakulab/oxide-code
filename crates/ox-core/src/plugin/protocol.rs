@@ -3,13 +3,14 @@
 pub use ox_protocol::plugin::{
     AttachmentConvertParams, CANCEL_REQUEST_METHOD, CancelRequestParams, CompactionRpcResult,
     DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams,
-    HostAskPermissionResult, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
-    HostInvokeToolResult, HostLogLevel, HostLogParams, HostRequest, OX_STATE_DB_ENV,
-    PROTOCOL_VERSION, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, ReasoningEffort,
-    SessionContextSnapshot, ToolCallResult, ToolDefinition,
+    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams,
+    HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
+    HostSendMessageResult, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
+    REQUEST_CANCELLED, ReasoningEffort, SessionContextSnapshot, ToolCallResult, ToolDefinition,
 };
 use thiserror::Error;
 

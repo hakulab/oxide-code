@@ -7,14 +7,13 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
+use ox_core::subagent::AgentSpawner;
 use ox_core::test_support::{AgentTestBuilder, SessionSeed};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 
-use super::super::{
-    EditorOutcome, fork_agent_session, rewind_agent_session, run_loop, switch_agent_session,
-};
-use super::{TestHost, run_test_loop};
+use super::super::{EditorOutcome, rewind_agent_session, run_loop, switch_agent_session};
+use super::{TestHost, fork_from_store, run_test_loop, test_forked_session};
 use crate::app::TranscriptEntry;
 use crate::test_support::{key, test_app, test_app_with_sessions};
 
@@ -105,17 +104,26 @@ async fn run_loop_handles_fork_ok_none_and_error() {
         &mut events,
         &mut signals,
         TestHost::<TestBackend> {
-            fork_session: Box::new(|turn: Option<usize>| {
+            fork_session: Box::new(|source_id, at, title| {
                 let current = call_idx;
                 call_idx += 1;
                 match current {
                     0 => {
-                        assert_eq!(turn, Some(0));
-                        Ok(Some(("fork-1".into(), Some(vec![Message::user("turn 0")]))))
+                        assert_eq!(source_id, None);
+                        assert_eq!(at, ForkPoint::UserTurn(0));
+                        assert_eq!(title, None);
+                        Ok(Some(test_forked_session(
+                            "fork-1",
+                            vec![Message::user("turn 0")],
+                        )))
                     }
                     1 => Ok(None),
                     _ => Err(anyhow::anyhow!("sqlite busy")),
                 }
+            }),
+            switch_session: Box::new(|sid| {
+                assert_eq!(sid, "fork-1");
+                Ok(vec![Message::user("turn 0")])
             }),
             ..TestHost::default()
         },
@@ -177,35 +185,65 @@ fn handle_switch_session_updates_state_and_reports_errors() {
 #[test]
 fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success() {
     let mut no_store_app = test_app();
+    let mut disabled_host = TestHost::<TestBackend> {
+        switch_session: Box::new(|_| {
+            unreachable!("switch_session should not be called without a store")
+        }),
+        ..TestHost::default()
+    };
     super::super::handle_fork_session(
         &mut no_store_app,
         "s-src",
         ForkPoint::Head,
         None,
-        &mut |_| unreachable!("switch_session should not be called without a store"),
+        &mut disabled_host,
     );
     assert!(matches!(
         no_store_app.entries().last(),
         Some(TranscriptEntry::System(msg))
-            if msg.contains("failed to fork session s-src: no session store configured")
+            if msg.contains("failed to fork session s-src: session persistence is disabled")
     ));
 
-    let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-src")
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-src")
         .title("Source")
         .message(Message::user("hello"))]);
     app = app.with_session_id("s-src");
 
-    super::super::handle_fork_session(&mut app, "s-missing", ForkPoint::Head, None, &mut |_| {
-        unreachable!("switch_session should not be called when fork fails")
-    });
+    let store_missing = Arc::clone(&store);
+    let mut missing_host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(&store_missing, source_id.unwrap_or("s-src"), at, title)
+        }),
+        switch_session: Box::new(|_| unreachable!("switch_session should not be called on error")),
+        ..TestHost::default()
+    };
+    super::super::handle_fork_session(
+        &mut app,
+        "s-missing",
+        ForkPoint::Head,
+        None,
+        &mut missing_host,
+    );
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("failed to fork session s-missing:")
     ));
 
-    super::super::handle_fork_session(&mut app, "s-src", ForkPoint::Head, None, &mut |_| {
-        anyhow::bail!("switch error")
-    });
+    let store_switch_err = Arc::clone(&store);
+    let mut switch_err_host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(&store_switch_err, source_id.unwrap_or("s-src"), at, title)
+        }),
+        switch_session: Box::new(|_| anyhow::bail!("switch error")),
+        ..TestHost::default()
+    };
+    super::super::handle_fork_session(
+        &mut app,
+        "s-src",
+        ForkPoint::Head,
+        None,
+        &mut switch_err_host,
+    );
     assert_eq!(app.session_id(), Some("s-src"));
     assert!(matches!(
         app.entries().last(),
@@ -214,10 +252,19 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
     ));
 
     let mut switched_to = None;
-    super::super::handle_fork_session(&mut app, "s-src", ForkPoint::Head, None, &mut |new_id| {
-        switched_to = Some(new_id.to_owned());
-        Ok(vec![Message::user("hello")])
-    });
+    let store_ok = Arc::clone(&store);
+    let mut ok_host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(&store_ok, source_id.unwrap_or("s-src"), at, title)
+        }),
+        switch_session: Box::new(|new_id| {
+            switched_to = Some(new_id.to_owned());
+            Ok(vec![Message::user("hello")])
+        }),
+        ..TestHost::default()
+    };
+    super::super::handle_fork_session(&mut app, "s-src", ForkPoint::Head, None, &mut ok_host);
+    drop(ok_host);
     let new_id = switched_to.expect("switch_session should be called with forked id");
     assert_eq!(app.session_id(), Some(new_id.as_str()));
     assert_eq!(app.messages(), &[Message::user("hello")]);
@@ -250,21 +297,30 @@ fn handle_fork_session_before_compaction_switches_into_active_child_session() {
     app = app.with_session_id("s-src");
 
     let mut epoch_fork_id = None;
-    let store_ref = Arc::clone(&store);
+    let store_fork = Arc::clone(&store);
+    let store_switch = Arc::clone(&store);
+    let mut host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(&store_fork, source_id.unwrap_or("s-src"), at, title)
+        }),
+        switch_session: Box::new(|new_id| {
+            epoch_fork_id = Some(new_id.to_owned());
+            let msgs = store_switch
+                .lock()
+                .expect("lock store")
+                .load_hydrated_active_messages(new_id)?;
+            Ok(msgs)
+        }),
+        ..TestHost::default()
+    };
     super::super::handle_fork_session(
         &mut app,
         "s-src",
         ForkPoint::BeforeCompaction(1),
         Some("Source (epoch 1)"),
-        &mut |new_id| {
-            epoch_fork_id = Some(new_id.to_owned());
-            let msgs = store_ref
-                .lock()
-                .expect("lock store")
-                .load_hydrated_active_messages(new_id)?;
-            Ok(msgs)
-        },
+        &mut host,
     );
+    drop(host);
     let epoch_id = epoch_fork_id.expect("switch_session should be called with epoch fork id");
     assert_eq!(app.session_id(), Some(epoch_id.as_str()));
     assert_eq!(
@@ -298,9 +354,10 @@ fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     let dir = tempfile::tempdir().expect("create tempdir");
     let mut detached = AgentTestBuilder::new(dir.path()).build();
     assert_eq!(rewind_agent_session(&detached, 0), Ok(()));
-    assert_eq!(
-        fork_agent_session(&mut detached, None).expect("detached fork"),
-        None
+    assert!(
+        AgentSpawner::from_agent(&detached)
+            .fork_session("s-missing", ForkPoint::Head, None)
+            .is_err()
     );
     assert!(
         switch_agent_session(&mut detached, "s-missing")
@@ -341,19 +398,31 @@ fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
         vec![Message::user("u0"), Message::assistant("a0")]
     );
 
-    let (head_fork, head_synced) = fork_agent_session(&mut agent, None)
-        .expect("fork at head")
-        .expect("fork id");
-    assert_ne!(head_fork, "s1");
-    assert_eq!(head_synced, None);
-    assert_eq!(agent.session().map(|(_, id)| id), Some(head_fork.as_str()));
+    let head_fork = AgentSpawner::from_agent(&agent)
+        .fork_session("s1", ForkPoint::Head, None)
+        .expect("fork at head");
+    assert_ne!(head_fork.record.id, "s1");
+    assert_eq!(
+        head_fork.messages,
+        vec![Message::user("u0"), Message::assistant("a0")]
+    );
+    assert_eq!(agent.session().map(|(_, id)| id), Some("s1"));
+    switch_agent_session(&mut agent, &head_fork.record.id).expect("switch to head fork");
+    assert_eq!(
+        agent.session().map(|(_, id)| id),
+        Some(head_fork.record.id.as_str())
+    );
 
-    let (turn_fork, turn_synced) = fork_agent_session(&mut agent, Some(0))
-        .expect("fork at turn 0")
-        .expect("fork id");
-    assert_ne!(turn_fork, head_fork);
-    assert_eq!(turn_synced, Some(vec![Message::user("u0")]));
-    assert_eq!(agent.session().map(|(_, id)| id), Some(turn_fork.as_str()));
+    let turn_fork = AgentSpawner::from_agent(&agent)
+        .fork_session(&head_fork.record.id, ForkPoint::UserTurn(0), None)
+        .expect("fork at turn 0");
+    assert_ne!(turn_fork.record.id, head_fork.record.id);
+    assert_eq!(turn_fork.messages, vec![Message::user("u0")]);
+    switch_agent_session(&mut agent, &turn_fork.record.id).expect("switch to turn fork");
+    assert_eq!(
+        agent.session().map(|(_, id)| id),
+        Some(turn_fork.record.id.as_str())
+    );
 
     let switched = switch_agent_session(&mut agent, "s2").expect("switch to s2");
     assert_eq!(

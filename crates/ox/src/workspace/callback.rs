@@ -7,11 +7,13 @@ use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::hooks::{HookInput, HookRunner, PermissionDecision};
+use ox_core::mailbox::{AgentMailbox, BROADCAST_RECIPIENT, MailboxError};
 use ox_core::message::Message;
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostLogLevel, HostLogParams, HostRequest, PluginHint, RpcError,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
+    HostSendMessageResult, PluginHint, RpcError,
 };
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, SpawnError,
@@ -25,6 +27,7 @@ pub(crate) struct WorkspaceHostCallback {
     hooks: OnceLock<HookRunner>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
     base_spawner: RwLock<Option<AgentSpawner>>,
+    mailbox: RwLock<Option<Arc<AgentMailbox>>>,
     wire: Arc<dyn Wire>,
     model: String,
     model_resolver: Option<Arc<dyn ModelResolver>>,
@@ -44,6 +47,7 @@ impl WorkspaceHostCallback {
             hooks: OnceLock::new(),
             tools: RwLock::new(None),
             base_spawner: RwLock::new(None),
+            mailbox: RwLock::new(None),
             wire,
             model,
             model_resolver,
@@ -80,6 +84,18 @@ impl WorkspaceHostCallback {
         *guard = Some(spawner);
     }
 
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "attached when team and mailbox sessions wire into Workspace in follow-up PRs"
+        )
+    )]
+    pub(crate) fn set_mailbox(&self, mailbox: Option<Arc<AgentMailbox>>) {
+        let mut guard = self.mailbox.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = mailbox;
+    }
+
     async fn handle_request_for(
         &self,
         plugin_name: &str,
@@ -95,6 +111,8 @@ impl WorkspaceHostCallback {
             }
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
+            Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg),
+            Some(HostRequest::ListPeers(_)) => self.handle_list_peers(),
             None => Err(RpcError::method_not_found(method)),
         }
     }
@@ -281,6 +299,73 @@ impl WorkspaceHostCallback {
             json!({ "accepted": false, "reason": "tui hint channel unavailable" })
         }
     }
+
+    fn handle_send_message(
+        &self,
+        plugin_name: &str,
+        params: HostSendMessageParams,
+    ) -> Result<Value, RpcError> {
+        let to = params.to.trim();
+        if to.is_empty() {
+            return Err(RpcError::invalid_params("`to` must not be empty"));
+        }
+        if params.body.trim().is_empty() {
+            return Err(RpcError::invalid_params("`body` must not be empty"));
+        }
+        let from = match params.from.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(RpcError::invalid_params("`from` must not be empty"));
+                }
+                trimmed
+            }
+            None => plugin_name,
+        };
+
+        let mailbox = self
+            .mailbox
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let Some(mailbox) = mailbox else {
+            return Err(RpcError::invalid_params("no active agent mailbox"));
+        };
+
+        let delivered_to = if to == BROADCAST_RECIPIENT {
+            mailbox
+                .broadcast(from, params.body)
+                .into_iter()
+                .map(|msg| msg.to)
+                .collect()
+        } else {
+            let msg = mailbox
+                .send(from, to, params.body)
+                .map_err(|err| match err {
+                    MailboxError::UnknownPeer(_) | MailboxError::EmptyBody => {
+                        RpcError::invalid_params(err.to_string())
+                    }
+                })?;
+            vec![msg.to]
+        };
+
+        serde_json::to_value(HostSendMessageResult { delivered_to }).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize send_message result: {err}"))
+        })
+    }
+
+    fn handle_list_peers(&self) -> Result<Value, RpcError> {
+        let peers = self
+            .mailbox
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+            .map(|mailbox| mailbox.list_peers())
+            .unwrap_or_default();
+        serde_json::to_value(HostListPeersResult { peers }).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize list_peers result: {err}"))
+        })
+    }
 }
 
 #[async_trait]
@@ -355,16 +440,19 @@ mod tests {
 
     use async_trait::async_trait;
     use indoc::{formatdoc, indoc};
+    use ox_core::agent::steering_channel;
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Wire};
     use ox_core::hooks::{
         HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision,
     };
+    use ox_core::mailbox::AgentMailbox;
     use ox_core::message::{Message, ToolSpec};
     use ox_core::plugin::{
         CompactionRpcParams, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
-        HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionResult,
-        HostCallback, HostCompleteResult, HostInvokeToolResult, PluginClient,
+        HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+        HOST_METHOD_SEND_MESSAGE, HostAskPermissionResult, HostCallback, HostCompleteResult,
+        HostInvokeToolResult, HostListPeersResult, HostSendMessageResult, PluginClient,
         PluginHookSubscription, PluginManifest, RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND,
     };
     use ox_core::subagent::{
@@ -1163,6 +1251,165 @@ mod tests {
             assert_eq!(rejected["reason"], "invalid hint", "case `{label}`");
         }
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_send_message_routes_direct_and_broadcast() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = Arc::new(test_callback(dir.path()));
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx_a, _rx_a) = steering_channel();
+        let (tx_b, _rx_b) = steering_channel();
+        let (tx_plugin, _rx_plugin) = steering_channel();
+        mailbox.register("alpha", tx_a);
+        mailbox.register("beta", tx_b);
+        mailbox.register("coord-plugin", tx_plugin);
+        callback.set_mailbox(Some(Arc::clone(&mailbox)));
+
+        let scoped = ScopedHostCallback::new("coord-plugin".to_owned(), Arc::clone(&callback));
+
+        // Direct send defaults `from` to the calling plugin's name.
+        let direct_val = scoped
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "alpha", "body": "check tests" }),
+            )
+            .await
+            .expect("direct send should succeed");
+        let direct: HostSendMessageResult =
+            serde_json::from_value(direct_val).expect("deserialize direct result");
+        assert_eq!(direct.delivered_to, vec!["alpha"]);
+
+        let alpha_inbox = mailbox.drain_inbox("alpha");
+        assert_eq!(alpha_inbox.len(), 1);
+        assert_eq!(alpha_inbox[0].from, "coord-plugin");
+        assert_eq!(alpha_inbox[0].body, "check tests");
+
+        // Explicit `from` overrides the calling plugin's name.
+        let explicit_val = scoped
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "beta", "body": "override sender", "from": "lead" }),
+            )
+            .await
+            .expect("explicit from send should succeed");
+        let explicit: HostSendMessageResult =
+            serde_json::from_value(explicit_val).expect("deserialize explicit result");
+        assert_eq!(explicit.delivered_to, vec!["beta"]);
+
+        let beta_inbox = mailbox.drain_inbox("beta");
+        assert_eq!(beta_inbox.len(), 1);
+        assert_eq!(beta_inbox[0].from, "lead");
+        assert_eq!(beta_inbox[0].body, "override sender");
+
+        // Broadcast sends to every registered peer other than `from`.
+        let broadcast_val = scoped
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "*", "body": "all hands" }),
+            )
+            .await
+            .expect("broadcast should succeed");
+        let broadcast: HostSendMessageResult =
+            serde_json::from_value(broadcast_val).expect("deserialize broadcast result");
+        assert_eq!(broadcast.delivered_to, vec!["alpha", "beta"]);
+        assert_eq!(mailbox.drain_inbox("alpha").len(), 1);
+        assert_eq!(mailbox.drain_inbox("beta").len(), 1);
+        assert_eq!(mailbox.drain_inbox("coord-plugin"), []);
+
+        // Padded explicit `from` is trimmed so broadcast still excludes the sender.
+        let padded_val = scoped
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "*", "body": "trimmed sender", "from": " alpha " }),
+            )
+            .await
+            .expect("padded from broadcast should succeed");
+        let padded: HostSendMessageResult =
+            serde_json::from_value(padded_val).expect("deserialize padded result");
+        assert_eq!(padded.delivered_to, vec!["beta", "coord-plugin"]);
+        assert_eq!(mailbox.drain_inbox("alpha"), []);
+        let beta_padded = mailbox.drain_inbox("beta");
+        assert_eq!(beta_padded.len(), 1);
+        assert_eq!(beta_padded[0].from, "alpha");
+        let plugin_padded = mailbox.drain_inbox("coord-plugin");
+        assert_eq!(plugin_padded.len(), 1);
+        assert_eq!(plugin_padded[0].from, "alpha");
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_send_message_rejects_invalid_and_detached_requests() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+
+        let detached_err = callback
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "alpha", "body": "hello" }),
+            )
+            .await
+            .expect_err("detached mailbox should return invalid params");
+        assert_eq!(detached_err.code, RPC_INVALID_PARAMS);
+        assert!(detached_err.message.contains("no active agent mailbox"));
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx_a, _rx_a) = steering_channel();
+        mailbox.register("alpha", tx_a);
+        callback.set_mailbox(Some(mailbox));
+
+        for (label, params) in [
+            ("empty to", json!({ "to": "   ", "body": "hello" })),
+            ("empty body", json!({ "to": "alpha", "body": "  \n " })),
+            (
+                "empty from",
+                json!({ "to": "alpha", "body": "hello", "from": "  \t " }),
+            ),
+            ("unknown peer", json!({ "to": "ghost", "body": "hello" })),
+        ] {
+            let err = callback
+                .handle_request(HOST_METHOD_SEND_MESSAGE, params)
+                .await
+                .expect_err("invalid send_message should fail");
+            assert_eq!(err.code, RPC_INVALID_PARAMS, "case `{label}`");
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_list_peers_handles_detached_and_attached_mailbox() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+
+        let detached_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, Value::Null)
+            .await
+            .expect("detached list_peers should succeed");
+        let detached: HostListPeersResult =
+            serde_json::from_value(detached_val).expect("deserialize detached peers");
+        assert_eq!(detached.peers, Vec::<String>::new());
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx_b, _rx_b) = steering_channel();
+        let (tx_a, _rx_a) = steering_channel();
+        mailbox.register("worker-b", tx_b);
+        mailbox.register("worker-a", tx_a);
+        callback.set_mailbox(Some(Arc::clone(&mailbox)));
+
+        let attached_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
+            .await
+            .expect("attached list_peers should succeed");
+        let attached: HostListPeersResult =
+            serde_json::from_value(attached_val).expect("deserialize attached peers");
+        assert_eq!(attached.peers, vec!["worker-a", "worker-b"]);
+
+        callback.set_mailbox(None);
+        let cleared_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
+            .await
+            .expect("cleared list_peers should succeed");
+        let cleared: HostListPeersResult =
+            serde_json::from_value(cleared_val).expect("deserialize cleared peers");
+        assert_eq!(cleared.peers, Vec::<String>::new());
     }
 
     #[tokio::test]
