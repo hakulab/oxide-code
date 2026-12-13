@@ -55,6 +55,7 @@ pub(crate) enum HitTarget {
     PluginViewFilter(usize),
     PluginViewAction(PluginViewFooterAction),
     TranscriptPane,
+    SideChatPane,
     TranscriptToggleExpand,
     AttachmentChip(usize),
 }

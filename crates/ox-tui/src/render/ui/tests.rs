@@ -18,6 +18,7 @@ mod mouse;
 mod narrow;
 mod overlays;
 mod plugin_view;
+mod side_chat;
 mod tool_call;
 mod transcript;
 

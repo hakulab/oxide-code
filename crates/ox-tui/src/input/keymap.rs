@@ -400,6 +400,8 @@ pub enum CommandId {
     ClearScreen,
     /// Toggle expanded thinking blocks and tool call details.
     ToggleExpand,
+    /// Toggle or switch focus to the concurrent side-chat pane.
+    ToggleSideChat,
     /// Dismiss an active overlay.
     DismissOverlay,
     /// Suspend the TUI to the background (`SIGTSTP`).
@@ -448,6 +450,7 @@ impl CommandId {
         Self::OpenRewind,
         Self::ClearScreen,
         Self::ToggleExpand,
+        Self::ToggleSideChat,
         Self::DismissOverlay,
         Self::Suspend,
         Self::Interrupt,
@@ -492,6 +495,7 @@ impl CommandId {
             Self::OpenRewind => "open-rewind",
             Self::ClearScreen => "clear-screen",
             Self::ToggleExpand => "toggle-expand",
+            Self::ToggleSideChat => "toggle-side-chat",
             Self::DismissOverlay => "dismiss-overlay",
             Self::Suspend => "suspend",
             Self::Interrupt => "interrupt",
@@ -543,6 +547,7 @@ impl CommandId {
             Self::OpenRewind => "Rewind conversation to an earlier turn",
             Self::ClearScreen => "Clear screen (keep recent turns)",
             Self::ToggleExpand => "Toggle expanded thinking and tool output",
+            Self::ToggleSideChat => "Toggle or switch focus to the side-chat pane",
             Self::DismissOverlay => "Dismiss overlay",
             Self::Suspend => "Suspend TUI to background",
             Self::Interrupt => {
@@ -609,6 +614,7 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::OpenRewind, &["esc esc"]),
     (CommandId::ClearScreen, &["ctrl+l"]),
     (CommandId::ToggleExpand, &["ctrl+o"]),
+    (CommandId::ToggleSideChat, &["alt+s"]),
     (CommandId::DismissOverlay, &["esc"]),
     (CommandId::Suspend, &["ctrl+z"]),
     (CommandId::Interrupt, &["ctrl+c"]),

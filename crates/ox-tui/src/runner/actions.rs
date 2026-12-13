@@ -15,12 +15,11 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::{
-    ActiveBtw, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome, LoopContext,
-    LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
+    ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
+    LoopContext, LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
-use crate::input::command::SideChatCmd;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
 
@@ -54,44 +53,36 @@ where
         AppAction::AskSideQuestion(question) => {
             start_btw_question(ctx.app, &question, ctx.active_btw, ctx.host);
         }
-
-        AppAction::CancelSideQuestion => {
-            ctx.active_btw.cancel_and_clear();
-        }
-
+        AppAction::CancelSideQuestion => ctx.active_btw.cancel_and_clear(),
         AppAction::Rewind { turn_index, .. } => {
             if let Err(err) = ctx.host.on_rewind(turn_index) {
                 ctx.app
                     .push_system_message(format!("failed to rewind session: {err}"));
             }
         }
-
         AppAction::OpenEditor => handle_open_editor(ctx)?,
-
-        AppAction::ClearScreen => {
-            ctx.terminal.clear()?;
+        AppAction::ClearScreen => ctx.terminal.clear()?,
+        AppAction::Fork(turn) => handle_fork_current(ctx.app, turn, ctx.host),
+        AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
+            ctx.app,
+            topic.as_deref(),
+            session_id.as_deref(),
+            ctx.active_side,
+            ctx.host,
+        ),
+        AppAction::SubmitSideChat { prompt } => {
+            start_side_chat_turn(ctx.app, prompt, ctx.active_side, ctx.host);
         }
-
-        AppAction::Fork(turn) => {
-            handle_fork_current(ctx.app, turn, ctx.host);
-        }
-
-        AppAction::SideChat(cmd) => {
-            handle_side_chat(ctx.app, cmd, ctx.host);
-        }
-
+        AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
+        AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::SwitchSession(id) => {
             handle_switch_session(ctx.app, &id, &mut |sid| ctx.host.switch_session(sid));
         }
-
         AppAction::ForkSession {
             session_id,
             at,
             title,
-        } => {
-            handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host);
-        }
-
+        } => handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host),
         AppAction::Compact(focus) => {
             let result = ctx
                 .host
@@ -99,25 +90,16 @@ where
                 .await;
             apply_compact_result(ctx.app, result);
         }
-
-        AppAction::RunShell { command, inject } => {
-            spawn_shell_command(
-                ctx.app,
-                &ctx.background_tx.shell_cmd,
-                ctx.shell_cancel.child_token(),
-                command,
-                inject,
-            );
-        }
-
+        AppAction::RunShell { command, inject } => spawn_shell_command(
+            ctx.app,
+            &ctx.background_tx.shell_cmd,
+            ctx.shell_cancel.child_token(),
+            command,
+            inject,
+        ),
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
-
-        AppAction::PasteClipboard => {
-            spawn_clipboard_paste(&ctx.background_tx.clipboard_paste);
-        }
-
+        AppAction::PasteClipboard => spawn_clipboard_paste(&ctx.background_tx.clipboard_paste),
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
-
         AppAction::InvokePluginCommand {
             plugin,
             command,
@@ -130,19 +112,15 @@ where
             args,
             *ctx.terminal_size,
         ),
-
-        AppAction::InterruptTurn => {
-            ctx.active_turn.cancel_and_clear();
-        }
-
+        AppAction::InterruptTurn => ctx.active_turn.cancel_and_clear(),
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
             let size = ctx.terminal.size()?;
             *ctx.terminal_size = (size.width, size.height);
         }
-
         AppAction::Quit => {
             ctx.active_btw.cancel_and_clear();
+            ctx.active_side.cancel_and_clear();
             ctx.shell_cancel.cancel();
             return Ok(LoopControl::Break);
         }
@@ -251,7 +229,6 @@ fn handle_fork_current<B: Backend, H: RunnerHost<B>>(
                     if turn.is_some() {
                         app.replace_messages(messages);
                     }
-                    app.clear_side_return_stack();
                     app.set_session_id(&new_id);
                     app.push_system_message(format!("Forked session -> {new_id}"));
                 }
@@ -274,45 +251,38 @@ fn handle_fork_current<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn handle_side_chat<B: Backend, H: RunnerHost<B>>(app: &mut App, cmd: SideChatCmd, host: &mut H) {
-    match cmd {
-        SideChatCmd::Open(topic) => handle_side_open(app, topic.as_deref(), host),
-        SideChatCmd::Back => handle_side_back(app, &mut |sid| host.switch_session(sid)),
-        SideChatCmd::List => handle_side_list(app),
-    }
-}
-
-fn handle_side_open<B: Backend, H: RunnerHost<B>>(
+fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     topic: Option<&str>,
+    session_id: Option<&str>,
+    active_side: &mut ActiveSideTurn,
     host: &mut H,
 ) {
+    active_side.cancel_and_clear();
+
+    if let Some(target_id) = session_id {
+        open_persisted_side_chat(app, target_id);
+        return;
+    }
+
+    let title = topic.unwrap_or("Side chat").to_owned();
     let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
-        app.push_system_message("Session persistence is disabled, cannot open a side chat.");
+        let messages = app.messages().to_vec();
+        let prefix_len = messages.len();
+        app.open_side_chat(None, title, messages, prefix_len);
         return;
     };
-    let title = topic.unwrap_or("Side chat");
-    match host.fork_session(Some(&current_id), ForkPoint::Head, Some(title)) {
-        Ok(Some(forked)) => {
-            let new_id = forked.record.id;
-            match host.switch_session(&new_id) {
-                Ok(messages) => {
-                    app.push_side_return(current_id);
-                    app.set_session_id(new_id.clone());
-                    app.replace_messages(messages);
-                    app.push_system_message(format!("Opened side chat '{title}' -> {new_id}"));
-                }
 
-                Err(err) => {
-                    app.push_system_message(format!(
-                        "forked side chat {new_id}, but failed to switch: {err}"
-                    ));
-                }
-            }
+    match host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)) {
+        Ok(Some(forked)) => {
+            let prefix_len = forked.messages.len();
+            app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
         }
 
         Ok(None) => {
-            app.push_system_message("Session persistence is disabled, cannot open a side chat.");
+            let messages = app.messages().to_vec();
+            let prefix_len = messages.len();
+            app.open_side_chat(None, title, messages, prefix_len);
         }
 
         Err(err) => {
@@ -321,25 +291,80 @@ fn handle_side_open<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-fn handle_side_back<W>(app: &mut App, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    let target_id = app.pop_side_return().or_else(|| {
-        let store = app.session_store()?;
-        let current_id = app.session_id()?;
-        let guard = store.lock().ok()?;
-        guard
-            .get_session(current_id)
-            .ok()
-            .flatten()
-            .and_then(|record| record.parent_session_id)
-    });
-    let Some(parent_id) = target_id else {
-        app.push_system_message("No parent session to return to.");
+fn open_persisted_side_chat(app: &mut App, session_id: &str) {
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot load side chat.");
         return;
     };
-    switch_session_preserving_stack(app, &parent_id, false, switch_session);
+    let loaded = store
+        .lock()
+        .map_err(|_| "session store lock poisoned".to_owned())
+        .and_then(|guard| {
+            let Some(record) = guard
+                .get_session(session_id)
+                .map_err(|err| err.to_string())?
+            else {
+                return Err(format!("session not found: {session_id}"));
+            };
+            let messages = guard
+                .load_hydrated_active_messages(session_id)
+                .map_err(|err| err.to_string())?;
+            let prefix_len = match record.forked_from_seq {
+                Some(fork_seq) => {
+                    let stored = guard
+                        .load_messages(session_id)
+                        .map_err(|err| err.to_string())?;
+                    let side_count = stored.iter().filter(|m| m.seq > fork_seq).count();
+                    messages.len().saturating_sub(side_count)
+                }
+                None => 0,
+            };
+            Ok((record.title, messages, prefix_len))
+        });
+
+    match loaded {
+        Ok((raw_title, messages, prefix_len)) => {
+            let title = if raw_title.trim().is_empty() {
+                "Side chat".to_owned()
+            } else {
+                raw_title
+            };
+            app.open_side_chat(Some(session_id.to_owned()), title, messages, prefix_len);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to load side chat {session_id}: {err}"));
+        }
+    }
+}
+
+fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    prompt: String,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) {
+    active_side.cancel_and_clear();
+    let Some((history, session_id)) = app
+        .side_chat()
+        .map(|side| (side.messages.clone(), side.session_id.clone()))
+    else {
+        return;
+    };
+    let prefix_len = history.len();
+    let cancel = CancellationToken::new();
+    match host.start_side_turn(history, prompt, cancel.clone()) {
+        Ok(stream) => {
+            active_side.stream = Some(stream);
+            active_side.cancel = Some(cancel);
+            active_side.session_id = session_id;
+            active_side.prefix_len = prefix_len;
+        }
+
+        Err(err) => {
+            app.apply_side_chat_event(AgentEvent::Error(err));
+        }
+    }
 }
 
 fn handle_side_list(app: &mut App) {
@@ -378,22 +403,8 @@ pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_s
 where
     W: FnMut(&str) -> Result<Vec<Message>>,
 {
-    switch_session_preserving_stack(app, session_id, true, switch_session);
-}
-
-fn switch_session_preserving_stack<W>(
-    app: &mut App,
-    session_id: &str,
-    clear_side_stack: bool,
-    switch_session: &mut W,
-) where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
     match switch_session(session_id) {
         Ok(messages) => {
-            if clear_side_stack {
-                app.clear_side_return_stack();
-            }
             app.set_session_id(session_id.to_owned());
             app.replace_messages(messages);
             app.push_system_message(format!("Resumed session {session_id}"));
@@ -416,7 +427,6 @@ pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
             let new_id = forked.record.id;
             match host.switch_session(&new_id) {
                 Ok(messages) => {
-                    app.clear_side_return_stack();
                     app.set_session_id(new_id.clone());
                     app.replace_messages(messages);
                     let notice = match title {

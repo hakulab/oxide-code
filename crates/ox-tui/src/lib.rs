@@ -14,7 +14,7 @@ pub mod transcript;
 
 pub use app::{
     App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, QUIT_CONFIRM_WINDOW,
-    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    SideChatState, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
@@ -26,7 +26,7 @@ pub use hints::{
     PLUGIN_HINT_MAX_PRIORITY, STATE_KV_HINTS_KEY, sanitize_plugin_hint_text,
 };
 pub use input::command::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, SideChatCmd,
 };
 pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,

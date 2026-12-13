@@ -74,15 +74,15 @@ pub struct CommandContext<'a> {
     pub now_secs: u64,
 }
 
-/// Subcommand parsed from `/side [topic | back | list]`.
+/// Subcommand parsed from `/side [topic | list | close]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SideChatCmd {
-    /// Fork the active session into a side branch with an optional topic title.
+    /// Open or focus the side-chat pane, optionally forking a new titled branch.
     Open(Option<String>),
-    /// Return to the previous parent session.
-    Back,
     /// List direct child side-chat branches of the active session.
     List,
+    /// Cancel any active side stream and close the side-chat pane.
+    Close,
 }
 
 /// Effect returned by executing a slash command.
@@ -115,7 +115,7 @@ pub enum CommandEffect {
     AskSideQuestion(String),
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
-    /// Manage side-chat session branches (`/side [topic | back | list]`).
+    /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),

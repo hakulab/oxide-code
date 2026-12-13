@@ -3,11 +3,11 @@ source: crates/ox-tui/src/render/ui/tests/overlays.rs
 expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_filter\", empty_filter),])"
 ---
 === default ===
-│ open-palette       │ Ctrl+Shift+P, Shift+Cmd+P       │ Open command palette            │
 │ open-editor        │ Ctrl+G, Ctrl+X Ctrl+E           │ Edit prompt in $VISUAL / $EDIT… │
 │ open-rewind        │ Esc Esc                         │ Rewind conversation to an earl… │
 │ clear-screen       │ Ctrl+L                          │ Clear screen (keep recent turn… │
 │ toggle-expand      │ Ctrl+O                          │ Toggle expanded thinking and t… │
+│ toggle-side-chat   │ Alt+S                           │ Toggle or switch focus to the … │
 │ dismiss-overlay    │ Esc                             │ Dismiss overlay                 │
 │ suspend            │ Ctrl+Z                          │ Suspend TUI to background       │
 │ interrupt          │ Ctrl+C                          │ Dismiss overlay, interrupt tur… │
@@ -29,7 +29,6 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 ──────────────────────────────────────────────────────────────────────────────────────────
 
 === empty_filter ===
-│ reverse-search     │ Ctrl+R                          │ Reverse search prompt history   │
 │ scroll-up          │ Shift+Up                        │ Scroll transcript up            │
 │ scroll-down        │ Shift+Down                      │ Scroll transcript down          │
 │ page-up            │ PageUp                          │ Scroll transcript up by page    │
@@ -39,6 +38,7 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ open-rewind        │ Esc Esc                         │ Rewind conversation to an earl… │
 │ clear-screen       │ Ctrl+L                          │ Clear screen (keep recent turn… │
 │ toggle-expand      │ Ctrl+O                          │ Toggle expanded thinking and t… │
+│ toggle-side-chat   │ Alt+S                           │ Toggle or switch focus to the … │
 │ dismiss-overlay    │ Esc                             │ Dismiss overlay                 │
 │ suspend            │ Ctrl+Z                          │ Suspend TUI to background       │
 │ interrupt          │ Ctrl+C                          │ Dismiss overlay, interrupt tur… │

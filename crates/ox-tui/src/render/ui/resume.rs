@@ -11,17 +11,14 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
 use super::{
-    bordered_block, list_item_prefix, render_divider, search_icon_prefix, split_fullscreen_content,
-    visible_window,
+    WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix, render_divider, search_icon_prefix,
+    split_fullscreen_content, visible_window,
 };
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
-
-/// Minimum terminal width for the 2-column list + preview split layout.
-const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
 #[derive(Clone, Copy)]
 pub(super) struct ResumeRenderCtx<'a> {

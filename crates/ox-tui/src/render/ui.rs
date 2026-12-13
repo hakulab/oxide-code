@@ -6,6 +6,7 @@ mod input;
 mod overlay;
 mod plugin_view;
 mod resume;
+mod side_chat;
 mod tool_call;
 mod transcript;
 
@@ -19,7 +20,7 @@ use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::UnicodeWidthStr;
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
@@ -34,6 +35,9 @@ use crate::render::wrapping::{
 };
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
+
+pub(super) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
+const NARROW_SPLIT_MIN_HEIGHT: u16 = 20;
 
 /// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
@@ -201,8 +205,9 @@ pub fn render(app: &App, frame: &mut Frame) {
     let mut hits = app.take_hit_map();
     hits.clear();
 
+    let frame_area = frame.area();
     let ctx = RenderCtx {
-        width: frame.area().width,
+        width: frame_area.width,
         theme: app.theme(),
         expanded: app.expanded(),
     };
@@ -212,15 +217,80 @@ pub fn render(app: &App, frame: &mut Frame) {
         app.set_hit_map(hits);
         return;
     }
+
+    if let Some(side) = app.side_chat() {
+        let is_wide = frame_area.width >= WIDE_SPLIT_MIN_WIDTH;
+        let side_view = side_chat::SideChatRenderCtx {
+            app,
+            side,
+            render: ctx,
+            config,
+            wide: is_wide,
+        };
+        if is_wide && side.visible {
+            let [main_area, side_area] =
+                Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
+                    .areas(frame_area);
+            render_main_layout(app, config, frame, main_area, &mut hits, false);
+            side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
+            app.set_hit_map(hits);
+            return;
+        }
+        if !is_wide && side.visible && side.focused && app.overlay().is_none() {
+            if frame_area.height >= NARROW_SPLIT_MIN_HEIGHT {
+                let [main_area, side_area] =
+                    Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)])
+                        .areas(frame_area);
+                render_main_layout(app, config, frame, main_area, &mut hits, false);
+                side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
+            } else {
+                let sl_h = if config.layout.slots.contains(&LayoutSlot::Statusline) {
+                    statusline_height(app)
+                } else {
+                    0
+                };
+                if sl_h > 0 && frame_area.height > sl_h {
+                    let [side_area, sl_area] =
+                        Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)])
+                            .areas(frame_area);
+                    side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
+                    render_statusline(app, frame, sl_area);
+                } else {
+                    side_chat::render_side_chat(side_view, frame, frame_area, &mut hits);
+                }
+            }
+            app.set_hit_map(hits);
+            return;
+        }
+    }
+
+    let show_side_badge = app.side_chat().is_some();
+    render_main_layout(app, config, frame, frame_area, &mut hits, show_side_badge);
+    app.set_hit_map(hits);
+}
+
+fn render_main_layout(
+    app: &App,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    root_area: Rect,
+    hits: &mut HitMap,
+    show_side_badge: bool,
+) {
+    let ctx = RenderCtx {
+        width: root_area.width,
+        theme: app.theme(),
+        expanded: app.expanded(),
+    };
     let ascii = config.glyphs.is_ascii();
     let input_height = input::compute_input_height(
         app.input(),
         app.pending_attachments(),
         &config.input,
         &config.glyphs.attachment,
-        frame.area().width,
+        root_area.width,
     );
-    let hint_height = compute_hint_height(app, frame.area().width);
+    let hint_height = compute_hint_height(app, root_area.width);
     let statusline_height = statusline_height(app);
     let completion = if app.overlay().is_none() {
         app.active_trigger()
@@ -246,20 +316,20 @@ pub fn render(app: &App, frame: &mut Frame) {
         input_height,
         statusline_height,
     });
-    let areas = Layout::vertical(constraints).split(frame.area());
+    let areas = Layout::vertical(constraints).split(root_area);
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
         match slot {
             ResolvedSlot::Configured(LayoutSlot::Header) => {
-                render_header(app, ctx, config, frame, area);
+                render_header(app, ctx, config, show_side_badge, frame, area);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Transcript) => {
-                transcript::render_transcript(app, ctx, config, frame, area, &mut hits);
+                transcript::render_transcript(app, ctx, config, frame, area, hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Input) => {
-                input::render_input(app, ctx, config, frame, area, &mut hits);
+                input::render_input(app, ctx, config, frame, area, hits);
             }
 
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
@@ -282,14 +352,14 @@ pub fn render(app: &App, frame: &mut Frame) {
                         },
                         frame,
                         area,
-                        &mut hits,
+                        hits,
                     );
                 }
             }
 
             ResolvedSlot::CompletionPopup => {
                 if let Some(trigger) = completion {
-                    render_completion_popup(trigger, ctx, config, frame, area, &mut hits);
+                    render_completion_popup(trigger, ctx, config, frame, area, hits);
                 }
             }
 
@@ -306,8 +376,6 @@ pub fn render(app: &App, frame: &mut Frame) {
             }
         }
     }
-
-    app.set_hit_map(hits);
 }
 
 fn render_fullscreen(
@@ -488,7 +556,14 @@ pub(super) fn visible_window(len: usize, selected: usize, max_visible: usize) ->
     start..(start + window).min(len)
 }
 
-fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
+fn render_header(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    show_side_badge: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
     let width = usize::from(area.width);
     if width == 0 {
         return;
@@ -497,6 +572,20 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
     let sep = &config.glyphs.status_separator;
     let model = app.model_display_name();
     let ox_w = "ox".width();
+
+    let side_badge = show_side_badge
+        .then(|| app.side_chat())
+        .flatten()
+        .map(|side| {
+            let bullet = if ascii { " * " } else { " • " };
+            if side.streaming {
+                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                format!("{bullet}{spinner} Side")
+            } else {
+                format!("{bullet}Side")
+            }
+        });
+    let badge_w = side_badge.as_deref().map_or(0, UnicodeWidthStr::width);
 
     if ox_w + sep.width() >= width {
         let fitted = truncate_to_width("ox", width, ascii);
@@ -511,7 +600,8 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
         Span::styled("ox", ctx.theme.overlay.title),
         Span::styled(sep.clone(), ctx.theme.chrome.muted),
     ];
-    let after_ox = width - ox_w - sep.width();
+    let reserve_badge = badge_w > 0 && ox_w + sep.width() + badge_w + 4 <= width;
+    let after_ox = width - ox_w - sep.width() - if reserve_badge { badge_w } else { 0 };
     if let Some(cwd) = app.cwd()
         && (model.width() + sep.width() + cwd.width() <= after_ox
             || model.width() + sep.width() + 4 <= after_ox)
@@ -528,6 +618,14 @@ fn render_header(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut 
             truncate_to_width(model, after_ox, ascii),
             ctx.theme.chrome.muted,
         ));
+    }
+    if reserve_badge && let Some(badge) = side_badge {
+        let badge_style = if app.side_chat().is_some_and(|side| side.streaming) {
+            ctx.theme.tool.running
+        } else {
+            ctx.theme.overlay.title
+        };
+        spans.push(Span::styled(badge, badge_style));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

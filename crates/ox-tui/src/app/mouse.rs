@@ -419,25 +419,52 @@ impl App {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                let over_transcript = {
+                let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                let (over_side, over_transcript) = {
                     let hits = self.hit_map().borrow();
-                    hits.is_empty()
+                    let side = hits
+                        .hit_test_matching(mouse.column, mouse.row, |t| {
+                            matches!(t, HitTarget::SideChatPane)
+                        })
+                        .is_some();
+                    let main = hits.is_empty()
                         || hits
                             .hit_test_matching(mouse.column, mouse.row, |t| {
                                 matches!(t, HitTarget::TranscriptPane)
                             })
-                            .is_some()
+                            .is_some();
+                    (side, main)
                 };
-                if over_transcript {
-                    self.transcript
-                        .scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                if over_side {
+                    self.scroll_side_chat(step, up);
+                } else if over_transcript {
+                    self.transcript.scroll_by(step, up);
                 }
                 None
             }
 
             MouseEventKind::Down(MouseButton::Left) => {
                 self.last_click = None;
-                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
+                let (hit, inside_side) = {
+                    let hits = self.hit_map().borrow();
+                    (
+                        hits.hit_test(mouse.column, mouse.row),
+                        hits.hit_test_matching(mouse.column, mouse.row, |t| {
+                            matches!(t, HitTarget::SideChatPane)
+                        })
+                        .is_some(),
+                    )
+                };
+                if inside_side {
+                    _ = self.focus_side_chat();
+                    if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
+                        self.transcript.expanded = !self.transcript.expanded;
+                    }
+                    return None;
+                }
+                if self.is_side_chat_focused() {
+                    self.unfocus_side_chat();
+                }
                 match hit {
                     Some(HitTarget::TranscriptToggleExpand) => {
                         self.transcript.expanded = !self.transcript.expanded;
