@@ -14,8 +14,9 @@ description: Skill discovery, progressive disclosure, and auto-loading via SKILL
 3. `$XDG_CONFIG_HOME/ox/skills`
 4. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
 5. `$XDG_DATA_HOME/ox/skills` (bundled skills installed into the XDG data directory, such as via Home Manager)
-6. `<exe-dir>/../share/ox/skills` (bundled skills from Nix, Homebrew, or FHS installs)
-7. `<exe-dir>/skills` (bundled skills alongside `ox` from extracted release tarballs)
+6. `<dir>/ox/skills` for each entry in `$XDG_DATA_DIRS` (such as wrapped Nix packages)
+7. `<exe-dir>/../share/ox/skills` (bundled skills from Homebrew or FHS installs)
+8. `<exe-dir>/skills` (bundled skills alongside `ox` from extracted release tarballs)
 
 Official bundled skills live under the top-level `skills/` directory (including `/feedback` for filing bug reports and feature requests) and ship with `ox` packages. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 

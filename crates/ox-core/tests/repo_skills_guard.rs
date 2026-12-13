@@ -16,10 +16,11 @@ fn bundled_skills_parse_cleanly() {
 }
 
 fn assert_skills_dir_parses_cleanly(skills_root: &Path) {
+    let root = skills_root.display();
     let mut skill_dir_names = Vec::new();
 
-    for entry in fs::read_dir(skills_root)
-        .unwrap_or_else(|err| panic!("failed to read {}: {err}", skills_root.display()))
+    for entry in
+        fs::read_dir(skills_root).unwrap_or_else(|err| panic!("failed to read {root}: {err}"))
     {
         let dir = entry.expect("skill directory entry").path();
         if !dir.is_dir() || !dir.join(SKILL_FILENAME).is_file() {
@@ -36,26 +37,24 @@ fn assert_skills_dir_parses_cleanly(skills_root: &Path) {
     skill_dir_names.sort();
     assert!(
         !skill_dir_names.is_empty(),
-        "expected at least one skill under {}",
-        skills_root.display()
+        "expected at least one skill under {root}"
     );
 
     let registry = SkillRegistry::discover(&[skills_root.to_path_buf()]);
     assert_eq!(
         registry.len(),
         skill_dir_names.len(),
-        "every {}/<name>/SKILL.md must parse cleanly",
-        skills_root.display()
+        "every {root}/<name>/SKILL.md must parse cleanly"
     );
 
     for dir_name in &skill_dir_names {
         let skill = registry.get(dir_name).unwrap_or_else(|| {
             panic!("skill `{dir_name}` failed to parse or mismatched its directory name")
         });
+        let name = &skill.name;
         assert!(
             !skill.description.trim().is_empty() && !skill.description.contains('\n'),
-            "skill `{}` description must be a non-empty single line",
-            skill.name
+            "skill `{name}` description must be a non-empty single line"
         );
     }
 }

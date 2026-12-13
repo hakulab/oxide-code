@@ -91,7 +91,9 @@ let
     ++ builtins.attrValues pluginPackages;
     nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
     postBuild = ''
-      wrapProgram $out/bin/ox --prefix PATH : $out/bin
+      wrapProgram $out/bin/ox \
+        --prefix PATH : $out/bin \
+        --prefix XDG_DATA_DIRS : $out/share
     '';
     meta = ox.meta // {
       description = "oxide-code with bundled official plugins and skills";

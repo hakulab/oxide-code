@@ -31,7 +31,8 @@ pub(crate) fn discover_skills(
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf));
     let data_home = xdg::data_home();
-    let bundled_roots = bundled_skill_roots(data_home.as_deref(), exe_dir.as_deref());
+    let data_dirs = xdg::data_dirs();
+    let bundled_roots = bundled_skill_roots(data_home.as_deref(), &data_dirs, exe_dir.as_deref());
     let roots = assemble_skill_roots(
         workdir,
         trust,
@@ -43,9 +44,16 @@ pub(crate) fn discover_skills(
     Arc::new(SkillRegistry::discover(&roots))
 }
 
-fn bundled_skill_roots(data_home: Option<&Path>, exe_dir: Option<&Path>) -> Vec<PathBuf> {
+fn bundled_skill_roots(
+    data_home: Option<&Path>,
+    data_dirs: &[PathBuf],
+    exe_dir: Option<&Path>,
+) -> Vec<PathBuf> {
     let mut roots = Vec::new();
     if let Some(dir) = data_home {
+        roots.push(dir.join("ox").join("skills"));
+    }
+    for dir in data_dirs {
         roots.push(dir.join("ox").join("skills"));
     }
     if let Some(dir) = exe_dir {
@@ -352,22 +360,6 @@ mod tests {
         let pkg_b = dir.path().join("pkg-b-skills");
         let user_skills = dir.path().join("user-skills");
 
-        let write_skill = |root: &std::path::Path, name: &str, desc: &str| {
-            let skill_dir = root.join(name);
-            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-            std::fs::write(
-                skill_dir.join("SKILL.md"),
-                formatdoc! {"
-                    ---
-                    name: {name}
-                    description: {desc}
-                    ---
-                    Body for {desc}.
-                "},
-            )
-            .expect("write SKILL.md");
-        };
-
         write_skill(&pkg_a, "shared", "from pkg_a");
         write_skill(&pkg_a, "only-a", "only in pkg_a");
         write_skill(&pkg_b, "shared", "from pkg_b");
@@ -440,22 +432,6 @@ mod tests {
         let custom_skills = dir.path().join("custom-config-skills");
         let pkg_skills = dir.path().join("pkg-skills");
 
-        let write_skill = |root: &std::path::Path, name: &str, desc: &str| {
-            let skill_dir = root.join(name);
-            std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-            std::fs::write(
-                skill_dir.join("SKILL.md"),
-                formatdoc! {"
-                    ---
-                    name: {name}
-                    description: {desc}
-                    ---
-                    Body.
-                "},
-            )
-            .expect("write SKILL.md");
-        };
-
         write_skill(&xdg_skills, "shared", "from default XDG");
         write_skill(&xdg_skills, "xdg-only", "from default XDG");
         write_skill(&custom_skills, "shared", "from --config root");
@@ -486,28 +462,34 @@ mod tests {
     #[test]
     fn bundled_skill_roots_orders_xdg_data_share_and_sibling_dirs() {
         let data_home = Path::new("/xdg/data");
+        let data_dirs = vec![
+            PathBuf::from("/nix/store/ox/share"),
+            PathBuf::from("/usr/local/share"),
+        ];
         let exe_dir = Path::new("/opt/ox/bin");
 
         assert_eq!(
-            bundled_skill_roots(Some(data_home), Some(exe_dir)),
+            bundled_skill_roots(Some(data_home), &data_dirs, Some(exe_dir)),
             vec![
                 PathBuf::from("/xdg/data/ox/skills"),
+                PathBuf::from("/nix/store/ox/share/ox/skills"),
+                PathBuf::from("/usr/local/share/ox/skills"),
                 PathBuf::from("/opt/ox/share/ox/skills"),
                 PathBuf::from("/opt/ox/bin/skills"),
             ]
         );
 
         assert_eq!(
-            bundled_skill_roots(Some(data_home), None),
+            bundled_skill_roots(Some(data_home), &[], None),
             vec![PathBuf::from("/xdg/data/ox/skills")]
         );
 
         assert_eq!(
-            bundled_skill_roots(None, Some(Path::new("/"))),
+            bundled_skill_roots(None, &[], Some(Path::new("/"))),
             vec![PathBuf::from("/skills")]
         );
 
-        assert_eq!(bundled_skill_roots(None, None), Vec::<PathBuf>::new());
+        assert_eq!(bundled_skill_roots(None, &[], None), Vec::<PathBuf>::new());
     }
 
     #[test]
@@ -517,10 +499,12 @@ mod tests {
         let xdg_config_skills = dir.path().join("xdg-config-skills");
         let pkg_skills = dir.path().join("pkg-skills");
         let xdg_data_home = dir.path().join("xdg-data");
+        let xdg_data_dir = dir.path().join("xdg-data-dir");
         let prefix = dir.path().join("install");
         let exe_dir = prefix.join("bin");
 
         let data_skills = xdg_data_home.join("ox").join("skills");
+        let data_dir_skills = xdg_data_dir.join("ox").join("skills");
         let share_skills = prefix.join("share").join("ox").join("skills");
         let sibling_skills = exe_dir.join("skills");
 
@@ -530,8 +514,12 @@ mod tests {
             (&data_skills, "overridden-by-pkg", "from XDG data"),
             (&data_skills, "overridden-by-user", "from XDG data"),
             (&data_skills, "overridden-by-project", "from XDG data"),
+            (&data_dir_skills, "from-data-dir", "from XDG_DATA_DIRS"),
+            (&data_dir_skills, "shared-bundled", "from XDG_DATA_DIRS"),
+            (&data_dir_skills, "shared-data-dir", "from XDG_DATA_DIRS"),
             (&share_skills, "from-share", "from share"),
             (&share_skills, "shared-bundled", "from share"),
+            (&share_skills, "shared-data-dir", "from share"),
             (&share_skills, "shared-exe", "from share"),
             (&sibling_skills, "from-sibling", "from sibling"),
             (&sibling_skills, "shared-bundled", "from sibling"),
@@ -547,7 +535,7 @@ mod tests {
             "from project",
         );
 
-        let bundled = bundled_skill_roots(Some(&xdg_data_home), Some(&exe_dir));
+        let bundled = bundled_skill_roots(Some(&xdg_data_home), &[xdg_data_dir], Some(&exe_dir));
         let default_roots = vec![workdir.join(".ox").join("skills"), xdg_config_skills];
 
         let trusted_roots = assemble_skill_roots(
@@ -562,9 +550,11 @@ mod tests {
 
         for (name, expected) in [
             ("from-data", "from XDG data"),
+            ("from-data-dir", "from XDG_DATA_DIRS"),
             ("from-share", "from share"),
             ("from-sibling", "from sibling"),
             ("shared-bundled", "from XDG data"),
+            ("shared-data-dir", "from XDG_DATA_DIRS"),
             ("shared-exe", "from share"),
             ("overridden-by-pkg", "from package"),
             ("overridden-by-user", "from user"),
