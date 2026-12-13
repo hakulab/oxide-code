@@ -391,3 +391,157 @@ impl App {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ox_core::agent::{AgentEvent, AgentStopReason};
+    use ox_core::message::Message;
+    use serde_json::json;
+
+    use crate::app::{AppAction, ToolCallStatus, TranscriptEntry};
+    use crate::test_support::{ctrl, key, shift, test_app, type_text};
+
+    #[test]
+    fn side_chat_editing_paste_scroll_and_submit_guards() {
+        let mut app = test_app();
+        app.open_side_chat(None, "Edit test".into(), vec![Message::user("m1")], 1);
+
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+        type_text(&mut app, "hello world");
+        app.handle_key(shift(KeyCode::Enter));
+        type_text(&mut app, "second line");
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world\nsecond line"
+        );
+
+        app.handle_key(key(KeyCode::Up));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Left));
+        app.handle_key(key(KeyCode::Right));
+        app.handle_key(key(KeyCode::Home));
+        app.handle_key(key(KeyCode::End));
+        app.handle_key(ctrl('a'));
+        app.handle_key(ctrl('e'));
+        app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
+        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
+
+        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(key(KeyCode::Left));
+        app.handle_key(key(KeyCode::Delete));
+        app.handle_key(ctrl('w'));
+        app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT));
+        app.handle_key(ctrl('u'));
+        app.handle_key(ctrl('k'));
+        app.handle_key(ctrl('y'));
+        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT));
+        app.handle_key(KeyEvent::new(
+            KeyCode::Char('z'),
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        ));
+
+        app.handle_paste(" pasted".into());
+        assert!(app.side_chat().expect("side").input().contains("pasted"));
+
+        let expanded_before = app.expanded();
+        app.handle_key(ctrl('o'));
+        assert_ne!(app.expanded(), expanded_before);
+
+        assert_eq!(app.side_chat().expect("side").viewport_height(), 0);
+        app.handle_key(shift(KeyCode::Up));
+        assert_eq!(app.side_chat().expect("side").scroll, 1);
+
+        app.handle_key(shift(KeyCode::Down));
+        assert_eq!(app.side_chat().expect("side").scroll, 0);
+
+        app.handle_key(key(KeyCode::PageUp));
+        assert_eq!(app.side_chat().expect("side").scroll, 5);
+
+        app.handle_key(key(KeyCode::PageDown));
+        assert_eq!(app.side_chat().expect("side").scroll, 0);
+
+        app.side_chat().expect("side").viewport_height.set(12);
+        assert_eq!(app.side_chat().expect("side").viewport_height(), 12);
+        app.handle_key(key(KeyCode::PageUp));
+        assert_eq!(app.side_chat().expect("side").scroll, 10);
+
+        let submitted = app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(submitted, Some(AppAction::SubmitSideChat { .. })));
+
+        type_text(&mut app, "blocked while streaming");
+        assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    }
+
+    #[test]
+    fn side_chat_events_cover_thinking_tools_max_turns_error_and_system_messages() {
+        let mut app = test_app();
+        app.push_side_system_message("fallback to main");
+        assert!(
+            app.entries()
+                .iter()
+                .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "fallback to main"))
+        );
+
+        app.open_side_chat(None, "Events".into(), Vec::new(), 0);
+        app.apply_side_chat_event(AgentEvent::ThinkingDelta("plan ".into()));
+        app.apply_side_chat_event(AgentEvent::ThinkingDelta("steps".into()));
+        app.apply_side_chat_event(AgentEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: json!({"path": "src/lib.rs"}),
+            summary: Some("src/lib.rs".into()),
+        });
+        app.apply_side_chat_event(AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "ok".into(),
+            is_error: false,
+            display: None,
+        });
+        app.apply_side_chat_event(AgentEvent::Done {
+            reason: AgentStopReason::MaxTurnsReached,
+            turns: 3,
+            messages: vec![Message::user("q"), Message::assistant("a")],
+        });
+        app.apply_side_chat_event(AgentEvent::Error("wire boom".into()));
+        app.push_side_system_message("side notice");
+
+        let entries = &app.side_chat().expect("side").entries;
+        assert!(
+            entries
+                .iter()
+                .any(|e| matches!(e, TranscriptEntry::Thinking(t) if t == "plan steps"))
+        );
+
+        assert!(entries.iter().any(|e| matches!(
+            e,
+            TranscriptEntry::ToolCall {
+                id,
+                status: ToolCallStatus::Ok(out),
+                ..
+            } if id == "c1" && out == "ok"
+        )));
+
+        assert!(
+            entries.iter().any(
+                |e| matches!(e, TranscriptEntry::System(msg) if msg == "max turns (3) reached")
+            )
+        );
+
+        assert!(
+            entries
+                .iter()
+                .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "error: wire boom"))
+        );
+
+        assert!(
+            entries
+                .iter()
+                .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "side notice"))
+        );
+    }
+}

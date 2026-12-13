@@ -485,6 +485,101 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
     assert!(app.side_chat().is_none());
 }
 
+#[tokio::test]
+async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures() {
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let (mut app, store) = app_with_parent_session();
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let mut turn_num = 0usize;
+
+    let driver = tokio::spawn(async move {
+        type_command(&ev_tx, "/side error-case");
+        type_command(&ev_tx, "turn 1 start err");
+        type_command(&ev_tx, "turn 2 stream err");
+        type_command(&ev_tx, "turn 3 eof");
+        type_command(&ev_tx, "turn 4 persist err");
+        _ = ev_tx.send(Ok(Event::Key(key(KeyCode::Esc))));
+        type_command(&ev_tx, "/side");
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    });
+
+    let mut events = unbounded_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let store_fork = Arc::clone(&store);
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            &mut signals,
+            TestHost::<TestBackend> {
+                fork_session: Box::new(move |source_id, at, title| {
+                    fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
+                }),
+                start_side_turn: Box::new(move |history, prompt, _cancel| {
+                    turn_num += 1;
+                    match turn_num {
+                        1 => Err("spawn failed".into()),
+                        2 => Ok(Box::pin(stream::iter([AgentEvent::Error(
+                            "provider error".into(),
+                        )]))),
+                        3 => Ok(Box::pin(stream::empty())),
+                        _ => {
+                            let mut next = history;
+                            next.push(Message::user(prompt));
+                            next.push(Message::assistant("ok"));
+                            Ok(Box::pin(stream::iter([AgentEvent::Done {
+                                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                                turns: 1,
+                                messages: next,
+                            }])))
+                        }
+                    }
+                }),
+                persist_side_messages: Box::new(|_, _, _| Err("disk full".into())),
+                ..TestHost::default()
+            },
+        ),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should succeed");
+    driver.await.expect("driver should succeed");
+
+    let side = app.side_chat().expect("side chat should be open");
+    assert!(
+        side.focused,
+        "/side with no args must refocus existing pane"
+    );
+    assert!(!side.streaming);
+
+    assert!(
+        side.entries
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "error: spawn failed"))
+    );
+
+    assert!(
+        side.entries
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "error: provider error"))
+    );
+
+    assert!(side.entries.iter().any(|e| matches!(
+        e,
+        TranscriptEntry::System(msg) if msg == "error: side chat stream ended unexpectedly"
+    )));
+
+    assert!(side.entries.iter().any(|e| matches!(
+        e,
+        TranscriptEntry::System(msg) if msg == "failed to persist side chat: disk full"
+    )));
+}
+
 fn spawn_busy_btw_driver(
     ev_tx: mpsc::UnboundedSender<io::Result<Event>>,
     main_tx: mpsc::UnboundedSender<AgentEvent>,

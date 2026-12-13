@@ -139,6 +139,46 @@ fn narrow_terminal_keeps_inline_overlay_visible_when_side_chat_is_focused() {
 }
 
 #[test]
+fn side_chat_renders_streaming_spinner_multiline_composer_and_compact_heights() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_messages(vec![Message::user("main")]);
+    app.open_side_chat(None, "Stream".into(), app.messages().to_vec(), 1);
+    app.handle_paste("line one\nline two".into());
+
+    let multiline = render_to_string(&app, 110, 24);
+    assert!(multiline.contains("line one"));
+    assert!(multiline.contains("line two"));
+
+    _ = app.handle_key(crate::test_support::key(crossterm::event::KeyCode::Enter));
+    assert!(app.needs_spinner());
+
+    let streaming_wide = render_to_string(&app, 110, 24);
+    assert!(streaming_wide.contains("Thinking..."));
+
+    let compact_mid = render_to_string(&app, 60, 6);
+    assert!(compact_mid.contains("Side: Stream"));
+
+    let compact_tiny = render_to_string(&app, 60, 4);
+    assert!(compact_tiny.contains("Side: Stream"));
+
+    app.unfocus_side_chat();
+    let unfocused = render_buffer(&app, 80, 24);
+    let header = row_text(&unfocused, 0);
+    assert!(
+        header.contains("Side"),
+        "streaming narrow header must show side badge with spinner, got: {header:?}"
+    );
+}
+
+#[test]
 fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
     let mut app = test_app().with_messages(vec![Message::user("main")]);
     let mut history = app.messages().to_vec();
