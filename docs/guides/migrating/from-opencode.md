@@ -9,27 +9,33 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 
 ## Why Switch
 
-- **Lean startup context without OMO orchestration overhead**: `ox` builds deterministic named prompt sections, defers MCP tool schemas by default (`defer_tools = true`), and delegates only when you or a profile explicitly invokes a subagent (see [Subagents]). This avoids Oh-My-OpenAgent's orchestration overhead:
+### Lean Startup Context Without OMO Overhead
 
-  - [Roughly 22K startup context overhead][omo-379], [24K+ token subagent prompts][omo-951], and [redundant prompt pollution][omo-3250] ([with duplicate instruction injection][omo-4091])
-  - [Runaway pay-per-token worker burn][omo-10305] and [10+ second cold starts][omo-465]
-  - [Hardcoded 200K context ceilings triggering premature compaction on 1M-window models][omo-1753]
-  - 38 behavioral hooks, multi-hop delegation overhead, and retry nag loops that pushed users toward [oh-my-opencode-slim][omo-slim] as modern frontier models outgrew heavy subagent orchestration layers
+`ox` builds named prompt sections, defers MCP schemas (`defer_tools = true`), and delegates only when explicitly invoked (see [Subagents]). This avoids Oh-My-OpenAgent's overhead:
 
-- **Bounded native memory and responsive diff rendering**: `ox` runs as a compact stripped Rust binary with low idle memory usage and predictable frame budgets (see [Performance]). This avoids:
+- [~22K startup context][omo-379], [24K+ subagent prompts][omo-951], and [redundant prompt pollution][omo-3250] ([duplicate instructions][omo-4091])
+- [Runaway worker token burn][omo-10305] and [10+ second cold starts][omo-465]
+- [Hardcoded 200K context caps triggering early compaction on 1M models][omo-1753]
+- 38 behavioral hooks, multi-hop delegation, and retry loops that drove users to [oh-my-opencode-slim][omo-slim]
 
-  - OpenCode's [multi-GB memory leaks][opencode-16697] ([tracked in the Memory Megathread][opencode-20695])
-  - [10-12s UI freezes on large diffs][opencode-31195]
+### Bounded Native Memory & Diff Rendering
 
-- **XDG-clean, read-only TOML configuration**: `ox` reads layered TOML files under `$XDG_CONFIG_HOME/ox/` without writing runtime files or packages into configuration paths. This avoids:
+`ox` compiles to a compact stripped Rust binary with predictable frame budgets (see [Performance]). This avoids:
 
-  - [Installing `node_modules` inside `~/.config`][opencode-27786]
-  - [Runtime `npm` installs that fail behind corporate proxies][opencode-21098]
-  - Unpinned SDK or plugin auto-installs that trigger startup hangs or `ERR_MODULE_NOT_FOUND` crashes
+- [Multi-GB memory leaks][opencode-16697] ([Memory Megathread][opencode-20695])
+- [10-12s UI freezes on large diffs][opencode-31195]
 
-- **Explicit trust and bounded subagent guardrails**: Project-local instructions, skills, profiles, guard rules, and MCP configs require explicit workspace trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]).
+### XDG-Clean, Read-Only TOML Config
 
-  - Cap delegation with `read_only`, `tools` allowlists, `max_turns`, and `AgentSpawner`'s `max_depth` limit, with external model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS-level tool sandboxing[^sandbox] planned outside `ox-core` (see [Architectural Principles]).
+`ox` reads layered TOML under `$XDG_CONFIG_HOME/ox/` without writing runtime files or packages into config directories. This avoids:
+
+- [`node_modules` installed in `~/.config`][opencode-27786]
+- [Runtime `npm` installs failing behind corporate proxies][opencode-21098]
+- Unpinned SDK or plugin auto-installs causing startup hangs or `ERR_MODULE_NOT_FOUND`
+
+### Explicit Trust & Bounded Subagent Guardrails
+
+Project-local instructions, skills, profiles, guards, and MCP configs require explicit trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]). Cap delegation with `read_only`, `tools` allowlists, `max_turns`, and `max_depth` (model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS sandboxing[^sandbox] planned per [Architectural Principles]).
 
 ## File and Concept Mapping
 

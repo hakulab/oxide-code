@@ -9,29 +9,32 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ## Why Switch
 
-- **Minimal, deterministic prompts without OMP bloat**: `ox` keeps the default system prompt lean and builds it from named sections in `SystemPromptBuilder`, with `.ox/prompts/<section>.md` overrides for full control (see [System Prompt Sections]). This avoids:
+### Minimal, Deterministic Prompts
 
-  - OMP's roughly 40K-token default system prompt that [degrades tool reliability compared to vanilla Pi][oh-my-pi-1734]
-  - [Stacked completion rules that trap models in runaway loops][oh-my-pi-8038]
+`ox` keeps the default system prompt lean via named `SystemPromptBuilder` sections and `.ox/prompts/<section>.md` overrides (see [System Prompt Sections]). This avoids:
 
-- **Simple file editing without `hashline` churn**: `ox-plugin-tools` uses direct exact-match edits without fragile custom line-hash machinery. This avoids OMP's over-engineered `hashline` regressions:
+- OMP's ~40K-token prompt [degrading tool reliability vs. vanilla Pi][oh-my-pi-1734]
+- [Stacked completion rules trapping models in runaway loops][oh-my-pi-8038]
 
-  - [Split-node edits left un-rolled-back on disk][oh-my-pi-15119]
-  - [Valid braces deleted][oh-my-pi-16799]
-  - [Stale-anchor retries overwriting unrelated lines][oh-my-pi-17874]
-  - [Rapid regression churn][oh-my-pi-2289]
+### Exact-Match Editing Without `hashline` Churn
 
-- **Stable SQLite persistence, responsive TUI, and language-agnostic plugins**: `ox` compiles to a compact native Rust binary with transactional SQLite storage (`BEGIN IMMEDIATE`, WAL, 5-second busy timeout) and out-of-process [`ox-protocol`][Plugin Protocol] v1 stdio NDJSON-RPC 2.0 plugins written in any language (see [Performance] and [Sessions]). This avoids:
+`ox-plugin-tools` uses direct exact-match edits without custom line-hash machinery. This avoids OMP's `hashline` regressions:
 
-  - In-process TypeScript / JavaScript extension lock-in that prevents authoring extensions in Rust, Go, Python, or other languages
-  - [Silent prompt loss under SQLite WAL contention][oh-my-pi-13926] and [`/resume` hangs][oh-my-pi-8486]
-  - [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), [severe typing and scroll stutter][oh-my-pi-12423], and [UI stalls during thought streams][oh-my-pi-3629]
-  - [Broken upstream Pi extension compatibility][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` and `linkedom` CJS loads][oh-my-pi-5658], and [community plugin ESM resolution failures][oh-my-pi-6173]
+- [Un-rolled-back split-node edits][oh-my-pi-15119] and [deleted valid braces][oh-my-pi-16799]
+- [Stale-anchor retries overwriting unrelated lines][oh-my-pi-17874] and [regression churn][oh-my-pi-2289]
 
-- **Official plugins included with declarative `package_roots`**: `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`, and `ox-plugin-statusline` run as standalone executables outside `ox-core`.
+### Stable SQLite, Responsive TUI & Language-Agnostic Plugins
 
-  - Bundle shared configs, skills, profiles, themes, and plugins in read-only `package_roots` directories without assembling fragile in-process extension packs.
-  - External model catalog and pricing sync[^model-catalog] and an official Pi / OMP extension bridge plugin[^pi-bridge] are planned outside `ox-core` following [Architectural Principles].
+`ox` ships a native Rust binary with transactional SQLite (`BEGIN IMMEDIATE`, WAL, 5s busy timeout) and out-of-process [`ox-protocol`][Plugin Protocol] v1 plugins in any language (see [Performance], [Sessions]). This avoids:
+
+- In-process TypeScript / JavaScript extension lock-in (no Rust, Go, Python, or other languages)
+- [Prompt loss under SQLite WAL contention][oh-my-pi-13926] and [`/resume` hangs][oh-my-pi-8486]
+- [TUI freezes][oh-my-pi-2805] ([stall regressions][oh-my-pi-12664]), [typing / scroll stutter][oh-my-pi-12423], and [thought-stream stalls][oh-my-pi-3629]
+- [Broken upstream Pi extensions][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` / `linkedom` CJS loads][oh-my-pi-5658], and [ESM resolution failures][oh-my-pi-6173]
+
+### Official Plugins & Declarative `package_roots`
+
+Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`, `ox-plugin-statusline`) run as standalone executables outside `ox-core`. Bundle configs, skills, profiles, themes, and plugins in read-only `package_roots` directories (model catalog sync[^model-catalog] and Pi / OMP extension bridge[^pi-bridge] planned per [Architectural Principles]).
 
 ## File and Concept Mapping
 

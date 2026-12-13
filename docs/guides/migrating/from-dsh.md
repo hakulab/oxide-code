@@ -9,24 +9,30 @@ This guide covers switching from [DeepSeek Harness] to `oxide-code` (`ox`), focu
 
 ## Why Switch
 
-- **Native Rust TUI with no 4 GB Electron / V8 heap ceiling**: `ox` ships an official terminal UI inside a compact stripped native binary with low idle memory usage (see [Performance]). An ACP-backed desktop GUI[^desktop-gui] is planned on top of the same `ox-core` runtime for users who want a graphical shell without Electron heap limits. This avoids:
+### Native Rust TUI Without Electron Heap Limits
 
-  - Hard 4 GB Electron V8 OOM crashes ([heap exhaustion][dsh-13597], [long-session OOM][dsh-15208])
-  - [Session and boot bloat][dsh-15334]
-  - [110 KB per-turn skill catalog duplication][dsh-14006]
+`ox` ships a native terminal UI inside a compact Rust binary (see [Performance], with an ACP-backed desktop GUI planned[^desktop-gui]). This avoids:
 
-- **Isolated plugins and read-only configuration**: Every `ox` plugin runs in its own child process over stdio NDJSON-RPC 2.0, and configuration files stay strictly read-only TOML. This avoids:
+- 4 GB Electron V8 OOM crashes ([heap exhaustion][dsh-13597], [long-session OOM][dsh-15208])
+- [Session and boot bloat][dsh-15334]
+- [110 KB per-turn skill catalog duplication][dsh-14006]
 
-  - Breaking plugin churn ([silent `prepareCall` breaks][dsh-4013], [desktop auto-update skew blocking startup][dsh-13748] and [triggering `DesktopHostFatalError`][dsh-13956], [broken `engines.dsh` compatibility gates][dsh-12213])
-  - [One bad `cordis.patch.yml` row preventing boot][dsh-3473], [GUI write-back deleting custom providers][dsh-11074], and [strict session migration lockouts][dsh-6355]
-  - Desktop-host changes disabling web-runtime support and breaking [community plugins][dsh-8028] and [filesystem skills][dsh-8649]
+### Isolated Plugins & Read-Only Config
 
-- **Private local IPC, clean workspace permissions, and lean token usage**: `ox-core` plugins communicate over private stdio pipes, `ox-tui` launches `ox-plugin-statusline` over a shared user-only Unix socket (`0o700` directory, `0o600` socket), `ox-plugin-mcp --listen` is opt-in, and progressive skill disclosure plus deferred MCP keep input-token overhead low. OS-level tool sandboxing[^sandbox] is planned outside the core loop (see [Architectural Principles]). This avoids:
+Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configuration stays strictly read-only TOML. This avoids:
 
-  - DSH's [local control-plane auth-bypass vulnerability (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
-  - [Plaintext signing files in read-permissive workspaces][dsh-8678]
-  - [Windows ACL regressions breaking child Node, Electron, and `esbuild` processes][dsh-9641]
-  - [Heavy input-token burn][hn-49289293]
+- Breaking plugin churn: [silent `prepareCall` breaks][dsh-4013], [auto-update skew blocking boot][dsh-13748] / [causing `DesktopHostFatalError`][dsh-13956], and [broken `engines.dsh` gates][dsh-12213]
+- [One bad `cordis.patch.yml` row blocking boot][dsh-3473], [GUI write-back deleting custom providers][dsh-11074], and [session migration lockouts][dsh-6355]
+- Desktop-host web-runtime removals breaking [community plugins][dsh-8028] and [filesystem skills][dsh-8649]
+
+### Private Local IPC, Workspace Permissions & Lean Tokens
+
+`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), `ox-plugin-mcp --listen` is opt-in, and progressive skills plus deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
+
+- [Local control-plane auth bypass (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
+- [Plaintext signing files in read-permissive workspaces][dsh-8678]
+- [Windows ACL regressions breaking Node, Electron, and `esbuild`][dsh-9641]
+- [Heavy input-token burn][hn-49289293]
 
 ## File and Concept Mapping
 

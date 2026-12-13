@@ -9,30 +9,34 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ## Why Switch
 
-- **Ergonomic rewind, branching, and mid-stream steering**: `ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on a single SQLite session store and persists mid-stream steering messages inside normal conversation history (see [Commands] and [Sessions]). Pre-edit file snapshots[^snapshots] are planned so `/rewind` can restore workspace edits alongside transcript state. This avoids Codex's rewind traps:
+### Rewind, Branching & Steering
 
-  - [Mid-turn `steer` messages that cannot be rewound][codex-60063] or [branched][codex-38865]
-  - [Desktop replay and fork hiding steered user messages][codex-19975]
-  - [Mid-run steering derailing the primary task][codex-11062]
-  - Conversation rewind [leaving workspace edits dirty][codex-11626] ([repeatedly reported across workflows][codex-27636])
-  - [Accidental double-`Esc` rewinds without confirmation][codex-26348]
-  - [Rewind forcing a new forked thread][codex-42189]
+`ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on SQLite and keeps mid-stream steering in normal history (see [Commands], [Sessions], with pre-edit snapshots planned[^snapshots]). This avoids:
 
-- **No silent background daemon or self-updater bloat**: `ox` runs as a single compact foreground binary with zero background daemons and no auto-updater (see [Performance]).
+- [Un-rewindable][codex-60063] or [un-branchable][codex-38865] mid-turn `steer` messages, and [hidden steered messages in desktop replay / fork][codex-19975]
+- [Mid-run steering derailing the primary task][codex-11062]
+- Rewind [leaving workspace edits dirty][codex-11626] ([repeated reports][codex-27636])
+- [Accidental double-`Esc` rewinds][codex-26348] and [forced new forked threads][codex-42189]
 
-  - Avoids Codex silently spawning `codex app-server --managed-daemon`, copying roughly 374 MB into `~/.codex/packages/app-server-daemon/`, outliving terminal exit, and running an hourly self-updater that can kill active turns ([issue report][codex-48195], [community discussion][hn-50060694]).
+### No Background Daemon or Self-Updater
 
-- **Predictable TUI, permissions, and instruction loading**: `ox` keeps terminal input, approval prompts, compaction, and layered `AGENTS.md` loading explicit and bounded. OS-level tool sandboxing[^sandbox] and an auto-mode permission classifier[^auto-mode] are planned on top of `ox`'s hook and permission gates. This avoids:
+`ox` runs as one compact foreground binary with no background daemon or auto-updater (see [Performance]). This avoids:
 
-  - [Single `Ctrl+C` instant kills][codex-14708] and [broken macOS clipboard copy][codex-48122]
-  - [Mouse-wheel scrolling stopping][codex-36099] and [approval prompts blocking chat scrolling][codex-47865]
-  - [Opaque sandbox approval lockouts][codex-54368] ([and repeated lockout loops][codex-58745])
-  - [Auto-compaction loops][codex-61126]
-  - [Silent `AGENTS.md` truncation at 32 KiB][codex-7138] ([across layered instruction files][codex-13386])
+- Silent `codex app-server --managed-daemon` (~374 MB in `~/.codex/packages/app-server-daemon/`) outliving exit and hourly self-updates killing turns ([issue][codex-48195], [discussion][hn-50060694])
 
-- **Strictly read-only `config.toml` and multi-provider control**: `ox` never mutates configuration files at runtime and stores workspace trust approvals separately in `$XDG_STATE_HOME/ox/trusted.toml`.
+### Predictable TUI, Permissions & Instructions
 
-  - Works cleanly with Nix, Home Manager, and Git-tracked dotfiles while supporting `google`, `openai`, and `anthropic` wires with `base_url`, `extra_headers`, `extra_ca_certs`, `no_proxy`, and `auth_command`.
+`ox` keeps terminal input, approvals, compaction, and layered `AGENTS.md` loading explicit and bounded (OS sandboxing[^sandbox] and auto-mode classifier[^auto-mode] planned). This avoids:
+
+- [Single `Ctrl+C` instant kills][codex-14708] and [broken macOS clipboard copy][codex-48122]
+- [Stopped mouse-wheel scrolling][codex-36099] and [approval prompts blocking scroll][codex-47865]
+- [Opaque sandbox approval lockouts][codex-54368] ([and lockout loops][codex-58745])
+- [Auto-compaction loops][codex-61126]
+- [Silent `AGENTS.md` 32 KiB truncation][codex-7138] ([across layered files][codex-13386])
+
+### Read-Only Config & Multi-Provider Control
+
+`ox` keeps `config.toml` strictly read-only (storing workspace trust in `$XDG_STATE_HOME/ox/trusted.toml`) for Nix, Home Manager, and Git dotfiles, and supports `google`, `openai`, and `anthropic` wires with `base_url`, `extra_headers`, `extra_ca_certs`, `no_proxy`, and `auth_command`.
 
 ## File and Concept Mapping
 

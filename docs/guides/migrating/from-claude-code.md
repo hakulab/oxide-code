@@ -9,37 +9,51 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 ## Why Switch
 
-- **Open runtime without silent prompt or reasoning regressions**: `ox` sends explicit model, reasoning-effort, and system-prompt parameters without hidden server-side or client-side rewrites. This avoids:
+### Open Runtime & Prompt Fidelity
 
-  - Closed-source regressions confirmed in Anthropic's April 2026 postmortem: [silent reasoning-effort drops][claude-code-42796], [per-turn thinking-cache wipes][claude-code-46588], and [verbosity-capping prompts][claude-code-50513]
-  - The `v2.1.88` source-map leak exposing [user-frustration regexes and fake tool injection][hn-47584540]
-  - [Ignored `CLAUDE.md` instructions][claude-code-26160] and [skipped skill rules][claude-code-107147]
+`ox` sends explicit model, reasoning-effort, and system-prompt parameters without hidden rewrites. This avoids:
 
-- **Zero telemetry, no entitlement gating, and provider freedom**: `ox` collects no telemetry, never couples features to analytics flags, and talks directly to any OpenAI, Anthropic, or Google API endpoint. This avoids:
+- April 2026 postmortem regressions: [reasoning-effort drops][claude-code-42796], [thinking-cache wipes][claude-code-46588], and [verbosity caps][claude-code-50513]
+- `v2.1.88` source-map leak: [user-frustration regexes and fake tool injection][hn-47584540]
+- [Ignored `CLAUDE.md` instructions][claude-code-26160] and [skipped skill rules][claude-code-107147]
 
-  - Punitive telemetry gating where `DISABLE_TELEMETRY=1` silently disables [1M context][claude-code-58383] and [preview features][claude-code-34178]
-  - Outbound fetches [leaking user emails in `User-Agent`][claude-code-107757], which drove community telemetry-stripped forks like [claude-private][claude-private]
-  - Single-vendor quota shocks such as [sudden Max-plan quota walls][claude-code-16157] and [unexplained account bans][claude-code-5088]
+### Zero Telemetry & Provider Freedom
 
-- **Stable prompt caching and bounded native memory**: `ox` compiles to a stripped native Rust binary with deterministic `SystemPromptBuilder` sections and low idle memory usage (see [Performance]). This avoids:
+`ox` collects no telemetry and talks directly to any OpenAI, Anthropic, or Google API endpoint. This avoids:
 
-  - [Silent prompt-cache TTL drops][claude-code-46829] and [full cache rebuilds on `--resume`][claude-code-34629]
-  - [Multi-GB memory leaks][claude-code-67433] and [long-session RAM growth][claude-code-24644] in Claude Code's bundled Bun executable
+- `DISABLE_TELEMETRY=1` gating [1M context][claude-code-58383] and [preview features][claude-code-34178]
+- [User emails leaked in `User-Agent`][claude-code-107757] (which prompted forks like [claude-private][claude-private])
+- [Sudden Max-plan quota walls][claude-code-16157] and [unexplained account bans][claude-code-5088]
 
-- **Customizable compaction, clean XDG state separation, and predictable permissions**: `ox` delegates compaction to the open, replaceable [`ox-plugin-compaction`][Compaction Plugin] plugin with non-destructive SQLite epochs and on-disk instruction refresh, enforces transparent declarative `[[hooks]]` and `guard.toml` rules (with a customizable auto-mode classifier planned[^auto-mode]), keeps read-only TOML config (`$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml`) separate from runtime trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), and renders terminal frames cleanly. This avoids:
+### Prompt Caching & Native Memory
 
-  - Dumping user preferences, per-project state, trust flags, MCP servers, caches, and history into one mutable `~/.claude.json` prone to [unbounded bloat][claude-code-5024], [concurrent-write corruption across parallel sessions][claude-code-29217], and [silently wiped user-scope `mcpServers`][claude-code-73590]
-  - Hardcoded, non-customizable auto-compaction [prompts][claude-code-13043] and [strategies][claude-code-27461] ([with no way to customize the compaction flow][claude-code-25528]) in a closed-source binary users cannot patch without risking account enforcement
-  - [Post-compaction instruction amnesia][claude-code-98747] and [lost subagent outputs on compaction][claude-code-32099]
-  - [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix and Home Manager setups
-  - [Silent hook bricking on invalid matchers][claude-code-75071] and [interactive TUI flicker][claude-code-769]
-  - An overly defensive, non-customizable server-side auto-mode classifier that [false-positively blocks routine operations][claude-code-104811] (121 of 149 denials benign) and silently overrides [explicit `allow` rules][claude-code-64128] and [user approvals][claude-code-104794] with [un-overridable hard denies][claude-code-92279]
-  - [Mid-session permission amnesia][claude-code-19062], [subagent `WebFetch` ignoring mid-session allow rules][claude-code-80621], and saving approved shell commands (along with any embedded plaintext secrets) verbatim into `.claude/settings.local.json`
+`ox` compiles to a stripped native Rust binary with deterministic `SystemPromptBuilder` sections (see [Performance]). This avoids:
 
-- **Deferred MCP, native ACP, corporate TLS, and bounded fail-closed hooks**: `ox-plugin-mcp` sets `defer_tools = true` by default, `ox acp` speaks Agent Client Protocol natively, and every `[[hooks]]` entry enforces host-side `timeout_ms` and explicit `on_error = "allow" | "block"`.
+- [Prompt-cache TTL drops][claude-code-46829] and [full cache rebuilds on `--resume`][claude-code-34629]
+- [Multi-GB memory leaks][claude-code-67433] and [long-session RAM growth][claude-code-24644] in bundled Bun
 
-  - Keeps startup context lean while supporting corporate TLS (`extra_ca_certs`, `no_proxy`, `base_url`, `auth_command`) and declarative `prompt` / `agent` guards via [`ox-plugin-guard`][Guard Plugin], avoiding corporate MITM proxies breaking MCP OAuth when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
-  - Planned capabilities extend this boundary with remote MCP OAuth 2.1[^mcp-oauth] and OS-level tool sandboxing[^sandbox].
+### Customizable Compaction
+
+`ox` delegates compaction to the replaceable [`ox-plugin-compaction`][Compaction Plugin] plugin with non-destructive SQLite epochs and on-disk instruction refresh. This avoids:
+
+- Hardcoded, non-customizable auto-compaction [prompts][claude-code-13043], [strategies][claude-code-27461], and [flows][claude-code-25528] in a closed binary
+- [Post-compaction instruction amnesia][claude-code-98747] and [lost subagent outputs][claude-code-32099]
+
+### Clean XDG State & Predictable Permissions
+
+`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), enforcing declarative `[[hooks]]` and `guard.toml` rules (customizable auto-mode classifier planned[^auto-mode]). This avoids:
+
+- Mutable `~/.claude.json` [bloat][claude-code-5024], [parallel-write corruption][claude-code-29217], and [wiped `mcpServers`][claude-code-73590]
+- [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix / Home Manager, [hook bricking on invalid matchers][claude-code-75071], and [TUI flicker][claude-code-769]
+- Overly defensive server-side auto-mode: [121/149 benign denials][claude-code-104811], overriding [`allow` rules][claude-code-64128] and [user approvals][claude-code-104794] with [hard denies][claude-code-92279]
+- [Mid-session permission amnesia][claude-code-19062], [subagent `WebFetch` ignoring allow rules][claude-code-80621], and plaintext approved commands saved in `.claude/settings.local.json`
+
+### Deferred MCP, Native ACP & Corporate TLS
+
+`ox-plugin-mcp` defers tool schemas (`defer_tools = true`), `ox acp` speaks ACP natively, and `[[hooks]]` enforce `timeout_ms` and fail-closed `on_error`.
+
+- Corporate TLS (`extra_ca_certs`, `no_proxy`, `base_url`, `auth_command`) and [`ox-plugin-guard`][Guard Plugin] avoid MCP OAuth failures when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
+- Planned: remote MCP OAuth 2.1[^mcp-oauth] and OS-level tool sandboxing[^sandbox].
 
 ## File and Concept Mapping
 
