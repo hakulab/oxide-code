@@ -6,8 +6,8 @@
   description = "oxide-code development environment";
 
   nixConfig = {
-    extra-substituters = [ "https://hakula.cachix.org" ];
-    extra-trusted-public-keys = [ "hakula.cachix.org-1:7zwB3fhMfReHdOjh6DmnaLXgqbPDBcojvN9F+osZw0k=" ];
+    extra-substituters = [ "https://cache.hakula.xyz" ];
+    extra-trusted-public-keys = [ "cache.hakula.xyz-1:QIKkBVb7KTMrX5owSjNM4cPF5qn7BmOqopdKbSfMHe0=" ];
   };
 
   # ------------------------------------------------------------------------------------------------
@@ -22,7 +22,7 @@
     };
 
     devkit = {
-      url = "github:hakulab/devkit/v6";
+      url = "github:hakulab/devkit/v7";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 

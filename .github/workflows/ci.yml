@@ -44,11 +44,12 @@ jobs:
               - '!*.md'
 
   nix:
-    uses: hakulab/devkit/.github/workflows/nix.yml@v6
+    permissions:
+      contents: read
+      id-token: write
+    uses: hakulab/devkit/.github/workflows/nix.yml@v7
     with:
       macos: ${{ github.event_name != 'pull_request' }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   rust:
     if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.rust == 'true') }}
@@ -56,11 +57,9 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/rust.yml@v6
+    uses: hakulab/devkit/.github/workflows/rust.yml@v7
     with:
       macos: ${{ github.event_name != 'pull_request' }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   result:
     name: CI Result
@@ -73,4 +72,4 @@ jobs:
 
     steps:
       - name: Check results
-        uses: hakulab/devkit/.github/actions/ci-result@v6
+        uses: hakulab/devkit/.github/actions/ci-result@v7
