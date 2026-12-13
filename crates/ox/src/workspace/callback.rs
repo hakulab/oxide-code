@@ -312,6 +312,16 @@ impl WorkspaceHostCallback {
         if params.body.trim().is_empty() {
             return Err(RpcError::invalid_params("`body` must not be empty"));
         }
+        let from = match params.from.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(RpcError::invalid_params("`from` must not be empty"));
+                }
+                trimmed
+            }
+            None => plugin_name,
+        };
 
         let mailbox = self
             .mailbox
@@ -322,7 +332,6 @@ impl WorkspaceHostCallback {
             return Err(RpcError::invalid_params("no active agent mailbox"));
         };
 
-        let from = params.from.as_deref().unwrap_or(plugin_name);
         let delivered_to = if to == BROADCAST_RECIPIENT {
             mailbox
                 .broadcast(from, params.body)
@@ -1245,44 +1254,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn workspace_host_callback_list_peers_handles_detached_and_attached_mailbox() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = test_callback(dir.path());
-
-        let detached_val = callback
-            .handle_request(HOST_METHOD_LIST_PEERS, Value::Null)
-            .await
-            .expect("detached list_peers should succeed");
-        let detached: HostListPeersResult =
-            serde_json::from_value(detached_val).expect("deserialize detached peers");
-        assert_eq!(detached.peers, Vec::<String>::new());
-
-        let mailbox = Arc::new(AgentMailbox::new());
-        let (tx_b, _rx_b) = steering_channel();
-        let (tx_a, _rx_a) = steering_channel();
-        mailbox.register("worker-b", tx_b);
-        mailbox.register("worker-a", tx_a);
-        callback.set_mailbox(Some(Arc::clone(&mailbox)));
-
-        let attached_val = callback
-            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
-            .await
-            .expect("attached list_peers should succeed");
-        let attached: HostListPeersResult =
-            serde_json::from_value(attached_val).expect("deserialize attached peers");
-        assert_eq!(attached.peers, vec!["worker-a", "worker-b"]);
-
-        callback.set_mailbox(None);
-        let cleared_val = callback
-            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
-            .await
-            .expect("cleared list_peers should succeed");
-        let cleared: HostListPeersResult =
-            serde_json::from_value(cleared_val).expect("deserialize cleared peers");
-        assert_eq!(cleared.peers, Vec::<String>::new());
-    }
-
-    #[tokio::test]
     async fn workspace_host_callback_send_message_routes_direct_and_broadcast() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = Arc::new(test_callback(dir.path()));
@@ -1345,6 +1316,25 @@ mod tests {
         assert_eq!(mailbox.drain_inbox("alpha").len(), 1);
         assert_eq!(mailbox.drain_inbox("beta").len(), 1);
         assert_eq!(mailbox.drain_inbox("coord-plugin"), []);
+
+        // Padded explicit `from` is trimmed so broadcast still excludes the sender.
+        let padded_val = scoped
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "*", "body": "trimmed sender", "from": " alpha " }),
+            )
+            .await
+            .expect("padded from broadcast should succeed");
+        let padded: HostSendMessageResult =
+            serde_json::from_value(padded_val).expect("deserialize padded result");
+        assert_eq!(padded.delivered_to, vec!["beta", "coord-plugin"]);
+        assert_eq!(mailbox.drain_inbox("alpha"), []);
+        let beta_padded = mailbox.drain_inbox("beta");
+        assert_eq!(beta_padded.len(), 1);
+        assert_eq!(beta_padded[0].from, "alpha");
+        let plugin_padded = mailbox.drain_inbox("coord-plugin");
+        assert_eq!(plugin_padded.len(), 1);
+        assert_eq!(plugin_padded[0].from, "alpha");
     }
 
     #[tokio::test]
@@ -1370,6 +1360,10 @@ mod tests {
         for (label, params) in [
             ("empty to", json!({ "to": "   ", "body": "hello" })),
             ("empty body", json!({ "to": "alpha", "body": "  \n " })),
+            (
+                "empty from",
+                json!({ "to": "alpha", "body": "hello", "from": "  \t " }),
+            ),
             ("unknown peer", json!({ "to": "ghost", "body": "hello" })),
         ] {
             let err = callback
@@ -1378,6 +1372,44 @@ mod tests {
                 .expect_err("invalid send_message should fail");
             assert_eq!(err.code, RPC_INVALID_PARAMS, "case `{label}`");
         }
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_list_peers_handles_detached_and_attached_mailbox() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+
+        let detached_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, Value::Null)
+            .await
+            .expect("detached list_peers should succeed");
+        let detached: HostListPeersResult =
+            serde_json::from_value(detached_val).expect("deserialize detached peers");
+        assert_eq!(detached.peers, Vec::<String>::new());
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx_b, _rx_b) = steering_channel();
+        let (tx_a, _rx_a) = steering_channel();
+        mailbox.register("worker-b", tx_b);
+        mailbox.register("worker-a", tx_a);
+        callback.set_mailbox(Some(Arc::clone(&mailbox)));
+
+        let attached_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
+            .await
+            .expect("attached list_peers should succeed");
+        let attached: HostListPeersResult =
+            serde_json::from_value(attached_val).expect("deserialize attached peers");
+        assert_eq!(attached.peers, vec!["worker-a", "worker-b"]);
+
+        callback.set_mailbox(None);
+        let cleared_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
+            .await
+            .expect("cleared list_peers should succeed");
+        let cleared: HostListPeersResult =
+            serde_json::from_value(cleared_val).expect("deserialize cleared peers");
+        assert_eq!(cleared.peers, Vec::<String>::new());
     }
 
     #[tokio::test]

@@ -496,7 +496,7 @@ Response:
 
 ### `host/send_message`
 
-Delivers a message to a registered peer in the active agent mailbox, or broadcasts to every registered peer other than the sender when `to` is `"*"`. `from` is optional and defaults to the calling plugin's name. Returns `-32602` (`invalid params`) when `to` or `body` is blank, when no agent mailbox is attached, or when `to` names an unknown peer.
+Delivers a message to a registered peer in the active agent mailbox, or broadcasts to every registered peer other than the sender when `to` is `"*"`. `from` is optional and defaults to the calling plugin's name. Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer.
 
 Request:
 
