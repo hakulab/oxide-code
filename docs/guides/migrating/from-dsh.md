@@ -9,20 +9,30 @@ This guide covers switching from [DeepSeek Harness] to `oxide-code` (`ox`), focu
 
 ## Why Switch
 
-- **Native Rust TUI with no 4 GB Electron / V8 heap ceiling**: `ox` ships an official terminal UI inside a compact stripped native binary with low idle memory usage (see [Performance]).
+### Native Rust TUI Without Electron Heap Limits
 
-  - Avoids DSH's hard 4 GB Electron V8 OOM crashes ([heap exhaustion][dsh-13597], [long-session OOM][dsh-15208]), [session and boot bloat][dsh-15334], and [110 KB per-turn skill catalog duplication][dsh-14006].
-  - An ACP-backed desktop GUI[^desktop-gui] is planned on top of the same `ox-core` runtime for users who want a graphical shell without Electron heap limits.
+`ox` ships a native terminal UI inside a compact Rust binary (see [Performance], with an ACP-backed desktop GUI planned[^desktop-gui]). This avoids:
 
-- **Isolated plugins and read-only configuration**: Every `ox` plugin runs in its own child process over stdio NDJSON-RPC 2.0, and configuration files stay strictly read-only TOML.
+- 4 GB Electron V8 OOM crashes ([heap exhaustion][dsh-13597], [long-session OOM][dsh-15208])
+- [Session and boot bloat][dsh-15334]
+- [110 KB per-turn skill catalog duplication][dsh-14006]
 
-  - Avoids DSH's breaking plugin churn ([silent `prepareCall` breaks][dsh-4013], [desktop auto-update skew blocking startup][dsh-13748] and [triggering `DesktopHostFatalError`][dsh-13956], [broken `engines.dsh` compatibility gates][dsh-12213]), [one bad `cordis.patch.yml` row preventing boot][dsh-3473], [GUI write-back deleting custom providers][dsh-11074], and [strict session migration lockouts][dsh-6355].
-  - Also avoids desktop-host changes disabling web-runtime support and breaking [community plugins][dsh-8028] and [filesystem skills][dsh-8649].
+### Isolated Plugins & Read-Only Config
 
-- **Private local IPC, clean workspace permissions, and lean token usage**: Local control paths stay private by default, and progressive skill disclosure plus deferred MCP keep input-token overhead low.
+Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configuration stays strictly read-only TOML. This avoids:
 
-  - `ox-core` plugins communicate over private stdio pipes, `ox-tui` launches `ox-plugin-statusline` over a shared user-only Unix socket (`0o700` directory, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in, avoiding DSH's [local control-plane auth-bypass vulnerability (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp], [plaintext signing files in read-permissive workspaces][dsh-8678], [Windows ACL regressions breaking child Node, Electron, and `esbuild` processes][dsh-9641], and [heavy input-token burn][hn-49289293].
-  - OS-level tool sandboxing[^sandbox] is planned outside the core loop (see [Architectural Principles]).
+- Breaking plugin churn: [silent `prepareCall` breaks][dsh-4013], [auto-update skew blocking boot][dsh-13748] / [causing `DesktopHostFatalError`][dsh-13956], and [broken `engines.dsh` gates][dsh-12213]
+- [One bad `cordis.patch.yml` row blocking boot][dsh-3473], [GUI write-back deleting custom providers][dsh-11074], and [session migration lockouts][dsh-6355]
+- Desktop-host web-runtime removals breaking [community plugins][dsh-8028] and [filesystem skills][dsh-8649]
+
+### Private Local IPC, Workspace Permissions & Lean Tokens
+
+`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), `ox-plugin-mcp --listen` is opt-in, and progressive skills plus deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
+
+- [Local control-plane auth bypass (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
+- [Plaintext signing files in read-permissive workspaces][dsh-8678]
+- [Windows ACL regressions breaking Node, Electron, and `esbuild`][dsh-9641]
+- [Heavy input-token burn][hn-49289293]
 
 ## File and Concept Mapping
 
@@ -71,6 +81,13 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
 [DeepSeek Harness]: https://github.com/deepseek-ai/deepseek-harness
+[dsh-3473]: https://github.com/deepseek-ai/deepseek-harness/discussions/3473
+[dsh-4013]: https://github.com/deepseek-ai/deepseek-harness/discussions/4013
+[dsh-6355]: https://github.com/deepseek-ai/deepseek-harness/discussions/6355
+[dsh-8028]: https://github.com/deepseek-ai/deepseek-harness/discussions/8028
+[dsh-8649]: https://github.com/deepseek-ai/deepseek-harness/discussions/8649
+[dsh-8678]: https://github.com/deepseek-ai/deepseek-harness/discussions/8678
+[dsh-9641]: https://github.com/deepseek-ai/deepseek-harness/discussions/9641
 [dsh-11074]: https://github.com/deepseek-ai/deepseek-harness/discussions/11074
 [dsh-12213]: https://github.com/deepseek-ai/deepseek-harness/discussions/12213
 [dsh-13597]: https://github.com/deepseek-ai/deepseek-harness/discussions/13597
@@ -80,20 +97,13 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [dsh-14186]: https://github.com/deepseek-ai/deepseek-harness/discussions/14186
 [dsh-15208]: https://github.com/deepseek-ai/deepseek-harness/discussions/15208
 [dsh-15334]: https://github.com/deepseek-ai/deepseek-harness/discussions/15334
-[dsh-3473]: https://github.com/deepseek-ai/deepseek-harness/discussions/3473
-[dsh-4013]: https://github.com/deepseek-ai/deepseek-harness/discussions/4013
-[dsh-6355]: https://github.com/deepseek-ai/deepseek-harness/discussions/6355
-[dsh-8028]: https://github.com/deepseek-ai/deepseek-harness/discussions/8028
-[dsh-8649]: https://github.com/deepseek-ai/deepseek-harness/discussions/8649
-[dsh-8678]: https://github.com/deepseek-ai/deepseek-harness/discussions/8678
-[dsh-9641]: https://github.com/deepseek-ai/deepseek-harness/discussions/9641
 [Getting Started]: ../getting-started.md
 [ghsa-8m2g-8cgm-3vcp]: https://github.com/advisories/GHSA-8m2g-8cgm-3vcp
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-49289293]: https://news.ycombinator.com/item?id=49289293
-[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
+[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md

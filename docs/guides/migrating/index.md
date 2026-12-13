@@ -26,7 +26,7 @@ sidebar:
 
 ## Plugin and Extension Author Perspective
 
-`ox` moves every extension surface across an out-of-process stdio newline-delimited JSON-RPC 2.0 (`NDJSON`) boundary defined by [`ox-protocol`][Plugin Protocol]:
+AI models and agent workflows evolve quickly, and today's best practice can become outdated in months. `ox` is built around full replaceability: every capability above the minimal `ox-core` loop, from a single tool such as `edit` up to the memory system (`ox-plugin-memory`) or compaction algorithm (`ox-plugin-compaction`), runs as an external plugin over [`ox-protocol`][Plugin Protocol] v1 (stdio newline-delimited JSON-RPC 2.0). Users and teams can customize any layer or swap in a better third-party implementation, including replacing any official plugin, so the harness adapts as models and agent techniques advance while avoiding the monolithic legacy weight that accumulates in closed or tightly coupled harnesses like Claude Code and Codex.
 
 - **Process isolation in any language**: Write plugins in Rust, Python, TypeScript, Go, or shell scripts. A plugin crash terminates only its child process, and stderr logs cleanly to `$XDG_STATE_HOME/ox/logs/ox.log`.
 - **Same contract for official and third-party plugins**: Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`) ship as standalone executables using the same wire protocol as third-party code (see [Building Plugins]).
@@ -66,9 +66,9 @@ Each skill scans local configs and session stores, presents a concise migration 
 [Configuration]: ../../reference/core/configuration.md
 [DSH]: https://github.com/deepseek-ai/deepseek-harness
 [Getting Started]: ../getting-started.md
-[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
+[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Migrating from Claude Code]: from-claude-code.md
 [Migrating from Codex]: from-codex.md
