@@ -73,11 +73,11 @@ where
         }
 
         AppAction::Fork(turn) => {
-            apply_fork_result(ctx.app, ctx.host.fork_session(turn));
+            handle_fork_current(ctx.app, turn, ctx.host);
         }
 
         AppAction::SideChat(cmd) => {
-            handle_side_chat(ctx.app, cmd, &mut |sid| ctx.host.switch_session(sid));
+            handle_side_chat(ctx.app, cmd, ctx.host);
         }
 
         AppAction::SwitchSession(id) => {
@@ -88,9 +88,9 @@ where
             session_id,
             at,
             title,
-        } => handle_fork_session(ctx.app, &session_id, at, title.as_deref(), &mut |sid| {
-            ctx.host.switch_session(sid)
-        }),
+        } => {
+            handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host);
+        }
 
         AppAction::Compact(focus) => {
             let result = ctx
@@ -214,28 +214,6 @@ pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(
         .map_err(|err| err.to_string())
 }
 
-pub(super) fn fork_agent_session(
-    agent: &mut Agent,
-    turn: Option<usize>,
-) -> Result<Option<(String, Option<Vec<Message>>)>> {
-    let Some((store, session_id)) = agent.session() else {
-        return Ok(None);
-    };
-    let at = turn.map_or(ForkPoint::Head, ForkPoint::UserTurn);
-    let (new_id, synced_messages) = {
-        let guard = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let new_id = guard.fork_session(session_id, at)?.id;
-        let synced_messages = turn
-            .map(|_| guard.load_hydrated_active_messages(&new_id))
-            .transpose()?;
-        (new_id, synced_messages)
-    };
-    agent.set_session_id(new_id.clone());
-    Ok(Some((new_id, synced_messages)))
-}
-
 pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Result<Vec<Message>> {
     let Some((store, _)) = agent.session() else {
         return Err(SessionError::NotFound {
@@ -259,15 +237,31 @@ pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Resul
     Ok(active_messages)
 }
 
-fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Message>>)>>) {
-    match result {
-        Ok(Some((new_id, synced_messages))) => {
-            if let Some(messages) = synced_messages {
-                app.replace_messages(messages);
+fn handle_fork_current<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    turn: Option<usize>,
+    host: &mut H,
+) {
+    let at = turn.map_or(ForkPoint::Head, ForkPoint::UserTurn);
+    match host.fork_session(None, at, None) {
+        Ok(Some(forked)) => {
+            let new_id = forked.record.id;
+            match host.switch_session(&new_id) {
+                Ok(messages) => {
+                    if turn.is_some() {
+                        app.replace_messages(messages);
+                    }
+                    app.clear_side_return_stack();
+                    app.set_session_id(&new_id);
+                    app.push_system_message(format!("Forked session -> {new_id}"));
+                }
+
+                Err(err) => {
+                    app.push_system_message(format!(
+                        "forked session {new_id}, but failed to switch: {err}"
+                    ));
+                }
             }
-            app.clear_side_return_stack();
-            app.set_session_id(&new_id);
-            app.push_system_message(format!("Forked session -> {new_id}"));
         }
 
         Ok(None) => {
@@ -280,54 +274,46 @@ fn apply_fork_result(app: &mut App, result: Result<Option<(String, Option<Vec<Me
     }
 }
 
-fn handle_side_chat<W>(app: &mut App, cmd: SideChatCmd, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
+fn handle_side_chat<B: Backend, H: RunnerHost<B>>(app: &mut App, cmd: SideChatCmd, host: &mut H) {
     match cmd {
-        SideChatCmd::Open(topic) => handle_side_open(app, topic.as_deref(), switch_session),
-        SideChatCmd::Back => handle_side_back(app, switch_session),
+        SideChatCmd::Open(topic) => handle_side_open(app, topic.as_deref(), host),
+        SideChatCmd::Back => handle_side_back(app, &mut |sid| host.switch_session(sid)),
         SideChatCmd::List => handle_side_list(app),
     }
 }
 
-fn handle_side_open<W>(app: &mut App, topic: Option<&str>, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    let Some(store) = app.session_store().cloned() else {
-        app.push_system_message("Session persistence is disabled, cannot open a side chat.");
-        return;
-    };
+fn handle_side_open<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    topic: Option<&str>,
+    host: &mut H,
+) {
     let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
         app.push_system_message("Session persistence is disabled, cannot open a side chat.");
         return;
     };
     let title = topic.unwrap_or("Side chat");
-    let forked = store
-        .lock()
-        .map_err(|_| "session store lock poisoned".to_owned())
-        .and_then(|guard| {
-            guard
-                .fork_session_with_title(&current_id, ForkPoint::Head, Some(title))
-                .map(|record| record.id)
-                .map_err(|err| err.to_string())
-        });
-    match forked {
-        Ok(new_id) => match switch_session(&new_id) {
-            Ok(messages) => {
-                app.push_side_return(current_id);
-                app.set_session_id(new_id.clone());
-                app.replace_messages(messages);
-                app.push_system_message(format!("Opened side chat '{title}' -> {new_id}"));
-            }
+    match host.fork_session(Some(&current_id), ForkPoint::Head, Some(title)) {
+        Ok(Some(forked)) => {
+            let new_id = forked.record.id;
+            match host.switch_session(&new_id) {
+                Ok(messages) => {
+                    app.push_side_return(current_id);
+                    app.set_session_id(new_id.clone());
+                    app.replace_messages(messages);
+                    app.push_system_message(format!("Opened side chat '{title}' -> {new_id}"));
+                }
 
-            Err(err) => {
-                app.push_system_message(format!(
-                    "forked side chat {new_id}, but failed to switch: {err}"
-                ));
+                Err(err) => {
+                    app.push_system_message(format!(
+                        "forked side chat {new_id}, but failed to switch: {err}"
+                    ));
+                }
             }
-        },
+        }
+
+        Ok(None) => {
+            app.push_system_message("Session persistence is disabled, cannot open a side chat.");
+        }
 
         Err(err) => {
             app.push_system_message(format!("failed to open side chat: {err}"));
@@ -418,48 +404,44 @@ fn switch_session_preserving_stack<W>(
     }
 }
 
-pub(super) fn handle_fork_session<W>(
+pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     source_id: &str,
     at: ForkPoint,
     title: Option<&str>,
-    switch_session: &mut W,
-) where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    let forked = app
-        .session_store()
-        .cloned()
-        .ok_or_else(|| "no session store configured".to_owned())
-        .and_then(|store| {
-            let guard = store
-                .lock()
-                .map_err(|_| "session store lock poisoned".to_owned())?;
-            guard
-                .fork_session_with_title(source_id, at, title)
-                .map(|record| record.id)
-                .map_err(|err| err.to_string())
-        });
-    match forked {
-        Ok(new_id) => match switch_session(&new_id) {
-            Ok(messages) => {
-                app.clear_side_return_stack();
-                app.set_session_id(new_id.clone());
-                app.replace_messages(messages);
-                let notice = match title {
-                    Some(fork_title) if matches!(at, ForkPoint::BeforeCompaction(_)) => {
-                        format!("Forked '{fork_title}' -> {new_id}")
-                    }
-                    _ => format!("Forked session {source_id} -> {new_id}"),
-                };
-                app.push_system_message(notice);
+    host: &mut H,
+) {
+    match host.fork_session(Some(source_id), at, title) {
+        Ok(Some(forked)) => {
+            let new_id = forked.record.id;
+            match host.switch_session(&new_id) {
+                Ok(messages) => {
+                    app.clear_side_return_stack();
+                    app.set_session_id(new_id.clone());
+                    app.replace_messages(messages);
+                    let notice = match title {
+                        Some(fork_title) if matches!(at, ForkPoint::BeforeCompaction(_)) => {
+                            format!("Forked '{fork_title}' -> {new_id}")
+                        }
+                        _ => format!("Forked session {source_id} -> {new_id}"),
+                    };
+                    app.push_system_message(notice);
+                }
+
+                Err(err) => {
+                    app.push_system_message(format!(
+                        "forked session {new_id}, but failed to switch: {err}"
+                    ));
+                }
             }
-            Err(err) => {
-                app.push_system_message(format!(
-                    "forked session {new_id}, but failed to switch: {err}"
-                ));
-            }
-        },
+        }
+
+        Ok(None) => {
+            app.push_system_message(format!(
+                "failed to fork session {source_id}: session persistence is disabled"
+            ));
+        }
+
         Err(err) => {
             app.push_system_message(format!("failed to fork session {source_id}: {err}"));
         }

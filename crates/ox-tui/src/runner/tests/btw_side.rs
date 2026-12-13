@@ -13,7 +13,7 @@ use ratatui::backend::TestBackend;
 use tokio::sync::{mpsc, oneshot};
 
 use super::super::run_loop;
-use super::{RUN_LOOP_TEST_TIMEOUT, TestHost};
+use super::{RUN_LOOP_TEST_TIMEOUT, TestHost, fork_from_store};
 use crate::app::{App, AppStatus, TranscriptEntry};
 use crate::input::overlay::Overlay;
 use crate::test_support::{key, test_app, test_app_with_sessions};
@@ -304,6 +304,7 @@ async fn side_open_back_and_list_navigate_child_branches() {
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
+    let store_fork = Arc::clone(&store);
     let store_switch = Arc::clone(&store);
     run_loop(
         &mut terminal,
@@ -311,6 +312,9 @@ async fn side_open_back_and_list_navigate_child_branches() {
         &mut events,
         &mut signals,
         TestHost::<TestBackend> {
+            fork_session: Box::new(move |source_id, at, title| {
+                fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
+            }),
             switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
             ..TestHost::default()
         },
@@ -419,6 +423,7 @@ async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
+    let store_fork = Arc::clone(&store);
     let store_switch = Arc::clone(&store);
     run_loop(
         &mut terminal,
@@ -426,6 +431,9 @@ async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
         &mut events,
         &mut signals,
         TestHost::<TestBackend> {
+            fork_session: Box::new(move |source_id, at, title| {
+                fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
+            }),
             switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
             ..TestHost::default()
         },
@@ -443,6 +451,7 @@ async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
+    let store_fork = Arc::clone(&store);
     let store_switch = Arc::clone(&store);
     run_loop(
         &mut terminal,
@@ -450,7 +459,9 @@ async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
         &mut events,
         &mut signals,
         TestHost::<TestBackend> {
-            fork_session: Box::new(|_| Ok(Some(("forked-1".into(), None)))),
+            fork_session: Box::new(move |source_id, at, title| {
+                fork_from_store(&store_fork, source_id.unwrap_or("other-1"), at, title)
+            }),
             switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
             ..TestHost::default()
         },
@@ -458,6 +469,7 @@ async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
     .await
     .expect("run_loop should succeed");
 
-    assert_eq!(app.session_id(), Some("forked-1"));
+    assert!(app.session_id().is_some());
+    assert_ne!(app.session_id(), Some("other-1"));
     assert_eq!(app.side_return_stack(), [] as [String; 0]);
 }

@@ -494,6 +494,64 @@ Response:
 }
 ```
 
+### `host/send_message`
+
+Delivers a message to a registered peer in the active agent mailbox, or broadcasts to every registered peer other than the sender when `to` is `"*"`. `from` is optional and defaults to the calling plugin's name. Returns `-32602` (`invalid params`) when `to` or `body` is blank, when no agent mailbox is attached, or when `to` names an unknown peer.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 106,
+  "method": "host/send_message",
+  "params": {
+    "to": "reviewer",
+    "body": "Diff is ready for inspection.",
+    "from": "worker"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 106,
+  "result": {
+    "delivered_to": ["reviewer"]
+  }
+}
+```
+
+### `host/list_peers`
+
+Lists all peer identifiers currently registered in the active agent mailbox in sorted order. Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached.
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 107,
+  "method": "host/list_peers",
+  "params": {}
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 107,
+  "result": {
+    "peers": ["lead", "reviewer"]
+  }
+}
+```
+
 [Compaction]: ../core/compaction.md
 [Hooks]: hooks.md#stdin-payload
 [Plugin Protocol]: plugin-protocol.md

@@ -24,7 +24,7 @@ use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::AgentProfile;
 use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
-use crate::session::{SessionError, SessionStore, generate_session_id};
+use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
@@ -260,6 +260,15 @@ pub struct SpawnRun {
     pub stream: AgentEventStream,
     /// Persisted session identifier when the run is backed by a [`SessionStore`].
     pub session_id: Option<String>,
+}
+
+/// Persisted session fork returned by [`AgentSpawner::fork_session`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForkedSession {
+    /// Metadata record for the newly created child session.
+    pub record: SessionRecord,
+    /// Hydrated active conversation history of the forked session.
+    pub messages: Vec<Message>,
 }
 
 /// Factory that spawns real [`Agent`] instances from a [`SpawnSpec`].
@@ -572,6 +581,49 @@ impl AgentSpawner {
         Ok(SpawnRun { stream, session_id })
     }
 
+    /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
+    /// session record and its hydrated active messages.
+    pub fn fork_session(
+        &self,
+        source_id: &str,
+        at: ForkPoint,
+        title: Option<&str>,
+    ) -> Result<ForkedSession, SpawnError> {
+        let Some(store) = &self.session_store else {
+            return Err(SpawnError::SessionError(
+                "no session store attached to spawner".to_owned(),
+            ));
+        };
+        let store = crate::lock_unpoisoned(store);
+        let record = store
+            .fork_session_with_title(source_id, at, title)
+            .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+        let messages = store
+            .load_hydrated_active_messages(&record.id)
+            .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+        Ok(ForkedSession { record, messages })
+    }
+
+    /// Persists messages produced after `prefix_len` into `session_id` when a [`SessionStore`] is
+    /// attached to this spawner.
+    pub fn persist_spawn_messages(
+        &self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+    ) -> Result<(), SpawnError> {
+        let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
+            return Ok(());
+        };
+        let store = crate::lock_unpoisoned(store);
+        for message in messages.iter().skip(prefix_len) {
+            store
+                .append_message(session_id, message)
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
+        }
+        Ok(())
+    }
+
     fn resolve_model_target(
         &self,
         profile: Option<&str>,
@@ -681,24 +733,6 @@ impl AgentSpawner {
         }
 
         Arc::new(child)
-    }
-
-    fn persist_spawn_messages(
-        &self,
-        session_id: Option<&str>,
-        messages: &[Message],
-        prefix_len: usize,
-    ) -> Result<(), SpawnError> {
-        let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
-            return Ok(());
-        };
-        let store = crate::lock_unpoisoned(store);
-        for message in messages.iter().skip(prefix_len) {
-            store
-                .append_message(session_id, message)
-                .map_err(|err| SpawnError::SessionError(err.to_string()))?;
-        }
-        Ok(())
     }
 }
 

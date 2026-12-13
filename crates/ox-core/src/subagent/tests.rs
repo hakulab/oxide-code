@@ -10,8 +10,8 @@ use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
-    ScriptedWire, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn, text_turn_with_usage,
-    tool_call_turn,
+    ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn,
+    text_turn_with_usage, tool_call_turn,
 };
 
 #[tokio::test]
@@ -847,6 +847,114 @@ async fn spawn_with_options_persists_steering_in_chronological_order() {
     assert_eq!(stored[2].message.role, Role::User);
     assert_eq!(stored[3].message, Message::user("also check b.rs"));
     assert_eq!(stored[4].message, Message::assistant("steered reply"));
+}
+
+#[test]
+fn fork_session_supports_head_turn_compaction_and_custom_title() {
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    let store = SessionSeed::new("s-src")
+        .title("Source")
+        .messages([
+            Message::user("u0"),
+            Message::assistant("a0"),
+            Message::user("u1"),
+            Message::assistant("a1"),
+        ])
+        .into_shared_store();
+    store
+        .lock()
+        .expect("lock store")
+        .record_compaction(
+            "s-src",
+            1,
+            "<compaction-summary>S1</compaction-summary>",
+            "manual",
+        )
+        .expect("record compaction");
+
+    let spawner = AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
+
+    let head = spawner
+        .fork_session("s-src", ForkPoint::Head, None)
+        .expect("fork at head");
+    assert_eq!(head.record.parent_session_id.as_deref(), Some("s-src"));
+    assert_eq!(
+        head.messages,
+        vec![
+            Message::user("<compaction-summary>S1</compaction-summary>"),
+            Message::user("u1"),
+            Message::assistant("a1"),
+        ]
+    );
+
+    let turn = spawner
+        .fork_session("s-src", ForkPoint::UserTurn(0), Some("Branch 0"))
+        .expect("fork at user turn");
+    assert_eq!(turn.record.title, "Branch 0");
+    assert_eq!(turn.record.parent_session_id.as_deref(), Some("s-src"));
+    assert_eq!(turn.messages, vec![Message::user("u0")]);
+
+    let pre_compact = spawner
+        .fork_session("s-src", ForkPoint::BeforeCompaction(1), Some("Pre-compact"))
+        .expect("fork before compaction");
+    assert_eq!(pre_compact.record.title, "Pre-compact");
+    assert_eq!(pre_compact.record.forked_from_seq, Some(1));
+    assert_eq!(
+        pre_compact.messages,
+        vec![Message::user("u0"), Message::assistant("a0")]
+    );
+}
+
+#[test]
+fn fork_session_errors_without_session_store() {
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    let spawner = AgentSpawner::new(wire, tools, TEST_MODEL);
+
+    let err = spawner
+        .fork_session("s-src", ForkPoint::Head, None)
+        .expect_err("fork without store should fail");
+    assert_eq!(
+        err,
+        SpawnError::SessionError("no session store attached to spawner".to_owned())
+    );
+}
+
+#[test]
+fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let tools = Arc::new(ToolRegistry::new());
+    let messages = vec![
+        Message::user("prefix"),
+        Message::user("new prompt"),
+        Message::assistant("new reply"),
+    ];
+
+    let detached = AgentSpawner::new(wire.clone(), tools.clone(), TEST_MODEL);
+    detached
+        .persist_spawn_messages(Some("s-1"), &messages, 1)
+        .expect("detached spawner is a no-op");
+
+    let store = SessionSeed::new("s-1")
+        .message(Message::user("prefix"))
+        .into_shared_store();
+    let attached =
+        AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
+
+    attached
+        .persist_spawn_messages(None, &messages, 1)
+        .expect("None session id is a no-op");
+    attached
+        .persist_spawn_messages(Some("s-1"), &messages, 1)
+        .expect("persist suffix");
+
+    let stored = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages("s-1")
+        .expect("load active messages");
+    assert_eq!(stored, messages);
 }
 
 struct MapResolver {
