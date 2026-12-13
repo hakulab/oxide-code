@@ -37,7 +37,7 @@ The [Release workflow] runs these stages in order:
 
 1. **Tagged CI gate**: waits for a successful `ci.yml` run on the tagged commit via `hakulab/devkit/.github/actions/tagged-ci@v7`.
 2. **Release builds**: compiles `ox` and all official `plugins/ox-plugin-*` binaries for every target, generates `THIRD-PARTY-NOTICES` with `cargo-about` using `about.toml` and `licenses/about.hbs`, and packages the `.tar.gz` archives and `.sha256` sidecars.
-3. **Nix cache pin**: runs `hakulab/devkit/.github/workflows/nix-cache.yml@v7` to build and pin `packages.default` in the `hakula` Cachix cache on `x86_64-linux` and `aarch64-darwin`.
+3. **Nix cache pin**: runs `hakulab/devkit/.github/workflows/nix-cache.yml@v7` to build and pin `packages.default` in the `cache.hakula.xyz` Nix binary cache on `x86_64-linux` and `aarch64-darwin`.
 4. **GitHub Release**: attests every archive with `actions/attest@v4` and publishes the release and notes from `CHANGELOG.md` via `hakulab/devkit/.github/actions/publish-release@v7`.
 5. **Homebrew tap**: dispatches `update.yml` on `hakulab/homebrew-tap` for the `oxide-code` formula via `hakulab/devkit/.github/workflows/homebrew.yml@v7`.
 

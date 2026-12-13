@@ -130,9 +130,10 @@ jobs:
     name: Pin Nix packages
     if: github.ref_type == 'tag' && !inputs.notes
     needs: tagged-ci
+    permissions:
+      contents: read
+      id-token: write
     uses: hakulab/devkit/.github/workflows/nix-cache.yml@v7
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
 
   publish:
     name: Publish GitHub Release
