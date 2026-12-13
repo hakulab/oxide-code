@@ -37,11 +37,11 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 `ox` delegates compaction to the replaceable [`ox-plugin-compaction`][Compaction Plugin] plugin with non-destructive SQLite epochs and on-disk instruction refresh. This avoids:
 
 - Hardcoded, non-customizable auto-compaction [prompts][claude-code-13043], [strategies][claude-code-27461], and [flows][claude-code-25528] in a closed binary
-- [Post-compaction instruction amnesia][claude-code-98747] and [lost subagent outputs][claude-code-32099]
+- [Silent idle compaction discarding working context][claude-code-98747] and [lost subagent outputs][claude-code-32099]
 
 ### Clean XDG State & Predictable Permissions
 
-`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), enforcing declarative `[[hooks]]` and `guard.toml` rules (customizable auto-mode classifier planned[^auto-mode]). This avoids:
+`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), enforcing declarative `[[hooks]]` and `guard.toml` rules via [`ox-plugin-guard`][Guard Plugin] (customizable auto-mode classifier planned[^auto-mode]). This avoids:
 
 - Mutable `~/.claude.json` [bloat][claude-code-5024], [parallel-write corruption][claude-code-29217], and [wiped `mcpServers`][claude-code-73590]
 - [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix / Home Manager, [hook bricking on invalid matchers][claude-code-75071], and [TUI flicker][claude-code-769]
@@ -52,7 +52,7 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 `ox-plugin-mcp` defers tool schemas (`defer_tools = true`), `ox acp` speaks ACP natively, and `[[hooks]]` enforce `timeout_ms` and fail-closed `on_error`.
 
-- Corporate TLS (`extra_ca_certs`, `no_proxy`, `base_url`, `auth_command`) and [`ox-plugin-guard`][Guard Plugin] avoid MCP OAuth failures when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
+- Corporate TLS (`extra_ca_certs`, `no_proxy`, `base_url`, `auth_command`) avoids MCP OAuth failures when [`NODE_EXTRA_CA_CERTS` is ignored][claude-code-55760].
 - Planned: remote MCP OAuth 2.1[^mcp-oauth] and OS-level tool sandboxing[^sandbox].
 
 ## File and Concept Mapping
