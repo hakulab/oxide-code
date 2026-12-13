@@ -77,7 +77,7 @@ An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC
 
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed blobs.
 
-- `SessionStore::fork_session` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, copies messages through `ForkPoint` (`Head`, `Seq(up_to_seq)`, or `UserTurn(user_turn_index)` resolved via `is_user_turn`), and returns the newly created `SessionRecord`.
+- `SessionStore::fork_session` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, copies messages through `ForkPoint` (`Head`, `Seq(up_to_seq)`, `BeforeCompaction(up_to_seq)`, or `UserTurn(user_turn_index)` resolved via `is_user_turn`), and returns the newly created `SessionRecord`. `BeforeCompaction(up_to_seq)` copies only compactions strictly earlier than `up_to_seq`, leaving the forked session active at that epoch.
 - `Agent::fork_session` forks the attached session and switches the active session identifier to the new fork, returning `Ok(None)` when no `SessionStore` is attached.
 - From the CLI, pass `--fork` (optionally with `--session <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place.
 

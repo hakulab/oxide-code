@@ -1,5 +1,6 @@
 use crossterm::event::KeyCode;
 use ox_core::message::Message;
+use ox_core::session::ForkPoint;
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 
 use super::super::{
@@ -320,7 +321,11 @@ fn resume_picker_backspace_edits_query_and_ctrl_f_forks_selected_session() {
         .clone();
     assert_eq!(
         app.handle_key(ctrl('f')),
-        Some(AppAction::ForkSession(expected_id))
+        Some(AppAction::ForkSession {
+            session_id: expected_id,
+            at: ForkPoint::Head,
+            title: None,
+        })
     );
     assert!(app.fullscreen().is_none());
 }
@@ -491,7 +496,7 @@ fn resume_picker_search_includes_dimmed_ancestors_without_mutating_fold_state() 
 }
 
 #[test]
-fn resume_picker_expands_archived_epochs_and_enforces_read_only_actions() {
+fn resume_picker_expands_archived_epochs_and_forks_on_enter_and_ctrl_f() {
     let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-comp")
         .title("Compacted Session")
         .working_dir("/repo/ox")
@@ -541,24 +546,30 @@ fn resume_picker_expands_archived_epochs_and_enforces_read_only_actions() {
         ]
     );
 
-    assert_eq!(app.handle_key(ctrl('f')), None);
     app.handle_key(ctrl('r'));
     assert!(resume_state(&app).renaming.is_none());
     app.handle_key(ctrl('d'));
     assert!(resume_state(&app).confirm_delete.is_none());
 
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(
-        resume_state(&app)
-            .notice
-            .as_deref()
-            .is_some_and(|n| n.contains("read-only"))
-    );
-
-    resume_state(&app).is_narrow.set(true);
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(resume_state(&app).show_preview);
-
     app.handle_key(key(KeyCode::Left));
     assert_eq!(resume_state(&app).selected, 0);
+
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(resume_state(&app).selected, 1);
+    let expected_fork = AppAction::ForkSession {
+        session_id: "s-comp".into(),
+        at: ForkPoint::BeforeCompaction(1),
+        title: Some("Compacted Session (epoch 1)".into()),
+    };
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(expected_fork.clone())
+    );
+    assert!(app.fullscreen().is_none());
+
+    open_resume_picker(&mut app);
+    app.handle_key(key(KeyCode::Right));
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.handle_key(ctrl('f')), Some(expected_fork));
+    assert!(app.fullscreen().is_none());
 }

@@ -101,32 +101,32 @@ Opened with `/rewind [--no-prefill]` or `Esc Esc`. Transcript scrolling and expa
 
 Opened with `/resume`.
 
-| Key                   | Behavior                                                                                            |
-| --------------------- | --------------------------------------------------------------------------------------------------- |
-| `Up` / `Down`         | Move selection up or down by 1 row                                                                  |
-| `Right`               | Expand a collapsed session with branches or compacted epochs, or move to its first child            |
-| `Left`                | Collapse an expanded session, or jump selection to its parent session                               |
-| `PageUp` / `PageDown` | Jump up or down by one page                                                                         |
-| `Tab`                 | Toggle between the current working directory and all projects                                       |
-| `Ctrl+E`              | Toggle the conversation preview pane                                                                |
-| `Enter`               | Switch to the highlighted session (or toggle narrow preview on read-only archived epochs)           |
-| `Ctrl+F`              | Fork the highlighted session                                                                        |
-| `Ctrl+R`              | Rename the highlighted session inline (`Enter` to save, `Esc` to cancel)                            |
-| `Ctrl+D` / `Delete`   | Delete the highlighted non-active session after confirmation (`y` to delete, `n` / `Esc` to cancel) |
-| Typing / `Backspace`  | Filter sessions by title, ID, model, or working directory                                           |
-| `Esc`                 | Clear the active search query, or close the picker when the query is empty                          |
+| Key                   | Behavior                                                                                                   |
+| --------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `Up` / `Down`         | Move selection up or down by 1 row                                                                         |
+| `Right`               | Expand a collapsed session with branches or compacted epochs, or move to its first child                   |
+| `Left`                | Collapse an expanded session, or jump selection to its parent session                                      |
+| `PageUp` / `PageDown` | Jump up or down by one page                                                                                |
+| `Tab`                 | Toggle between the current working directory and all projects                                              |
+| `Ctrl+E`              | Toggle the conversation preview pane                                                                       |
+| `Enter`               | Switch to the highlighted session, or fork and open a new active session from a highlighted archived epoch |
+| `Ctrl+F`              | Fork the highlighted session or archived epoch into a new active session                                   |
+| `Ctrl+R`              | Rename the highlighted session inline (`Enter` to save, `Esc` to cancel)                                   |
+| `Ctrl+D` / `Delete`   | Delete the highlighted non-active session after confirmation (`y` to delete, `n` / `Esc` to cancel)        |
+| Typing / `Backspace`  | Filter sessions by title, ID, model, or working directory                                                  |
+| `Esc`                 | Clear the active search query, or close the picker when the query is empty                                 |
 
 ## Mouse
 
 When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
 
-| Surface               | Action                                | Behavior                                                           |
-| --------------------- | ------------------------------------- | ------------------------------------------------------------------ |
-| Transcript, `/rewind` | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details              |
-| Composer              | Click staged attachment chip          | Remove the attachment while idle                                   |
-| `/rewind`, `/resume`  | Double-click turn or session          | Rewind to the turn or switch to the session (single click selects) |
-| `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs  |
-| `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects      |
+| Surface               | Action                                | Behavior                                                                                          |
+| --------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Transcript, `/rewind` | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details                                             |
+| Composer              | Click staged attachment chip          | Remove the attachment while idle                                                                  |
+| `/rewind`, `/resume`  | Double-click turn, session, or epoch  | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects) |
+| `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs                                 |
+| `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                     |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
 

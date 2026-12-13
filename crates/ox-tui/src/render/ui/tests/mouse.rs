@@ -486,7 +486,7 @@ fn resume_picker_scope_badge_and_footer_hints_trigger_actions_and_delete_confirm
     let buf = render_buffer(&app, 120, 18);
     let (fork_col, fork_row) = find_text(&buf, "Ctrl+F fork");
     let fork_action = app.handle_mouse(left_click(fork_col, fork_row));
-    assert!(matches!(fork_action, Some(AppAction::ForkSession(_))));
+    assert!(matches!(fork_action, Some(AppAction::ForkSession { .. })));
 
     let mut app = open_resume_app(Arc::clone(&store));
     let buf = render_buffer(&app, 120, 18);
@@ -528,6 +528,61 @@ fn resume_picker_chevron_click_toggles_expand_and_collapse() {
 
     assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
     assert!(!resume_state(&app).expanded_sessions.contains("s-third"));
+}
+
+#[test]
+fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compaction() {
+    let store = make_resume_store();
+    store
+        .lock()
+        .unwrap()
+        .record_compaction("s-third", 0, "Compacted epoch 1", "manual")
+        .unwrap();
+    let mut app = open_resume_app(Arc::clone(&store));
+
+    let buf = render_buffer(&app, 120, 20);
+    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+
+    let buf = render_buffer(&app, 120, 20);
+    let (epoch_col, epoch_row) = find_text(&buf, "Epoch 1");
+    let base = Instant::now();
+    assert_eq!(
+        app.handle_mouse_at(left_click(epoch_col, epoch_row), base),
+        None
+    );
+
+    let buf = render_buffer(&app, 120, 20);
+    let (fork_col, fork_row) = find_text(&buf, "Enter/Ctrl+F fork");
+    let footer_fork = app.handle_mouse_at(
+        left_click(fork_col, fork_row),
+        base + Duration::from_millis(50),
+    );
+    let expected = AppAction::ForkSession {
+        session_id: "s-third".into(),
+        at: ox_core::session::ForkPoint::BeforeCompaction(0),
+        title: Some("Gamma Session (epoch 1)".into()),
+    };
+    assert_eq!(footer_fork, Some(expected.clone()));
+    assert!(app.fullscreen().is_none());
+
+    let mut app = open_resume_app(store);
+    let buf = render_buffer(&app, 120, 20);
+    let (chevron_col, chevron_row) = find_text(&buf, "▶");
+    assert_eq!(app.handle_mouse(left_click(chevron_col, chevron_row)), None);
+
+    let buf = render_buffer(&app, 120, 20);
+    let (epoch_col, epoch_row) = find_text(&buf, "Epoch 1");
+    assert_eq!(
+        app.handle_mouse_at(left_click(epoch_col, epoch_row), base),
+        None
+    );
+    let dbl_action = app.handle_mouse_at(
+        left_click(epoch_col, epoch_row),
+        base + Duration::from_millis(200),
+    );
+    assert_eq!(dbl_action, Some(expected));
+    assert!(app.fullscreen().is_none());
 }
 
 #[test]

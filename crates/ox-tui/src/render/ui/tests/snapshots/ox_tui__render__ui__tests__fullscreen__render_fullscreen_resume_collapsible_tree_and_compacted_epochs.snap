@@ -48,4 +48,4 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
                                                   │
                                                   │
 ──────────────────────────────────────────────────┴───────────────────────────────────────────────────────────
-↑/↓ select · ←/→ fold · Tab scope · Enter resume · Ctrl+F fork · Ctrl+R rename · Ctrl+D delete · Esc close
+↑/↓ select · ←/→ fold · Tab scope · Enter/Ctrl+F fork · Esc close

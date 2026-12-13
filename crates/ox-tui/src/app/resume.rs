@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::session::{
-    SessionEpoch, SessionStore, SessionSummary, SessionTreeNode, build_session_tree,
+    ForkPoint, SessionEpoch, SessionStore, SessionSummary, SessionTreeNode, build_session_tree,
 };
 
 use super::events::messages_to_transcript_entries;
@@ -96,7 +96,6 @@ impl ResumeState {
             selected: 0,
             all_projects: cwd.is_none(),
             show_preview: false,
-            is_narrow: Cell::new(false),
             expanded_sessions: HashSet::new(),
             cached_epochs: HashMap::new(),
             preview_target: None,
@@ -626,32 +625,32 @@ impl ResumeState {
         true
     }
 
-    pub(super) fn confirm_selected(&mut self, cwd: Option<&str>) -> ResumeOutcome {
+    pub(super) fn confirm_selected(&self, cwd: Option<&str>) -> ResumeOutcome {
         match self.selected_row(cwd) {
             Some(ResumeRow::Session { summary, .. }) => {
                 ResumeOutcome::Action(AppAction::SwitchSession(summary.id.clone()))
             }
-            Some(ResumeRow::Epoch { .. }) => {
-                if self.is_narrow.get() {
-                    self.show_preview = !self.show_preview;
-                    self.notice = None;
-                } else {
-                    self.notice = Some(
-                        "Archived epoch is read-only. Select the parent session to resume."
-                            .to_owned(),
-                    );
-                }
-                ResumeOutcome::Continue
+            Some(ResumeRow::Epoch { session, epoch, .. }) => {
+                ResumeOutcome::Action(fork_epoch_action(session, epoch))
             }
             None => ResumeOutcome::Continue,
         }
     }
 
     pub(super) fn fork_selected(&self, cwd: Option<&str>) -> ResumeOutcome {
-        self.selected_session(cwd)
-            .map_or(ResumeOutcome::Continue, |session| {
-                ResumeOutcome::Action(AppAction::ForkSession(session.id.clone()))
-            })
+        match self.selected_row(cwd) {
+            Some(ResumeRow::Session { summary, .. }) => {
+                ResumeOutcome::Action(AppAction::ForkSession {
+                    session_id: summary.id.clone(),
+                    at: ForkPoint::Head,
+                    title: None,
+                })
+            }
+            Some(ResumeRow::Epoch { session, epoch, .. }) => {
+                ResumeOutcome::Action(fork_epoch_action(session, epoch))
+            }
+            None => ResumeOutcome::Continue,
+        }
     }
 
     pub(super) fn toggle_scope(
@@ -993,6 +992,23 @@ enum RightAction {
 enum LeftAction {
     Collapse(String),
     Select(usize),
+}
+
+fn fork_epoch_action(session: &SessionSummary, epoch: &SessionEpoch) -> AppAction {
+    AppAction::ForkSession {
+        session_id: session.id.clone(),
+        at: ForkPoint::BeforeCompaction(epoch.end_seq),
+        title: Some(epoch_fork_title(&session.title, epoch.epoch_index)),
+    }
+}
+
+fn epoch_fork_title(parent_title: &str, epoch_index: usize) -> String {
+    let trimmed = parent_title.trim();
+    if trimmed.is_empty() {
+        format!("Epoch {epoch_index}")
+    } else {
+        format!("{trimmed} (epoch {epoch_index})")
+    }
 }
 
 fn session_match_tier(session: &SessionSummary, tokens: &[String]) -> Option<u8> {

@@ -1023,6 +1023,72 @@ fn compaction_persistence_and_fork() {
     assert!(store.latest_compaction(&fork_before).unwrap().is_none());
 }
 
+#[test]
+fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epochs() {
+    let store = SessionStore::open_in_memory().expect("open in-memory store");
+    store
+        .create_session("s-multi", "Multi-epoch", TEST_MODEL, "/work")
+        .expect("create session");
+    for msg in [
+        Message::user("e1 user"),
+        Message::assistant("e1 assistant"),
+        Message::user("e2 user"),
+        Message::assistant("e2 assistant"),
+        Message::user("cur user"),
+        Message::assistant("cur assistant"),
+    ] {
+        store.append_message("s-multi", &msg).unwrap();
+    }
+    store
+        .record_compaction("s-multi", 1, EPOCH_SUMMARY_ONE, "manual")
+        .unwrap();
+    store
+        .record_compaction("s-multi", 3, EPOCH_SUMMARY_TWO, "auto")
+        .unwrap();
+
+    let epoch1_fork = store
+        .fork_session_with_title(
+            "s-multi",
+            ForkPoint::BeforeCompaction(1),
+            Some("Multi-epoch (epoch 1)"),
+        )
+        .expect("fork before epoch 1 compaction");
+    assert_eq!(epoch1_fork.title, "Multi-epoch (epoch 1)");
+    assert_eq!(epoch1_fork.parent_session_id.as_deref(), Some("s-multi"));
+    assert_eq!(epoch1_fork.forked_from_seq, Some(1));
+    assert!(store.latest_compaction(&epoch1_fork.id).unwrap().is_none());
+    assert_eq!(
+        store.load_active_messages(&epoch1_fork.id).unwrap(),
+        vec![Message::user("e1 user"), Message::assistant("e1 assistant")]
+    );
+
+    let epoch2_fork = store
+        .fork_session_with_title(
+            "s-multi",
+            ForkPoint::BeforeCompaction(3),
+            Some("Multi-epoch (epoch 2)"),
+        )
+        .expect("fork before epoch 2 compaction");
+    assert_eq!(epoch2_fork.title, "Multi-epoch (epoch 2)");
+    assert_eq!(epoch2_fork.parent_session_id.as_deref(), Some("s-multi"));
+    assert_eq!(epoch2_fork.forked_from_seq, Some(3));
+    assert_eq!(
+        store
+            .latest_compaction(&epoch2_fork.id)
+            .unwrap()
+            .map(|c| c.up_to_seq),
+        Some(1)
+    );
+    assert_eq!(
+        store.load_active_messages(&epoch2_fork.id).unwrap(),
+        vec![
+            Message::user(EPOCH_SUMMARY_ONE),
+            Message::user("e2 user"),
+            Message::assistant("e2 assistant"),
+        ]
+    );
+}
+
 const EPOCH_SUMMARY_ONE: &str = indoc! {"
     <compaction-summary>
     Summary one

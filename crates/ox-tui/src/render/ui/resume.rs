@@ -57,7 +57,6 @@ pub(super) fn render_resume(
     render_search_bar(view, shown_sessions, frame, search_area, hits);
 
     let is_wide = body_area.width >= WIDE_SPLIT_MIN_WIDTH;
-    view.state.is_narrow.set(!is_wide);
 
     let junction_x = if is_wide {
         let [list_area, preview_area] =
@@ -94,7 +93,15 @@ pub(super) fn render_resume(
         );
     }
 
-    render_resume_footer(view, body_area.width, frame, footer_area, hits);
+    let selected_is_epoch = matches!(selected_row, Some(ResumeRow::Epoch { .. }));
+    render_resume_footer(
+        view,
+        body_area.width,
+        selected_is_epoch,
+        frame,
+        footer_area,
+        hits,
+    );
 }
 
 fn render_search_bar(
@@ -738,6 +745,7 @@ fn build_preview_header(
 fn render_resume_footer(
     view: ResumeRenderCtx<'_>,
     body_width: u16,
+    selected_is_epoch: bool,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -790,42 +798,7 @@ fn render_resume_footer(
         return;
     }
 
-    let mut items = vec![
-        (HintItem::new("↑/↓ select", 2), None),
-        (HintItem::new("←/→ fold", 3), None),
-        (
-            HintItem::new("Tab scope", 4),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
-        ),
-        (
-            HintItem::new("Enter resume", 0),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::Resume)),
-        ),
-    ];
-    if body_width < WIDE_SPLIT_MIN_WIDTH {
-        items.push((
-            HintItem::new("Ctrl+E preview", 5),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::TogglePreview)),
-        ));
-    }
-    items.extend([
-        (
-            HintItem::new("Ctrl+F fork", 6),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
-        ),
-        (
-            HintItem::new("Ctrl+R rename", 7),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::Rename)),
-        ),
-        (
-            HintItem::new("Ctrl+D delete", 8),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::Delete)),
-        ),
-        (
-            HintItem::new("Esc close", 1),
-            Some(HitTarget::ResumeAction(ResumeFooterAction::Close)),
-        ),
-    ]);
+    let items = build_resume_footer_hints(body_width, selected_is_epoch);
 
     render_interactive_hint_bar(
         None,
@@ -836,6 +809,59 @@ fn render_resume_footer(
         area,
         hits,
     );
+}
+
+fn build_resume_footer_hints(
+    body_width: u16,
+    selected_is_epoch: bool,
+) -> Vec<(HintItem<'static>, Option<HitTarget>)> {
+    let mut items = vec![
+        (HintItem::new("↑/↓ select", 2), None),
+        (HintItem::new("←/→ fold", 3), None),
+        (
+            HintItem::new("Tab scope", 4),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::ToggleScope)),
+        ),
+    ];
+    let primary = if selected_is_epoch {
+        (
+            HintItem::new("Enter/Ctrl+F fork", 0),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
+        )
+    } else {
+        (
+            HintItem::new("Enter resume", 0),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::Resume)),
+        )
+    };
+    items.push(primary);
+    if body_width < WIDE_SPLIT_MIN_WIDTH {
+        items.push((
+            HintItem::new("Ctrl+E preview", 5),
+            Some(HitTarget::ResumeAction(ResumeFooterAction::TogglePreview)),
+        ));
+    }
+    if !selected_is_epoch {
+        items.extend([
+            (
+                HintItem::new("Ctrl+F fork", 6),
+                Some(HitTarget::ResumeAction(ResumeFooterAction::Fork)),
+            ),
+            (
+                HintItem::new("Ctrl+R rename", 7),
+                Some(HitTarget::ResumeAction(ResumeFooterAction::Rename)),
+            ),
+            (
+                HintItem::new("Ctrl+D delete", 8),
+                Some(HitTarget::ResumeAction(ResumeFooterAction::Delete)),
+            ),
+        ]);
+    }
+    items.push((
+        HintItem::new("Esc close", 1),
+        Some(HitTarget::ResumeAction(ResumeFooterAction::Close)),
+    ));
+    items
 }
 
 fn render_resume_delete_prompt(
