@@ -8,10 +8,17 @@ use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
 use ox_core::state::now_millis;
 use ox_protocol::display::ToolDisplay;
-use serde_json::Value;
 
 use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
+
+/// Status update produced when a streaming [`AgentEvent`] is applied to transcript entries.
+pub(super) enum StreamEntryUpdate {
+    Streaming,
+    Thinking,
+    RunningTool(String),
+    Unchanged,
+}
 
 impl App {
     /// Records a submitted user prompt and attachments, transitions to thinking, and returns the
@@ -29,139 +36,41 @@ impl App {
 
     /// Applies an incremental [`AgentEvent`] to the UI state.
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
-        match event {
-            AgentEvent::TextDelta(text) => self.apply_text_delta(text),
-            AgentEvent::ThinkingDelta(text) => self.apply_thinking_delta(text),
-            AgentEvent::ToolCallStart {
-                id,
-                name,
-                arguments,
-                summary,
-            } => self.apply_tool_call_start(id, name, &arguments, summary),
-            AgentEvent::ToolResult {
-                call_id,
-                name,
-                content,
-                is_error,
-                display,
-            } => self.apply_tool_result(call_id, name, content, is_error, display),
-            AgentEvent::TurnUsage(turn) => self.usage.record_turn(turn),
-            AgentEvent::SteeringInjected { message, .. } => self.apply_steering_injected(message),
-            AgentEvent::Compacted {
+        match apply_stream_event_to_entries(&mut self.transcript.entries, event) {
+            Ok(StreamEntryUpdate::Streaming) => self.activity.set_busy(AppStatus::Streaming),
+            Ok(StreamEntryUpdate::Thinking) => self.activity.set_busy(AppStatus::Thinking),
+            Ok(StreamEntryUpdate::RunningTool(name)) => {
+                self.activity.set_busy(AppStatus::RunningTool(name));
+            }
+            Ok(StreamEntryUpdate::Unchanged) => {}
+            Err(AgentEvent::TurnUsage(turn)) => self.usage.record_turn(turn),
+            Err(AgentEvent::SteeringInjected { message, .. }) => {
+                self.apply_steering_injected(message);
+            }
+            Err(AgentEvent::Compacted {
                 before_messages,
                 after_messages,
                 summary_chars,
                 trigger,
-            } => self.apply_compacted(
+            }) => self.apply_compacted(
                 before_messages,
                 after_messages,
                 summary_chars,
                 trigger.as_str(),
             ),
-            AgentEvent::Done {
+            Err(AgentEvent::Done {
                 reason,
                 turns,
                 messages,
-            } => self.apply_done(&reason, turns, messages),
-            AgentEvent::Error(err) => self.apply_error(&err),
+            }) => self.apply_done(&reason, turns, messages),
+            Err(AgentEvent::Error(err)) => self.apply_error(&err),
+            Err(
+                AgentEvent::TextDelta(_)
+                | AgentEvent::ThinkingDelta(_)
+                | AgentEvent::ToolCallStart { .. }
+                | AgentEvent::ToolResult { .. },
+            ) => unreachable!("streaming events handled above"),
         }
-    }
-
-    fn apply_text_delta(&mut self, text: String) {
-        if text.is_empty() {
-            return;
-        }
-        self.activity.set_busy(AppStatus::Streaming);
-        if let Some(TranscriptEntry::Assistant(existing)) = self.transcript.entries.last_mut() {
-            existing.push_str(&text);
-        } else {
-            self.transcript
-                .entries
-                .push(TranscriptEntry::Assistant(text));
-        }
-    }
-
-    fn apply_thinking_delta(&mut self, text: String) {
-        if text.is_empty() {
-            return;
-        }
-        self.activity.set_busy(AppStatus::Thinking);
-        if let Some(TranscriptEntry::Thinking(existing)) = self.transcript.entries.last_mut() {
-            existing.push_str(&text);
-        } else {
-            self.transcript
-                .entries
-                .push(TranscriptEntry::Thinking(text));
-        }
-    }
-
-    fn apply_tool_call_start(
-        &mut self,
-        id: String,
-        name: String,
-        arguments: &serde_json::Value,
-        summary: Option<String>,
-    ) {
-        self.activity.set_busy(AppStatus::RunningTool(name.clone()));
-        self.transcript.entries.push(TranscriptEntry::ToolCall {
-            id,
-            name,
-            arguments: arguments.to_string(),
-            summary,
-            status: ToolCallStatus::Running,
-            display: None,
-            started_at: Some(Instant::now()),
-            duration: None,
-        });
-    }
-
-    fn apply_tool_result(
-        &mut self,
-        call_id: String,
-        name: String,
-        content: String,
-        is_error: bool,
-        display: Option<Value>,
-    ) {
-        let next_status = if is_error {
-            ToolCallStatus::Error(content)
-        } else {
-            ToolCallStatus::Ok(content)
-        };
-        let next_display = display.and_then(|raw| match ToolDisplay::from_value(raw) {
-            Ok(parsed) => (!parsed.is_empty()).then_some(parsed),
-            Err(err) => {
-                tracing::debug!(tool = %name, error = %err, "ignoring invalid tool display payload");
-                None
-            }
-        });
-        if let Some(TranscriptEntry::ToolCall {
-            status,
-            display,
-            started_at,
-            duration,
-            ..
-        }) =
-            self.transcript.entries.iter_mut().rev().find(
-                |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
-            )
-        {
-            *status = next_status;
-            *display = next_display;
-            *duration = started_at.map(|started| started.elapsed());
-        } else {
-            self.transcript.entries.push(TranscriptEntry::ToolCall {
-                id: call_id,
-                name,
-                arguments: String::new(),
-                summary: None,
-                status: next_status,
-                display: next_display,
-                started_at: None,
-                duration: None,
-            });
-        }
-        self.activity.set_busy(AppStatus::Thinking);
     }
 
     fn apply_steering_injected(&mut self, message: Message) {
@@ -216,19 +125,7 @@ impl App {
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
         self.cancel_pending_permissions();
-        for entry in &mut self.transcript.entries {
-            if let TranscriptEntry::ToolCall {
-                status,
-                started_at,
-                duration,
-                ..
-            } = entry
-                && matches!(status, ToolCallStatus::Running)
-            {
-                *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
-                *duration = started_at.map(|started| started.elapsed());
-            }
-        }
+        cancel_running_tool_calls(&mut self.transcript.entries);
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();
     }
@@ -345,6 +242,125 @@ impl App {
             return self.hint_engine.dismiss_active(Some(&guard));
         }
         self.hint_engine.dismiss_active(None)
+    }
+}
+
+pub(super) fn apply_stream_event_to_entries(
+    entries: &mut Vec<TranscriptEntry>,
+    event: AgentEvent,
+) -> Result<StreamEntryUpdate, AgentEvent> {
+    match event {
+        AgentEvent::TextDelta(text) => {
+            if text.is_empty() {
+                return Ok(StreamEntryUpdate::Unchanged);
+            }
+            if let Some(TranscriptEntry::Assistant(existing)) = entries.last_mut() {
+                existing.push_str(&text);
+            } else {
+                entries.push(TranscriptEntry::Assistant(text));
+            }
+            Ok(StreamEntryUpdate::Streaming)
+        }
+
+        AgentEvent::ThinkingDelta(text) => {
+            if text.is_empty() {
+                return Ok(StreamEntryUpdate::Unchanged);
+            }
+            if let Some(TranscriptEntry::Thinking(existing)) = entries.last_mut() {
+                existing.push_str(&text);
+            } else {
+                entries.push(TranscriptEntry::Thinking(text));
+            }
+            Ok(StreamEntryUpdate::Thinking)
+        }
+
+        AgentEvent::ToolCallStart {
+            id,
+            name,
+            arguments,
+            summary,
+        } => {
+            let status_name = name.clone();
+            entries.push(TranscriptEntry::ToolCall {
+                id,
+                name,
+                arguments: arguments.to_string(),
+                summary,
+                status: ToolCallStatus::Running,
+                display: None,
+                started_at: Some(Instant::now()),
+                duration: None,
+            });
+            Ok(StreamEntryUpdate::RunningTool(status_name))
+        }
+
+        AgentEvent::ToolResult {
+            call_id,
+            name,
+            content,
+            is_error,
+            display,
+        } => {
+            let next_status = if is_error {
+                ToolCallStatus::Error(content)
+            } else {
+                ToolCallStatus::Ok(content)
+            };
+            let next_display = display.and_then(|raw| match ToolDisplay::from_value(raw) {
+                Ok(parsed) => (!parsed.is_empty()).then_some(parsed),
+                Err(err) => {
+                    tracing::debug!(
+                        tool = %name,
+                        error = %err,
+                        "ignoring invalid tool display payload"
+                    );
+                    None
+                }
+            });
+            if let Some(TranscriptEntry::ToolCall {
+                status,
+                display,
+                started_at,
+                duration,
+                ..
+            }) = entries.iter_mut().rev().find(
+                |entry| matches!(entry, TranscriptEntry::ToolCall { id, .. } if id == &call_id),
+            ) {
+                *status = next_status;
+                *display = next_display;
+                *duration = started_at.map(|started| started.elapsed());
+            } else {
+                entries.push(TranscriptEntry::ToolCall {
+                    id: call_id,
+                    name,
+                    arguments: String::new(),
+                    summary: None,
+                    status: next_status,
+                    display: next_display,
+                    started_at: None,
+                    duration: None,
+                });
+            }
+            Ok(StreamEntryUpdate::Thinking)
+        }
+
+        other => Err(other),
+    }
+}
+
+pub(super) fn cancel_running_tool_calls(entries: &mut [TranscriptEntry]) {
+    for entry in entries {
+        if let TranscriptEntry::ToolCall {
+            status,
+            started_at,
+            duration,
+            ..
+        } = entry
+            && matches!(status, ToolCallStatus::Running)
+        {
+            *status = ToolCallStatus::Error(ox_core::CANCELLED_BY_USER_MESSAGE.to_owned());
+            *duration = started_at.map(|started| started.elapsed());
+        }
     }
 }
 

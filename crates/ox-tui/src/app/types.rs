@@ -163,8 +163,22 @@ pub enum AppAction {
     ClearScreen,
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
-    /// Manage side-chat session branches (`/side [topic | back | list]`).
+    /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
+    /// Open a new forked side-chat pane or load an existing child session into the pane.
+    OpenSideChat {
+        /// Optional topic title when forking a new side chat.
+        topic: Option<String>,
+        /// Existing child session identifier to load into the pane, or `None` to fork from main.
+        session_id: Option<String>,
+    },
+    /// Submit a user prompt inside the concurrent Side Chat pane.
+    SubmitSideChat {
+        /// Prompt text submitted in the side-chat composer.
+        prompt: String,
+    },
+    /// Cancel any in-flight Side Chat stream.
+    CancelSideChat,
     /// Switch the active session to `session_id` and reload its transcript.
     SwitchSession(String),
     /// Fork `session_id` at `at` (optionally overriding the title) and switch to the fork.

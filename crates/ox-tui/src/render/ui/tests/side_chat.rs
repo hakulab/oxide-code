@@ -1,0 +1,143 @@
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
+use ox_core::agent::AgentEvent;
+use ox_core::message::Message;
+
+use super::{render_buffer, render_frame, render_to_string, row_text, test_app};
+use crate::render::hit_map::HitTarget;
+use crate::style::config::{LayoutSlot, TuiConfig};
+
+fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
+}
+
+#[test]
+fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
+    let mut app = test_app().with_messages(vec![
+        Message::user("main hello"),
+        Message::assistant("main reply"),
+    ]);
+    app.open_side_chat(
+        Some("child-1".into()),
+        "Cache audit".into(),
+        app.messages().to_vec(),
+        2,
+    );
+    app.apply_side_chat_event(AgentEvent::TextDelta("side answer".into()));
+
+    let (buf, cursor) = render_frame(&app, 120, 24);
+    let rendered = crate::test_support::buffer_text(&buf);
+    assert!(rendered.contains("main hello"));
+    assert!(rendered.contains("Side: Cache audit"));
+    assert!(rendered.contains("Forked from main (2 messages)"));
+    assert!(rendered.contains("side answer"));
+
+    let split_x = (0..120)
+        .find(|&x| buf[(x, 0)].symbol() == "╭")
+        .expect("side pane top-left border");
+    assert!(
+        (68..=72).contains(&split_x),
+        "expected 58/42 split around column 70, got {split_x}"
+    );
+    assert!(
+        cursor.x >= split_x,
+        "focused side chat cursor ({}) must be inside right pane (>= {split_x})",
+        cursor.x
+    );
+    assert_eq!(
+        buf[(split_x, 0)].style().fg,
+        app.theme().chrome.border_focused.fg,
+        "focused side chat pane must use focused border style"
+    );
+
+    app.unfocus_side_chat();
+    let (unfocused_buf, unfocused_cursor) = render_frame(&app, 120, 24);
+    assert!(
+        unfocused_cursor.x < split_x,
+        "unfocused side chat must return cursor to main pane (< {split_x}), got {}",
+        unfocused_cursor.x
+    );
+    assert_eq!(
+        unfocused_buf[(split_x, 0)].style().fg,
+        app.theme().chrome.border.fg,
+        "unfocused side chat pane must stay visible with unfocused border style"
+    );
+}
+
+#[test]
+fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfocused() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_messages(vec![Message::user("main msg")]);
+    app.open_side_chat(None, "Quick check".into(), app.messages().to_vec(), 1);
+
+    let tall = render_to_string(&app, 80, 24);
+    assert!(tall.contains("main msg"));
+    assert!(tall.contains("Side: Quick check"));
+    assert!(tall.contains("Forked from main (1 message)"));
+
+    let short = render_to_string(&app, 80, 14);
+    assert!(short.contains("Side: Quick check"));
+    assert!(
+        !short.contains("main msg"),
+        "short narrow terminal (< 20 rows) should give full body above statusline to side pane"
+    );
+
+    app.unfocus_side_chat();
+    let unfocused = render_buffer(&app, 80, 24);
+    let header = row_text(&unfocused, 0);
+    assert!(
+        header.contains("• Side"),
+        "unfocused narrow header must show side badge, got: {header:?}"
+    );
+    let full_text = crate::test_support::buffer_text(&unfocused);
+    assert!(
+        !full_text.contains("Side: Quick check"),
+        "unfocused narrow terminal must hide the side drawer"
+    );
+}
+
+#[test]
+fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
+    let mut app = test_app().with_messages(vec![Message::user("main")]);
+    let mut history = app.messages().to_vec();
+    for idx in 0..20 {
+        history.push(Message::user(format!("side turn {idx}")));
+        history.push(Message::assistant(format!("side reply {idx}")));
+    }
+    app.open_side_chat(None, "Scroll test".into(), history, 1);
+
+    _ = render_buffer(&app, 120, 24);
+    let side_hit = app.hit_map().borrow().hit_test(90, 10);
+    assert_eq!(side_hit, Some(HitTarget::SideChatPane));
+
+    app.handle_mouse(mouse_event(MouseEventKind::ScrollUp, 90, 10));
+    assert!(
+        app.side_chat().expect("side chat").scroll > 0,
+        "wheel up over SideChatPane must scroll side transcript"
+    );
+    assert_eq!(app.scroll(), 0, "main transcript scroll must not change");
+
+    app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 10, 5));
+    assert!(
+        !app.is_side_chat_focused(),
+        "clicking main pane must unfocus side chat"
+    );
+
+    app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 90, 10));
+    assert!(
+        app.is_side_chat_focused(),
+        "clicking SideChatPane must focus side chat"
+    );
+}

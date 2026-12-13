@@ -28,7 +28,9 @@ use ox_core::message::{Message, ToolSpec};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
 use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
-use ox_core::subagent::{AgentSpawner, ForkedSession, SpawnSpec};
+use ox_core::subagent::{
+    AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnSpec,
+};
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
@@ -119,6 +121,20 @@ trait RunnerHost<B: Backend> {
         cancel: CancellationToken,
     ) -> std::result::Result<AgentEventStream, String>;
 
+    fn start_side_turn(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String>;
+
+    fn persist_side_messages(
+        &mut self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+    ) -> std::result::Result<(), String>;
+
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
 
     fn open_editor(&mut self, terminal: &mut Terminal<B>, initial: &str) -> Result<EditorOutcome>;
@@ -173,6 +189,37 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         AgentSpawner::from_agent(&self.agent)
             .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
             .map(|run| run.stream)
+            .map_err(|err| err.to_string())
+    }
+
+    fn start_side_turn(
+        &mut self,
+        history: Vec<Message>,
+        prompt: String,
+        cancel: CancellationToken,
+    ) -> std::result::Result<AgentEventStream, String> {
+        let spec = SpawnSpec {
+            context: SpawnContext::Fork(history),
+            lifecycle: SpawnLifecycle::Persistent,
+            persistence: SpawnPersistence::Ephemeral,
+            read_only: true,
+            fire_hooks: false,
+            ..SpawnSpec::new(prompt, self.cwd.clone())
+        };
+        AgentSpawner::from_agent(&self.agent)
+            .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
+            .map(|run| run.stream)
+            .map_err(|err| err.to_string())
+    }
+
+    fn persist_side_messages(
+        &mut self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+    ) -> std::result::Result<(), String> {
+        AgentSpawner::from_agent(&self.agent)
+            .persist_spawn_messages(session_id, messages, prefix_len)
             .map_err(|err| err.to_string())
     }
 
@@ -391,6 +438,31 @@ impl Drop for ActiveBtw {
     }
 }
 
+#[derive(Default)]
+struct ActiveSideTurn {
+    stream: Option<AgentEventStream>,
+    cancel: Option<CancellationToken>,
+    session_id: Option<String>,
+    prefix_len: usize,
+}
+
+impl ActiveSideTurn {
+    fn cancel_and_clear(&mut self) {
+        if let Some(cancel) = self.cancel.take() {
+            cancel.cancel();
+        }
+        self.stream = None;
+        self.session_id = None;
+        self.prefix_len = 0;
+    }
+}
+
+impl Drop for ActiveSideTurn {
+    fn drop(&mut self) {
+        self.cancel_and_clear();
+    }
+}
+
 struct ShellCommandOutcome {
     command: String,
     output: String,
@@ -461,6 +533,7 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     app: &'ctx mut App,
     active_turn: &'ctx mut ActiveTurn,
     active_btw: &'ctx mut ActiveBtw,
+    active_side: &'ctx mut ActiveSideTurn,
     host: &'ctx mut H,
     background_tx: &'ctx BackgroundSenders,
     shell_cancel: &'ctx CancelOnDrop,
@@ -489,6 +562,7 @@ where
     let mut plugin_view_resize_deadline: Option<Instant> = None;
     let mut active_turn = ActiveTurn::default();
     let mut active_btw = ActiveBtw::default();
+    let mut active_side = ActiveSideTurn::default();
     let shell_cancel = CancelOnDrop::new();
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
@@ -523,6 +597,7 @@ where
                 Some(SignalEvent::Terminate) => {
                     active_turn.cancel_and_clear();
                     active_btw.cancel_and_clear();
+                    active_side.cancel_and_clear();
                     shell_cancel.cancel();
                     break;
                 }
@@ -543,6 +618,7 @@ where
                     app,
                     active_turn: &mut active_turn,
                     active_btw: &mut active_btw,
+                    active_side: &mut active_side,
                     host: &mut host,
                     background_tx: &background_tx,
                     shell_cancel: &shell_cancel,
@@ -563,6 +639,11 @@ where
 
             maybe_btw = next_agent_event(&mut active_btw.stream), if active_btw.stream.is_some() => {
                 let immediate = drain_btw_events(maybe_btw, app, &mut active_btw);
+                schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
+            }
+
+            maybe_side = next_agent_event(&mut active_side.stream), if active_side.stream.is_some() => {
+                let immediate = drain_side_events(maybe_side, app, &mut active_side, &mut host);
                 schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
             }
 
@@ -897,6 +978,77 @@ fn handle_btw_event(
 
         Some(_) => false,
     }
+}
+
+fn drain_side_events<B: Backend, H: RunnerHost<B>>(
+    first: Option<AgentEvent>,
+    app: &mut App,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) -> bool {
+    let mut immediate = handle_side_event(first, app, active_side, host);
+    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
+        let Some(stream) = active_side.stream.as_mut() else {
+            break;
+        };
+        let Some(next) = stream.next().now_or_never() else {
+            break;
+        };
+        if handle_side_event(next, app, active_side, host) {
+            immediate = true;
+        }
+    }
+    immediate
+}
+
+fn handle_side_event<B: Backend, H: RunnerHost<B>>(
+    maybe_event: Option<AgentEvent>,
+    app: &mut App,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) -> bool {
+    if app.side_chat().is_none() {
+        active_side.cancel_and_clear();
+        return false;
+    }
+    let Some(event) = maybe_event else {
+        active_side.stream = None;
+        active_side.cancel = None;
+        active_side.session_id = None;
+        active_side.prefix_len = 0;
+        if app.side_chat().is_some_and(|side| side.streaming) {
+            app.apply_side_chat_event(AgentEvent::Error(
+                "side chat stream ended unexpectedly".into(),
+            ));
+        }
+        return true;
+    };
+
+    let is_done = matches!(event, AgentEvent::Done { .. });
+    let is_error = matches!(event, AgentEvent::Error(_));
+    let immediate = is_done || is_error;
+    app.apply_side_chat_event(event);
+
+    if is_done {
+        let session_id = active_side.session_id.take();
+        let prefix_len = active_side.prefix_len;
+        active_side.stream = None;
+        active_side.cancel = None;
+        active_side.prefix_len = 0;
+        if let Some(side) = app.side_chat()
+            && let Err(err) =
+                host.persist_side_messages(session_id.as_deref(), &side.messages, prefix_len)
+        {
+            app.push_side_system_message(format!("failed to persist side chat: {err}"));
+        }
+    } else if is_error {
+        active_side.stream = None;
+        active_side.cancel = None;
+        active_side.session_id = None;
+        active_side.prefix_len = 0;
+    }
+
+    immediate
 }
 
 fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::Interval>) {

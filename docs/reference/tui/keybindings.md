@@ -7,22 +7,23 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ## Global and Session
 
-| Key                           | Action Name       | Description                                                                                                  |
-| ----------------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------ |
-| `Shift+Up`                    | `scroll-up`       | Scroll transcript up by 1 line                                                                               |
-| `Shift+Down`                  | `scroll-down`     | Scroll transcript down by 1 line                                                                             |
-| `PageUp`                      | `page-up`         | Scroll transcript up by one page                                                                             |
-| `PageDown`                    | `page-down`       | Scroll transcript down by one page                                                                           |
-| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`    | Open searchable command palette (same as `/palette`)                                                         |
-| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`     | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                        |
-| `Esc Esc`                     | `open-rewind`     | Open fullscreen transcript rewind mode (same as `/rewind`)                                                   |
-| `Ctrl+L`                      | `clear-screen`    | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)  |
-| `Ctrl+O`                      | `toggle-expand`   | Toggle expanded thinking blocks and tool call details                                                        |
-| `Esc`                         | `dismiss-overlay` | Dismiss active overlay, completion popup, or contextual hint                                                 |
-| `Ctrl+Z`                      | `suspend`         | Suspend the TUI to the background (`SIGTSTP`)                                                                |
-| `Ctrl+C`                      | `interrupt`       | Dismiss active mode, overlay, or popup, interrupt active turn, clear input, or press twice within 2s to exit |
-| `Ctrl+D`                      | `delete-or-eof`   | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                |
-| _(unbound)_                   | `quit`            | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)            |
+| Key                           | Action Name        | Description                                                                                                  |
+| ----------------------------- | ------------------ | ------------------------------------------------------------------------------------------------------------ |
+| `Shift+Up`                    | `scroll-up`        | Scroll transcript up by 1 line                                                                               |
+| `Shift+Down`                  | `scroll-down`      | Scroll transcript down by 1 line                                                                             |
+| `PageUp`                      | `page-up`          | Scroll transcript up by one page                                                                             |
+| `PageDown`                    | `page-down`        | Scroll transcript down by one page                                                                           |
+| `Ctrl+Shift+P`, `Cmd+Shift+P` | `open-palette`     | Open searchable command palette (same as `/palette`)                                                         |
+| `Ctrl+G`, `Ctrl+X Ctrl+E`     | `open-editor`      | Open the current input buffer in `$VISUAL` / `$EDITOR` (default `vi`)                                        |
+| `Esc Esc`                     | `open-rewind`      | Open fullscreen transcript rewind mode (same as `/rewind`)                                                   |
+| `Ctrl+L`                      | `clear-screen`     | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)  |
+| `Ctrl+O`                      | `toggle-expand`    | Toggle expanded thinking blocks and tool call details                                                        |
+| `Alt+S`                       | `toggle-side-chat` | Open the concurrent side-chat pane or switch focus between it and main                                       |
+| `Esc`                         | `dismiss-overlay`  | Dismiss active overlay, completion popup, or contextual hint                                                 |
+| `Ctrl+Z`                      | `suspend`          | Suspend the TUI to the background (`SIGTSTP`)                                                                |
+| `Ctrl+C`                      | `interrupt`        | Dismiss active mode, overlay, or popup, interrupt active turn, clear input, or press twice within 2s to exit |
+| `Ctrl+D`                      | `delete-or-eof`    | Delete character at cursor, or press twice within 2s to exit when idle with an empty composer                |
+| _(unbound)_                   | `quit`             | Exit the TUI immediately (also available via `/quit`, command palette, or custom `[keybindings]`)            |
 
 ## Composer
 
@@ -120,13 +121,14 @@ Opened with `/resume`.
 
 When mouse capture is enabled (the default), scrolling, clicking controls (buttons, rows, and footer actions), and clicking outside popups or overlays to dismiss them work across interactive surfaces. Additional interactions:
 
-| Surface               | Action                                | Behavior                                                                                          |
-| --------------------- | ------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Transcript, `/rewind` | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details                                             |
-| Composer              | Click staged attachment chip          | Remove the attachment while idle                                                                  |
-| `/rewind`, `/resume`  | Double-click turn, session, or epoch  | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects) |
-| `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs                                 |
-| `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                     |
+| Surface               | Action                                | Behavior                                                                                              |
+| --------------------- | ------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| Transcript, `/rewind` | Click tool call or multi-line thought | Toggle expanded thinking blocks and tool call details                                                 |
+| Composer              | Click staged attachment chip          | Remove the attachment while idle                                                                      |
+| `/rewind`, `/resume`  | Double-click turn, session, or epoch  | Rewind to the turn, switch to the session, or fork from the archived epoch (single click selects)     |
+| `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs                                     |
+| Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
+| `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                         |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
 

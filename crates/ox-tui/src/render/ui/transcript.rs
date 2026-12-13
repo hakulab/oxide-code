@@ -1,6 +1,7 @@
 //! Transcript rendering and entry formatting.
 
 use std::borrow::Cow;
+use std::cell::{Cell, RefCell};
 use std::ops::Range;
 
 use ox_protocol::display::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
@@ -42,6 +43,61 @@ struct PreparedTranscript<'a> {
     area: Rect,
     inner_height: usize,
     ctx: TranscriptCtx<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct EntriesView<'a> {
+    pub(super) entries: &'a [TranscriptEntry],
+    pub(super) scroll: u16,
+    pub(super) viewport_height: &'a Cell<u16>,
+    pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
+    pub(super) spinner_tick: usize,
+    pub(super) pane_target: HitTarget,
+}
+
+pub(super) fn render_entries(
+    view: EntriesView<'_>,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    hits.push(area, view.pane_target);
+    view.viewport_height.set(area.height);
+    let prepared = PreparedTranscript {
+        area,
+        inner_height: usize::from(area.height),
+        ctx: TranscriptCtx {
+            render: RenderCtx {
+                width: area.width,
+                ..ctx
+            },
+            config,
+            running_glyph: config.glyphs.tool_running_frame(view.spinner_tick),
+            inner_width: area.width,
+            ascii: config.glyphs.is_ascii(),
+        },
+    };
+    let mut caches = view.markdown_caches.borrow_mut();
+    let (raw_lines, _, raw_spans) =
+        build_transcript_lines(view.entries, 0, None, prepared.ctx, &mut caches);
+    let (lines, raw_to_wrapped) =
+        wrap_owned_lines_with_offsets(raw_lines, usize::from(prepared.ctx.inner_width));
+
+    let max_scroll = lines.len().saturating_sub(prepared.inner_height);
+    let scroll_offset = usize::from(view.scroll).min(max_scroll);
+    let start = max_scroll.saturating_sub(scroll_offset);
+
+    finish_transcript_render(
+        prepared,
+        lines,
+        &raw_spans,
+        &raw_to_wrapped,
+        start,
+        frame,
+        hits,
+    );
 }
 
 pub(super) fn render_transcript(

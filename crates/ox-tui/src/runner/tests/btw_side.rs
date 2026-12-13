@@ -1,7 +1,7 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use crossterm::event::{Event, KeyCode};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyModifiers};
 use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken};
 use ox_core::client::StopReason;
@@ -14,9 +14,9 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::super::run_loop;
 use super::{RUN_LOOP_TEST_TIMEOUT, TestHost, fork_from_store};
-use crate::app::{App, AppStatus, TranscriptEntry};
+use crate::app::{App, AppAction, AppStatus, TranscriptEntry};
 use crate::input::overlay::Overlay;
-use crate::test_support::{key, test_app, test_app_with_sessions};
+use crate::test_support::{ctrl, key, test_app, test_app_with_sessions};
 
 fn type_command(tx: &mpsc::UnboundedSender<io::Result<Event>>, cmd: &str) {
     for ch in cmd.chars() {
@@ -287,189 +287,388 @@ fn app_with_parent_session() -> (App, Arc<Mutex<SessionStore>>) {
     (app, store)
 }
 
+fn alt(ch: char) -> KeyEvent {
+    KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT)
+}
+
+fn persist_to_store(
+    store: &Arc<Mutex<SessionStore>>,
+    session_id: Option<&str>,
+    messages: &[Message],
+    prefix_len: usize,
+) -> Result<(), String> {
+    let Some(session_id) = session_id else {
+        return Ok(());
+    };
+    let guard = store.lock().unwrap();
+    for msg in messages.iter().skip(prefix_len) {
+        guard
+            .append_message(session_id, msg)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+type TurnSlot = (
+    mpsc::UnboundedReceiver<AgentEvent>,
+    oneshot::Sender<()>,
+    oneshot::Sender<()>,
+);
+
+struct TurnDriverEnd {
+    tx: mpsc::UnboundedSender<AgentEvent>,
+    started_rx: oneshot::Receiver<()>,
+    eof_rx: oneshot::Receiver<()>,
+}
+
+fn turn_channel() -> (TurnDriverEnd, TurnSlot) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    let (eof_tx, eof_rx) = oneshot::channel();
+    (
+        TurnDriverEnd {
+            tx,
+            started_rx,
+            eof_rx,
+        },
+        (rx, started_tx, eof_tx),
+    )
+}
+
+fn spawn_concurrent_side_driver(
+    ev_tx: mpsc::UnboundedSender<io::Result<Event>>,
+    main: TurnDriverEnd,
+    side1: TurnDriverEnd,
+    side2: TurnDriverEnd,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        type_command(&ev_tx, "main task");
+        _ = main.started_rx.await;
+        _ = main
+            .tx
+            .send(AgentEvent::TextDelta("main working...".into()));
+
+        type_command(&ev_tx, "/side cache design");
+        type_command(&ev_tx, "how big is the cache?");
+        _ = side1.started_rx.await;
+
+        _ = side1.tx.send(AgentEvent::TextDelta("64 entries.".into()));
+        _ = side1.tx.send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("hello"),
+                Message::assistant("world"),
+                Message::user("how big is the cache?"),
+                Message::assistant("64 entries."),
+            ],
+        });
+        drop(side1.tx);
+        _ = side1.eof_rx.await;
+
+        type_command(&ev_tx, "what eviction policy?");
+        _ = side2.started_rx.await;
+
+        _ = ev_tx.send(Ok(Event::Key(key(KeyCode::Esc))));
+        tokio::task::yield_now().await;
+
+        _ = side2.tx.send(AgentEvent::TextDelta("LRU eviction.".into()));
+        _ = side2.tx.send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("hello"),
+                Message::assistant("world"),
+                Message::user("how big is the cache?"),
+                Message::assistant("64 entries."),
+                Message::user("what eviction policy?"),
+                Message::assistant("LRU eviction."),
+            ],
+        });
+        drop(side2.tx);
+        _ = side2.eof_rx.await;
+
+        _ = main.tx.send(AgentEvent::TextDelta(" finished.".into()));
+        _ = main.tx.send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("hello"),
+                Message::assistant("world"),
+                Message::user("main task"),
+                Message::assistant("main working... finished."),
+            ],
+        });
+        drop(main.tx);
+        _ = main.eof_rx.await;
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    })
+}
+
 #[tokio::test]
-async fn side_open_back_and_list_navigate_child_branches() {
-    let backend = TestBackend::new(80, 24);
+async fn side_chat_streams_concurrently_while_main_is_busy_and_persists_turns() {
+    let backend = TestBackend::new(120, 30);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let (mut app, store) = app_with_parent_session();
 
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    type_command(&ev_tx, "/side investigate cache");
-    type_command(&ev_tx, "/side back");
-    type_command(&ev_tx, "/side");
-    type_command(&ev_tx, "/side back");
+    let (main_drv, main_slot) = turn_channel();
+    let (side1_drv, side1_slot) = turn_channel();
+    let (side2_drv, side2_slot) = turn_channel();
+
+    let mut main_slot = Some(main_slot);
+    let mut side_slots = std::collections::VecDeque::from([side1_slot, side2_slot]);
+    let observed_side_histories: Arc<Mutex<Vec<(usize, String)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let observed_hook = Arc::clone(&observed_side_histories);
+
+    let driver = spawn_concurrent_side_driver(ev_tx, main_drv, side1_drv, side2_drv);
+
+    let mut events = unbounded_event_stream(ev_rx);
+    let mut signals = stream::pending();
+    let store_fork = Arc::clone(&store);
+    let store_persist = Arc::clone(&store);
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            &mut signals,
+            TestHost::<TestBackend> {
+                start_turn: Box::new(move |_messages, _steering, _cancel| {
+                    let (rx, started, eof) = main_slot.take().expect("single main turn");
+                    _ = started.send(());
+                    unbounded_agent_stream(rx, Some(eof))
+                }),
+                fork_session: Box::new(move |source_id, at, title| {
+                    fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
+                }),
+                start_side_turn: Box::new(move |history, prompt, _cancel| {
+                    observed_hook.lock().unwrap().push((history.len(), prompt));
+                    let (rx, started, eof) = side_slots.pop_front().expect("two side turns");
+                    _ = started.send(());
+                    Ok(unbounded_agent_stream(rx, Some(eof)))
+                }),
+                persist_side_messages: Box::new(move |sid, messages, prefix_len| {
+                    persist_to_store(&store_persist, sid, messages, prefix_len)
+                }),
+                ..TestHost::default()
+            },
+        ),
+    )
+    .await
+    .expect("run_loop should complete before timeout")
+    .expect("run_loop should succeed");
+    driver.await.expect("driver should succeed");
+
+    assert_eq!(app.session_id(), Some("root-1"));
+    assert_eq!(app.status(), &AppStatus::Idle);
+    assert_eq!(
+        *observed_side_histories.lock().unwrap(),
+        vec![
+            (2, "how big is the cache?".to_owned()),
+            (4, "what eviction policy?".to_owned()),
+        ]
+    );
+
+    let side = app.side_chat().expect("side chat should remain open");
+    assert_eq!(side.title, "cache design");
+    assert!(!side.streaming);
+    assert!(side.visible);
+    assert!(!side.focused, "Esc should have unfocused back to main");
+    assert_eq!(side.messages.len(), 6);
+    assert_eq!(
+        side.entries,
+        vec![
+            TranscriptEntry::System("Forked from main (2 messages)".into()),
+            TranscriptEntry::User("how big is the cache?".into()),
+            TranscriptEntry::Assistant("64 entries.".into()),
+            TranscriptEntry::User("what eviction policy?".into()),
+            TranscriptEntry::Assistant("LRU eviction.".into()),
+        ]
+    );
+
+    let child_id = side.session_id.as_deref().expect("persisted child id");
+    let persisted = store
+        .lock()
+        .unwrap()
+        .load_hydrated_active_messages(child_id)
+        .unwrap();
+    assert_eq!(persisted.len(), 6);
+}
+
+#[tokio::test]
+async fn side_list_reopens_child_in_pane_using_forked_from_seq_and_close_clears_pane() {
+    let backend = TestBackend::new(120, 30);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+    let (mut app, store) = app_with_parent_session();
+
+    let forked = store
+        .lock()
+        .unwrap()
+        .fork_session_with_title("root-1", ox_core::session::ForkPoint::Head, Some("audit"))
+        .unwrap();
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .append_message(&forked.id, &Message::user("side q1"))
+            .unwrap();
+        guard
+            .append_message(&forked.id, &Message::assistant("side a1"))
+            .unwrap();
+    }
+
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
     type_command(&ev_tx, "/side list");
     _ = ev_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
     drop(ev_tx);
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
-    let store_fork = Arc::clone(&store);
-    let store_switch = Arc::clone(&store);
     run_loop(
         &mut terminal,
         &mut app,
         &mut events,
         &mut signals,
-        TestHost::<TestBackend> {
-            fork_session: Box::new(move |source_id, at, title| {
-                fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
-            }),
-            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
-            ..TestHost::default()
-        },
+        TestHost::<TestBackend>::default(),
     )
     .await
     .expect("run_loop should succeed");
 
-    let children = store.lock().unwrap().list_child_sessions("root-1").unwrap();
-    assert_eq!(children.len(), 2);
-    let titles: Vec<&str> = children.iter().map(|c| c.title.as_str()).collect();
-    assert!(titles.contains(&"investigate cache"));
-    assert!(titles.contains(&"Side chat"));
-
-    assert_eq!(app.session_id(), Some(children[0].id.as_str()));
-    assert_eq!(app.side_return_stack(), [] as [String; 0]);
+    assert_eq!(
+        app.session_id(),
+        Some("root-1"),
+        "/side list must load into the side pane without switching main"
+    );
+    let side = app.side_chat().expect("side chat loaded from /side list");
+    assert_eq!(side.session_id.as_deref(), Some(forked.id.as_str()));
+    assert_eq!(side.title, "audit");
+    assert_eq!(side.messages.len(), 4);
+    assert_eq!(
+        side.entries,
+        vec![
+            TranscriptEntry::System("Forked from main (2 messages)".into()),
+            TranscriptEntry::User("side q1".into()),
+            TranscriptEntry::Assistant("side a1".into()),
+        ]
+    );
 
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    type_command(&ev_tx, "/side back");
+    _ = ev_tx.send(Ok(Event::Key(alt('s'))));
+    type_command(&ev_tx, "/side close");
     drop(ev_tx);
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
-    let store_switch = Arc::clone(&store);
     run_loop(
         &mut terminal,
         &mut app,
         &mut events,
         &mut signals,
-        TestHost::<TestBackend> {
-            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
-            ..TestHost::default()
-        },
+        TestHost::<TestBackend>::default(),
     )
     .await
     .expect("run_loop should succeed");
 
-    assert_eq!(app.session_id(), Some("root-1"));
+    assert!(app.side_chat().is_none());
+    assert!(
+        store
+            .lock()
+            .unwrap()
+            .get_session(&forked.id)
+            .unwrap()
+            .is_some(),
+        "/side close must keep the persisted child session in SQLite"
+    );
 }
 
 #[tokio::test]
-async fn side_open_is_idle_guarded_and_back_reports_missing_parent() {
-    let backend = TestBackend::new(80, 24);
+async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides() {
+    let backend = TestBackend::new(120, 30);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let (mut app, store) = app_with_parent_session();
+    let mut app = test_app().with_messages(vec![Message::user("ephemeral main")]);
 
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    type_command(&ev_tx, "/side back");
-    type_command(&ev_tx, "/side list");
-    drop(ev_tx);
+    let (_side_tx, side_rx) = mpsc::unbounded_channel();
+    let (started_tx, started_rx) = oneshot::channel();
+    let mut side_slot = Some((side_rx, started_tx));
+
+    let driver = tokio::spawn(async move {
+        _ = ev_tx.send(Ok(Event::Key(alt('s'))));
+        type_command(&ev_tx, "long question");
+        let cancel_tok: CancellationToken = started_rx.await.expect("side turn started");
+
+        _ = ev_tx.send(Ok(Event::Key(ctrl('c'))));
+        cancel_tok.cancelled().await;
+
+        _ = ev_tx.send(Ok(Event::Key(key('d'))));
+        _ = ev_tx.send(Ok(Event::Key(ctrl('c'))));
+        _ = ev_tx.send(Ok(Event::Key(ctrl('c'))));
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    });
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
-    let store_switch = Arc::clone(&store);
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        &mut signals,
-        TestHost::<TestBackend> {
-            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
-            ..TestHost::default()
-        },
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            &mut signals,
+            TestHost::<TestBackend> {
+                start_side_turn: Box::new(move |_history, _prompt, cancel| {
+                    let (rx, started) = side_slot.take().expect("single side turn");
+                    _ = started.send(cancel);
+                    Ok(unbounded_agent_stream(rx, None))
+                }),
+                ..TestHost::default()
+            },
+        ),
     )
     .await
+    .expect("run_loop should complete before timeout")
     .expect("run_loop should succeed");
+    driver.await.expect("driver should succeed");
 
-    assert!(app.entries().iter().any(|e| matches!(
-        e,
-        TranscriptEntry::System(msg) if msg == "No parent session to return to."
-    )));
-    assert!(app.entries().iter().any(|e| matches!(
-        e,
-        TranscriptEntry::System(msg) if msg == "No side chats for this session."
-    )));
+    let side = app
+        .side_chat()
+        .expect("hidden side chat should remain in state");
+    assert_eq!(side.session_id, None);
+    assert_eq!(side.title, "Side chat");
+    assert!(!side.streaming);
+    assert!(!side.visible);
+    assert!(!side.focused);
+    assert_eq!(side.input(), "");
+    assert!(
+        side.entries
+            .iter()
+            .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "Interrupted."))
+    );
 
-    app.submit_user_message("busy".into(), Vec::new());
-    for ch in "/side nope".chars() {
+    assert_eq!(app.handle_key(alt('s')), None);
+    let side = app.side_chat().expect("side chat reopened");
+    assert!(side.visible);
+    assert!(side.focused);
+
+    assert_eq!(app.handle_key(alt('s')), None);
+    let side = app.side_chat().expect("side chat unfocused");
+    assert!(side.visible);
+    assert!(!side.focused);
+
+    assert_eq!(app.handle_key(alt('s')), None);
+    assert!(app.is_side_chat_focused());
+
+    app.unfocus_side_chat();
+    for ch in "/side close".chars() {
         app.handle_key(key(ch));
     }
-    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(app.entries().iter().any(|e| matches!(
-        e,
-        TranscriptEntry::System(msg) if msg == "Cannot open a side chat while the agent is busy."
-    )));
-}
-
-#[tokio::test]
-async fn non_side_resume_and_fork_clear_stale_side_return_stack() {
-    let backend = TestBackend::new(80, 24);
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-    let (mut app, store) = test_app_with_sessions([
-        SessionSeed::new("root-1")
-            .title("Root task")
-            .messages([Message::user("hello"), Message::assistant("world")]),
-        SessionSeed::new("other-1")
-            .title("Other task")
-            .messages([Message::user("other")]),
-    ]);
-    app.set_session_id("root-1");
-    app.replace_messages(switch_from_store(&store, "root-1").unwrap());
-
-    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    type_command(&ev_tx, "/side branch-a");
-    type_command(&ev_tx, "/resume other-1");
-    drop(ev_tx);
-
-    let mut events = unbounded_event_stream(ev_rx);
-    let mut signals = stream::pending();
-    let store_fork = Arc::clone(&store);
-    let store_switch = Arc::clone(&store);
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        &mut signals,
-        TestHost::<TestBackend> {
-            fork_session: Box::new(move |source_id, at, title| {
-                fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
-            }),
-            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
-            ..TestHost::default()
-        },
-    )
-    .await
-    .expect("run_loop should succeed");
-
-    assert_eq!(app.session_id(), Some("other-1"));
-    assert_eq!(app.side_return_stack(), [] as [String; 0]);
-
-    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-    type_command(&ev_tx, "/side branch-b");
-    type_command(&ev_tx, "/fork");
-    drop(ev_tx);
-
-    let mut events = unbounded_event_stream(ev_rx);
-    let mut signals = stream::pending();
-    let store_fork = Arc::clone(&store);
-    let store_switch = Arc::clone(&store);
-    run_loop(
-        &mut terminal,
-        &mut app,
-        &mut events,
-        &mut signals,
-        TestHost::<TestBackend> {
-            fork_session: Box::new(move |source_id, at, title| {
-                fork_from_store(&store_fork, source_id.unwrap_or("other-1"), at, title)
-            }),
-            switch_session: Box::new(move |sid| switch_from_store(&store_switch, sid)),
-            ..TestHost::default()
-        },
-    )
-    .await
-    .expect("run_loop should succeed");
-
-    assert!(app.session_id().is_some());
-    assert_ne!(app.session_id(), Some("other-1"));
-    assert_eq!(app.side_return_stack(), [] as [String; 0]);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::CancelSideChat)
+    );
+    assert!(app.side_chat().is_none());
 }

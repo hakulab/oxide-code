@@ -87,8 +87,8 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
             )))),
         ),
         (
-            "/side back",
-            Some(CommandEffect::SideChat(SideChatCmd::Back)),
+            "/side close",
+            Some(CommandEffect::SideChat(SideChatCmd::Close)),
         ),
         (
             "/side list",

@@ -49,6 +49,10 @@ impl App {
         if self.fullscreen.is_some() || self.overlay.is_some() {
             return;
         }
+        if self.is_side_chat_focused() {
+            self.handle_side_chat_paste(&text);
+            return;
+        }
         if let Some(parsed) = parse_pasted_data_uri(&text, self.composer.attachment_max_bytes) {
             match parsed {
                 Ok(img) => {
@@ -169,6 +173,12 @@ impl App {
             return self.handle_overlay_key(key, now);
         }
 
+        if self.is_side_chat_focused() {
+            self.pending_chord = None;
+            self.pending_quit = None;
+            return self.handle_side_chat_key(key);
+        }
+
         if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
             self.pending_quit = None;
@@ -202,6 +212,11 @@ impl App {
         if self.overlay.is_some() {
             self.pending_quit = None;
             return self.complete_overlay(OverlayOutcome::Dismissed, now);
+        }
+
+        if self.is_side_chat_focused() {
+            self.pending_quit = None;
+            return self.handle_side_chat_interrupt();
         }
 
         if self.composer.active_trigger.is_some() {
@@ -331,12 +346,13 @@ impl App {
             }
             (OverlayKind::SideQuestion, _) => Some(AppAction::CancelSideQuestion),
             (OverlayKind::SideChatList { session_ids }, OverlayOutcome::Selected { index, .. }) => {
-                session_ids.get(*index).cloned().and_then(|session_id| {
-                    self.guard_idle(
-                        "Cannot switch sessions while the agent is busy.",
-                        AppAction::SwitchSession(session_id),
-                    )
-                })
+                session_ids
+                    .get(*index)
+                    .cloned()
+                    .map(|session_id| AppAction::OpenSideChat {
+                        topic: None,
+                        session_id: Some(session_id),
+                    })
             }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let decision = match outcome {
@@ -558,6 +574,7 @@ impl App {
                 self.open_rewind_picker(true);
                 None
             }
+            CommandId::ToggleSideChat => self.toggle_side_chat(),
             other => {
                 self.execute_input_command(other);
                 None
@@ -850,15 +867,25 @@ impl App {
             ),
 
             CommandEffect::SideChat(cmd) => match cmd {
-                SideChatCmd::Open(topic) => self.guard_idle(
-                    "Cannot open a side chat while the agent is busy.",
-                    AppAction::SideChat(SideChatCmd::Open(topic)),
-                ),
-                SideChatCmd::Back => self.guard_idle(
-                    "Cannot switch sessions while the agent is busy.",
-                    AppAction::SideChat(SideChatCmd::Back),
-                ),
+                SideChatCmd::Open(None) => {
+                    if self.focus_side_chat() {
+                        None
+                    } else {
+                        Some(AppAction::OpenSideChat {
+                            topic: None,
+                            session_id: None,
+                        })
+                    }
+                }
+                SideChatCmd::Open(Some(topic)) => Some(AppAction::OpenSideChat {
+                    topic: Some(topic),
+                    session_id: None,
+                }),
                 SideChatCmd::List => Some(AppAction::SideChat(SideChatCmd::List)),
+                SideChatCmd::Close => {
+                    self.close_side_chat();
+                    Some(AppAction::CancelSideChat)
+                }
             },
 
             CommandEffect::Compact(focus) => self.guard_idle(

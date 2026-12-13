@@ -87,8 +87,8 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register_with_context(
         CommandSpec {
             name: "side".into(),
-            description: "Open, list, or return from a side-chat branch".into(),
-            usage: Some("[topic | back | list]".into()),
+            description: "Open, list, or close the concurrent side-chat pane".into(),
+            usage: Some("[topic | list | close]".into()),
             source: CommandSource::BuiltIn,
         },
         handle_side_command,
@@ -220,8 +220,8 @@ fn handle_rewind_command(args: &str) -> CommandEffect {
 fn handle_side_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     match args {
         "" => CommandEffect::SideChat(SideChatCmd::Open(None)),
-        "back" => CommandEffect::SideChat(SideChatCmd::Back),
         "list" => CommandEffect::SideChat(SideChatCmd::List),
+        "close" => CommandEffect::SideChat(SideChatCmd::Close),
         topic => CommandEffect::SideChat(SideChatCmd::Open(Some(topic.to_owned()))),
     }
 }

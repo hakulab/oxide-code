@@ -14,14 +14,14 @@ use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
 use crate::style::theme::RenderCtx;
 
-struct CursorLayout<'a> {
-    input: &'a str,
-    raw_cursor: usize,
-    prompt: &'a str,
-    continuation_pad: &'a str,
-    prompt_width: u16,
-    chip_rows: usize,
-    content_area: Rect,
+pub(super) struct CursorLayout<'a> {
+    pub(super) input: &'a str,
+    pub(super) raw_cursor: usize,
+    pub(super) prompt: &'a str,
+    pub(super) continuation_pad: &'a str,
+    pub(super) prompt_width: u16,
+    pub(super) chip_rows: usize,
+    pub(super) content_area: Rect,
 }
 
 pub(super) fn compute_input_height(
@@ -96,7 +96,7 @@ pub(super) fn render_input(
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
-    let focused = app.overlay().is_none() && !app.is_busy();
+    let focused = app.overlay().is_none() && !app.is_busy() && !app.is_side_chat_focused();
     let border_style = if focused {
         ctx.theme.chrome.border_focused
     } else {
@@ -255,7 +255,7 @@ fn record_attachment_chip_hits(
     }
 }
 
-fn place_input_cursor(layout: &CursorLayout<'_>, frame: &mut Frame) {
+pub(super) fn place_input_cursor(layout: &CursorLayout<'_>, frame: &mut Frame) {
     let content_width = usize::from(layout.content_area.width);
     let cursor = layout.raw_cursor.min(layout.input.len());
     let mut cursor_row = layout.chip_rows;

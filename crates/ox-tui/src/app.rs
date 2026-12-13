@@ -6,6 +6,7 @@ mod mouse;
 mod plugin_view;
 mod resume;
 mod rewind;
+mod side_chat;
 mod state;
 mod types;
 
@@ -34,6 +35,7 @@ use tokio::sync::mpsc;
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 pub use self::resume::ResumeRow;
+pub use self::side_chat::SideChatState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
@@ -74,6 +76,7 @@ pub struct App {
     commands: CommandRegistry,
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
+    side_chat: Option<SideChatState>,
     plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
     subagents: Vec<SubagentStatus>,
@@ -108,6 +111,7 @@ impl App {
             commands: CommandRegistry::with_builtins(),
             overlay: None,
             fullscreen: None,
+            side_chat: None,
             plugin_view_generation: 0,
             last_overlay_outcome: None,
             subagents: Vec::new(),
@@ -349,27 +353,6 @@ impl App {
     /// Updates the active session identifier (for example after `/fork`).
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         self.session.session_id = Some(session_id.into());
-    }
-
-    /// Pushes a parent session identifier onto the `/side` return stack.
-    pub fn push_side_return(&mut self, session_id: impl Into<String>) {
-        self.session.side_return_stack.push(session_id.into());
-    }
-
-    /// Pops the most recent parent session identifier from the `/side` return stack.
-    pub fn pop_side_return(&mut self) -> Option<String> {
-        self.session.side_return_stack.pop()
-    }
-
-    /// Clears all ancestor session identifiers from the `/side` return stack.
-    pub fn clear_side_return_stack(&mut self) {
-        self.session.side_return_stack.clear();
-    }
-
-    /// Returns the `/side` return stack of ancestor session identifiers.
-    #[must_use]
-    pub fn side_return_stack(&self) -> &[String] {
-        &self.session.side_return_stack
     }
 
     /// Returns the configured working directory path, if set.
@@ -733,6 +716,7 @@ impl App {
                     ..
                 })
             )
+            || self.side_chat.as_ref().is_some_and(|side| side.streaming)
     }
 
     /// Returns the timestamp when the active agent turn started, if any.
