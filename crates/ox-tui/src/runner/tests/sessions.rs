@@ -6,6 +6,7 @@ use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_core::session::ForkPoint;
 use ox_core::test_support::{AgentTestBuilder, SessionSeed};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -175,8 +176,6 @@ fn handle_switch_session_updates_state_and_reports_errors() {
 
 #[test]
 fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success() {
-    use ox_core::session::ForkPoint;
-
     let mut no_store_app = test_app();
     super::super::handle_fork_session(
         &mut no_store_app,
@@ -232,8 +231,6 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
 
 #[test]
 fn handle_fork_session_before_compaction_switches_into_active_child_session() {
-    use ox_core::session::ForkPoint;
-
     let (mut app, store) =
         test_app_with_sessions([SessionSeed::new("s-src").title("Source").messages([
             Message::user("hello"),

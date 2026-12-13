@@ -5,7 +5,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::session::SessionStore;
+use ox_core::session::{ForkPoint, SessionStore};
 use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use serde_json::json;
@@ -560,7 +560,7 @@ fn resume_picker_double_click_and_footer_on_archived_epoch_forks_before_compacti
     );
     let expected = AppAction::ForkSession {
         session_id: "s-third".into(),
-        at: ox_core::session::ForkPoint::BeforeCompaction(0),
+        at: ForkPoint::BeforeCompaction(0),
         title: Some("Gamma Session (epoch 1)".into()),
     };
     assert_eq!(footer_fork, Some(expected.clone()));
