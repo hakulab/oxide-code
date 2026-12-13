@@ -7,7 +7,7 @@ description: Exported Nix packages, overlay, and Home Manager module from the ox
 
 ## Run Directly
 
-Run `ox` with all official plugins bundled (`packages.<system>.default`):
+Run `ox` with all official plugins and bundled skills (`packages.<system>.default`):
 
 ```bash
 nix run github:hakulab/oxide-code
@@ -29,13 +29,14 @@ nix run 'github:hakulab/oxide-code#ox-plugin-mcp'
 
 The flake exports core and plugin packages per system:
 
-- `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH`.
-- `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins.
+- `packages.<system>.default`: `ox` wrapped with all shipped official plugins on its `PATH` and bundled official skills under `share/ox/skills`.
+- `packages.<system>.ox`: Minimal `ox` core binary without bundled plugins or skills.
+- `packages.<system>.ox-skills`: Bundled official skills installed under `share/ox/skills`.
 - `packages.<system>.<plugin>`: Individual official plugin binaries. See [Official Plugins] for package names and descriptions.
 
 ## Overlay
 
-Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.ox` alongside `pkgs.<plugin>` for each shipped plugin listed in [Official Plugins]:
+Add `oxide-code` as a flake input and apply `overlays.default` to expose `pkgs.ox`, `pkgs.ox-skills`, and `pkgs.<plugin>` for each shipped plugin listed in [Official Plugins]:
 
 ```nix
 {
@@ -85,6 +86,7 @@ Import `oxide-code.homeManagerModules.default` (also exported as `oxide-code.hom
 - `programs.oxide-code.enable`: Install `ox` and manage its configuration.
 - `programs.oxide-code.package`: Core package to install (defaults to `packages.<system>.ox` from this flake).
 - `programs.oxide-code.defaultPlugins.<name>`: Install the corresponding official plugin binary (defaults to `true` for every plugin listed in [Official Plugins]).
+- `programs.oxide-code.defaultSkills.enable`: Install bundled official skills from `ox-skills` into `$XDG_DATA_HOME/ox/skills` (defaults to `true`).
 - `programs.oxide-code.plugins`: Extra plugin packages installed alongside `ox` in `home.packages`.
 - `programs.oxide-code.settings`: Freeform TOML attribute set written to `$XDG_CONFIG_HOME/ox/config.toml` when non-empty. See the [Configuration] reference for the full schema.
 

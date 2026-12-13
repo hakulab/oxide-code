@@ -7,14 +7,17 @@ description: Skill discovery, progressive disclosure, and auto-loading via SKILL
 
 ## Search Roots
 
-`ox` discovers skills across ordered roots so project-local skills override user and package skills on name collision:
+`ox` discovers skills across ordered roots so project-local, user, and package skills override bundled defaults on name collision:
 
 1. `<cwd>/.agents/skills` and `<cwd>/.ox/skills` (requires workspace trust, see [Project Trust])
 2. `<config-root>/skills` when `-c` / `--config` or `OX_CONFIG` selects a custom configuration root
 3. `$XDG_CONFIG_HOME/ox/skills`
 4. `<package_root>/skills` from configured `package_roots` in reverse list order (see [Package Roots])
+5. `$XDG_DATA_HOME/ox/skills` (bundled skills installed into the XDG data directory, such as via Home Manager)
+6. `<exe-dir>/../share/ox/skills` (bundled skills from Nix, Homebrew, or FHS installs)
+7. `<exe-dir>/skills` (bundled skills alongside `ox` from extracted release tarballs)
 
-Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
+Official bundled skills live under the top-level `skills/` directory (including `/feedback` for filing bug reports and feature requests) and ship with `ox` packages. Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without aborting discovery.
 
 ## Skill File Format
 

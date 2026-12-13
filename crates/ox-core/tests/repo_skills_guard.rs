@@ -1,24 +1,24 @@
-//! Guard verifying that every repository skill under `.agents/skills/*/SKILL.md` parses cleanly.
+//! Guard verifying that repository and bundled skills parse cleanly.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 
-fn workspace_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(Path::parent)
-        .expect("crates/ox-core must live two levels below workspace root")
-        .to_path_buf()
+#[test]
+fn repo_skills_parse_cleanly() {
+    assert_skills_dir_parses_cleanly(&workspace_root().join(".agents").join("skills"));
 }
 
 #[test]
-fn repo_skills_parse_cleanly() {
-    let skills_root = workspace_root().join(".agents").join("skills");
+fn bundled_skills_parse_cleanly() {
+    assert_skills_dir_parses_cleanly(&workspace_root().join("skills"));
+}
+
+fn assert_skills_dir_parses_cleanly(skills_root: &Path) {
     let mut skill_dir_names = Vec::new();
 
-    for entry in fs::read_dir(&skills_root)
+    for entry in fs::read_dir(skills_root)
         .unwrap_or_else(|err| panic!("failed to read {}: {err}", skills_root.display()))
     {
         let dir = entry.expect("skill directory entry").path();
@@ -40,11 +40,12 @@ fn repo_skills_parse_cleanly() {
         skills_root.display()
     );
 
-    let registry = SkillRegistry::discover(&[skills_root]);
+    let registry = SkillRegistry::discover(&[skills_root.to_path_buf()]);
     assert_eq!(
         registry.len(),
         skill_dir_names.len(),
-        "every .agents/skills/*/SKILL.md must parse cleanly"
+        "every {}/<name>/SKILL.md must parse cleanly",
+        skills_root.display()
     );
 
     for dir_name in &skill_dir_names {
@@ -57,4 +58,12 @@ fn repo_skills_parse_cleanly() {
             skill.name
         );
     }
+}
+
+fn workspace_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("crates/ox-core must live two levels below workspace root")
+        .to_path_buf()
 }
