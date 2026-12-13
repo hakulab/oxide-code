@@ -881,7 +881,7 @@ impl App {
                     topic: Some(topic),
                     session_id: None,
                 }),
-                SideChatCmd::List => Some(AppAction::SideChat(SideChatCmd::List)),
+                SideChatCmd::List => Some(AppAction::ListSideChats),
                 SideChatCmd::Close => {
                     self.close_side_chat();
                     Some(AppAction::CancelSideChat)

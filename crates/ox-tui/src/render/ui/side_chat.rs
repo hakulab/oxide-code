@@ -16,13 +16,20 @@ use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
 const SIDE_COMPOSER_MAX_ROWS: u16 = 3;
-const SIDE_HEADER_HINT: &str = "Alt+S switch, Esc hide";
+const SIDE_HEADER_HINT_WIDE: &str = "Alt+S switch, Esc main";
+const SIDE_HEADER_HINT_NARROW: &str = "Alt+S switch, Esc hide";
+
+#[derive(Clone, Copy)]
+pub(super) struct SideChatRenderCtx<'a> {
+    pub(super) app: &'a App,
+    pub(super) side: &'a SideChatState,
+    pub(super) render: RenderCtx<'a>,
+    pub(super) config: &'a TuiConfig,
+    pub(super) wide: bool,
+}
 
 pub(super) fn render_side_chat(
-    app: &App,
-    side: &SideChatState,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
+    view: SideChatRenderCtx<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -30,6 +37,19 @@ pub(super) fn render_side_chat(
     if area.width == 0 || area.height == 0 {
         return;
     }
+
+    let app = view.app;
+    let side = view.side;
+    let config = view.config;
+    let ctx = RenderCtx {
+        width: area.width,
+        ..view.render
+    };
+    let hint = if view.wide {
+        SIDE_HEADER_HINT_WIDE
+    } else {
+        SIDE_HEADER_HINT_NARROW
+    };
 
     hits.push(area, HitTarget::SideChatPane);
 
@@ -70,7 +90,7 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(app, side, ctx, config, ascii, frame, header_area);
+        render_side_header(app, side, ctx, config, hint, frame, header_area);
         render_divider(frame, top_div, border_style, ascii, None);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
         render_divider(frame, bottom_div, border_style, ascii, None);
@@ -83,14 +103,14 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(app, side, ctx, config, ascii, frame, header_area);
+        render_side_header(app, side, ctx, config, hint, frame, header_area);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
         render_side_composer(app, side, ctx, config, frame, composer_area);
     } else {
         let [header_area, composer_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
 
-        render_side_header(app, side, ctx, config, ascii, frame, header_area);
+        render_side_header(app, side, ctx, config, hint, frame, header_area);
         if composer_area.height > 0 {
             render_side_composer(app, side, ctx, config, frame, composer_area);
         }
@@ -129,7 +149,7 @@ fn render_side_header(
     side: &SideChatState,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
-    ascii: bool,
+    hint: &str,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -138,17 +158,20 @@ fn render_side_header(
         return;
     }
 
+    let ascii = config.glyphs.is_ascii();
     let title_style = if side.focused {
         ctx.theme.overlay.title
     } else {
         ctx.theme.chrome.muted
     };
-    let spinner_prefix = side
-        .streaming
-        .then(|| format!("{} ", config.glyphs.spinner_frame(app.spinner_tick())));
+    let spinner_prefix = side.streaming.then(|| {
+        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+        format!("{spinner} ")
+    });
     let prefix_w = spinner_prefix.as_deref().map_or(0, UnicodeWidthStr::width);
-    let title_text = format!("Side: {}", side.title);
-    let hint_w = SIDE_HEADER_HINT.width();
+    let title = &side.title;
+    let title_text = format!("Side: {title}");
+    let hint_w = hint.width();
 
     let mut spans = Vec::new();
     if let Some(prefix) = spinner_prefix {
@@ -162,7 +185,7 @@ fn render_side_header(
         let gap = remaining.saturating_sub(fitted_title.width() + hint_w);
         spans.push(Span::styled(fitted_title, title_style));
         spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(SIDE_HEADER_HINT, ctx.theme.chrome.muted));
+        spans.push(Span::styled(hint, ctx.theme.chrome.muted));
     } else {
         let fitted_title = truncate_to_width(&title_text, remaining, ascii);
         spans.push(Span::styled(fitted_title, title_style));

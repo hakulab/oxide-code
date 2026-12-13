@@ -10,7 +10,6 @@ use ox_core::message::ContentBlock;
 use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
-use crate::input::command::SideChatCmd;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
@@ -163,8 +162,6 @@ pub enum AppAction {
     ClearScreen,
     /// Fork the active session, optionally up to a zero-based user turn index.
     Fork(Option<usize>),
-    /// Manage side-chat session branches (`/side [topic | list | close]`).
-    SideChat(SideChatCmd),
     /// Open a new forked side-chat pane or load an existing child session into the pane.
     OpenSideChat {
         /// Optional topic title when forking a new side chat.
@@ -179,6 +176,8 @@ pub enum AppAction {
     },
     /// Cancel any in-flight Side Chat stream.
     CancelSideChat,
+    /// List direct child side-chat branches of the active session (`/side list`).
+    ListSideChats,
     /// Switch the active session to `session_id` and reload its transcript.
     SwitchSession(String),
     /// Fork `session_id` at `at` (optionally overriding the title) and switch to the fork.

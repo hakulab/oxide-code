@@ -25,7 +25,7 @@ pub struct SideChatState {
     pub session_id: Option<String>,
     /// Display title shown in the side pane header.
     pub title: String,
-    /// Full conversation history passed to `AgentSpawner::spawn_stream` (forked prefix + side turns).
+    /// Conversation history passed to `AgentSpawner::spawn_stream` (forked prefix + side turns).
     pub messages: Vec<Message>,
     /// Visible side transcript starting with the fork divider followed by side-chat turns only.
     pub entries: Vec<TranscriptEntry>,

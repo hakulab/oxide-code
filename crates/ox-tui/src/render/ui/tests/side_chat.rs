@@ -3,17 +3,9 @@ use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
 
 use super::{render_buffer, render_frame, render_to_string, row_text, test_app};
+use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
 use crate::style::config::{LayoutSlot, TuiConfig};
-
-fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
-    MouseEvent {
-        kind,
-        column,
-        row,
-        modifiers: KeyModifiers::NONE,
-    }
-}
 
 #[test]
 fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
@@ -33,6 +25,7 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
     let rendered = crate::test_support::buffer_text(&buf);
     assert!(rendered.contains("main hello"));
     assert!(rendered.contains("Side: Cache audit"));
+    assert!(rendered.contains("Alt+S switch, Esc main"));
     assert!(rendered.contains("Forked from main (2 messages)"));
     assert!(rendered.contains("side answer"));
 
@@ -43,11 +36,13 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
         (68..=72).contains(&split_x),
         "expected 58/42 split around column 70, got {split_x}"
     );
+
+    let cursor_x = cursor.x;
     assert!(
-        cursor.x >= split_x,
-        "focused side chat cursor ({}) must be inside right pane (>= {split_x})",
-        cursor.x
+        cursor_x >= split_x,
+        "focused side chat cursor ({cursor_x}) must be inside right pane (>= {split_x})"
     );
+
     assert_eq!(
         buf[(split_x, 0)].style().fg,
         app.theme().chrome.border_focused.fg,
@@ -56,11 +51,12 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
 
     app.unfocus_side_chat();
     let (unfocused_buf, unfocused_cursor) = render_frame(&app, 120, 24);
+    let unfocused_x = unfocused_cursor.x;
     assert!(
-        unfocused_cursor.x < split_x,
-        "unfocused side chat must return cursor to main pane (< {split_x}), got {}",
-        unfocused_cursor.x
+        unfocused_x < split_x,
+        "unfocused side chat must return cursor to main pane (< {split_x}), got {unfocused_x}"
     );
+
     assert_eq!(
         unfocused_buf[(split_x, 0)].style().fg,
         app.theme().chrome.border.fg,
@@ -85,6 +81,7 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
     let tall = render_to_string(&app, 80, 24);
     assert!(tall.contains("main msg"));
     assert!(tall.contains("Side: Quick check"));
+    assert!(tall.contains("Alt+S switch, Esc hide"));
     assert!(tall.contains("Forked from main (1 message)"));
 
     let short = render_to_string(&app, 80, 14);
@@ -101,10 +98,43 @@ fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfo
         header.contains("• Side"),
         "unfocused narrow header must show side badge, got: {header:?}"
     );
+
     let full_text = crate::test_support::buffer_text(&unfocused);
     assert!(
         !full_text.contains("Side: Quick check"),
         "unfocused narrow terminal must hide the side drawer"
+    );
+}
+
+#[test]
+fn narrow_terminal_keeps_inline_overlay_visible_when_side_chat_is_focused() {
+    let mut cfg = TuiConfig::default();
+    cfg.layout.slots = vec![
+        LayoutSlot::Header,
+        LayoutSlot::Transcript,
+        LayoutSlot::Input,
+        LayoutSlot::Statusline,
+    ];
+    let mut app = test_app()
+        .with_tui_config(cfg)
+        .with_messages(vec![Message::user("main task")]);
+    app.open_side_chat(None, "Side check".into(), app.messages().to_vec(), 1);
+    app.open_overlay(Overlay::confirm(
+        "Permission Required",
+        "Allow tool `bash` to run?",
+    ));
+
+    let buf = render_buffer(&app, 80, 18);
+    let full_text = crate::test_support::buffer_text(&buf);
+    assert!(
+        full_text.contains("Permission Required"),
+        "inline overlay must remain visible on narrow terminals even when side chat is focused"
+    );
+
+    let header = row_text(&buf, 0);
+    assert!(
+        header.contains("• Side"),
+        "narrow header must keep the side badge while an overlay preempts the drawer, got: {header:?}"
     );
 }
 
@@ -127,6 +157,7 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
         app.side_chat().expect("side chat").scroll > 0,
         "wheel up over SideChatPane must scroll side transcript"
     );
+
     assert_eq!(app.scroll(), 0, "main transcript scroll must not change");
 
     app.handle_mouse(mouse_event(MouseEventKind::Down(MouseButton::Left), 10, 5));
@@ -140,4 +171,13 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
         app.is_side_chat_focused(),
         "clicking SideChatPane must focus side chat"
     );
+}
+
+const fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    }
 }

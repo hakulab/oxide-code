@@ -889,10 +889,9 @@ impl App {
             } else {
                 "msgs"
             };
-            items.push(format!(
-                "{title} ({} {msg_word}) [{}]",
-                session.message_count, session.id
-            ));
+            let count = session.message_count;
+            let id = &session.id;
+            items.push(format!("{title} ({count} {msg_word}) [{id}]"));
             session_ids.push(session.id.clone());
         }
         self.open_overlay_with_kind(

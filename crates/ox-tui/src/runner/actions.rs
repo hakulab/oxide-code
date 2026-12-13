@@ -20,7 +20,6 @@ use super::{
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
-use crate::input::command::SideChatCmd;
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
 
@@ -64,7 +63,6 @@ where
         AppAction::OpenEditor => handle_open_editor(ctx)?,
         AppAction::ClearScreen => ctx.terminal.clear()?,
         AppAction::Fork(turn) => handle_fork_current(ctx.app, turn, ctx.host),
-        AppAction::SideChat(cmd) => handle_side_chat(ctx.app, cmd, ctx.active_side, ctx.host),
         AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
             ctx.app,
             topic.as_deref(),
@@ -76,6 +74,7 @@ where
             start_side_chat_turn(ctx.app, prompt, ctx.active_side, ctx.host);
         }
         AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
+        AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::SwitchSession(id) => {
             handle_switch_session(ctx.app, &id, &mut |sid| ctx.host.switch_session(sid));
         }
@@ -248,24 +247,6 @@ fn handle_fork_current<B: Backend, H: RunnerHost<B>>(
 
         Err(err) => {
             app.push_system_message(format!("fork failed: {err}"));
-        }
-    }
-}
-
-fn handle_side_chat<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    cmd: SideChatCmd,
-    active_side: &mut ActiveSideTurn,
-    host: &mut H,
-) {
-    match cmd {
-        SideChatCmd::Open(topic) => {
-            handle_open_side_chat(app, topic.as_deref(), None, active_side, host);
-        }
-        SideChatCmd::List => handle_side_list(app),
-        SideChatCmd::Close => {
-            active_side.cancel_and_clear();
-            app.close_side_chat();
         }
     }
 }

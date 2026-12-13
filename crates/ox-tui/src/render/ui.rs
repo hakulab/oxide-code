@@ -220,44 +220,29 @@ pub fn render(app: &App, frame: &mut Frame) {
 
     if let Some(side) = app.side_chat() {
         let is_wide = frame_area.width >= WIDE_SPLIT_MIN_WIDTH;
+        let side_view = side_chat::SideChatRenderCtx {
+            app,
+            side,
+            render: ctx,
+            config,
+            wide: is_wide,
+        };
         if is_wide && side.visible {
             let [main_area, side_area] =
                 Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
                     .areas(frame_area);
             render_main_layout(app, config, frame, main_area, &mut hits, false);
-            side_chat::render_side_chat(
-                app,
-                side,
-                RenderCtx {
-                    width: side_area.width,
-                    ..ctx
-                },
-                config,
-                frame,
-                side_area,
-                &mut hits,
-            );
+            side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
             app.set_hit_map(hits);
             return;
         }
-        if !is_wide && side.visible && side.focused {
+        if !is_wide && side.visible && side.focused && app.overlay().is_none() {
             if frame_area.height >= NARROW_SPLIT_MIN_HEIGHT {
                 let [main_area, side_area] =
                     Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)])
                         .areas(frame_area);
                 render_main_layout(app, config, frame, main_area, &mut hits, false);
-                side_chat::render_side_chat(
-                    app,
-                    side,
-                    RenderCtx {
-                        width: side_area.width,
-                        ..ctx
-                    },
-                    config,
-                    frame,
-                    side_area,
-                    &mut hits,
-                );
+                side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
             } else {
                 let sl_h = if config.layout.slots.contains(&LayoutSlot::Statusline) {
                     statusline_height(app)
@@ -268,23 +253,10 @@ pub fn render(app: &App, frame: &mut Frame) {
                     let [side_area, sl_area] =
                         Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)])
                             .areas(frame_area);
-                    side_chat::render_side_chat(
-                        app,
-                        side,
-                        RenderCtx {
-                            width: side_area.width,
-                            ..ctx
-                        },
-                        config,
-                        frame,
-                        side_area,
-                        &mut hits,
-                    );
+                    side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
                     render_statusline(app, frame, sl_area);
                 } else {
-                    side_chat::render_side_chat(
-                        app, side, ctx, config, frame, frame_area, &mut hits,
-                    );
+                    side_chat::render_side_chat(side_view, frame, frame_area, &mut hits);
                 }
             }
             app.set_hit_map(hits);
@@ -607,10 +579,8 @@ fn render_header(
         .map(|side| {
             let bullet = if ascii { " * " } else { " • " };
             if side.streaming {
-                format!(
-                    "{bullet}{} Side",
-                    config.glyphs.spinner_frame(app.spinner_tick())
-                )
+                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                format!("{bullet}{spinner} Side")
             } else {
                 format!("{bullet}Side")
             }
