@@ -50,6 +50,12 @@ self: {
             }
           ) officialPlugins;
 
+          defaultSkills.enable = lib.mkOption {
+            type = lib.types.bool;
+            default = true;
+            description = "Whether to install bundled official skills into `$XDG_DATA_HOME/ox/skills`.";
+          };
+
           plugins = lib.mkOption {
             type = lib.types.listOf lib.types.package;
             default = [ ];
@@ -82,6 +88,11 @@ self: {
 
           xdg.configFile."ox/config.toml" = lib.mkIf (cfg.settings != { }) {
             source = toml.generate "ox-config.toml" cfg.settings;
+          };
+
+          xdg.dataFile."ox/skills" = lib.mkIf cfg.defaultSkills.enable {
+            source = "${selfPkgs.ox-skills}/share/ox/skills";
+            recursive = true;
           };
         };
       }

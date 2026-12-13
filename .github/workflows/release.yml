@@ -107,7 +107,7 @@ jobs:
         uses: taiki-e/upload-rust-binary-action@v1
         with:
           bin: ${{ steps.bins.outputs.list }}
-          include: LICENSE,THIRD-PARTY-NOTICES
+          include: LICENSE,THIRD-PARTY-NOTICES,skills
           archive: oxide-code-$target
           target: ${{ matrix.target }}
           tar: unix

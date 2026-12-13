@@ -27,6 +27,21 @@ pub fn data_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathB
     resolve_dir(xdg, home, &[".local", "share"])
 }
 
+/// Returns non-empty paths from `$XDG_DATA_DIRS` in order.
+pub fn data_dirs() -> Vec<PathBuf> {
+    data_dirs_from(env::var_os("XDG_DATA_DIRS").as_deref())
+}
+
+/// Splits an explicit `XDG_DATA_DIRS` value into non-empty paths in order.
+pub fn data_dirs_from(xdg: Option<&OsStr>) -> Vec<PathBuf> {
+    let Some(raw) = xdg.filter(|value| !value.is_empty()) else {
+        return Vec::new();
+    };
+    env::split_paths(raw)
+        .filter(|path| !path.as_os_str().is_empty())
+        .collect()
+}
+
 /// Returns the XDG state directory (`$XDG_STATE_HOME` or `$HOME/.local/state`).
 pub fn state_home() -> Option<PathBuf> {
     resolve_live("XDG_STATE_HOME", |strategy| strategy.state_dir())
@@ -66,7 +81,8 @@ mod tests {
     use std::path::PathBuf;
 
     use super::{
-        config_home, config_home_from, data_home, data_home_from, state_home, state_home_from,
+        config_home, config_home_from, data_dirs, data_dirs_from, data_home, data_home_from,
+        state_home, state_home_from,
     };
 
     #[test]
@@ -115,11 +131,28 @@ mod tests {
     }
 
     #[test]
+    fn data_dirs_from_splits_paths_and_skips_empty_entries() {
+        let joined = std::env::join_paths(["/nix/store/ox/share", "", "/usr/local/share"])
+            .expect("join paths");
+        assert_eq!(
+            data_dirs_from(Some(&joined)),
+            vec![
+                PathBuf::from("/nix/store/ox/share"),
+                PathBuf::from("/usr/local/share"),
+            ]
+        );
+
+        assert_eq!(data_dirs_from(Some(OsStr::new(""))), Vec::<PathBuf>::new());
+        assert_eq!(data_dirs_from(None), Vec::<PathBuf>::new());
+    }
+
+    #[test]
     fn xdg_live_helpers_return_paths_when_home_is_available() {
         if std::env::var_os("HOME").is_some() {
             assert!(config_home().is_some());
             assert!(data_home().is_some());
             assert!(state_home().is_some());
         }
+        _ = data_dirs();
     }
 }
