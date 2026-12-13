@@ -492,19 +492,25 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
     let (mut app, store) = app_with_parent_session();
 
     let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    let (t1_err_tx, t1_err_rx) = oneshot::channel();
+    let (side2_drv, side2_slot) = turn_channel();
+    let (side3_drv, side3_slot) = turn_channel();
+    let (side4_drv, side4_slot) = turn_channel();
+    let (persist_done_tx, persist_done_rx) = oneshot::channel();
+
+    let mut t1_err_tx = Some(t1_err_tx);
+    let mut side_slots = std::collections::VecDeque::from([side2_slot, side3_slot, side4_slot]);
+    let mut persist_done_tx = Some(persist_done_tx);
     let mut turn_num = 0usize;
 
-    let driver = tokio::spawn(async move {
-        type_command(&ev_tx, "/side error-case");
-        type_command(&ev_tx, "turn 1 start err");
-        type_command(&ev_tx, "turn 2 stream err");
-        type_command(&ev_tx, "turn 3 eof");
-        type_command(&ev_tx, "turn 4 persist err");
-        _ = ev_tx.send(Ok(Event::Key(key(KeyCode::Esc))));
-        type_command(&ev_tx, "/side");
-        tokio::task::yield_now().await;
-        drop(ev_tx);
-    });
+    let driver = spawn_side_error_driver(
+        ev_tx,
+        t1_err_rx,
+        side2_drv,
+        side3_drv,
+        side4_drv,
+        persist_done_rx,
+    );
 
     let mut events = unbounded_event_stream(ev_rx);
     let mut signals = stream::pending();
@@ -520,27 +526,24 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
                 fork_session: Box::new(move |source_id, at, title| {
                     fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
                 }),
-                start_side_turn: Box::new(move |history, prompt, _cancel| {
+                start_side_turn: Box::new(move |_history, _prompt, _cancel| {
                     turn_num += 1;
-                    match turn_num {
-                        1 => Err("spawn failed".into()),
-                        2 => Ok(Box::pin(stream::iter([AgentEvent::Error(
-                            "provider error".into(),
-                        )]))),
-                        3 => Ok(Box::pin(stream::empty())),
-                        _ => {
-                            let mut next = history;
-                            next.push(Message::user(prompt));
-                            next.push(Message::assistant("ok"));
-                            Ok(Box::pin(stream::iter([AgentEvent::Done {
-                                reason: AgentStopReason::Completed(StopReason::EndTurn),
-                                turns: 1,
-                                messages: next,
-                            }])))
+                    if turn_num == 1 {
+                        if let Some(tx) = t1_err_tx.take() {
+                            _ = tx.send(());
                         }
+                        return Err("spawn failed".into());
                     }
+                    let (rx, started, eof) = side_slots.pop_front().expect("streaming side turn");
+                    _ = started.send(());
+                    Ok(unbounded_agent_stream(rx, Some(eof)))
                 }),
-                persist_side_messages: Box::new(|_, _, _| Err("disk full".into())),
+                persist_side_messages: Box::new(move |_, _, _| {
+                    if let Some(tx) = persist_done_tx.take() {
+                        _ = tx.send(());
+                    }
+                    Err("disk full".into())
+                }),
                 ..TestHost::default()
             },
         ),
@@ -776,4 +779,51 @@ fn persist_to_store(
 
 fn alt(ch: char) -> KeyEvent {
     KeyEvent::new(KeyCode::Char(ch), KeyModifiers::ALT)
+}
+
+fn spawn_side_error_driver(
+    ev_tx: mpsc::UnboundedSender<io::Result<Event>>,
+    t1_err_rx: oneshot::Receiver<()>,
+    side2: TurnDriverEnd,
+    side3: TurnDriverEnd,
+    side4: TurnDriverEnd,
+    persist_done_rx: oneshot::Receiver<()>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        type_command(&ev_tx, "/side error-case");
+
+        type_command(&ev_tx, "turn 1 start err");
+        _ = t1_err_rx.await;
+
+        type_command(&ev_tx, "turn 2 stream err");
+        _ = side2.started_rx.await;
+        _ = side2.tx.send(AgentEvent::Error("provider error".into()));
+        drop(side2.tx);
+        _ = side2.eof_rx.await;
+
+        type_command(&ev_tx, "turn 3 eof");
+        _ = side3.started_rx.await;
+        drop(side3.tx);
+        _ = side3.eof_rx.await;
+
+        type_command(&ev_tx, "turn 4 persist err");
+        _ = side4.started_rx.await;
+        _ = side4.tx.send(AgentEvent::Done {
+            reason: AgentStopReason::Completed(StopReason::EndTurn),
+            turns: 1,
+            messages: vec![
+                Message::user("hello"),
+                Message::assistant("world"),
+                Message::user("turn 4 persist err"),
+                Message::assistant("ok"),
+            ],
+        });
+        drop(side4.tx);
+        _ = persist_done_rx.await;
+
+        _ = ev_tx.send(Ok(Event::Key(key(KeyCode::Esc))));
+        type_command(&ev_tx, "/side");
+        tokio::task::yield_now().await;
+        drop(ev_tx);
+    })
 }
