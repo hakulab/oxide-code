@@ -9,19 +9,26 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ## Why Switch
 
-- **Ergonomic rewind, branching, and mid-stream steering**: `ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on a single SQLite session store and persists mid-stream steering messages inside normal conversation history (see [Commands] and [Sessions]).
+- **Ergonomic rewind, branching, and mid-stream steering**: `ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on a single SQLite session store and persists mid-stream steering messages inside normal conversation history (see [Commands] and [Sessions]). Pre-edit file snapshots[^snapshots] are planned so `/rewind` can restore workspace edits alongside transcript state. This avoids Codex's rewind traps:
 
-  - Avoids Codex's rewind traps where [mid-turn `steer` messages cannot be rewound][codex-60063] or [branched][codex-38865], [desktop replay and fork hide steered user messages][codex-19975], [mid-run steering derails the primary task][codex-11062], conversation rewind [leaves workspace edits dirty][codex-11626] ([repeatedly reported across workflows][codex-27636]), [accidental double-`Esc` rewinds without confirmation][codex-26348], and [rewind forces a new forked thread][codex-42189].
-  - Pre-edit file snapshots[^snapshots] are planned so `/rewind` can restore workspace edits alongside transcript state.
+  - [Mid-turn `steer` messages that cannot be rewound][codex-60063] or [branched][codex-38865]
+  - [Desktop replay and fork hiding steered user messages][codex-19975]
+  - [Mid-run steering derailing the primary task][codex-11062]
+  - Conversation rewind [leaving workspace edits dirty][codex-11626] ([repeatedly reported across workflows][codex-27636])
+  - [Accidental double-`Esc` rewinds without confirmation][codex-26348]
+  - [Rewind forcing a new forked thread][codex-42189]
 
 - **No silent background daemon or self-updater bloat**: `ox` runs as a single compact foreground binary with zero background daemons and no auto-updater (see [Performance]).
 
   - Avoids Codex silently spawning `codex app-server --managed-daemon`, copying roughly 374 MB into `~/.codex/packages/app-server-daemon/`, outliving terminal exit, and running an hourly self-updater that can kill active turns ([issue report][codex-48195], [community discussion][hn-50060694]).
 
-- **Predictable TUI, permissions, and instruction loading**: `ox` keeps terminal input, approval prompts, compaction, and layered `AGENTS.md` loading explicit and bounded.
+- **Predictable TUI, permissions, and instruction loading**: `ox` keeps terminal input, approval prompts, compaction, and layered `AGENTS.md` loading explicit and bounded. OS-level tool sandboxing[^sandbox] and an auto-mode permission classifier[^auto-mode] are planned on top of `ox`'s hook and permission gates. This avoids:
 
-  - Avoids [single `Ctrl+C` instant kills][codex-14708], [broken macOS clipboard copy][codex-48122], [mouse-wheel scrolling stopping][codex-36099], [approval prompts blocking chat scrolling][codex-47865], [opaque sandbox approval lockouts][codex-54368] ([and repeated lockout loops][codex-58745]), [auto-compaction loops][codex-61126], and [silent `AGENTS.md` truncation at 32 KiB][codex-7138] ([across layered instruction files][codex-13386]).
-  - OS-level tool sandboxing[^sandbox] and an auto-mode permission classifier[^auto-mode] are planned on top of `ox`'s hook and permission gates.
+  - [Single `Ctrl+C` instant kills][codex-14708] and [broken macOS clipboard copy][codex-48122]
+  - [Mouse-wheel scrolling stopping][codex-36099] and [approval prompts blocking chat scrolling][codex-47865]
+  - [Opaque sandbox approval lockouts][codex-54368] ([and repeated lockout loops][codex-58745])
+  - [Auto-compaction loops][codex-61126]
+  - [Silent `AGENTS.md` truncation at 32 KiB][codex-7138] ([across layered instruction files][codex-13386])
 
 - **Strictly read-only `config.toml` and multi-provider control**: `ox` never mutates configuration files at runtime and stores workspace trust approvals separately in `$XDG_STATE_HOME/ox/trusted.toml`.
 
@@ -76,6 +83,7 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Building Plugins]: ../building-plugins.md
 [CLI]: ../../reference/core/cli.md
 [Codex CLI]: https://github.com/openai/codex
+[codex-7138]: https://github.com/openai/codex/issues/7138
 [codex-11062]: https://github.com/openai/codex/issues/11062
 [codex-11626]: https://github.com/openai/codex/issues/11626
 [codex-13386]: https://github.com/openai/codex/issues/13386
@@ -93,17 +101,16 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [codex-58745]: https://github.com/openai/codex/issues/58745
 [codex-60063]: https://github.com/openai/codex/issues/60063
 [codex-61126]: https://github.com/openai/codex/issues/61126
-[codex-7138]: https://github.com/openai/codex/issues/7138
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
 [Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-50060694]: https://news.ycombinator.com/item?id=50060694
-[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 999]: https://github.com/hakulab/oxide-code/issues/999
+[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md

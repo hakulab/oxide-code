@@ -9,17 +9,24 @@ This guide covers switching from [Pi] or [Oh-My-Pi] to `oxide-code` (`ox`). Both
 
 ## Why Switch
 
-- **Minimal, deterministic prompts without OMP bloat**: `ox` keeps the default system prompt lean and builds it from named sections in `SystemPromptBuilder`, with `.ox/prompts/<section>.md` overrides for full control (see [System Prompt Sections]).
+- **Minimal, deterministic prompts without OMP bloat**: `ox` keeps the default system prompt lean and builds it from named sections in `SystemPromptBuilder`, with `.ox/prompts/<section>.md` overrides for full control (see [System Prompt Sections]). This avoids:
 
-  - Avoids OMP's roughly 40K-token default system prompt that [degrades tool reliability compared to vanilla Pi][oh-my-pi-1734] and [stacked completion rules that trap models in runaway loops][oh-my-pi-8038].
+  - OMP's roughly 40K-token default system prompt that [degrades tool reliability compared to vanilla Pi][oh-my-pi-1734]
+  - [Stacked completion rules that trap models in runaway loops][oh-my-pi-8038]
 
-- **Simple file editing without `hashline` churn**: `ox-plugin-tools` uses direct exact-match edits without fragile custom line-hash machinery.
+- **Simple file editing without `hashline` churn**: `ox-plugin-tools` uses direct exact-match edits without fragile custom line-hash machinery. This avoids OMP's over-engineered `hashline` regressions:
 
-  - Avoids OMP's over-engineered `hashline` regressions: [split-node edits left un-rolled-back on disk][oh-my-pi-15119], [valid braces deleted][oh-my-pi-16799], [stale-anchor retries overwriting unrelated lines][oh-my-pi-17874], and [rapid regression churn][oh-my-pi-2289].
+  - [Split-node edits left un-rolled-back on disk][oh-my-pi-15119]
+  - [Valid braces deleted][oh-my-pi-16799]
+  - [Stale-anchor retries overwriting unrelated lines][oh-my-pi-17874]
+  - [Rapid regression churn][oh-my-pi-2289]
 
-- **Stable SQLite persistence, responsive TUI, and isolated plugins**: `ox` compiles to a compact native Rust binary with transactional SQLite storage (`BEGIN IMMEDIATE`, WAL, 5-second busy timeout) and out-of-process stdio NDJSON-RPC 2.0 plugins (see [Performance] and [Sessions]).
+- **Stable SQLite persistence, responsive TUI, and language-agnostic plugins**: `ox` compiles to a compact native Rust binary with transactional SQLite storage (`BEGIN IMMEDIATE`, WAL, 5-second busy timeout) and out-of-process [`ox-protocol`][Plugin Protocol] v1 stdio NDJSON-RPC 2.0 plugins written in any language (see [Performance] and [Sessions]). This avoids:
 
-  - Avoids OMP's [silent prompt loss under SQLite WAL contention][oh-my-pi-13926], [`/resume` hangs][oh-my-pi-8486], [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), [severe typing and scroll stutter][oh-my-pi-12423], [UI stalls during thought streams][oh-my-pi-3629], [broken upstream Pi extension compatibility][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` and `linkedom` CJS loads][oh-my-pi-5658], and [community plugin ESM resolution failures][oh-my-pi-6173].
+  - In-process TypeScript / JavaScript extension lock-in that prevents authoring extensions in Rust, Go, Python, or other languages
+  - [Silent prompt loss under SQLite WAL contention][oh-my-pi-13926] and [`/resume` hangs][oh-my-pi-8486]
+  - [TUI freezes][oh-my-pi-2805] ([and stall regressions][oh-my-pi-12664]), [severe typing and scroll stutter][oh-my-pi-12423], and [UI stalls during thought streams][oh-my-pi-3629]
+  - [Broken upstream Pi extension compatibility][oh-my-pi-8058], [broken `legacy-pi-coding-agent-shim` and `linkedom` CJS loads][oh-my-pi-5658], and [community plugin ESM resolution failures][oh-my-pi-6173]
 
 - **Official plugins included with declarative `package_roots`**: `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`, and `ox-plugin-statusline` run as standalone executables outside `ox-core`.
 
@@ -50,7 +57,7 @@ The skill scans your local Pi and OMP configs, `SYSTEM.md` overrides, skills, pr
 
 ## For Plugin and Extension Authors
 
-Pi and OMP extensions run in-process inside Node or Bun via TypeScript loaders (`jiti` / ESM), which couples extension reliability to runtime versions, module resolution, and host internals.
+Pi and OMP extensions are locked to in-process TypeScript / JavaScript running inside Node or Bun via TypeScript loaders (`jiti` / ESM), so you cannot author extensions in Rust, Go, Python, or other languages, and extension reliability stays coupled to runtime versions, module resolution, and host internals.
 
 In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Protocol]:
 
@@ -82,13 +89,7 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
 [Oh-My-Pi]: https://github.com/can1357/oh-my-pi
-[oh-my-pi-12423]: https://github.com/can1357/oh-my-pi/issues/12423
-[oh-my-pi-12664]: https://github.com/can1357/oh-my-pi/issues/12664
-[oh-my-pi-13926]: https://github.com/can1357/oh-my-pi/issues/13926
-[oh-my-pi-15119]: https://github.com/can1357/oh-my-pi/issues/15119
-[oh-my-pi-16799]: https://github.com/can1357/oh-my-pi/issues/16799
 [oh-my-pi-1734]: https://github.com/can1357/oh-my-pi/issues/1734
-[oh-my-pi-17874]: https://github.com/can1357/oh-my-pi/issues/17874
 [oh-my-pi-2289]: https://github.com/can1357/oh-my-pi/issues/2289
 [oh-my-pi-2805]: https://github.com/can1357/oh-my-pi/issues/2805
 [oh-my-pi-3629]: https://github.com/can1357/oh-my-pi/issues/3629
@@ -97,6 +98,12 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [oh-my-pi-8038]: https://github.com/can1357/oh-my-pi/issues/8038
 [oh-my-pi-8058]: https://github.com/can1357/oh-my-pi/issues/8058
 [oh-my-pi-8486]: https://github.com/can1357/oh-my-pi/issues/8486
+[oh-my-pi-12423]: https://github.com/can1357/oh-my-pi/issues/12423
+[oh-my-pi-12664]: https://github.com/can1357/oh-my-pi/issues/12664
+[oh-my-pi-13926]: https://github.com/can1357/oh-my-pi/issues/13926
+[oh-my-pi-15119]: https://github.com/can1357/oh-my-pi/issues/15119
+[oh-my-pi-16799]: https://github.com/can1357/oh-my-pi/issues/16799
+[oh-my-pi-17874]: https://github.com/can1357/oh-my-pi/issues/17874
 [Performance]: ../../reference/core/performance.md
 [Pi]: https://github.com/earendil-works/pi
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md

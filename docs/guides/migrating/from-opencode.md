@@ -9,17 +9,23 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 
 ## Why Switch
 
-- **Lean startup context without OMO orchestration overhead**: `ox` builds deterministic named prompt sections, defers MCP tool schemas by default (`defer_tools = true`), and delegates only when you or a profile explicitly invokes a subagent (see [Subagents]).
+- **Lean startup context without OMO orchestration overhead**: `ox` builds deterministic named prompt sections, defers MCP tool schemas by default (`defer_tools = true`), and delegates only when you or a profile explicitly invokes a subagent (see [Subagents]). This avoids Oh-My-OpenAgent's orchestration overhead:
 
-  - Avoids Oh-My-OpenAgent's [roughly 22K startup context overhead][omo-379], [24K+ token subagent prompts][omo-951], [redundant prompt pollution][omo-3250] ([and duplicate instruction injection][omo-4091]), [runaway pay-per-token worker burn][omo-10305], [10+ second cold starts][omo-465], [hardcoded 200K context ceilings triggering premature compaction on 1M-window models][omo-1753], and 38 behavioral hooks, multi-hop delegation overhead, and retry nag loops that pushed users toward [oh-my-opencode-slim][omo-slim] as modern frontier models outgrew heavy subagent orchestration layers.
+  - [Roughly 22K startup context overhead][omo-379], [24K+ token subagent prompts][omo-951], and [redundant prompt pollution][omo-3250] ([with duplicate instruction injection][omo-4091])
+  - [Runaway pay-per-token worker burn][omo-10305] and [10+ second cold starts][omo-465]
+  - [Hardcoded 200K context ceilings triggering premature compaction on 1M-window models][omo-1753]
+  - 38 behavioral hooks, multi-hop delegation overhead, and retry nag loops that pushed users toward [oh-my-opencode-slim][omo-slim] as modern frontier models outgrew heavy subagent orchestration layers
 
-- **Bounded native memory and responsive diff rendering**: `ox` runs as a compact stripped Rust binary with low idle memory usage and predictable frame budgets (see [Performance]).
+- **Bounded native memory and responsive diff rendering**: `ox` runs as a compact stripped Rust binary with low idle memory usage and predictable frame budgets (see [Performance]). This avoids:
 
-  - Avoids OpenCode's [multi-GB memory leaks][opencode-16697] ([tracked in the Memory Megathread][opencode-20695]) and [10-12s UI freezes on large diffs][opencode-31195].
+  - OpenCode's [multi-GB memory leaks][opencode-16697] ([tracked in the Memory Megathread][opencode-20695])
+  - [10-12s UI freezes on large diffs][opencode-31195]
 
-- **XDG-clean, read-only TOML configuration**: `ox` reads layered TOML files under `$XDG_CONFIG_HOME/ox/` without writing runtime files or packages into configuration paths.
+- **XDG-clean, read-only TOML configuration**: `ox` reads layered TOML files under `$XDG_CONFIG_HOME/ox/` without writing runtime files or packages into configuration paths. This avoids:
 
-  - Avoids [installing `node_modules` inside `~/.config`][opencode-27786], [runtime `npm` installs that fail behind corporate proxies][opencode-21098], and unpinned SDK or plugin auto-installs that trigger startup hangs or `ERR_MODULE_NOT_FOUND` crashes.
+  - [Installing `node_modules` inside `~/.config`][opencode-27786]
+  - [Runtime `npm` installs that fail behind corporate proxies][opencode-21098]
+  - Unpinned SDK or plugin auto-installs that trigger startup hangs or `ERR_MODULE_NOT_FOUND` crashes
 
 - **Explicit trust and bounded subagent guardrails**: Project-local instructions, skills, profiles, guard rules, and MCP configs require explicit workspace trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]).
 
@@ -77,21 +83,22 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
+[Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
-[Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: ../../reference/core/models.md
 [Oh-My-OpenAgent]: https://github.com/code-yeongyu/oh-my-openagent
-[omo-10305]: https://github.com/code-yeongyu/oh-my-openagent/issues/10305
-[omo-1753]: https://github.com/code-yeongyu/oh-my-openagent/issues/1753
-[omo-3250]: https://github.com/code-yeongyu/oh-my-openagent/issues/3250
 [omo-379]: https://github.com/code-yeongyu/oh-my-openagent/issues/379
-[omo-4091]: https://github.com/code-yeongyu/oh-my-openagent/issues/4091
 [omo-465]: https://github.com/code-yeongyu/oh-my-openagent/issues/465
 [omo-951]: https://github.com/code-yeongyu/oh-my-openagent/issues/951
+[omo-1753]: https://github.com/code-yeongyu/oh-my-openagent/issues/1753
+[omo-3250]: https://github.com/code-yeongyu/oh-my-openagent/issues/3250
+[omo-4091]: https://github.com/code-yeongyu/oh-my-openagent/issues/4091
+[omo-10305]: https://github.com/code-yeongyu/oh-my-openagent/issues/10305
 [omo-slim]: https://github.com/alvinunreal/oh-my-opencode-slim
 [OpenCode]: https://github.com/anomalyco/opencode
+[opencode-7006]: https://github.com/anomalyco/opencode/issues/7006
 [opencode-16697]: https://github.com/anomalyco/opencode/issues/16697
 [opencode-20695]: https://github.com/anomalyco/opencode/issues/20695
 [opencode-21098]: https://github.com/anomalyco/opencode/issues/21098
@@ -99,7 +106,6 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [opencode-31195]: https://github.com/anomalyco/opencode/issues/31195
 [opencode-48365]: https://github.com/anomalyco/opencode/issues/48365
 [opencode-66944]: https://github.com/anomalyco/opencode/issues/66944
-[opencode-7006]: https://github.com/anomalyco/opencode/issues/7006
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md

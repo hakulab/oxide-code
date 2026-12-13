@@ -66,9 +66,9 @@ Each skill scans local configs and session stores, presents a concise migration 
 [Configuration]: ../../reference/core/configuration.md
 [DSH]: https://github.com/deepseek-ai/deepseek-harness
 [Getting Started]: ../getting-started.md
-[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
+[Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Migrating from Claude Code]: from-claude-code.md
 [Migrating from Codex]: from-codex.md
