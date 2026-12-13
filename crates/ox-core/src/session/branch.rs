@@ -17,6 +17,9 @@ pub enum ForkPoint {
     Head,
     /// Copy messages up to and including the given sequence number.
     Seq(i64),
+    /// Copy messages up to and including the given sequence number, excluding any compaction
+    /// boundary at that sequence number so it resumes in an active pre-compaction state.
+    BeforeCompaction(i64),
     /// Copy messages up to and including the zero-based human user turn index.
     UserTurn(usize),
 }
@@ -130,10 +133,11 @@ impl SessionStore {
         };
         let title = title.map_or(source_title, str::to_owned);
 
-        let up_to_seq = match at {
-            ForkPoint::Head => None,
-            ForkPoint::Seq(seq) => Some(seq),
-            ForkPoint::UserTurn(idx) => Some(resolve_user_turn_seq(&tx, source_id, idx)?),
+        let (up_to_seq, exclude_boundary_compaction) = match at {
+            ForkPoint::Head => (None, false),
+            ForkPoint::Seq(seq) => (Some(seq), false),
+            ForkPoint::BeforeCompaction(seq) => (Some(seq), true),
+            ForkPoint::UserTurn(idx) => (Some(resolve_user_turn_seq(&tx, source_id, idx)?), false),
         };
 
         let effective_seq: Option<i64> = tx.query_row(
@@ -175,16 +179,24 @@ impl SessionStore {
         )?;
 
         if let Some(limit) = effective_seq {
-            tx.execute(
+            let compactions_sql = if exclude_boundary_compaction {
+                indoc! {"
+                    INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
+                    SELECT ?1, up_to_seq, summary, trigger, created_at
+                    FROM compactions
+                    WHERE session_id = ?2 AND up_to_seq < ?3
+                    ORDER BY id ASC
+                "}
+            } else {
                 indoc! {"
                     INSERT INTO compactions (session_id, up_to_seq, summary, trigger, created_at)
                     SELECT ?1, up_to_seq, summary, trigger, created_at
                     FROM compactions
                     WHERE session_id = ?2 AND up_to_seq <= ?3
                     ORDER BY id ASC
-                "},
-                params![new_id, source_id, limit],
-            )?;
+                "}
+            };
+            tx.execute(compactions_sql, params![new_id, source_id, limit])?;
         }
 
         tx.commit()?;

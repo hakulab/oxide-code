@@ -84,9 +84,13 @@ where
             handle_switch_session(ctx.app, &id, &mut |sid| ctx.host.switch_session(sid));
         }
 
-        AppAction::ForkSession(source_id) => {
-            handle_fork_session(ctx.app, &source_id, &mut |sid| ctx.host.switch_session(sid));
-        }
+        AppAction::ForkSession {
+            session_id,
+            at,
+            title,
+        } => handle_fork_session(ctx.app, &session_id, at, title.as_deref(), &mut |sid| {
+            ctx.host.switch_session(sid)
+        }),
 
         AppAction::Compact(focus) => {
             let result = ctx
@@ -414,8 +418,13 @@ fn switch_session_preserving_stack<W>(
     }
 }
 
-pub(super) fn handle_fork_session<W>(app: &mut App, source_id: &str, switch_session: &mut W)
-where
+pub(super) fn handle_fork_session<W>(
+    app: &mut App,
+    source_id: &str,
+    at: ForkPoint,
+    title: Option<&str>,
+    switch_session: &mut W,
+) where
     W: FnMut(&str) -> Result<Vec<Message>>,
 {
     let forked = app
@@ -427,7 +436,7 @@ where
                 .lock()
                 .map_err(|_| "session store lock poisoned".to_owned())?;
             guard
-                .fork_session(source_id, ForkPoint::Head)
+                .fork_session_with_title(source_id, at, title)
                 .map(|record| record.id)
                 .map_err(|err| err.to_string())
         });
@@ -437,7 +446,13 @@ where
                 app.clear_side_return_stack();
                 app.set_session_id(new_id.clone());
                 app.replace_messages(messages);
-                app.push_system_message(format!("Forked session {source_id} -> {new_id}"));
+                let notice = match title {
+                    Some(fork_title) if matches!(at, ForkPoint::BeforeCompaction(_)) => {
+                        format!("Forked '{fork_title}' -> {new_id}")
+                    }
+                    _ => format!("Forked session {source_id} -> {new_id}"),
+                };
+                app.push_system_message(notice);
             }
             Err(err) => {
                 app.push_system_message(format!(

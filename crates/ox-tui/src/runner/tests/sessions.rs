@@ -6,6 +6,7 @@ use futures_util::stream;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_core::session::ForkPoint;
 use ox_core::test_support::{AgentTestBuilder, SessionSeed};
 use ratatui::Terminal;
 use ratatui::backend::TestBackend;
@@ -175,25 +176,26 @@ fn handle_switch_session_updates_state_and_reports_errors() {
 
 #[test]
 fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success() {
-    // No session store configured
     let mut no_store_app = test_app();
-    super::super::handle_fork_session(&mut no_store_app, "s-src", &mut |_| {
-        unreachable!("switch_session should not be called without a store")
-    });
+    super::super::handle_fork_session(
+        &mut no_store_app,
+        "s-src",
+        ForkPoint::Head,
+        None,
+        &mut |_| unreachable!("switch_session should not be called without a store"),
+    );
     assert!(matches!(
         no_store_app.entries().last(),
         Some(TranscriptEntry::System(msg))
             if msg.contains("failed to fork session s-src: no session store configured")
     ));
 
-    // With an in-memory session store
     let (mut app, _store) = test_app_with_sessions([SessionSeed::new("s-src")
         .title("Source")
         .message(Message::user("hello"))]);
     app = app.with_session_id("s-src");
 
-    // Missing source session fails during fork_session.
-    super::super::handle_fork_session(&mut app, "s-missing", &mut |_| {
+    super::super::handle_fork_session(&mut app, "s-missing", ForkPoint::Head, None, &mut |_| {
         unreachable!("switch_session should not be called when fork fails")
     });
     assert!(matches!(
@@ -201,8 +203,9 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
         Some(TranscriptEntry::System(msg)) if msg.contains("failed to fork session s-missing:")
     ));
 
-    // Fork succeeds, but switch_session fails.
-    super::super::handle_fork_session(&mut app, "s-src", &mut |_| anyhow::bail!("switch error"));
+    super::super::handle_fork_session(&mut app, "s-src", ForkPoint::Head, None, &mut |_| {
+        anyhow::bail!("switch error")
+    });
     assert_eq!(app.session_id(), Some("s-src"));
     assert!(matches!(
         app.entries().last(),
@@ -210,9 +213,8 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
             if msg.contains("but failed to switch: switch error")
     ));
 
-    // Fork and switch both succeed.
     let mut switched_to = None;
-    super::super::handle_fork_session(&mut app, "s-src", &mut |new_id| {
+    super::super::handle_fork_session(&mut app, "s-src", ForkPoint::Head, None, &mut |new_id| {
         switched_to = Some(new_id.to_owned());
         Ok(vec![Message::user("hello")])
     });
@@ -223,6 +225,70 @@ fn handle_fork_session_handles_missing_store_fork_error_switch_error_and_success
         app.entries().last(),
         Some(&TranscriptEntry::System(format!(
             "Forked session s-src -> {new_id}"
+        )))
+    );
+}
+
+#[test]
+fn handle_fork_session_before_compaction_switches_into_active_child_session() {
+    let (mut app, store) =
+        test_app_with_sessions([SessionSeed::new("s-src").title("Source").messages([
+            Message::user("hello"),
+            Message::assistant("reply"),
+            Message::user("after compaction"),
+        ])]);
+    store
+        .lock()
+        .expect("lock store")
+        .record_compaction(
+            "s-src",
+            1,
+            "<compaction-summary>S1</compaction-summary>",
+            "manual",
+        )
+        .expect("record compaction");
+    app = app.with_session_id("s-src");
+
+    let mut epoch_fork_id = None;
+    let store_ref = Arc::clone(&store);
+    super::super::handle_fork_session(
+        &mut app,
+        "s-src",
+        ForkPoint::BeforeCompaction(1),
+        Some("Source (epoch 1)"),
+        &mut |new_id| {
+            epoch_fork_id = Some(new_id.to_owned());
+            let msgs = store_ref
+                .lock()
+                .expect("lock store")
+                .load_hydrated_active_messages(new_id)?;
+            Ok(msgs)
+        },
+    );
+    let epoch_id = epoch_fork_id.expect("switch_session should be called with epoch fork id");
+    assert_eq!(app.session_id(), Some(epoch_id.as_str()));
+    assert_eq!(
+        app.messages(),
+        &[Message::user("hello"), Message::assistant("reply")]
+    );
+    let guard = store.lock().expect("lock store");
+    let record = guard
+        .get_session(&epoch_id)
+        .expect("get epoch fork")
+        .expect("epoch fork exists");
+    assert_eq!(record.title, "Source (epoch 1)");
+    assert_eq!(record.parent_session_id.as_deref(), Some("s-src"));
+    assert_eq!(record.forked_from_seq, Some(1));
+    assert!(
+        guard
+            .latest_compaction(&epoch_id)
+            .expect("compaction")
+            .is_none()
+    );
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(format!(
+            "Forked 'Source (epoch 1)' -> {epoch_id}"
         )))
     );
 }

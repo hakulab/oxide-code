@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::message::ContentBlock;
-use ox_core::session::{SessionEpoch, SessionSummary};
+use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
 use crate::input::command::SideChatCmd;
@@ -167,8 +167,15 @@ pub enum AppAction {
     SideChat(SideChatCmd),
     /// Switch the active session to `session_id` and reload its transcript.
     SwitchSession(String),
-    /// Fork `session_id` into a new session and switch to the fork.
-    ForkSession(String),
+    /// Fork `session_id` at `at` (optionally overriding the title) and switch to the fork.
+    ForkSession {
+        /// Source session identifier to fork from.
+        session_id: String,
+        /// Point in the source session at which to branch.
+        at: ForkPoint,
+        /// Optional title override for the forked session (`None` inherits the source title).
+        title: Option<String>,
+    },
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),
     /// Execute a local shell command via `sh -c` in the active working directory.
@@ -287,8 +294,6 @@ pub struct ResumeState {
     pub all_projects: bool,
     /// Whether the preview pane is toggled on for narrow terminals (`< 100` cols).
     pub show_preview: bool,
-    /// Whether the last rendered frame used the narrow single-column layout (`< 100` cols).
-    pub is_narrow: Cell<bool>,
     /// Session identifiers currently expanded in the collapsible history tree.
     pub expanded_sessions: HashSet<String>,
     /// Lazily loaded chronological epochs keyed by session identifier.
