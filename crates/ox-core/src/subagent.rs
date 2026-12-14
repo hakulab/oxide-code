@@ -5,6 +5,7 @@ pub mod team;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
@@ -29,6 +30,15 @@ use crate::skills::SkillRegistry;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
+
+static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn generate_subagent_id() -> String {
+    format!(
+        "subagent-{}",
+        SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
+}
 
 /// Default maximum nesting depth for subagent delegation.
 pub const DEFAULT_MAX_DEPTH: usize = 3;
@@ -141,6 +151,12 @@ pub struct SpawnSpec {
     pub max_stop_blocks: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
+    /// Optional session identifier propagated to the spawned agent's [`ToolContext`] when the run
+    /// does not create or attach a persisted session.
+    pub session_id: Option<String>,
+    /// Optional calling agent identifier assigned to the spawned agent's [`ToolContext`]. Defaults
+    /// to a generated `"subagent-<N>"` identifier.
+    pub agent_id: Option<String>,
 }
 
 impl SpawnSpec {
@@ -164,6 +180,8 @@ impl SpawnSpec {
             max_turns: None,
             max_stop_blocks: None,
             max_depth: None,
+            session_id: None,
+            agent_id: None,
         }
     }
 
@@ -289,6 +307,7 @@ pub struct AgentSpawner {
     skills: Arc<SkillRegistry>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
+    session_id: Option<String>,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
 }
@@ -316,6 +335,7 @@ impl AgentSpawner {
             skills: Arc::new(SkillRegistry::new()),
             attachment_resolver: None,
             session_store: None,
+            session_id: None,
             model_resolver: None,
             profiles: Arc::new(BTreeMap::new()),
         }
@@ -341,6 +361,10 @@ impl AgentSpawner {
         spawner.default_reasoning_effort = config.reasoning_effort;
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
         spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
+        spawner.session_id = agent
+            .session()
+            .map(|(_, id)| id.to_owned())
+            .or_else(|| agent.tool_ctx().session_id.clone());
         spawner
     }
 
@@ -405,6 +429,14 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session_store = Some(store);
+        self
+    }
+
+    /// Sets the fallback session identifier propagated to spawned agents' [`ToolContext`] when no
+    /// persisted session or [`SpawnSpec::session_id`] override applies.
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
         self
     }
 
@@ -542,12 +574,20 @@ impl AgentSpawner {
             spec.reasoning_effort,
         )?;
 
-        let session_id =
+        let persisted_session_id =
             self.resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)?;
+        let effective_session_id = persisted_session_id
+            .clone()
+            .or(spec.session_id)
+            .or_else(|| self.session_id.clone());
+        let agent_id = spec.agent_id.unwrap_or_else(generate_subagent_id);
 
         let child_tools =
             self.build_child_registry(spec.allowed_tools.as_deref(), spec.read_only, max_depth);
-        let tool_ctx = ToolContext::new(spec.cwd);
+        let mut tool_ctx = ToolContext::new(spec.cwd).with_agent_id(agent_id);
+        if let Some(session_id) = effective_session_id {
+            tool_ctx = tool_ctx.with_session_id(session_id);
+        }
 
         let is_fork = matches!(spec.context, SpawnContext::Fork(_));
         let mut config = AgentConfig::new(target.model);
@@ -578,7 +618,10 @@ impl AgentSpawner {
         messages.push(Message::user(spec.prompt));
 
         let stream = agent.run(messages, options);
-        Ok(SpawnRun { stream, session_id })
+        Ok(SpawnRun {
+            stream,
+            session_id: persisted_session_id,
+        })
     }
 
     /// Forks persisted session `source_id` at `at` with an optional `title`, returning the child
@@ -871,6 +914,7 @@ impl Tool for InvokeSubagentTool {
         };
 
         let mut spec = SpawnSpec::new(parsed.prompt, ctx.cwd.clone());
+        spec.session_id.clone_from(&ctx.session_id);
         if let Some(model) = parsed.model {
             spec.model = Some(model);
         } else {

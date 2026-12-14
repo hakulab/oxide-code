@@ -84,6 +84,11 @@ pub struct ToolContext {
     pub cwd: PathBuf,
     /// Cancellation token observed by long-running tools.
     pub cancel: CancellationToken,
+    /// Active session identifier for the calling agent, if any.
+    pub session_id: Option<String>,
+    /// Identifier of the calling agent (for example `"root"`, `"subagent-1"`, or
+    /// `"teammate:reviewer"`), if any.
+    pub agent_id: Option<String>,
 }
 
 impl ToolContext {
@@ -92,6 +97,8 @@ impl ToolContext {
         Self {
             cwd: cwd.into(),
             cancel: CancellationToken::new(),
+            session_id: None,
+            agent_id: None,
         }
     }
 
@@ -99,6 +106,20 @@ impl ToolContext {
     #[must_use]
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Returns a copy of this context bound to `session_id`.
+    #[must_use]
+    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
+        self.session_id = Some(session_id.into());
+        self
+    }
+
+    /// Returns a copy of this context bound to `agent_id`.
+    #[must_use]
+    pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
+        self.agent_id = Some(agent_id.into());
         self
     }
 

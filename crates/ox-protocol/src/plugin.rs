@@ -532,6 +532,13 @@ pub struct ToolCallParams {
     /// Optional working directory forwarded by the host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// Optional active session identifier forwarded by the host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// Optional calling agent identifier forwarded by the host (for example `"root"`,
+    /// `"subagent-1"`, or `"teammate:reviewer"`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
 }
 
 fn default_tool_arguments() -> Value {
@@ -786,6 +793,51 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[test]
+    fn tool_call_params_round_trip_and_legacy_deserialization() {
+        let minimal = ToolCallParams {
+            name: "echo".into(),
+            arguments: json!({}),
+            cwd: None,
+            session_id: None,
+            agent_id: None,
+        };
+        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal params");
+        assert_eq!(minimal_json, json!({ "name": "echo", "arguments": {} }));
+        assert_eq!(
+            serde_json::from_value::<ToolCallParams>(minimal_json)
+                .expect("deserialize minimal params"),
+            minimal
+        );
+
+        let full = ToolCallParams {
+            name: "echo".into(),
+            arguments: json!({ "text": "hi" }),
+            cwd: Some(PathBuf::from("/workspace")),
+            session_id: Some("session-1".into()),
+            agent_id: Some("root".into()),
+        };
+        let full_json = serde_json::to_value(&full).expect("serialize full params");
+        assert_eq!(
+            full_json,
+            json!({
+                "name": "echo",
+                "arguments": { "text": "hi" },
+                "cwd": "/workspace",
+                "session_id": "session-1",
+                "agent_id": "root",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<ToolCallParams>(full_json).expect("deserialize full params"),
+            full
+        );
+
+        let legacy: ToolCallParams =
+            serde_json::from_str(r#"{"name": "echo", "arguments": {}}"#).expect("parse legacy");
+        assert_eq!(legacy, minimal);
+    }
 
     #[test]
     fn host_send_message_and_list_peers_round_trip() {

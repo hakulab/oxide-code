@@ -46,6 +46,10 @@ impl AcpSession {
     pub(crate) const fn agent(&self) -> &Agent {
         &self.agent
     }
+
+    pub(crate) const fn agent_mut(&mut self) -> &mut Agent {
+        &mut self.agent
+    }
 }
 
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.

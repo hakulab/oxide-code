@@ -142,7 +142,7 @@ where
                 }
             };
 
-        let session = match (self.factory)(parsed.cwd) {
+        let mut session = match (self.factory)(parsed.cwd) {
             Ok(session) => session,
 
             Err(err) => {
@@ -157,6 +157,7 @@ where
 
         let session_id = format!("session-{}", self.next_session_id);
         self.next_session_id += 1;
+        session.agent_mut().set_session_id(&session_id);
         self.sessions.insert(
             session_id.clone(),
             SessionState {

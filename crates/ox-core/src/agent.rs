@@ -46,6 +46,9 @@ pub const DEFAULT_MAX_TURNS: usize = 32;
 /// [`HookEvent::Stop`]: crate::hooks::HookEvent::Stop
 pub const DEFAULT_MAX_STOP_BLOCKS: usize = 3;
 
+/// Default agent identifier assigned to top-level [`Agent`] instances.
+pub const ROOT_AGENT_ID: &str = "root";
+
 /// Configuration for a multi-turn [`Agent`] run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentConfig {
@@ -242,9 +245,12 @@ impl Agent {
     pub fn new(
         wire: Arc<dyn Wire>,
         tools: Arc<ToolRegistry>,
-        tool_ctx: ToolContext,
+        mut tool_ctx: ToolContext,
         config: AgentConfig,
     ) -> Self {
+        if tool_ctx.agent_id.is_none() {
+            tool_ctx.agent_id = Some(ROOT_AGENT_ID.to_owned());
+        }
         Self {
             runtime: AgentRuntime {
                 wire,
@@ -313,7 +319,9 @@ impl Agent {
         store: Arc<Mutex<SessionStore>>,
         session_id: impl Into<String>,
     ) -> Self {
-        self.runtime.session = Some((store, session_id.into()));
+        let id = session_id.into();
+        self.runtime.tool_ctx.session_id = Some(id.clone());
+        self.runtime.session = Some((store, id));
         self
     }
 
@@ -340,6 +348,10 @@ impl Agent {
             .map(|(store, id)| (store, id.as_str()))
     }
 
+    pub(crate) const fn tool_ctx(&self) -> &ToolContext {
+        &self.runtime.tool_ctx
+    }
+
     pub(crate) const fn wire(&self) -> &Arc<dyn Wire> {
         &self.runtime.wire
     }
@@ -352,10 +364,13 @@ impl Agent {
         self.runtime.attachment_resolver.as_ref()
     }
 
-    /// Updates the active session identifier when a [`SessionStore`] is attached.
+    /// Updates the active session identifier on the tool context and, when attached, the
+    /// [`SessionStore`] binding.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
+        let id = session_id.into();
+        self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some((_, active_id)) = &mut self.runtime.session {
-            *active_id = session_id.into();
+            *active_id = id;
         }
     }
 
@@ -406,7 +421,11 @@ pub(super) struct RunContext {
 
 impl RunContext {
     pub(super) fn session_id(&self) -> Option<String> {
-        self.runtime.session.as_ref().map(|(_, id)| id.clone())
+        self.runtime
+            .session
+            .as_ref()
+            .map(|(_, id)| id.clone())
+            .or_else(|| self.runtime.tool_ctx.session_id.clone())
     }
 }
 

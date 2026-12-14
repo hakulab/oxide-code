@@ -4,14 +4,16 @@ use indoc::indoc;
 use tempfile::tempdir;
 
 use super::*;
+use crate::agent::ROOT_AGENT_ID;
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+use crate::plugin::{ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
-    ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT, error_turn,
-    text_turn_with_usage, tool_call_turn,
+    ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT,
+    error_turn, test_manifest, text_turn_with_usage, tool_call_turn,
 };
 
 #[tokio::test]
@@ -1191,4 +1193,246 @@ fn stub_registry(names: &[&'static str]) -> ToolRegistry {
         registry.register(Arc::new(StubTool::new(*name)));
     }
     registry
+}
+
+#[tokio::test]
+async fn nested_subagents_share_session_id_and_send_distinct_agent_ids() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    store
+        .lock()
+        .unwrap()
+        .create_session("session-shared", "Shared", TEST_MODEL, "/workspace")
+        .expect("create session");
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_root_probe", "probe", json!({ "who": "root" })),
+        tool_call_turn(
+            "call_child",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "child task" }),
+        ),
+        tool_call_turn("call_child_probe", "probe", json!({ "who": "child" })),
+        tool_call_turn(
+            "call_grandchild",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "grandchild task" }),
+        ),
+        tool_call_turn(
+            "call_grandchild_probe",
+            "probe",
+            json!({ "who": "grandchild" }),
+        ),
+        text_turn_with_usage("grandchild done", 2, 1),
+        text_turn_with_usage("child done", 3, 2),
+        text_turn_with_usage("root done", 4, 2),
+    ]));
+
+    let (agent, recorded) = setup_plugin_agent(wire, dir.path()).await;
+    let agent = agent.with_session(store, "session-shared");
+
+    run_agent_to_completion(&agent, "start").await;
+
+    let calls = recorded.lock().unwrap();
+    assert_eq!(calls.len(), 3);
+
+    let callers: Vec<_> = calls
+        .iter()
+        .map(|call| call["arguments"]["who"].as_str())
+        .collect();
+    assert_eq!(
+        callers,
+        vec![Some("root"), Some("child"), Some("grandchild")]
+    );
+
+    let sessions: Vec<_> = calls
+        .iter()
+        .map(|call| call.get("session_id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(sessions, vec![Some("session-shared"); 3]);
+
+    let agent_ids: Vec<_> = calls
+        .iter()
+        .map(|call| {
+            call.get("agent_id")
+                .and_then(Value::as_str)
+                .expect("agent_id should be present")
+        })
+        .collect();
+    assert_eq!(agent_ids[0], ROOT_AGENT_ID);
+    assert!(agent_ids[1].starts_with("subagent-"));
+    assert!(agent_ids[2].starts_with("subagent-"));
+    assert_eq!(agent_ids.iter().copied().collect::<HashSet<_>>().len(), 3);
+}
+
+#[tokio::test]
+async fn ephemeral_run_omits_session_id_but_sends_distinct_agent_ids() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_root_probe", "probe", json!({ "who": "root" })),
+        tool_call_turn(
+            "call_child",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "child task" }),
+        ),
+        tool_call_turn("call_child_probe", "probe", json!({ "who": "child" })),
+        text_turn_with_usage("child done", 2, 1),
+        text_turn_with_usage("root done", 3, 2),
+    ]));
+
+    let (agent, recorded) = setup_plugin_agent(wire, dir.path()).await;
+
+    run_agent_to_completion(&agent, "ephemeral").await;
+
+    let calls = recorded.lock().unwrap();
+    assert_eq!(calls.len(), 2);
+    assert!(calls.iter().all(|call| call.get("session_id").is_none()));
+
+    let root_id = calls[0].get("agent_id").and_then(Value::as_str);
+    let child_id = calls[1]
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .expect("child agent_id should be present");
+    assert_eq!(root_id, Some(ROOT_AGENT_ID));
+    assert!(child_id.starts_with("subagent-"));
+    assert_ne!(child_id, ROOT_AGENT_ID);
+}
+
+#[tokio::test]
+async fn set_session_id_propagates_to_subsequent_root_and_subagent_plugin_calls() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Mutex::new(
+        SessionStore::open_in_memory().expect("open in-memory store"),
+    ));
+    {
+        let guard = store.lock().unwrap();
+        guard
+            .create_session("session-initial", "Initial", TEST_MODEL, "/workspace")
+            .expect("create initial session");
+        guard
+            .create_session("session-updated", "Updated", TEST_MODEL, "/workspace")
+            .expect("create updated session");
+    }
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("call_root_1", "probe", json!({ "who": "root-1" })),
+        tool_call_turn(
+            "call_child_1",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "child 1" }),
+        ),
+        tool_call_turn("call_child_probe_1", "probe", json!({ "who": "child-1" })),
+        text_turn_with_usage("child 1 done", 2, 1),
+        text_turn_with_usage("root 1 done", 3, 2),
+        tool_call_turn("call_root_2", "probe", json!({ "who": "root-2" })),
+        tool_call_turn(
+            "call_child_2",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({ "prompt": "child 2" }),
+        ),
+        tool_call_turn("call_child_probe_2", "probe", json!({ "who": "child-2" })),
+        text_turn_with_usage("child 2 done", 2, 1),
+        text_turn_with_usage("root 2 done", 3, 2),
+    ]));
+
+    let (agent, recorded) = setup_plugin_agent(wire, dir.path()).await;
+    let mut agent = agent.with_session(store, "session-initial");
+
+    run_agent_to_completion(&agent, "first").await;
+    agent.set_session_id("session-updated");
+    run_agent_to_completion(&agent, "second").await;
+
+    let calls = recorded.lock().unwrap();
+    assert_eq!(calls.len(), 4);
+
+    let sessions: Vec<_> = calls
+        .iter()
+        .map(|call| call.get("session_id").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        sessions,
+        vec![
+            Some("session-initial"),
+            Some("session-initial"),
+            Some("session-updated"),
+            Some("session-updated"),
+        ]
+    );
+    assert_eq!(
+        calls[0].get("agent_id").and_then(Value::as_str),
+        Some(ROOT_AGENT_ID)
+    );
+    assert_eq!(
+        calls[2].get("agent_id").and_then(Value::as_str),
+        Some(ROOT_AGENT_ID)
+    );
+    let child_1 = calls[1]
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .expect("first child agent_id");
+    let child_2 = calls[3]
+        .get("agent_id")
+        .and_then(Value::as_str)
+        .expect("second child agent_id");
+    assert!(child_1.starts_with("subagent-"));
+    assert!(child_2.starts_with("subagent-"));
+    assert_ne!(child_1, child_2);
+}
+
+async fn setup_plugin_agent(
+    wire: Arc<ScriptedWire>,
+    cwd: &Path,
+) -> (Agent, Arc<Mutex<Vec<Value>>>) {
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_ref = Arc::clone(&recorded);
+
+    let mut manifest = test_manifest("shared-plugin");
+    manifest.tools.push(ToolDefinition {
+        name: "probe".into(),
+        description: "Record tool/call params".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        display_arg: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", move |params| {
+                recorded_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({ "content": "ok" }))
+            })
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    );
+
+    let mut child_base_tools = ToolRegistry::new();
+    register_plugin_tools(&mut child_base_tools, &client);
+    let placeholder = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    child_base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+    let root_spawner =
+        AgentSpawner::new(wire.clone(), Arc::new(child_base_tools), TEST_MODEL).with_max_depth(3);
+
+    let mut root_tools = ToolRegistry::new();
+    register_plugin_tools(&mut root_tools, &client);
+    root_tools.register(Arc::new(InvokeSubagentTool::new(root_spawner)));
+
+    let agent = Agent::new(
+        wire,
+        Arc::new(root_tools),
+        ToolContext::new(cwd),
+        AgentConfig::new(TEST_MODEL),
+    );
+    (agent, recorded)
+}
+
+async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
+    let mut stream = agent.run(vec![Message::user(prompt)], RunOptions::default());
+    while let Some(event) = stream.next().await {
+        if let AgentEvent::Error(err) = event {
+            panic!("agent run failed: {err}");
+        }
+    }
 }
