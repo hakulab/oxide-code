@@ -8,7 +8,7 @@ use anyhow::{Context as _, Result, bail};
 use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
-use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
+use ox_core::mailbox::{AgentMailbox, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::session::generate_session_id;
@@ -27,7 +27,7 @@ use crate::runtime::{
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
     PermissionWiring, SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
-    discover_skills, resolve_workspace_trust, shutdown_plugins,
+    discover_skills, resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -243,7 +243,7 @@ async fn build_chat_agent_with_default_config(
         }
     };
 
-    let (app, agent) = match attach_chat_session(
+    let (app, agent, session_title) = match attach_chat_session(
         app,
         agent,
         chat.session,
@@ -261,30 +261,10 @@ async fn build_chat_agent_with_default_config(
     let peer_session_id = app
         .session_id()
         .map_or_else(generate_session_id, str::to_owned);
-    let peer_handle = start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone());
+    let peer_handle =
+        start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
 
     Ok((agent, app, plugins, peer_handle))
-}
-
-fn start_peer_session_handle(
-    mailbox: Arc<AgentMailbox>,
-    session_id: String,
-    cwd: PathBuf,
-) -> Option<PeerSessionHandle> {
-    let registry = match PeerRegistry::default_registry() {
-        Ok(registry) => registry,
-        Err(err) => {
-            tracing::debug!(error = %err, "peer IPC disabled: failed to resolve registry path");
-            return None;
-        }
-    };
-    match PeerSessionHandle::start(registry, mailbox, ROOT_PEER_ID, session_id, cwd, None) {
-        Ok(handle) => Some(handle),
-        Err(err) => {
-            tracing::warn!(error = %err, "failed to start cross-process peer IPC listener");
-            None
-        }
-    }
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -423,9 +403,9 @@ fn attach_chat_session(
     session: crate::SessionArgs,
     wire_model: &str,
     workdir: &std::path::Path,
-) -> Result<(App, Agent)> {
+) -> Result<(App, Agent, Option<String>)> {
     let Some(session_mode) = session.to_mode() else {
-        return Ok((app, agent));
+        return Ok((app, agent, None));
     };
     let store = open_session_store(session.session_db)?;
     let session_ctx = SessionContext {
@@ -439,7 +419,7 @@ fn attach_chat_session(
     }
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
-    Ok((app, agent))
+    Ok((app, agent, Some(active.title)))
 }
 
 #[cfg(test)]
@@ -1084,7 +1064,7 @@ mod tests {
             Message::user("prior prompt"),
             Message::assistant("prior reply"),
         ];
-        let (app, agent) = attach_chat_session(
+        let (app, agent, title) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
             SessionArgs {
@@ -1098,10 +1078,11 @@ mod tests {
         .expect("attach_chat_session should resume existing session");
 
         assert_eq!(app.session_id(), Some("session-42"));
+        assert_eq!(title.as_deref(), Some("Chat resume"));
         assert_eq!(app.messages(), expected.as_slice());
         assert_eq!(agent.session().map(|(_, id)| id), Some("session-42"));
 
-        let (ephemeral_app, ephemeral_agent) = attach_chat_session(
+        let (ephemeral_app, ephemeral_agent, ephemeral_title) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
             ephemeral_session_args(),
@@ -1110,6 +1091,7 @@ mod tests {
         )
         .expect("ephemeral attach_chat_session should succeed");
         assert_eq!(ephemeral_app.session_id(), None);
+        assert_eq!(ephemeral_title, None);
         assert_eq!(ephemeral_app.messages(), []);
         assert!(ephemeral_agent.session().is_none());
     }

@@ -531,7 +531,7 @@ Response:
 
 ### `host/list_peers`
 
-Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order. Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached. When other live `ox` sessions are discovered, `sessions` provides structured metadata for each session (`peer_id`, `session_id`, `pid`, `cwd`, and optional `repo_root` and `title`); `sessions` is omitted when empty.
+Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order. Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached. When other live `ox` sessions are discovered, `sessions` provides structured metadata for each session (`peer_id`, `session_id`, `pid`, `cwd`, and optional `repo_root` and `title`). `sessions` is omitted when empty.
 
 Request:
 

@@ -162,10 +162,7 @@ impl Tool for ListPeersTool {
         lines.extend(peer_list.local);
         for session in peer_list.sessions {
             let repo = session
-                .repo_root
-                .as_deref()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
+                .repo_name()
                 .map(|name| format!("repo: {name}, "))
                 .unwrap_or_default();
             let title = session

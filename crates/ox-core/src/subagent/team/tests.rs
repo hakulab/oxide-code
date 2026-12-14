@@ -292,6 +292,10 @@ async fn spawn_teammate_rejects_invalid_and_duplicate_names() {
         team.spawn_teammate("*", SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName("*".to_owned()))
     );
+    assert_eq!(
+        team.spawn_teammate("session:abc123", SpawnSpec::new("hi", dir.path())),
+        Err(SpawnError::InvalidTeammateName("session:abc123".to_owned()))
+    );
 
     team.spawn_teammate("alice", SpawnSpec::new("hi", dir.path()))
         .unwrap();
@@ -463,17 +467,4 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
             "second reply",
         ]
     );
-}
-
-#[test]
-fn spawn_teammate_rejects_reserved_session_prefix() {
-    let dir = tempdir().unwrap();
-    let wire = Arc::new(ScriptedWire::from_turns([]));
-    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
-    let team = TeamHandle::new(spawner);
-
-    let err = team
-        .spawn_teammate("session:abc123", SpawnSpec::new("hi", dir.path()))
-        .expect_err("session: prefix must be rejected");
-    assert!(matches!(err, SpawnError::InvalidTeammateName(name) if name == "session:abc123"));
 }

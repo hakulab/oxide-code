@@ -1164,12 +1164,22 @@ async fn wait_for_mailbox_notify(notify: Option<&Notify>) {
     }
 }
 
+fn prune_injected_peer_mail(app: &App, active_turn: &mut ActiveTurn) {
+    let injected = std::mem::take(&mut active_turn.peer_steering_injected);
+    if injected > 0
+        && let Some(mailbox) = app.mailbox()
+    {
+        mailbox.prune_inbox_prefix(ROOT_PEER_ID, injected);
+    }
+}
+
 fn handle_agent_event(
     maybe_agent: Option<AgentEvent>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
 ) -> (bool, Vec<PeerMessage>) {
     let Some(event) = maybe_agent else {
+        prune_injected_peer_mail(app, active_turn);
         active_turn.stream = None;
         active_turn.steering = None;
         active_turn.cancel = None;
@@ -1235,23 +1245,19 @@ fn handle_agent_event(
         AgentEvent::Compacted { .. } => {}
 
         AgentEvent::Done { .. } => {
-            let injected = active_turn.peer_steering_injected;
+            prune_injected_peer_mail(app, active_turn);
             active_turn.stream = None;
             active_turn.steering = None;
             active_turn.cancel = None;
             active_turn.clear_turn_metrics();
             app.set_active_steering(None);
             if let Some(mailbox) = app.mailbox() {
-                let mut inbox = mailbox.drain_inbox(ROOT_PEER_ID);
-                if injected > 0 {
-                    let drop_count = injected.min(inbox.len());
-                    inbox.drain(..drop_count);
-                }
-                pending_mail = inbox;
+                pending_mail = mailbox.drain_inbox(ROOT_PEER_ID);
             }
         }
 
         AgentEvent::Error(_) => {
+            prune_injected_peer_mail(app, active_turn);
             let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
             record_turn_usage(
                 app,

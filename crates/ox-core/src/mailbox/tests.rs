@@ -585,3 +585,76 @@ async fn peer_registry_prunes_stale_entries_on_dead_pid_and_refused_socket() {
         "connection-refused socket should be pruned"
     );
 }
+
+#[test]
+fn rebind_and_replay_forwards_unread_mail_while_preserving_inbox_until_pruned() {
+    let mailbox = AgentMailbox::new();
+    let (tx1, _rx1) = steering_channel();
+    _ = mailbox.register("bob", tx1);
+
+    let first = mailbox.send("alice", "bob", "first unread").unwrap();
+    let second = mailbox.send("alice", "bob", "second unread").unwrap();
+
+    let (tx2, mut rx2) = steering_channel();
+    mailbox.rebind_and_replay("bob", tx2);
+
+    let (replayed_first, mode1) = rx2.try_recv().expect("first unread replayed");
+    assert_eq!(mode1, SteeringMode::Queue);
+    assert_eq!(replayed_first.text, "[Message from alice]: first unread");
+    let (replayed_second, mode2) = rx2.try_recv().expect("second unread replayed");
+    assert_eq!(mode2, SteeringMode::Queue);
+    assert_eq!(replayed_second.text, "[Message from alice]: second unread");
+
+    mailbox.prune_inbox_prefix("bob", 1);
+    assert_eq!(mailbox.drain_inbox("bob"), vec![second]);
+    assert_eq!(first.body, "first unread");
+}
+
+#[tokio::test]
+async fn peer_session_handle_cleanup_preserves_newer_same_id_record() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (tx, _rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx);
+
+    let handle_old = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "shared-session",
+        dir.path().to_path_buf(),
+        Some("Old".to_owned()),
+    )
+    .expect("start handle_old");
+
+    let record_path = registry.record_path("shared-session");
+    let socket_path = handle_old.record().socket_path.clone();
+
+    let mut newer = handle_old.record().clone();
+    newer.started_at_ms += 1;
+    newer.title = Some("Newer".to_owned());
+    std::fs::write(
+        &record_path,
+        serde_json::to_vec(&newer).expect("serialize newer record"),
+    )
+    .expect("overwrite record with newer handle metadata");
+
+    handle_old.shutdown().await;
+
+    assert!(
+        record_path.exists(),
+        "older handle shutdown must not unlink newer session's record"
+    );
+    assert!(
+        socket_path.exists(),
+        "older handle shutdown must not unlink newer session's socket"
+    );
+    let on_disk = registry
+        .read_record("shared-session")
+        .expect("read newer record")
+        .expect("newer record should remain on disk");
+    assert_eq!(on_disk.started_at_ms, newer.started_at_ms);
+    assert_eq!(on_disk.title.as_deref(), Some("Newer"));
+}

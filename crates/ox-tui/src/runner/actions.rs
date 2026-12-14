@@ -20,6 +20,7 @@ use tokio::sync::mpsc;
 use super::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
     LoopContext, LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
+    prune_injected_peer_mail,
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -120,7 +121,10 @@ where
             args,
             *ctx.terminal_size,
         ),
-        AppAction::InterruptTurn => ctx.active_turn.cancel_and_clear(),
+        AppAction::InterruptTurn => {
+            prune_injected_peer_mail(ctx.app, ctx.active_turn);
+            ctx.active_turn.cancel_and_clear();
+        }
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
             let size = ctx.terminal.size()?;
@@ -145,7 +149,7 @@ fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
 ) {
     let (tx, rx) = steering_channel();
     if let Some(mailbox) = app.mailbox() {
-        _ = mailbox.rebind_and_drain(ROOT_PEER_ID, tx.clone());
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
     }
     start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
 }
@@ -212,10 +216,7 @@ async fn handle_list_peers(app: &mut App) {
         lines.push("**Live ox sessions**".to_owned());
         for session in &peer_list.sessions {
             let repo = session
-                .repo_root
-                .as_deref()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
+                .repo_name()
                 .map(|name| format!("repo `{name}`, "))
                 .unwrap_or_default();
             let title = session

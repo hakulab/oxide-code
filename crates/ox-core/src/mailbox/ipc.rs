@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
-    atomic_write_private, ensure_private_dir, list_files_with_extension, set_private_file_mode,
+    atomic_write_private, ensure_private_dir, list_files_with_extension, read_optional,
+    set_private_file_mode,
 };
 use ox_sys::process::is_pid_alive;
 use ox_sys::xdg;
@@ -59,6 +60,17 @@ pub struct PeerSenderMeta {
     pub title: Option<String>,
 }
 
+impl PeerSenderMeta {
+    /// Returns the basename of [`Self::repo_root`] as UTF-8, if detected.
+    #[must_use]
+    pub fn repo_name(&self) -> Option<&str> {
+        self.repo_root
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
+    }
+}
+
 /// Persisted discovery record for a running `ox` session peer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerSessionRecord {
@@ -85,6 +97,15 @@ impl PeerSessionRecord {
     #[must_use]
     pub fn peer_id(&self) -> String {
         format!("{SESSION_PEER_PREFIX}{}", self.session_id)
+    }
+
+    /// Returns the basename of [`Self::repo_root`] as UTF-8, if detected.
+    #[must_use]
+    pub fn repo_name(&self) -> Option<&str> {
+        self.repo_root
+            .as_deref()
+            .and_then(Path::file_name)
+            .and_then(std::ffi::OsStr::to_str)
     }
 
     /// Converts this registry record into the plugin protocol [`PeerSessionInfo`] DTO.
@@ -197,10 +218,8 @@ impl PeerRegistry {
             return Ok(None);
         }
         let path = self.record_path(session_id);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(err) => return Err(err),
+        let Some(content) = read_optional(&path)? else {
+            return Ok(None);
         };
         serde_json::from_str(&content)
             .map(Some)
@@ -487,8 +506,18 @@ impl PeerSessionHandle {
     }
 
     fn cleanup_files(&self) {
-        _ = fs::remove_file(&self.record_path);
-        _ = fs::remove_file(&self.record.socket_path);
+        let owned = matches!(
+            read_optional(&self.record_path),
+            Ok(Some(raw))
+                if serde_json::from_str::<PeerSessionRecord>(&raw).is_ok_and(|record| {
+                    record.pid == self.record.pid
+                        && record.started_at_ms == self.record.started_at_ms
+                })
+        );
+        if owned {
+            _ = fs::remove_file(&self.record_path);
+            _ = fs::remove_file(&self.record.socket_path);
+        }
     }
 }
 

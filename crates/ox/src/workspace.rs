@@ -13,7 +13,7 @@ use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
-use ox_core::mailbox::AgentMailbox;
+use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::prompt::PromptSection;
@@ -235,6 +235,28 @@ impl WorkspaceRuntime {
             agent = agent.with_attachment_resolver(resolver);
         }
         agent
+    }
+}
+
+pub(crate) fn start_peer_session_handle(
+    mailbox: Arc<AgentMailbox>,
+    session_id: String,
+    cwd: PathBuf,
+    title: Option<String>,
+) -> Option<PeerSessionHandle> {
+    let registry = match PeerRegistry::default_registry() {
+        Ok(registry) => registry,
+        Err(err) => {
+            tracing::debug!(error = %err, "peer IPC disabled: failed to resolve registry path");
+            return None;
+        }
+    };
+    match PeerSessionHandle::start(registry, mailbox, ROOT_PEER_ID, session_id, cwd, title) {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to start cross-process peer IPC listener");
+            None
+        }
     }
 }
 

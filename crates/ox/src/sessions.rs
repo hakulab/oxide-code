@@ -42,6 +42,8 @@ pub(crate) struct SessionContext<'a> {
 pub(crate) struct ActiveSession {
     /// Session identifier being created or resumed.
     pub(crate) id: String,
+    /// Human-readable session title.
+    pub(crate) title: String,
     /// Previously stored messages loaded for this session.
     pub(crate) prior_messages: Vec<Message>,
 }
@@ -80,16 +82,16 @@ pub(crate) fn prepare_session(
                 .get_session(id)
                 .with_context(|| format!("failed to load session {id}"))?
                 .with_context(|| format!("session not found: {id}"))?;
-            resume_session(store, session.id, &mut stderr)
+            resume_session(store, session.id, session.title, &mut stderr)
         }
         SessionMode::Continue => {
-            let id = latest_session_id(store, "no sessions found to continue")?;
-            resume_session(store, id, &mut stderr)
+            let session = latest_session(store, "no sessions found to continue")?;
+            resume_session(store, session.id, session.title, &mut stderr)
         }
         SessionMode::Fork(source_id) => fork_session(store, source_id, &mut stderr),
         SessionMode::ForkLatest => {
-            let id = latest_session_id(store, "no sessions found to fork")?;
-            fork_session(store, &id, &mut stderr)
+            let session = latest_session(store, "no sessions found to fork")?;
+            fork_session(store, &session.id, &mut stderr)
         }
     }
 }
@@ -108,6 +110,7 @@ fn create_session(
     writeln!(stderr, "[session] created {id}")?;
     Ok(ActiveSession {
         id,
+        title,
         prior_messages: Vec::new(),
     })
 }
@@ -131,20 +134,27 @@ fn derive_session_title(prompt: &str) -> String {
 fn resume_session(
     store: &SessionStore,
     id: String,
+    title: String,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
     let prior_messages = load_hydrated_active_messages(store, &id)?;
     writeln!(stderr, "[session] resumed {id}")?;
-    Ok(ActiveSession { id, prior_messages })
+    Ok(ActiveSession {
+        id,
+        title,
+        prior_messages,
+    })
 }
 
-fn latest_session_id(store: &SessionStore, empty_error: &str) -> Result<String> {
+fn latest_session(
+    store: &SessionStore,
+    empty_error: &str,
+) -> Result<ox_core::session::SessionRecord> {
     store
         .list_sessions()
         .context("failed to list sessions")?
         .into_iter()
         .next()
-        .map(|session| session.id)
         .with_context(|| empty_error.to_owned())
 }
 
@@ -153,14 +163,14 @@ fn fork_session(
     source_id: &str,
     stderr: &mut dyn Write,
 ) -> Result<ActiveSession> {
-    let new_id = store
+    let forked = store
         .fork_session(source_id, ForkPoint::Head)
-        .with_context(|| format!("failed to fork session {source_id}"))?
-        .id;
-    let prior_messages = load_hydrated_active_messages(store, &new_id)?;
-    writeln!(stderr, "[session] forked {source_id} -> {new_id}")?;
+        .with_context(|| format!("failed to fork session {source_id}"))?;
+    let prior_messages = load_hydrated_active_messages(store, &forked.id)?;
+    writeln!(stderr, "[session] forked {source_id} -> {}", forked.id)?;
     Ok(ActiveSession {
-        id: new_id,
+        id: forked.id,
+        title: forked.title,
         prior_messages,
     })
 }
@@ -459,21 +469,13 @@ async fn run_sessions_live_in(
         .max()
         .unwrap_or(0)
         .max("PID".len());
-    let repo_names: Vec<String> = live
+    let repo_names: Vec<&str> = live
         .iter()
-        .map(|record| {
-            record
-                .repo_root
-                .as_deref()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
-                .unwrap_or("-")
-                .to_owned()
-        })
+        .map(|record| record.repo_name().unwrap_or("-"))
         .collect();
     let repo_width = repo_names
         .iter()
-        .map(String::len)
+        .map(|name| name.len())
         .max()
         .unwrap_or(0)
         .max("REPO".len());

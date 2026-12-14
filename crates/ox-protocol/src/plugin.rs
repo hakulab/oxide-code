@@ -1018,6 +1018,17 @@ pub struct PeerSessionInfo {
     pub title: Option<String>,
 }
 
+impl PeerSessionInfo {
+    /// Returns the basename of [`Self::repo_root`] as UTF-8, if detected.
+    #[must_use]
+    pub fn repo_name(&self) -> Option<&str> {
+        self.repo_root
+            .as_deref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+    }
+}
+
 /// Result returned by the host for a `host/list_peers` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]

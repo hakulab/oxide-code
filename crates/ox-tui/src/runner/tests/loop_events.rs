@@ -1722,3 +1722,64 @@ async fn run_loop_wakes_idle_agent_on_cross_process_peer_message() {
     handle_b.shutdown().await;
     handle_a.shutdown().await;
 }
+
+#[tokio::test]
+async fn run_loop_prunes_injected_peer_mail_on_error_and_interrupt_without_replay() {
+    use ox_core::agent::steering_channel;
+    use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (init_tx, _init_rx) = steering_channel();
+    let notify = mailbox.register(ROOT_PEER_ID, init_tx);
+    let mut app = test_app().with_mailbox(Arc::clone(&mailbox), notify);
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(80, 14, tx.clone(), |text| text.contains("turn boom"));
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    tx.send(Ok(Event::Key(key('a')))).expect("send prompt");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("submit prompt");
+
+    let mut turn_count = 0usize;
+    let send_mailbox = Arc::clone(&mailbox);
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_test_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _, _| {
+                turn_count += 1;
+                let msg = send_mailbox
+                    .send("teammate", ROOT_PEER_ID, "mid-turn update")
+                    .expect("send peer mail");
+                let injected = Message::user(msg.format_for_agent());
+                Box::pin(stream::iter([
+                    AgentEvent::SteeringInjected {
+                        message: injected,
+                        mode: SteeringMode::Queue,
+                    },
+                    AgentEvent::Error("turn boom".to_owned()),
+                ]))
+            },
+            |_| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("run_loop should finish on error")
+    .expect("run_loop should succeed");
+
+    assert_eq!(
+        turn_count, 1,
+        "injected peer mail must not replay after error"
+    );
+    assert_eq!(
+        mailbox.drain_inbox(ROOT_PEER_ID),
+        Vec::new(),
+        "injected peer mail should be pruned from inbox on error"
+    );
+}

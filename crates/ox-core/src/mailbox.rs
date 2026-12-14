@@ -51,10 +51,7 @@ impl PeerMessage {
     pub fn format_for_agent(&self) -> String {
         if let Some(meta) = &self.sender_meta {
             let repo_part = meta
-                .repo_root
-                .as_deref()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
+                .repo_name()
                 .map(|name| format!("repo: {name}, "))
                 .unwrap_or_default();
             format!(
@@ -183,6 +180,34 @@ impl AgentMailbox {
         };
         slot.steering = steering;
         slot.inbox.drain(..).collect()
+    }
+
+    /// Atomically replaces `peer_id`'s [`SteeringSender`] and replays any unread inbox messages
+    /// onto it with [`SteeringMode::Queue`] while keeping them in the inbox until confirmed
+    /// injected.
+    pub fn rebind_and_replay(&self, peer_id: &str, steering: SteeringSender) {
+        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let Some(slot) = inner.peers.get_mut(peer_id) else {
+            return;
+        };
+        slot.steering = steering;
+        for msg in &slot.inbox {
+            _ = slot
+                .steering
+                .send(msg.format_for_agent(), SteeringMode::Queue);
+        }
+    }
+
+    /// Removes up to `count` oldest unread messages from `peer_id`'s inbox.
+    pub fn prune_inbox_prefix(&self, peer_id: &str, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let mut inner = crate::lock_unpoisoned(&self.inner);
+        if let Some(slot) = inner.peers.get_mut(peer_id) {
+            let drop_count = count.min(slot.inbox.len());
+            slot.inbox.drain(..drop_count);
+        }
     }
 
     /// Removes `peer_id` and its unread inbox from the mailbox.
