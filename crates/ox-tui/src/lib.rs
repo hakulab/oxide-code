@@ -31,8 +31,8 @@ pub use hints::{
     PLUGIN_HINT_MAX_PRIORITY, STATE_KV_HINTS_KEY, sanitize_plugin_hint_text,
 };
 pub use input::command::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PermissionsCmd,
-    PluginCmd, PluginCommandRegistration, SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PluginCmd,
+    PluginCommandRegistration, SideChatCmd,
 };
 pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,

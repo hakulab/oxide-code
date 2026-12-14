@@ -1,6 +1,5 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +9,6 @@ use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle, ROOT_PEER_ID};
-use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::session::generate_session_id;
 use ox_core::skills::SkillRegistry;
@@ -27,7 +25,7 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    PermissionWiring, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
+    PluginReloadInputs, RuntimeWiring, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
     WorkspaceRuntime, build_tool_registry, discover_skills, resolve_workspace_trust,
     shutdown_plugins, start_peer_session_handle,
 };
@@ -38,17 +36,13 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
     let state_db_path = state_store_db_path(state_store.as_ref());
     let plugins = ws
-        .start_plugins(state_db_path.as_deref(), state_store.clone(), None)
+        .start_plugins(state_db_path.as_deref(), state_store, None)
         .await?;
-    if let Some(store) = &state_store {
-        plugins.host_callback.set_state_store(Arc::clone(store));
-    }
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
     let factory = AcpSessionFactory {
         ws,
         plugins,
-        state_store,
         explicit_system: acp.provider.system,
         cli_reasoning_effort: acp.provider.reasoning_effort,
         max_turns: acp.max_turns,
@@ -67,7 +61,6 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
 struct AcpSessionFactory {
     ws: WorkspaceRuntime,
     plugins: WorkspacePlugins,
-    state_store: Option<Arc<Mutex<StateStore>>>,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
     max_turns: Option<usize>,
@@ -118,15 +111,13 @@ impl AcpSessionFactory {
                 model_resolver,
                 profiles: Arc::new(profiles),
                 permission_handler: None,
-                state_store: self.state_store.clone(),
-                ephemeral_allowlist: None,
                 mailbox: None,
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
         self.plugins.host_callback.set_base_spawner(spawner.clone());
-        let mut agent = self.ws.build_agent(
+        let agent = self.ws.build_agent(
             workdir.clone(),
             trust_decision,
             agent_cfg,
@@ -134,9 +125,6 @@ impl AcpSessionFactory {
             skills,
             &self.plugins,
         );
-        if let Some(store) = &self.state_store {
-            agent = agent.with_state_store(Arc::clone(store));
-        }
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.set_workdir(workdir.clone());
@@ -154,7 +142,7 @@ struct WorkspacePluginReloader {
     skills: Arc<SkillRegistry>,
     state_db_path: Option<PathBuf>,
     explicit_system: Option<String>,
-    permissions: PermissionWiring,
+    runtime_wiring: RuntimeWiring,
     mailbox: Option<Arc<AgentMailbox>>,
     active_plugins: ActivePlugins,
 }
@@ -179,7 +167,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     skills: &self.skills,
                     state_db_path: self.state_db_path.as_deref(),
                     explicit_system: self.explicit_system.as_deref(),
-                    permissions: &self.permissions,
+                    runtime_wiring: &self.runtime_wiring,
                     mailbox: self.mailbox.clone(),
                 },
             )
@@ -232,7 +220,6 @@ async fn build_chat_agent_with_default_config(
     );
     let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
     let state_db_path = state_store_db_path(state_store.as_ref());
-    let ephemeral_allowlist = Arc::new(Mutex::new(HashSet::new()));
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
     let (compaction_confirm_handler, compaction_confirm_rx) = ox_tui::compaction_confirm_channel();
@@ -240,10 +227,9 @@ async fn build_chat_agent_with_default_config(
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
-    let permissions = PermissionWiring {
-        handler: Some(permission_handler),
+    let runtime_wiring = RuntimeWiring {
+        permission_handler: Some(permission_handler),
         state_store: state_store.clone(),
-        ephemeral_allowlist: Some(Arc::clone(&ephemeral_allowlist)),
     };
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());
@@ -255,7 +241,7 @@ async fn build_chat_agent_with_default_config(
             Arc::clone(&skills),
             state_db_path.as_deref(),
             Some(hint_tx),
-            permissions.clone(),
+            runtime_wiring.clone(),
             Some(Arc::clone(&mailbox)),
         )
         .await?;
@@ -266,14 +252,7 @@ async fn build_chat_agent_with_default_config(
     let host_callback = assembled.host_callback;
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(plugins.clone()));
 
-    let app = match build_chat_app(
-        &mut ws,
-        plugins.clone(),
-        hint_rx,
-        &skills,
-        state_store,
-        ephemeral_allowlist,
-    ) {
+    let app = match build_chat_app(&mut ws, plugins.clone(), hint_rx, &skills, state_store) {
         Ok(app) => app
             .with_permission_receiver(permission_rx)
             .with_compaction_confirm_receiver(compaction_confirm_rx)
@@ -316,7 +295,7 @@ async fn build_chat_agent_with_default_config(
         skills,
         state_db_path,
         explicit_system,
-        permissions,
+        runtime_wiring,
         mailbox: Some(mailbox),
         active_plugins: Arc::clone(&active_plugins),
     });
@@ -354,7 +333,6 @@ fn build_chat_app(
     hint_rx: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
     skills: &Arc<SkillRegistry>,
     state_store: Option<Arc<Mutex<StateStore>>>,
-    ephemeral_allowlist: EphemeralAllowlist,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
     let model = &ws.runtime.model;
@@ -369,7 +347,6 @@ fn build_chat_app(
             .with_plugins(plugins)
             .with_plugin_hint_receiver(hint_rx)
             .with_skills(skills)
-            .with_ephemeral_allowlist(ephemeral_allowlist)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         state_store,
         model,
@@ -570,7 +547,6 @@ mod tests {
                     prompt_sections: Vec::new(),
                     attachment_resolver: None,
                 },
-                state_store: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
                 max_turns: Some(DEFAULT_MAX_TURNS),
@@ -653,7 +629,6 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_resolver: None,
             },
-            state_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: Some(DEFAULT_MAX_TURNS),

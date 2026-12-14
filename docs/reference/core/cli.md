@@ -109,13 +109,6 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 - `ox mcp list [--json]`: List available MCP tools as tab-separated `<name>\t<description>` lines, or as formatted JSON with `--json`.
 - `ox mcp call <tool> [json]`: Call `<server>__<tool>` with a JSON object of arguments. When `[json]` is omitted or `-`, `ox` reads the JSON arguments from stdin (defaulting to `{}` when stdin is empty). Writes tool output to stdout and exits with a non-zero status on RPC or tool errors.
 
-### `ox permissions`
-
-Inspects and clears persisted tool permission allowlist rules stored in `$XDG_STATE_HOME/ox/state.db` (see [Permissions]). Accepts `--state-db <path>` globally.
-
-- `ox permissions list [--session <id> | --project <path>] [--tool <name>] [--json]`: List persisted allowlist rules as tab-separated `<id>\t<scope>\t<tool>\t<pattern>` lines, or as formatted JSON with `--json`.
-- `ox permissions clear <--session <id> | --project <path> | --all> [--tool <name>]`: Delete persisted allowlist rules matching the requested scope and optional tool filter.
-
 ### `ox plugin`
 
 Inspects and validates out-of-process stdio JSON-RPC plugins.
@@ -147,7 +140,6 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [ACP]: ../extensions/acp.md
 [Commands]: ../tui/commands.md
 [Keybindings]: ../tui/keybindings.md
-[Permissions]: permissions.md
 [Project Trust]: trust.md
 [provider-flags]: #provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping

@@ -36,44 +36,22 @@ pub struct PaletteEntry {
 /// User decision selected in [`Overlay::Permission`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionChoice {
-    /// Allow this single tool invocation.
-    AllowOnce,
-    /// Allow this tool and exact arguments for the current session.
-    AllowSession,
-    /// Allow this tool and exact arguments for the current project.
-    AllowProject,
+    /// Allow this tool invocation.
+    Allow,
     /// Deny this tool invocation.
     Deny,
 }
 
 impl PermissionChoice {
     /// Ordered choices shown in the permission confirmation overlay.
-    pub const ALL: [Self; 4] = [
-        Self::AllowOnce,
-        Self::AllowSession,
-        Self::AllowProject,
-        Self::Deny,
-    ];
+    pub const ALL: [Self; 2] = [Self::Allow, Self::Deny];
 
-    /// Advances selection to the next choice, wrapping around.
+    /// Toggles selection between [`Self::Allow`] and [`Self::Deny`].
     #[must_use]
-    pub const fn next(self) -> Self {
+    pub const fn toggle(self) -> Self {
         match self {
-            Self::AllowOnce => Self::AllowSession,
-            Self::AllowSession => Self::AllowProject,
-            Self::AllowProject => Self::Deny,
-            Self::Deny => Self::AllowOnce,
-        }
-    }
-
-    /// Moves selection to the previous choice, wrapping around.
-    #[must_use]
-    pub const fn prev(self) -> Self {
-        match self {
-            Self::AllowOnce => Self::Deny,
-            Self::AllowSession => Self::AllowOnce,
-            Self::AllowProject => Self::AllowSession,
-            Self::Deny => Self::AllowProject,
+            Self::Allow => Self::Deny,
+            Self::Deny => Self::Allow,
         }
     }
 }
@@ -101,7 +79,7 @@ pub enum Overlay {
         /// Currently highlighted choice (`true` = Yes, `false` = No).
         selected: bool,
     },
-    /// Four-choice tool permission confirmation prompt.
+    /// Binary tool permission confirmation prompt.
     Permission {
         /// Heading shown in the overlay border.
         title: String,
@@ -498,29 +476,19 @@ fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutco
 
 fn handle_permission_key(selected: &mut PermissionChoice, key: KeyEvent) -> Option<OverlayOutcome> {
     match key.code {
-        KeyCode::Left | KeyCode::BackTab => {
-            *selected = selected.prev();
-            None
-        }
-
-        KeyCode::Right | KeyCode::Tab => {
-            *selected = selected.next();
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Tab
+        | KeyCode::BackTab => {
+            *selected = selected.toggle();
             None
         }
 
         KeyCode::Char('y' | 'Y') => {
-            *selected = PermissionChoice::AllowOnce;
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
-        }
-
-        KeyCode::Char('s' | 'S') => {
-            *selected = PermissionChoice::AllowSession;
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
-        }
-
-        KeyCode::Char('p' | 'P') => {
-            *selected = PermissionChoice::AllowProject;
-            Some(OverlayOutcome::Permission(PermissionChoice::AllowProject))
+            *selected = PermissionChoice::Allow;
+            Some(OverlayOutcome::Permission(PermissionChoice::Allow))
         }
 
         KeyCode::Char('n' | 'N') => {
@@ -715,7 +683,7 @@ mod tests {
     use crossterm::event::KeyCode;
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
-    use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+    use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice};
     use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
 
@@ -773,6 +741,51 @@ mod tests {
         assert_eq!(
             overlay.handle_key(key('n')),
             Some(OverlayOutcome::Confirmed(false))
+        );
+    }
+
+    #[test]
+    fn permission_defaults_to_deny_toggles_and_handles_binary_shortcuts() {
+        let mut overlay = Overlay::permission("Permission Required", "Allow `bash`?");
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+        );
+
+        for nav in [
+            KeyCode::Left,
+            KeyCode::Right,
+            KeyCode::Up,
+            KeyCode::Down,
+            KeyCode::Tab,
+            KeyCode::BackTab,
+        ] {
+            assert_eq!(overlay.handle_key(key(nav)), None);
+        }
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+        );
+
+        assert_eq!(overlay.handle_key(key(KeyCode::Tab)), None);
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Permission(PermissionChoice::Allow))
+        );
+
+        assert_eq!(overlay.handle_key(key('s')), None);
+        assert_eq!(overlay.handle_key(key('p')), None);
+        assert_eq!(
+            overlay.handle_key(key('y')),
+            Some(OverlayOutcome::Permission(PermissionChoice::Allow))
+        );
+        assert_eq!(
+            overlay.handle_key(key('N')),
+            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+        );
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Esc)),
+            Some(OverlayOutcome::Dismissed)
         );
     }
 

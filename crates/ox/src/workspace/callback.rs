@@ -1,7 +1,7 @@
 //! Host callback implementation for workspace plugins.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, OnceLock, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
@@ -11,8 +11,8 @@ use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord};
 use ox_core::message::Message;
 use ox_core::permissions::{
-    EphemeralAllowlist, PermissionGateContext, evaluate_permission_request,
-    evaluate_tool_permission, format_permission_denied,
+    PermissionGateContext, evaluate_permission_request, evaluate_tool_permission,
+    format_permission_denied,
 };
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
@@ -20,7 +20,6 @@ use ox_core::plugin::{
     HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
     HostSendMessageResult, PluginHint, RpcError,
 };
-use ox_core::state::StateStore;
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, SpawnError,
 };
@@ -35,8 +34,6 @@ pub(crate) struct WorkspaceHostCallback {
     base_spawner: RwLock<Option<AgentSpawner>>,
     mailbox: RwLock<Option<Arc<AgentMailbox>>>,
     permission_handler: RwLock<Option<Arc<dyn PermissionHandler>>>,
-    state_store: RwLock<Option<Arc<Mutex<StateStore>>>>,
-    ephemeral_allowlist: RwLock<Option<EphemeralAllowlist>>,
     session_id: Arc<RwLock<Option<String>>>,
     wire: Arc<dyn Wire>,
     model: String,
@@ -59,8 +56,6 @@ impl WorkspaceHostCallback {
             base_spawner: RwLock::new(None),
             mailbox: RwLock::new(None),
             permission_handler: RwLock::new(None),
-            state_store: RwLock::new(None),
-            ephemeral_allowlist: RwLock::new(None),
             session_id: Arc::new(RwLock::new(None)),
             wire,
             model,
@@ -112,22 +107,6 @@ impl WorkspaceHostCallback {
         *guard = Some(handler);
     }
 
-    pub(crate) fn set_state_store(&self, store: Arc<Mutex<StateStore>>) {
-        let mut guard = self
-            .state_store
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(store);
-    }
-
-    pub(crate) fn set_ephemeral_allowlist(&self, allowlist: EphemeralAllowlist) {
-        let mut guard = self
-            .ephemeral_allowlist
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *guard = Some(allowlist);
-    }
-
     pub(crate) fn session_id_handle(&self) -> Arc<RwLock<Option<String>>> {
         Arc::clone(&self.session_id)
     }
@@ -141,20 +120,6 @@ impl WorkspaceHostCallback {
 
     fn permission_handler(&self) -> Option<Arc<dyn PermissionHandler>> {
         self.permission_handler
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn state_store(&self) -> Option<Arc<Mutex<StateStore>>> {
-        self.state_store
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    fn ephemeral_allowlist(&self) -> Option<EphemeralAllowlist> {
-        self.ephemeral_allowlist
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
@@ -202,15 +167,11 @@ impl WorkspaceHostCallback {
             .as_ref()
             .map(|runner| runner.without_plugin(plugin_name))
             .unwrap_or_default();
-        let state_store = self.state_store();
-        let ephemeral_allowlist = self.ephemeral_allowlist();
         let handler = self.permission_handler();
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             session_id: session_id.as_deref(),
             hooks: &hooks,
-            state_store: state_store.as_deref(),
-            ephemeral_session_allowlist: ephemeral_allowlist.as_deref(),
             handler: handler.as_deref(),
         };
         let outcome = evaluate_permission_request(
@@ -243,16 +204,12 @@ impl WorkspaceHostCallback {
             .as_ref()
             .map(|runner| runner.without_plugin(plugin_name))
             .unwrap_or_default();
-        let state_store = self.state_store();
-        let ephemeral_allowlist = self.ephemeral_allowlist();
         let handler = self.permission_handler();
 
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             session_id: session_id.as_deref(),
             hooks: &hooks,
-            state_store: state_store.as_deref(),
-            ephemeral_session_allowlist: ephemeral_allowlist.as_deref(),
             handler: handler.as_deref(),
         };
         let perm_outcome =
@@ -286,12 +243,6 @@ impl WorkspaceHostCallback {
             spawner = spawner.with_hooks(hooks).with_max_stop_blocks(0);
             if let Some(handler) = handler {
                 spawner = spawner.with_permission_handler(handler);
-            }
-            if let Some(store) = state_store {
-                spawner = spawner.with_state_store(store);
-            }
-            if let Some(allowlist) = ephemeral_allowlist {
-                spawner = spawner.with_ephemeral_allowlist(allowlist);
             }
             InvokeSubagentTool::new(spawner)
                 .execute(&ctx, invoke.arguments)
