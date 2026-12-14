@@ -19,8 +19,13 @@ use tokio::sync::mpsc;
 
 use super::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
+<<<<<<< HEAD
     LoopContext, LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
     prune_injected_peer_mail,
+=======
+    LoopContext, LoopControl, PluginCommandOutcome, PluginReloadOutcome, RunnerHost,
+    ShellCommandOutcome,
+>>>>>>> 60440ad0 (feat(core,tui,cli): auto-restart crashed plugins with backoff and add /plugin reload)
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -121,6 +126,7 @@ where
             args,
             *ctx.terminal_size,
         ),
+        AppAction::ReloadPlugins => handle_reload_plugins(ctx).await,
         AppAction::InterruptTurn => {
             prune_injected_peer_mail(ctx.app, ctx.active_turn);
             ctx.active_turn.cancel_and_clear();
@@ -881,5 +887,43 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                 outcome.plugin, outcome.command
             ));
         }
+    }
+}
+
+async fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let current_plugins = ctx.app.plugins().to_vec();
+    let outcome = ctx.host.on_reload_plugins(current_plugins).await;
+    apply_plugin_reload_outcome(ctx.app, outcome);
+    ctx.host.sync_context_metadata(ctx.app);
+}
+
+pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOutcome) {
+    let warnings = app.replace_plugins(outcome.plugins);
+    for warning in warnings {
+        app.push_system_message(warning);
+    }
+
+    let reloaded = app.plugins().len();
+    let failed = outcome.failed;
+    if reloaded == 0 && failed.is_empty() {
+        app.push_system_message("No plugins configured to reload.");
+    } else if failed.is_empty() {
+        let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+        app.push_system_message(format!("Reloaded {reloaded} {noun}."));
+    } else {
+        let details = failed
+            .iter()
+            .map(|(name, err)| format!("{name}: {err}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+        app.push_system_message(format!(
+            "Reloaded {reloaded} {noun}; {} failed ({details}).",
+            failed.len()
+        ));
     }
 }

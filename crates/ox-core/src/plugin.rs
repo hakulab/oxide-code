@@ -8,8 +8,8 @@ use std::ffi::OsStr;
 use std::fmt;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -18,6 +18,7 @@ pub use ox_jsonrpc::{
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::sync::Mutex as TokioMutex;
 use tokio_util::sync::CancellationToken;
 
 pub use self::protocol::{
@@ -109,10 +110,39 @@ impl<'a> ToolCallOptions<'a> {
     }
 }
 
+/// Maximum consecutive automatic restart attempts after a plugin process crashes.
+pub const MAX_PLUGIN_RESTART_ATTEMPTS: usize = 3;
+
+/// Default exponential backoff delays between consecutive automatic plugin restart attempts.
+pub const DEFAULT_RESTART_BACKOFFS: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(4),
+];
+
 struct PluginInitOptions<'a> {
     plugin_config: Value,
     state_db_path: Option<&'a Path>,
     timeout: Option<Duration>,
+}
+
+struct SpawnSource {
+    config: PluginConfig,
+    callback: Arc<dyn HostCallback>,
+    state_db_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone)]
+enum HealthState {
+    Healthy,
+    Unavailable { attempts: usize, last_error: String },
+    ShutDown,
+}
+
+struct TransportSlot {
+    generation: u64,
+    transport: Arc<PluginTransport>,
+    health: HealthState,
 }
 
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
@@ -121,7 +151,10 @@ pub struct PluginClient {
     negotiated: NegotiatedProtocol,
     timeout: Option<Duration>,
     next_id: AtomicU64,
-    transport: PluginTransport,
+    spawn_source: Option<SpawnSource>,
+    restart_backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
+    slot: StdMutex<TransportSlot>,
+    restart_lock: TokioMutex<()>,
 }
 
 impl fmt::Debug for PluginClient {
@@ -144,9 +177,14 @@ impl PluginClient {
         callback: Arc<dyn HostCallback>,
         state_db_path: Option<&Path>,
     ) -> Result<Self, PluginError> {
-        let transport = PluginTransport::spawn(config, state_db_path, callback)?;
+        let transport = PluginTransport::spawn(config, state_db_path, Arc::clone(&callback))?;
         Self::from_transport(
             transport,
+            Some(SpawnSource {
+                config: config.clone(),
+                callback,
+                state_db_path: state_db_path.map(Path::to_path_buf),
+            }),
             PluginInitOptions {
                 plugin_config: config.config.clone(),
                 state_db_path,
@@ -171,6 +209,7 @@ impl PluginClient {
         let transport = PluginTransport::from_io(reader, writer, callback);
         Self::from_transport(
             transport,
+            None,
             PluginInitOptions {
                 plugin_config,
                 state_db_path: None,
@@ -182,47 +221,35 @@ impl PluginClient {
 
     async fn from_transport(
         transport: PluginTransport,
+        spawn_source: Option<SpawnSource>,
         options: PluginInitOptions<'_>,
     ) -> Result<Self, PluginError> {
-        let plugin_config = if options.plugin_config.is_null() {
-            json!({})
-        } else {
-            options.plugin_config
-        };
-
-        let init_params = serde_json::to_value(InitializeParams {
-            protocol_version: PROTOCOL_VERSION,
-            supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
-            capabilities: HostCapabilities::v1_default(),
-            config: plugin_config,
-            state_db_path: options.state_db_path.map(Path::to_path_buf),
-        })?;
-
-        let init_result = transport
-            .send_request(RpcCall {
-                id: 1,
-                method: "initialize",
-                params: init_params,
-                timeout: Some(lifecycle_timeout(options.timeout)),
-                cancel: None,
-            })
-            .await?;
-        let manifest: PluginManifest = serde_json::from_value(init_result)?;
-        let negotiated = match negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, &manifest) {
-            Ok(negotiated) => negotiated,
-            Err(err) => {
-                transport.shutdown_child().await;
-                return Err(PluginError::IncompatibleProtocol(err));
-            }
-        };
+        let (manifest, negotiated) = initialize_transport(&transport, &options).await?;
 
         Ok(Self {
             manifest,
             negotiated,
             timeout: options.timeout,
             next_id: AtomicU64::new(2),
-            transport,
+            spawn_source,
+            restart_backoffs: DEFAULT_RESTART_BACKOFFS,
+            slot: StdMutex::new(TransportSlot {
+                generation: 0,
+                transport: Arc::new(transport),
+                health: HealthState::Healthy,
+            }),
+            restart_lock: TokioMutex::new(()),
         })
+    }
+
+    /// Overrides the exponential backoff delays used for automatic restarts after crashes.
+    #[must_use]
+    pub const fn with_restart_backoffs(
+        mut self,
+        backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
+    ) -> Self {
+        self.restart_backoffs = backoffs;
+        self
     }
 
     /// Returns the [`PluginManifest`] advertised by the plugin during `initialize`.
@@ -235,6 +262,64 @@ impl PluginClient {
         &self.negotiated
     }
 
+    /// Returns `true` if the plugin has been marked unavailable after repeated restart failures.
+    pub fn is_unavailable(&self) -> bool {
+        matches!(
+            crate::lock_unpoisoned(&self.slot).health,
+            HealthState::Unavailable { .. }
+        )
+    }
+
+    /// Returns the last restart failure reason if this plugin is currently marked unavailable.
+    pub fn unavailable_reason(&self) -> Option<String> {
+        match &crate::lock_unpoisoned(&self.slot).health {
+            HealthState::Unavailable { last_error, .. } => Some(last_error.clone()),
+            HealthState::Healthy | HealthState::ShutDown => None,
+        }
+    }
+
+    /// Immediately restarts a subprocess-backed plugin without waiting for backoff delays,
+    /// clearing any unavailable state on success.
+    pub async fn reload(&self) -> Result<(), PluginError> {
+        let Some(source) = &self.spawn_source else {
+            return Err(PluginError::Protocol(
+                "cannot reload stream-backed plugin without a spawn command".into(),
+            ));
+        };
+
+        let _restart_guard = self.restart_lock.lock().await;
+        let old_transport = {
+            let slot = crate::lock_unpoisoned(&self.slot);
+            if matches!(slot.health, HealthState::ShutDown) {
+                return Err(PluginError::Closed);
+            }
+            Arc::clone(&slot.transport)
+        };
+        old_transport.shutdown_child().await;
+
+        match self.spawn_and_init(source).await {
+            Ok(new_transport) => {
+                _ = self.install_restarted_transport(new_transport).await?;
+                Ok(())
+            }
+
+            Err(err) => {
+                let mut slot = crate::lock_unpoisoned(&self.slot);
+                if !matches!(slot.health, HealthState::ShutDown) {
+                    let attempts = match &slot.health {
+                        HealthState::Unavailable { attempts, .. } => *attempts,
+                        HealthState::Healthy | HealthState::ShutDown => 1,
+                    };
+                    slot.health = HealthState::Unavailable {
+                        attempts,
+                        last_error: err.to_string(),
+                    };
+                }
+                Err(err)
+            }
+        }
+    }
+
     /// Sends an arbitrary JSON-RPC request to the plugin with an optional per-call timeout
     /// override.
     pub async fn call_raw(
@@ -243,8 +328,9 @@ impl PluginClient {
         params: Value,
         timeout: Option<Duration>,
     ) -> Result<Value, PluginError> {
+        let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.transport
+        transport
             .send_request(RpcCall {
                 id,
                 method,
@@ -257,7 +343,8 @@ impl PluginClient {
 
     /// Sends an arbitrary JSON-RPC notification (no `id`, no reply expected) to the plugin.
     pub fn notify(&self, method: &str, params: Value) -> Result<(), PluginError> {
-        self.transport.send_notification(method, params)
+        let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
+        transport.send_notification(method, params)
     }
 
     /// Invokes a plugin tool via `tool/call` with optional working directory, caller metadata, and
@@ -390,9 +477,18 @@ impl PluginClient {
     /// Sends a graceful `shutdown` request to the plugin, closes stdin, and escalates to
     /// process-group termination if the child does not exit within the grace period.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
+        let _restart_guard = self.restart_lock.lock().await;
+        let transport = {
+            let mut slot = crate::lock_unpoisoned(&self.slot);
+            slot.health = HealthState::ShutDown;
+            Arc::clone(&slot.transport)
+        };
+        if transport.is_closed() {
+            transport.shutdown_child().await;
+            return Ok(());
+        }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let result = self
-            .transport
+        let result = transport
             .send_request(RpcCall {
                 id,
                 method: "shutdown",
@@ -401,7 +497,7 @@ impl PluginClient {
                 cancel: None,
             })
             .await;
-        self.transport.shutdown_child().await;
+        transport.shutdown_child().await;
         _ = result?;
         Ok(())
     }
@@ -416,17 +512,274 @@ impl PluginClient {
         params: Value,
         cancel: Option<&CancellationToken>,
     ) -> Result<Value, PluginError> {
+        let (generation, transport) = {
+            let slot = crate::lock_unpoisoned(&self.slot);
+            match &slot.health {
+                HealthState::Healthy => (slot.generation, Arc::clone(&slot.transport)),
+                HealthState::Unavailable {
+                    attempts,
+                    last_error,
+                } => {
+                    return Err(PluginError::Unavailable {
+                        plugin: self.manifest.name.clone(),
+                        attempts: *attempts,
+                        last_error: last_error.clone(),
+                    });
+                }
+                HealthState::ShutDown => return Err(PluginError::Closed),
+            }
+        };
+
+        if transport.is_closed() {
+            if self.spawn_source.is_none() {
+                return Err(PluginError::Closed);
+            }
+            let new_transport = self.ensure_restarted(generation, cancel).await?;
+            let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+            return new_transport
+                .send_request(RpcCall {
+                    id,
+                    method,
+                    params,
+                    timeout: self.timeout,
+                    cancel,
+                })
+                .await;
+        }
+
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.transport
+        match transport
             .send_request(RpcCall {
                 id,
                 method,
-                params,
+                params: params.clone(),
                 timeout: self.timeout,
                 cancel,
             })
             .await
+        {
+            Ok(value) => Ok(value),
+            Err(err) if is_restartable_transport_error(&err) && transport.is_closed() => {
+                if self.spawn_source.is_none() {
+                    return Err(err);
+                }
+                let new_transport = self.ensure_restarted(generation, cancel).await?;
+                let retry_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+                new_transport
+                    .send_request(RpcCall {
+                        id: retry_id,
+                        method,
+                        params,
+                        timeout: self.timeout,
+                        cancel,
+                    })
+                    .await
+            }
+            Err(err) => Err(err),
+        }
     }
+
+    async fn ensure_restarted(
+        &self,
+        failed_generation: u64,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<Arc<PluginTransport>, PluginError> {
+        let _restart_guard = tokio::select! {
+            biased;
+            () = crate::cancelled_or_pending(cancel) => return Err(PluginError::Cancelled),
+            guard = self.restart_lock.lock() => guard,
+        };
+
+        let old_transport = {
+            let slot = crate::lock_unpoisoned(&self.slot);
+            match &slot.health {
+                HealthState::ShutDown => return Err(PluginError::Closed),
+                HealthState::Unavailable {
+                    attempts,
+                    last_error,
+                } => {
+                    return Err(PluginError::Unavailable {
+                        plugin: self.manifest.name.clone(),
+                        attempts: *attempts,
+                        last_error: last_error.clone(),
+                    });
+                }
+                HealthState::Healthy => {
+                    if slot.generation != failed_generation && !slot.transport.is_closed() {
+                        return Ok(Arc::clone(&slot.transport));
+                    }
+                    Arc::clone(&slot.transport)
+                }
+            }
+        };
+
+        let Some(source) = &self.spawn_source else {
+            return Err(PluginError::Closed);
+        };
+
+        old_transport.shutdown_child().await;
+
+        let mut last_error = String::new();
+        for (idx, delay) in self.restart_backoffs.iter().copied().enumerate() {
+            let attempt = idx + 1;
+            tracing::warn!(
+                plugin = %self.manifest.name,
+                attempt,
+                max_attempts = MAX_PLUGIN_RESTART_ATTEMPTS,
+                delay_ms = delay.as_millis(),
+                "restarting crashed plugin"
+            );
+
+            if !delay.is_zero() {
+                tokio::select! {
+                    biased;
+                    () = crate::cancelled_or_pending(cancel) => return Err(PluginError::Cancelled),
+                    () = tokio::time::sleep(delay) => {}
+                }
+            } else if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(PluginError::Cancelled);
+            }
+
+            match self.spawn_and_init(source).await {
+                Ok(new_transport) => {
+                    let installed = self.install_restarted_transport(new_transport).await?;
+                    tracing::info!(
+                        plugin = %self.manifest.name,
+                        attempt,
+                        "plugin restarted successfully"
+                    );
+                    return Ok(installed);
+                }
+
+                Err(err) => {
+                    tracing::warn!(
+                        plugin = %self.manifest.name,
+                        attempt,
+                        max_attempts = MAX_PLUGIN_RESTART_ATTEMPTS,
+                        error = %err,
+                        "plugin restart attempt failed"
+                    );
+                    last_error = err.to_string();
+                }
+            }
+        }
+
+        let attempts = self.restart_backoffs.len();
+        {
+            let mut slot = crate::lock_unpoisoned(&self.slot);
+            if !matches!(slot.health, HealthState::ShutDown) {
+                slot.health = HealthState::Unavailable {
+                    attempts,
+                    last_error: last_error.clone(),
+                };
+            }
+        }
+
+        Err(PluginError::Unavailable {
+            plugin: self.manifest.name.clone(),
+            attempts,
+            last_error,
+        })
+    }
+
+    async fn install_restarted_transport(
+        &self,
+        new_transport: PluginTransport,
+    ) -> Result<Arc<PluginTransport>, PluginError> {
+        let new_transport = Arc::new(new_transport);
+        let shut_down = {
+            let mut slot = crate::lock_unpoisoned(&self.slot);
+            if matches!(slot.health, HealthState::ShutDown) {
+                true
+            } else {
+                slot.generation += 1;
+                slot.transport = Arc::clone(&new_transport);
+                slot.health = HealthState::Healthy;
+                false
+            }
+        };
+        if shut_down {
+            new_transport.shutdown_child().await;
+            return Err(PluginError::Closed);
+        }
+        Ok(new_transport)
+    }
+
+    async fn spawn_and_init(&self, source: &SpawnSource) -> Result<PluginTransport, PluginError> {
+        let transport = PluginTransport::spawn(
+            &source.config,
+            source.state_db_path.as_deref(),
+            Arc::clone(&source.callback),
+        )?;
+        let options = PluginInitOptions {
+            plugin_config: source.config.config.clone(),
+            state_db_path: source.state_db_path.as_deref(),
+            timeout: self.timeout,
+        };
+        _ = initialize_transport(&transport, &options).await?;
+        Ok(transport)
+    }
+}
+
+async fn initialize_transport(
+    transport: &PluginTransport,
+    options: &PluginInitOptions<'_>,
+) -> Result<(PluginManifest, NegotiatedProtocol), PluginError> {
+    let plugin_config = if options.plugin_config.is_null() {
+        json!({})
+    } else {
+        options.plugin_config.clone()
+    };
+
+    let init_params = serde_json::to_value(InitializeParams {
+        protocol_version: PROTOCOL_VERSION,
+        supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
+        capabilities: HostCapabilities::v1_default(),
+        config: plugin_config,
+        state_db_path: options.state_db_path.map(Path::to_path_buf),
+    })?;
+
+    let init_result = match transport
+        .send_request(RpcCall {
+            id: 1,
+            method: "initialize",
+            params: init_params,
+            timeout: Some(lifecycle_timeout(options.timeout)),
+            cancel: None,
+        })
+        .await
+    {
+        Ok(res) => res,
+        Err(err) => {
+            transport.shutdown_child().await;
+            return Err(err);
+        }
+    };
+    let manifest: PluginManifest = match serde_json::from_value(init_result) {
+        Ok(manifest) => manifest,
+        Err(err) => {
+            transport.shutdown_child().await;
+            return Err(PluginError::Serialize(err));
+        }
+    };
+    let negotiated = match negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, &manifest) {
+        Ok(negotiated) => negotiated,
+        Err(err) => {
+            transport.shutdown_child().await;
+            return Err(PluginError::IncompatibleProtocol(err));
+        }
+    };
+    Ok((manifest, negotiated))
+}
+
+const fn is_restartable_transport_error(err: &PluginError) -> bool {
+    matches!(
+        err,
+        PluginError::Closed
+            | PluginError::Io(_)
+            | PluginError::Serialize(_)
+            | PluginError::Protocol(_)
+    )
 }
 
 /// [`Tool`] adapter backed by a remote tool hosted in a [`PluginClient`].

@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
+use async_trait::async_trait;
 use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
@@ -16,8 +17,8 @@ use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 use ox_core::trust::TrustDecision;
 use ox_tui::{
-    App, Keymap, StatusLineConfig, Theme, TuiConfig, load_builtin_tui_preset, load_tui_preset_file,
-    parse_keybindings_table, resolve_tui_config,
+    App, Keymap, PluginReloadOutcome, PluginReloader, StatusLineConfig, Theme, TuiConfig,
+    load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
 };
 
 use crate::runtime::{
@@ -26,8 +27,9 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    PermissionWiring, SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
-    discover_skills, resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
+    PermissionWiring, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime,
+    build_tool_registry, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -150,24 +152,72 @@ impl AcpSessionFactory {
     }
 }
 
+type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
+
+struct WorkspacePluginReloader {
+    ws: Arc<WorkspaceRuntime>,
+    host_callback: Arc<WorkspaceHostCallback>,
+    skills: Arc<SkillRegistry>,
+    state_db_path: Option<PathBuf>,
+    explicit_system: Option<String>,
+    permissions: PermissionWiring,
+    mailbox: Option<Arc<AgentMailbox>>,
+    active_plugins: ActivePlugins,
+}
+
+#[async_trait]
+impl PluginReloader for WorkspacePluginReloader {
+    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome {
+        let old_plugins = {
+            let mut guard = self
+                .active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        let (plugins, failed) = self
+            .ws
+            .reload_plugins(
+                agent,
+                &old_plugins,
+                &self.host_callback,
+                &self.skills,
+                self.state_db_path.as_deref(),
+                self.explicit_system.as_deref(),
+                &self.permissions,
+                self.mailbox.clone(),
+            )
+            .await;
+        {
+            let mut guard = self
+                .active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone_from(&plugins);
+        }
+        PluginReloadOutcome { plugins, failed }
+    }
+}
+
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, plugins, peer_handle) = build_chat_agent(chat).await?;
+    let (agent, app, active_plugins, peer_handle) = build_chat_agent(chat).await?;
     let result = ox_tui::run_tui(agent, app).await;
     if let Some(handle) = peer_handle {
         handle.shutdown().await;
     }
-    shutdown_plugins(&plugins).await;
+    let latest_plugins = {
+        let mut guard = active_plugins
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    };
+    shutdown_plugins(&latest_plugins).await;
     result
 }
 
 async fn build_chat_agent(
     chat: ChatArgs,
-) -> Result<(
-    Agent,
-    App,
-    Vec<Arc<PluginClient>>,
-    Option<PeerSessionHandle>,
-)> {
+) -> Result<(Agent, App, ActivePlugins, Option<PeerSessionHandle>)> {
     build_chat_agent_with_default_config(chat, resolve_default_config_path(), true).await
 }
 
@@ -175,12 +225,7 @@ async fn build_chat_agent_with_default_config(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
     interactive: bool,
-) -> Result<(
-    Agent,
-    App,
-    Vec<Arc<PluginClient>>,
-    Option<PeerSessionHandle>,
-)> {
+) -> Result<(Agent, App, ActivePlugins, Option<PeerSessionHandle>)> {
     let mut ws =
         WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
     let skills = discover_skills(
@@ -201,28 +246,35 @@ async fn build_chat_agent_with_default_config(
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
     let (compaction_confirm_handler, compaction_confirm_rx) = ox_tui::compaction_confirm_channel();
+    let explicit_system = chat.workspace.provider.system;
     let agent_cfg = ws
         .runtime
-        .agent_config(chat.workspace.provider.system, chat.workspace.max_turns);
+        .agent_config(explicit_system.clone(), chat.workspace.max_turns);
+    let permissions = PermissionWiring {
+        handler: Some(permission_handler),
+        state_store: state_store.clone(),
+        ephemeral_allowlist: Some(Arc::clone(&ephemeral_allowlist)),
+    };
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
     let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
-    let (agent, plugins) = ws
+    let assembled = ws
         .assemble_agent(
             agent_cfg,
             Arc::clone(&skills),
             state_db_path.as_deref(),
             Some(hint_tx),
-            PermissionWiring {
-                handler: Some(permission_handler),
-                state_store: state_store.clone(),
-                ephemeral_allowlist: Some(Arc::clone(&ephemeral_allowlist)),
-            },
+            permissions.clone(),
             Some(Arc::clone(&mailbox)),
         )
         .await?;
-    let agent = agent.with_compaction_confirm_handler(compaction_confirm_handler);
+    let agent = assembled
+        .agent
+        .with_compaction_confirm_handler(compaction_confirm_handler);
+    let plugins = assembled.plugins;
+    let host_callback = assembled.host_callback;
+    let active_plugins: ActivePlugins = Arc::new(Mutex::new(plugins.clone()));
 
     let app = match build_chat_app(
         &mut ws,
@@ -261,10 +313,26 @@ async fn build_chat_agent_with_default_config(
     let peer_session_id = app
         .session_id()
         .map_or_else(generate_session_id, str::to_owned);
-    let peer_handle =
-        start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
+    let peer_handle = start_peer_session_handle(
+        Arc::clone(&mailbox),
+        peer_session_id,
+        ws.workdir.clone(),
+        session_title,
+    );
 
-    Ok((agent, app, plugins, peer_handle))
+    let reloader: Arc<dyn PluginReloader> = Arc::new(WorkspacePluginReloader {
+        ws: Arc::new(ws),
+        host_callback,
+        skills,
+        state_db_path,
+        explicit_system,
+        permissions,
+        mailbox: Some(mailbox),
+        active_plugins: Arc::clone(&active_plugins),
+    });
+    let app = app.with_plugin_reloader(reloader);
+
+    Ok((agent, app, active_plugins, peer_handle))
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -720,7 +788,7 @@ mod tests {
         assert_eq!(app.model(), builtin_model);
         assert_eq!(app.theme(), &Theme::default());
         assert!(app.context_window().is_some());
-        assert!(plugins.is_empty());
+        assert!(plugins.lock().expect("lock plugins").is_empty());
 
         let cfg_file = NamedTempFile::new().expect("create temp config");
         let cfg_toml = formatdoc! {r#"
@@ -791,7 +859,7 @@ mod tests {
                 cache_write: 3.0,
             })
         );
-        assert!(plugins.is_empty());
+        assert!(plugins.lock().expect("lock plugins").is_empty());
     }
 
     #[test]
@@ -988,14 +1056,15 @@ mod tests {
         .await
         .expect("build_chat_agent with plugins should succeed");
 
-        assert_eq!(plugins.len(), 1);
-        assert_eq!(plugins[0].manifest().name, "chat-plugin");
+        let clients = plugins.lock().expect("lock plugins").clone();
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].manifest().name, "chat-plugin");
         assert!(
             prompt_marker.exists(),
             "build_chat_agent should query plugin prompt/sections"
         );
 
-        shutdown_plugins(&plugins).await;
+        shutdown_plugins(&clients).await;
         assert!(
             shutdown_marker.exists(),
             "shutdown_plugins should cleanly shut down chat plugins"
@@ -1094,6 +1163,56 @@ mod tests {
         assert_eq!(ephemeral_title, None);
         assert_eq!(ephemeral_app.messages(), []);
         assert!(ephemeral_agent.session().is_none());
+    }
+
+    #[tokio::test]
+    async fn workspace_plugin_reloader_restarts_plugins_and_updates_active_list() {
+        let dir = TempDir::new().expect("create temp dir");
+        let prompt_marker = dir.path().join("prompt-queried");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
+
+        let (mut agent, mut app, active_plugins, peer_handle) =
+            build_chat_agent_with_default_config(
+                ChatArgs {
+                    workspace: WorkspaceArgs {
+                        provider: ProviderArgs {
+                            config: Some(cfg_file.path().to_path_buf()),
+                            ..ProviderArgs::default()
+                        },
+                        cwd: Some(dir.path().to_path_buf()),
+                        max_turns: Some(DEFAULT_MAX_TURNS),
+                        trust: false,
+                    },
+                    session: ephemeral_session_args(),
+                },
+                None,
+                false,
+            )
+            .await
+            .expect("build_chat_agent with plugins should succeed");
+
+        let reloader = app
+            .take_plugin_reloader()
+            .expect("chat app should attach WorkspacePluginReloader");
+        assert!(!shutdown_marker.exists());
+
+        let outcome = reloader.reload(&mut agent).await;
+        assert!(outcome.failed.is_empty(), "failures: {:?}", outcome.failed);
+        assert_eq!(outcome.plugins.len(), 1);
+        assert_eq!(outcome.plugins[0].manifest().name, "chat-plugin");
+        assert!(
+            shutdown_marker.exists(),
+            "reload should shut down the previous plugin instance"
+        );
+
+        let latest = active_plugins.lock().expect("lock active plugins").clone();
+        assert_eq!(latest.len(), 1);
+        assert_eq!(latest[0].manifest().name, "chat-plugin");
+        if let Some(handle) = peer_handle {
+            handle.shutdown().await;
+        }
+        shutdown_plugins(&latest).await;
     }
 
     fn ephemeral_session_args() -> SessionArgs {

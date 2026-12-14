@@ -15,7 +15,7 @@ use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::permissions::EphemeralAllowlist;
-use ox_core::plugin::{PluginClient, PluginHint};
+use ox_core::plugin::{PluginClient, PluginHint, PluginManager};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 pub(crate) use self::callback::WorkspaceHostCallback;
 use self::plugins::{
     PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver,
-    collect_plugin_prompt_sections, spawn_plugins_and_hooks,
+    collect_plugin_prompt_sections, spawn_plugins_and_hooks, spawn_plugins_best_effort,
 };
 pub(crate) use self::plugins::{
     SubagentWiring, build_tool_registry, fold_configured_plugins, resolve_effective_plugins,
@@ -50,6 +50,12 @@ pub(crate) struct WorkspacePlugins {
     pub(crate) clients: Vec<Arc<PluginClient>>,
     pub(crate) prompt_sections: Vec<PromptSection>,
     pub(crate) attachment_resolver: Option<Arc<AttachmentResolver>>,
+}
+
+pub(crate) struct AssembledAgent {
+    pub(crate) agent: Agent,
+    pub(crate) plugins: Vec<Arc<PluginClient>>,
+    pub(crate) host_callback: Arc<WorkspaceHostCallback>,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -131,7 +137,7 @@ impl WorkspaceRuntime {
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
         permissions: PermissionWiring,
         mailbox: Option<Arc<AgentMailbox>>,
-    ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
+    ) -> Result<AssembledAgent> {
         let plugins = self
             .start_plugins(state_db_path, permissions.state_store.clone(), hint_tx)
             .await?;
@@ -194,7 +200,98 @@ impl WorkspaceRuntime {
             agent = agent.with_ephemeral_allowlist(allowlist);
         }
 
-        Ok((agent, plugins.clients))
+        Ok(AssembledAgent {
+            agent,
+            plugins: plugins.clients,
+            host_callback: plugins.host_callback,
+        })
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "reload rewires agent, callback, skills, state DB, system prompt, and permissions in one atomic step"
+    )]
+    pub(crate) async fn reload_plugins(
+        &self,
+        agent: &mut Agent,
+        old_clients: &[Arc<PluginClient>],
+        host_callback: &Arc<WorkspaceHostCallback>,
+        skills: &Arc<SkillRegistry>,
+        state_db_path: Option<&Path>,
+        explicit_system: Option<&str>,
+        permissions: &PermissionWiring,
+        mailbox: Option<Arc<AgentMailbox>>,
+    ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
+        shutdown_plugins(old_clients).await;
+
+        let (clients, failed) = spawn_plugins_best_effort(
+            &self.runtime.extensions.plugins,
+            Arc::clone(host_callback),
+            state_db_path,
+        )
+        .await;
+
+        let mut hook_runner =
+            HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
+        if let Some(store) = permissions.state_store.clone() {
+            hook_runner = hook_runner.with_state_store(store);
+        }
+        host_callback.set_hooks(hook_runner.clone());
+
+        let profiles = Arc::new(self.runtime.subagent.profiles.clone());
+        let model_resolver = self
+            .runtime
+            .build_model_resolver(Arc::clone(&self.wire), agent.config().reasoning_effort);
+        let (tools, spawner) = build_tool_registry(
+            &clients,
+            skills,
+            self.runtime.active_profile.as_ref(),
+            SubagentWiring {
+                wire: &self.wire,
+                wire_model: &agent.config().model,
+                max_turns: agent.config().max_turns,
+                max_stop_blocks: agent.config().max_stop_blocks,
+                hooks: &hook_runner,
+                model_resolver,
+                profiles,
+                permission_handler: permissions.handler.clone(),
+                state_store: permissions.state_store.clone(),
+                ephemeral_allowlist: permissions.ephemeral_allowlist.clone(),
+                mailbox,
+            },
+        );
+        host_callback.set_tools(Arc::clone(&tools));
+        host_callback.set_base_spawner(spawner);
+
+        let prompt_sections =
+            collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
+        let (system, system_breakdown, system_refresher) =
+            build_system_prompt_and_refresher(SystemPromptInputs {
+                workdir: self.workdir.clone(),
+                trust: self.trust,
+                model: Some(agent.config().model.clone()),
+                instruction_files: self.runtime.extensions.instruction_files.clone(),
+                explicit_system: explicit_system.map(str::to_owned),
+                skills: Arc::clone(skills),
+                plugin_sections: prompt_sections,
+                prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
+            });
+
+        let attachment_resolver = build_attachment_resolver(
+            self.runtime.extensions.attachments.clone(),
+            self.runtime.model.catalog_model.clone(),
+            &clients,
+        );
+
+        agent.set_tools(tools);
+        agent.set_hooks(hook_runner);
+        agent.set_plugins(
+            (!clients.is_empty()).then(|| Arc::new(PluginManager::from_clients(clients.clone()))),
+        );
+        agent.set_attachment_resolver(attachment_resolver);
+        agent.set_system_prompt(system, system_breakdown, Some(system_refresher));
+
+        (clients, failed)
     }
 
     pub(crate) fn build_agent(

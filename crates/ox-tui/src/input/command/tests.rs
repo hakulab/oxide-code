@@ -6,7 +6,9 @@ use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
 use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 
-use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, SideChatCmd};
+use super::{
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, PluginCmd, SideChatCmd,
+};
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
@@ -744,5 +746,84 @@ async fn register_plugin_commands_validates_prequalified_and_does_not_alias_skip
         Some(CommandEffect::SystemMessage(
             "unknown command: /already (try /help)".into()
         ))
+    );
+}
+
+#[tokio::test]
+async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
+    let mut registry = CommandRegistry::with_builtins();
+    assert_eq!(
+        registry.dispatch_stateless("/plugin reload"),
+        Some(CommandEffect::Plugin(PluginCmd::Reload))
+    );
+    for invalid in ["/plugin", "/plugin status", "/plugin reload extra"] {
+        assert_eq!(
+            registry.dispatch_stateless(invalid),
+            Some(CommandEffect::SystemMessage("usage: /plugin reload".into())),
+            "input: {invalid}"
+        );
+    }
+
+    let dir = TempDir::new().expect("tempdir");
+    let skill_dir = dir.path().join("review");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join(SKILL_FILENAME),
+        indoc! {"
+            ---
+            name: review
+            description: Review code
+            user-invocable: true
+            ---
+            Review carefully.
+        "},
+    )
+    .expect("write skill");
+    let skills = Arc::new(SkillRegistry::discover(&[dir.path().to_path_buf()]));
+    assert_eq!(registry.register_skills(&skills), 1);
+
+    let alpha = mock_plugin("alpha", vec![plugin_cmd("review", "Alpha review")]).await;
+    let first = registry.register_plugin_commands(&[alpha]);
+    assert_eq!(first.registered, 1);
+    assert_eq!(first.warnings, Vec::<String>::new());
+
+    let beta = mock_plugin("beta", vec![plugin_cmd("review", "Beta review")]).await;
+    let contested = registry.register_plugin_commands(&[beta]);
+    assert_eq!(contested.registered, 1);
+    assert!(
+        contested
+            .warnings
+            .iter()
+            .any(|w| w.contains("bare `/review` disabled"))
+    );
+
+    registry.clear_plugin_commands();
+    assert!(
+        !registry
+            .specs()
+            .iter()
+            .any(|spec| matches!(spec.source, CommandSource::Plugin(_)))
+    );
+    assert_eq!(registry.plugin_aliases(), vec![]);
+
+    // Restoring skills re-registers `/review` as a skill command.
+    assert_eq!(registry.register_skills(&skills), 1);
+    assert!(matches!(
+        registry.dispatch_stateless("/review"),
+        Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains("Review carefully.")
+    ));
+
+    // Contested alias state was cleared, so a single plugin can reclaim `/review` cleanly.
+    let gamma = mock_plugin("gamma", vec![plugin_cmd("review", "Gamma review")]).await;
+    let fresh = registry.register_plugin_commands(&[gamma]);
+    assert_eq!(fresh.registered, 1);
+    assert_eq!(fresh.warnings, Vec::<String>::new());
+    assert_eq!(
+        registry.dispatch_stateless("/review"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "gamma".into(),
+            command: "review".into(),
+            args: String::new(),
+        })
     );
 }

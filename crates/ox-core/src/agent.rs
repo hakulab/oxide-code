@@ -452,6 +452,38 @@ impl Agent {
         &self.runtime.ephemeral_allowlist
     }
 
+    /// Replaces the [`ToolRegistry`] attached to this agent.
+    pub fn set_tools(&mut self, tools: Arc<ToolRegistry>) {
+        self.runtime.tools = tools;
+    }
+
+    /// Replaces the [`HookRunner`] attached to this agent.
+    pub fn set_hooks(&mut self, hooks: HookRunner) {
+        self.runtime.hooks = hooks;
+    }
+
+    /// Replaces the optional [`PluginManager`] attached to this agent.
+    pub fn set_plugins(&mut self, plugins: Option<Arc<PluginManager>>) {
+        self.runtime.plugins = plugins;
+    }
+
+    /// Replaces the optional [`AttachmentResolver`] attached to this agent.
+    pub fn set_attachment_resolver(&mut self, resolver: Option<Arc<AttachmentResolver>>) {
+        self.runtime.attachment_resolver = resolver;
+    }
+
+    /// Replaces the system prompt, optional token breakdown, and post-compaction refresher.
+    pub fn set_system_prompt(
+        &mut self,
+        system: Option<String>,
+        system_breakdown: Option<PromptTokenBreakdown>,
+        system_refresher: Option<SystemPromptRefresher>,
+    ) {
+        self.config.system = system;
+        self.config.system_breakdown = system_breakdown;
+        self.runtime.system_refresher = system_refresher;
+    }
+
     /// Updates the active session identifier on the tool context and, when attached, the
     /// [`SessionStore`] binding.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {

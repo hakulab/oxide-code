@@ -8,13 +8,17 @@ use ox_core::agent::{AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::compaction::CompactionError;
 use ox_core::hooks::HookInput;
 use ox_core::message::Message;
+use ox_core::plugin::PluginClient;
 use ox_core::session::{ForkPoint, SessionRecord, SessionStore};
 use ox_core::subagent::ForkedSession;
 use ratatui::Terminal;
 use ratatui::backend::{Backend, TestBackend};
 use tokio::sync::mpsc;
 
-use super::{CompactFuture, EditorOutcome, RunnerHost, SyncOutputBackend};
+use super::{
+    CompactFuture, EditorOutcome, PluginReloadOutcome, ReloadPluginsFuture, RunnerHost,
+    SyncOutputBackend,
+};
 use crate::app::App;
 use crate::test_support::{buffer_text, ctrl};
 
@@ -97,6 +101,8 @@ type BoxedFork<'a> = Box<
 >;
 type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>;
 type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
+type BoxedReloadPlugins<'a> =
+    Box<dyn FnMut(Vec<Arc<PluginClient>>) -> ReloadPluginsFuture<'a> + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
 type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
 
@@ -110,6 +116,7 @@ struct TestHost<'a, B: Backend> {
     fork_session: BoxedFork<'a>,
     switch_session: BoxedSwitch<'a>,
     on_compact: BoxedCompact<'a>,
+    on_reload_plugins: BoxedReloadPlugins<'a>,
     on_suspend: BoxedTerminalHook<'a, B>,
     on_resume: BoxedTerminalHook<'a, B>,
     on_prompt_wait: BoxedPromptWait<'a>,
@@ -127,6 +134,14 @@ impl<B: Backend> Default for TestHost<'_, B> {
             fork_session: Box::new(|_, _, _| Ok(None)),
             switch_session: Box::new(|_| anyhow::bail!("no session store configured")),
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
+            on_reload_plugins: Box::new(|plugins| {
+                Box::pin(async move {
+                    PluginReloadOutcome {
+                        plugins,
+                        failed: Vec::new(),
+                    }
+                })
+            }),
             on_suspend: Box::new(|_| Ok(())),
             on_resume: Box::new(|_| Ok(())),
             on_prompt_wait: Box::new(|_| {}),
@@ -198,6 +213,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_> {
         (self.on_compact)(focus, messages)
+    }
+
+    fn on_reload_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) -> ReloadPluginsFuture<'_> {
+        (self.on_reload_plugins)(plugins)
     }
 
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> anyhow::Result<()> {

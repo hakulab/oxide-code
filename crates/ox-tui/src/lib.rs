@@ -32,7 +32,7 @@ pub use hints::{
 };
 pub use input::command::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PermissionsCmd,
-    PluginCommandRegistration, SideChatCmd,
+    PluginCmd, PluginCommandRegistration, SideChatCmd,
 };
 pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,
@@ -63,7 +63,7 @@ pub use render::statusline::{
     StatusLineOutput, ThemeInput, parse_ansi_lines, render_statusline, run_statusline_command,
 };
 pub use render::ui::render;
-pub use runner::run_tui;
+pub use runner::{PluginReloadOutcome, PluginReloader, run_tui};
 pub use style::config::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig, TuiConfig,
     TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig, TuiMouseConfig,

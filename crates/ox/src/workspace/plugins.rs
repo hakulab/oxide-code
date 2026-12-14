@@ -342,6 +342,43 @@ async fn spawn_plugins(
     Ok(clients)
 }
 
+pub(super) async fn spawn_plugins_best_effort(
+    plugins: &[PluginConfig],
+    callback: Arc<WorkspaceHostCallback>,
+    state_db_path: Option<&Path>,
+) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
+    let mut clients = Vec::with_capacity(plugins.len());
+    let mut failed = Vec::new();
+
+    for plugin_cfg in plugins {
+        if !plugin_cfg.is_enabled() {
+            continue;
+        }
+        let scoped = Arc::new(ScopedHostCallback::new(
+            plugin_cfg.name.clone(),
+            Arc::clone(&callback),
+        ));
+        let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
+        match PluginClient::spawn(plugin_cfg, host_callback, state_db_path).await {
+            Ok(client) => {
+                scoped.set_manifest_name(client.manifest().name.clone());
+                clients.push(Arc::new(client));
+            }
+
+            Err(err) => {
+                tracing::warn!(
+                    plugin = %plugin_cfg.name,
+                    error = %err,
+                    "failed to start plugin during reload"
+                );
+                failed.push((plugin_cfg.name.clone(), err.to_string()));
+            }
+        }
+    }
+
+    (clients, failed)
+}
+
 pub(crate) async fn shutdown_plugins(clients: &[Arc<PluginClient>]) {
     for client in clients {
         _ = client.shutdown().await;

@@ -65,6 +65,18 @@ pub enum PluginError {
     /// Plugin closed stdout before replying to an in-flight request.
     #[error("plugin process closed connection unexpectedly")]
     Closed,
+    /// Plugin remained unavailable after repeated restart attempts.
+    #[error(
+        "plugin `{plugin}` is unavailable after {attempts} failed restart attempts (run `/plugin reload` to retry): {last_error}"
+    )]
+    Unavailable {
+        /// Plugin name.
+        plugin: String,
+        /// Number of consecutive failed restart attempts.
+        attempts: usize,
+        /// Error message from the most recent restart attempt.
+        last_error: String,
+    },
 }
 
 #[cfg(test)]

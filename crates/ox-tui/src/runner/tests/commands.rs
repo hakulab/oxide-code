@@ -21,11 +21,11 @@ use rustix::process::{Pid, test_kill_process};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::super::{
-    ActiveTurn, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, apply_clipboard_paste_outcome,
-    apply_compact_result, apply_plugin_command_outcome, copy_and_report_to, format_shell_output,
-    handle_agent_event, record_turn_usage, run_local_shell_command,
-    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
-    write_file_and_report,
+    ActiveTurn, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
+    apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
+    apply_plugin_reload_outcome, copy_and_report_to, format_shell_output, handle_agent_event,
+    record_turn_usage, run_local_shell_command, run_local_shell_command_with_cancel,
+    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
 };
 use super::TestHost;
 use crate::app::{App, TranscriptEntry};
@@ -1013,4 +1013,68 @@ async fn mock_command_plugin(
         .await
         .expect("connect mock command plugin"),
     )
+}
+
+#[tokio::test]
+async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_busy_guard() {
+    let mut app = App::new(TEST_MODEL);
+    apply_plugin_reload_outcome(&mut app, PluginReloadOutcome::default());
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "No plugins configured to reload.".into()
+        ))
+    );
+
+    let alpha = mock_command_plugin(
+        "alpha",
+        "hello",
+        PluginCommandOutput {
+            content: "hi".into(),
+            description: None,
+            mode: PluginCommandOutputMode::System,
+            view: None,
+        },
+    )
+    .await;
+    apply_plugin_reload_outcome(
+        &mut app,
+        PluginReloadOutcome {
+            plugins: vec![Arc::clone(&alpha)],
+            failed: Vec::new(),
+        },
+    );
+    assert_eq!(app.plugins().len(), 1);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System("Reloaded 1 plugin.".into()))
+    );
+
+    apply_plugin_reload_outcome(
+        &mut app,
+        PluginReloadOutcome {
+            plugins: vec![alpha],
+            failed: vec![("broken".into(), "spawn failed".into())],
+        },
+    );
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Reloaded 1 plugin; 1 failed (broken: spawn failed).".into()
+        ))
+    );
+
+    // `/plugin reload` is blocked while the agent is busy.
+    app.submit_user_message("working".into(), Vec::new());
+    app.set_input("/plugin reload".into());
+    let action = app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Enter,
+    ));
+    assert_eq!(action, None);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Cannot reload plugins while the agent is busy.".into()
+        ))
+    );
 }
