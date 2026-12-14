@@ -6,6 +6,7 @@ mod interactive;
 mod logging;
 mod mcp;
 mod permissions;
+mod plugin_test;
 mod runtime;
 mod sessions;
 #[cfg(test)]
@@ -42,6 +43,7 @@ use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::permissions::{open_state_store, run_permissions_clear, run_permissions_list};
+use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
     SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_show,
@@ -229,6 +231,12 @@ enum Command {
         #[arg(long, global = true)]
         state_db: Option<PathBuf>,
     },
+    /// Inspect and validate out-of-process plugins.
+    Plugin {
+        /// Plugin subcommand action.
+        #[command(subcommand)]
+        action: PluginCommand,
+    },
     /// Run the multi-turn agent loop and stream output.
     Run(RunArgs),
     /// Manage persisted conversation sessions.
@@ -289,6 +297,12 @@ enum SessionsCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// Run protocol conformance checks against a plugin executable or configured plugin name.
+    Test(PluginTestArgs),
+}
+
+#[derive(Debug, Subcommand)]
 enum PermissionsCommand {
     /// List persisted tool permission allowlist rules.
     List {
@@ -334,6 +348,7 @@ pub async fn run() -> Result<()> {
             | Command::Doctor(_)
             | Command::Mcp { .. }
             | Command::Permissions { .. }
+            | Command::Plugin { .. }
             | Command::Run(_)
             | Command::Sessions { .. },
         ) => logging::LogMode::Headless,
@@ -352,6 +367,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Permissions { action, state_db }) => {
             run_permissions_command(action, state_db, std::io::stdout())
         }
+        Some(Command::Plugin { action }) => match action {
+            PluginCommand::Test(args) => run_plugin_test(args, std::io::stdout()).await,
+        },
         Some(Command::Run(args)) => run_headless(args).await,
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())

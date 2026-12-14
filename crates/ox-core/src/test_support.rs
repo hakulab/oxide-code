@@ -761,6 +761,9 @@ pub(crate) fn test_manifest(name: &str) -> PluginManifest {
     PluginManifest {
         name: name.into(),
         version: "0.1.0".into(),
+        protocol_version: None,
+        supported_protocol_versions: Vec::new(),
+        capabilities: crate::plugin::PluginCapabilities::default(),
         tools: Vec::new(),
         commands: Vec::new(),
         hooks: Vec::new(),

@@ -843,6 +843,9 @@ mod tests {
             ScriptedPlugin::new(PluginManifest {
                 name: "ox-plugin-guard".into(),
                 version: "0.1.0".into(),
+                protocol_version: None,
+                supported_protocol_versions: Vec::new(),
+                capabilities: ox_core::plugin::PluginCapabilities::default(),
                 tools: Vec::new(),
                 commands: Vec::new(),
                 hooks: vec![PluginHookSubscription {
@@ -1699,6 +1702,9 @@ mod tests {
             ScriptedPlugin::new(PluginManifest {
                 name: "ox-plugin-caller".into(),
                 version: "0.1.0".into(),
+                protocol_version: None,
+                supported_protocol_versions: Vec::new(),
+                capabilities: ox_core::plugin::PluginCapabilities::default(),
                 tools: Vec::new(),
                 commands: Vec::new(),
                 hooks: vec![PluginHookSubscription {

@@ -8,6 +8,7 @@ const DEFAULT_STATUS_SEPARATOR: &str = " · ";
 
 /// Serializable style slot passed to plugins in render and statusline contexts.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ThemeStyle {
     /// Foreground color (`#RRGGBB` hex or ANSI color name).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -61,6 +62,7 @@ impl ThemeStyle {
 
 /// Glyph capabilities and separator settings passed to plugins.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct GlyphsInput {
     /// Whether ASCII-only fallback glyphs should be used.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -85,41 +87,58 @@ impl Default for GlyphsInput {
 
 /// Semantic theme slots serialized to plugins inside [`RenderContextInput`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginThemeInput {
     /// Primary body foreground style.
+    #[serde(default)]
     pub fg: ThemeStyle,
     /// Muted / secondary metadata style.
+    #[serde(default)]
     pub muted: ThemeStyle,
     /// Neutral border and divider style.
+    #[serde(default)]
     pub border: ThemeStyle,
     /// Focused border / subtle accent style.
+    #[serde(default)]
     pub border_focused: ThemeStyle,
     /// Highlighted / active selection style.
+    #[serde(default)]
     pub selected: ThemeStyle,
     /// View title and prominent KPI value style.
+    #[serde(default)]
     pub title: ThemeStyle,
     /// Section heading style.
+    #[serde(default)]
     pub heading: ThemeStyle,
     /// Accent / highlight bar style.
+    #[serde(default)]
     pub accent: ThemeStyle,
     /// Link / secondary accent style.
+    #[serde(default)]
     pub link: ThemeStyle,
     /// Table header row style.
+    #[serde(default)]
     pub table_header: ThemeStyle,
     /// Table horizontal rule border style.
+    #[serde(default)]
     pub table_border: ThemeStyle,
     /// Healthy / success semantic style.
+    #[serde(default)]
     pub ok: ThemeStyle,
     /// Caution / warning semantic style.
+    #[serde(default)]
     pub warn: ThemeStyle,
     /// Error / critical semantic style.
+    #[serde(default)]
     pub error: ThemeStyle,
     /// Informational notice semantic style.
+    #[serde(default)]
     pub info: ThemeStyle,
 }
 
 /// Pre-rendered ANSI SGR prefixes corresponding to [`PluginThemeInput`] slots.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct AnsiPalette {
     /// Reset SGR sequence (`\x1b[0m`).
     pub reset: String,
@@ -187,6 +206,7 @@ impl AnsiPalette {
 
 /// Frontend render context forwarded in `PluginCommandContext::render`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct RenderContextInput {
     /// Available body width in display columns (excluding shell horizontal padding).
     pub width: u16,
@@ -202,6 +222,7 @@ pub struct RenderContextInput {
 
 /// Interactive filter preset shown in a plugin view header.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ViewFilter {
     /// Stable filter identifier.
     pub id: String,
@@ -214,6 +235,7 @@ pub struct ViewFilter {
 
 /// Single pre-rendered tab inside a [`PluginViewPayload`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ViewTab {
     /// Optional stable tab identifier (defaults to `tab-<idx>` on the host when omitted).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,6 +255,7 @@ pub struct ViewTab {
 
 /// Wire payload for a fullscreen plugin view returned in `PluginCommandOutput::view`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginViewPayload {
     /// Human-readable view title.
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -259,6 +282,7 @@ pub struct PluginViewPayload {
 
 /// Model metadata passed in [`StatusLineInput`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ModelInput {
     /// Active wire model identifier.
     pub id: String,
@@ -269,6 +293,7 @@ pub struct ModelInput {
 
 /// Context window usage passed in [`StatusLineInput`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ContextInput {
     /// Latest-turn context tokens used.
     pub used_tokens: u64,
@@ -278,6 +303,7 @@ pub struct ContextInput {
 
 /// Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ThemeInput {
     /// Status bar background and default foreground.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -316,6 +342,7 @@ pub struct ThemeInput {
 
 /// JSON payload sent to `ox-plugin-statusline` `render` calls and `statusline.command` stdin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct StatusLineInput {
     /// Active working directory path.
     #[serde(default)]
@@ -369,6 +396,7 @@ impl StatusLineInput {
 
 /// Rendered statusline output returned by `ox-plugin-statusline` `render` RPC calls.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct StatusLineOutput {
     /// ANSI SGR-styled lines to render in the status bar.
     pub lines: Vec<String>,

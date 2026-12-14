@@ -1,17 +1,19 @@
 //! Plugin protocol re-exports from [`ox_protocol::plugin`] and host-side [`PluginError`].
 
 pub use ox_protocol::plugin::{
-    AttachmentConvertParams, CANCEL_REQUEST_METHOD, CancelRequestParams, CompactionRpcResult,
-    DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
-    HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult, HostCompleteParams,
+    AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
+    CommandInvokeParams, CommandListResult, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
+    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
+    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
     HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    HostSendMessageResult, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
-    REQUEST_CANCELLED, ReasoningEffort, SessionContextSnapshot, ToolCallParams, ToolCallResult,
-    ToolDefinition,
+    HostSendMessageResult, InitializeParams, NegotiatedProtocol, OX_STATE_DB_ENV, PROTOCOL_VERSION,
+    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
+    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot,
+    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use thiserror::Error;
 
@@ -43,6 +45,9 @@ pub enum PluginError {
     /// Malformed or unexpected JSON-RPC message.
     #[error("plugin protocol error: {0}")]
     Protocol(String),
+    /// Host and plugin could not agree on a shared protocol version.
+    #[error("{0}")]
+    IncompatibleProtocol(#[from] ProtocolVersionMismatch),
     /// JSON-RPC error response returned by the plugin.
     #[error("plugin RPC error ({code}): {message}")]
     Rpc {

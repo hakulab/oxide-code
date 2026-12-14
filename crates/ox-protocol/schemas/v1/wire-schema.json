@@ -1,0 +1,4008 @@
+{
+  "AnsiPalette": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Pre-rendered ANSI SGR prefixes corresponding to [`PluginThemeInput`] slots.",
+    "properties": {
+      "accent": {
+        "description": "Accent / highlight bar SGR prefix.",
+        "type": "string"
+      },
+      "bold": {
+        "description": "Bold SGR sequence (`\\x1b[1m`).",
+        "type": "string"
+      },
+      "border": {
+        "description": "Neutral border SGR prefix.",
+        "type": "string"
+      },
+      "border_focused": {
+        "description": "Focused border SGR prefix.",
+        "type": "string"
+      },
+      "dim": {
+        "description": "Dim SGR sequence (`\\x1b[2m`).",
+        "type": "string"
+      },
+      "error": {
+        "description": "Error / critical SGR prefix.",
+        "type": "string"
+      },
+      "fg": {
+        "description": "Primary body foreground SGR prefix.",
+        "type": "string"
+      },
+      "heading": {
+        "description": "Section heading SGR prefix.",
+        "type": "string"
+      },
+      "info": {
+        "description": "Informational notice SGR prefix.",
+        "type": "string"
+      },
+      "link": {
+        "description": "Link / secondary accent SGR prefix.",
+        "type": "string"
+      },
+      "muted": {
+        "description": "Muted / secondary metadata SGR prefix.",
+        "type": "string"
+      },
+      "ok": {
+        "description": "Healthy / success SGR prefix.",
+        "type": "string"
+      },
+      "reset": {
+        "description": "Reset SGR sequence (`\\x1b[0m`).",
+        "type": "string"
+      },
+      "selected": {
+        "description": "Highlighted / active selection SGR prefix.",
+        "type": "string"
+      },
+      "table_border": {
+        "description": "Table border SGR prefix.",
+        "type": "string"
+      },
+      "table_header": {
+        "description": "Table header row SGR prefix.",
+        "type": "string"
+      },
+      "title": {
+        "description": "View title SGR prefix.",
+        "type": "string"
+      },
+      "warn": {
+        "description": "Caution / warning SGR prefix.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "reset",
+      "bold",
+      "dim",
+      "fg",
+      "muted",
+      "border",
+      "border_focused",
+      "selected",
+      "title",
+      "heading",
+      "accent",
+      "link",
+      "table_header",
+      "table_border",
+      "ok",
+      "warn",
+      "error",
+      "info"
+    ],
+    "title": "AnsiPalette",
+    "type": "object"
+  },
+  "AttachmentConvertParams": {
+    "$defs": {
+      "InputModality": {
+        "description": "Input media modality accepted by a model.",
+        "oneOf": [
+          {
+            "const": "text",
+            "description": "Plain text input.",
+            "type": "string"
+          },
+          {
+            "const": "image",
+            "description": "Raster or vector image input.",
+            "type": "string"
+          },
+          {
+            "const": "pdf",
+            "description": "PDF document input.",
+            "type": "string"
+          },
+          {
+            "const": "audio",
+            "description": "Audio input.",
+            "type": "string"
+          },
+          {
+            "const": "video",
+            "description": "Video input.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent to a plugin when converting an attachment via `attachment/convert`.",
+    "properties": {
+      "data_base64": {
+        "description": "Optional standard base64-encoded payload for in-memory or inline attachments.",
+        "type": ["string", "null"]
+      },
+      "filename": {
+        "description": "Optional original filename.",
+        "type": ["string", "null"]
+      },
+      "media_type": {
+        "description": "MIME media type of the input attachment (for example `application/pdf`).",
+        "type": "string"
+      },
+      "path": {
+        "description": "Optional path to a local file on disk (preferred for large files such as videos or PDFs).",
+        "type": ["string", "null"]
+      },
+      "target_modalities": {
+        "description": "Input modalities accepted by the target model so the plugin can tailor its output blocks.",
+        "items": {
+          "$ref": "#/$defs/InputModality"
+        },
+        "type": "array"
+      }
+    },
+    "required": ["media_type"],
+    "title": "AttachmentConvertParams",
+    "type": "object"
+  },
+  "AttachmentConvertResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `attachment/convert`.",
+    "properties": {
+      "blocks": {
+        "description": "Wire-neutral content blocks replacing the unsupported attachment.",
+        "items": true,
+        "type": "array"
+      }
+    },
+    "title": "AttachmentConvertResult",
+    "type": "object"
+  },
+  "CommandInvokeParams": {
+    "$defs": {
+      "PluginCommandContext": {
+        "description": "Runtime context passed to a plugin when invoking a slash command via `command/invoke`.",
+        "properties": {
+          "cwd": {
+            "description": "Active workspace directory, if any.",
+            "type": ["string", "null"]
+          },
+          "model": {
+            "description": "Active wire model identifier, if any.",
+            "type": ["string", "null"]
+          },
+          "provider": {
+            "description": "Active provider name, if any.",
+            "type": ["string", "null"]
+          },
+          "render": {
+            "description": "Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette)."
+          },
+          "session_context": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/SessionContextSnapshot"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional snapshot of the active session's context window breakdown."
+          },
+          "session_id": {
+            "description": "Active session identifier, if any.",
+            "type": ["string", "null"]
+          },
+          "state_db_path": {
+            "description": "Path to the host's SQLite state database, when backed by a file on disk.",
+            "type": ["string", "null"]
+          }
+        },
+        "type": "object"
+      },
+      "SessionContextSnapshot": {
+        "description": "Snapshot of the active session's context window utilization and message breakdown.",
+        "properties": {
+          "assistant_messages": {
+            "default": 0,
+            "description": "Number of assistant messages in the active conversation history.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "assistant_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by assistant text and tool call arguments.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "attachment_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by multimodal attachments.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "auto_compact_threshold_pct": {
+            "description": "Auto-compaction threshold percentage (`0..=100`), when enabled.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "compaction_summary_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by a leading compaction summary message.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "compaction_threshold_tokens": {
+            "description": "Effective auto-compaction threshold in tokens, when enabled and context window is known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "context_window": {
+            "description": "Configured model context window size in tokens, if known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "deferred_tools_loaded": {
+            "default": 0,
+            "description": "Number of deferred tool schemas currently loaded in the session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instructions_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and\nother non-skill, non-MCP sections).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "largest_tool_output": {
+            "description": "Tool name and estimated token size of the largest tool result in the session, if any.",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": ["array", "null"]
+          },
+          "latest_context_tokens": {
+            "default": 0,
+            "description": "Latest provider-reported context fill in tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mcp_index_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by MCP / tool index system prompt sections.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "description": "Active wire model identifier.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Active provider name, if any.",
+            "type": ["string", "null"]
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by reasoning and redacted reasoning blocks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_cache_read_tokens": {
+            "default": 0,
+            "description": "Cumulative prompt-cache read tokens reported across turns in the active session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_cache_write_tokens": {
+            "default": 0,
+            "description": "Cumulative prompt-cache write tokens reported across turns in the active session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "Active session identifier, if any.",
+            "type": ["string", "null"]
+          },
+          "session_input_tokens": {
+            "default": 0,
+            "description": "Cumulative uncached input tokens reported across turns in the active session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skills_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by the `skills` system prompt section.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "system_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by the active system prompt.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_count": {
+            "default": 0,
+            "description": "Number of registered tools exposed to the model.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_output_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by tool result outputs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_result_count": {
+            "default": 0,
+            "description": "Number of tool result blocks in the active conversation history.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_schema_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by active tool JSON schemas.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by user text turns.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_turns": {
+            "default": 0,
+            "description": "Number of human user turns in the active conversation history.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["model"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent to a plugin when invoking a slash command via `command/invoke`.",
+    "properties": {
+      "args": {
+        "default": "",
+        "description": "Raw argument string supplied after the command name.",
+        "type": "string"
+      },
+      "context": {
+        "$ref": "#/$defs/PluginCommandContext",
+        "default": {},
+        "description": "Runtime session and frontend render context."
+      },
+      "name": {
+        "description": "Command name (without leading slash).",
+        "type": "string"
+      }
+    },
+    "required": ["name"],
+    "title": "CommandInvokeParams",
+    "type": "object"
+  },
+  "CommandListResult": {
+    "$defs": {
+      "PluginCommand": {
+        "description": "Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.",
+        "properties": {
+          "arguments": {
+            "description": "Optional argument declarations accepted by `command/invoke`.",
+            "items": {
+              "$ref": "#/$defs/PluginCommandArg"
+            },
+            "type": "array"
+          },
+          "default_keybinding": {
+            "description": "Optional default keybinding hint.",
+            "type": ["string", "null"]
+          },
+          "description": {
+            "description": "Short description shown in command palettes or help output.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Command name (without leading slash).",
+            "type": "string"
+          }
+        },
+        "required": ["name", "description"],
+        "type": "object"
+      },
+      "PluginCommandArg": {
+        "description": "Argument declaration for a plugin-provided slash command.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": ["string", "null"]
+          },
+          "name": {
+            "description": "Argument name.",
+            "type": "string"
+          },
+          "required": {
+            "description": "Whether the argument must be supplied when invoking the command.",
+            "type": "boolean"
+          }
+        },
+        "required": ["name"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `command/list`.",
+    "properties": {
+      "commands": {
+        "default": [],
+        "description": "Slash commands currently provided by the plugin.",
+        "items": {
+          "$ref": "#/$defs/PluginCommand"
+        },
+        "type": "array"
+      }
+    },
+    "title": "CommandListResult",
+    "type": "object"
+  },
+  "CompactionRpcParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent to a compaction plugin via `compaction/compact`.",
+    "properties": {
+      "active_skills": {
+        "description": "Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.",
+        "type": ["string", "null"]
+      },
+      "cwd": {
+        "description": "Active workspace directory used for prompt resolution and `{{cwd}}` rendering.",
+        "type": ["string", "null"]
+      },
+      "focus": {
+        "description": "Optional user-supplied focus instructions.",
+        "type": ["string", "null"]
+      },
+      "hook_guidance": {
+        "description": "Optional guidance injected by `PreCompact` hooks.",
+        "type": ["string", "null"]
+      },
+      "messages": {
+        "description": "Older conversation messages selected for summarization.",
+        "items": true,
+        "type": "array"
+      },
+      "model": {
+        "default": "",
+        "description": "Active wire model identifier.",
+        "type": "string"
+      },
+      "previous_summary": {
+        "description": "Prior compaction summary when performing an incremental compaction.",
+        "type": ["string", "null"]
+      },
+      "prompt_file": {
+        "description": "Optional custom compaction prompt file path from `[compaction].prompt_file`.",
+        "type": ["string", "null"]
+      },
+      "prompt_override": {
+        "description": "Optional inline compaction prompt override from `[compaction].prompt`.",
+        "type": ["string", "null"]
+      },
+      "trigger": {
+        "default": "",
+        "description": "Compaction trigger (`\"manual\"` or `\"auto\"`).",
+        "type": "string"
+      }
+    },
+    "required": ["messages"],
+    "title": "CompactionRpcParams",
+    "type": "object"
+  },
+  "CompactionRpcResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a compaction plugin in response to `compaction/compact`.",
+    "properties": {
+      "summary": {
+        "description": "Summarized conversation body replacing the compacted prefix.",
+        "type": "string"
+      }
+    },
+    "required": ["summary"],
+    "title": "CompactionRpcResult",
+    "type": "object"
+  },
+  "ContextInput": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Context window usage passed in [`StatusLineInput`].",
+    "properties": {
+      "used_tokens": {
+        "description": "Latest-turn context tokens used.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "window_size": {
+        "description": "Maximum context window size in tokens, when known.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      }
+    },
+    "required": ["used_tokens"],
+    "title": "ContextInput",
+    "type": "object"
+  },
+  "DisplayBlock": {
+    "$defs": {
+      "DisplayField": {
+        "description": "Key-value pair rendered inside [`DisplayBlock::Fields`].",
+        "properties": {
+          "key": {
+            "description": "Field label.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Single-line field value.",
+            "type": "string"
+          }
+        },
+        "required": ["key", "value"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Semantic content block inside [`ToolDisplay`].",
+    "oneOf": [
+      {
+        "description": "Syntax-highlighted source or structured text snippet.",
+        "properties": {
+          "content": {
+            "description": "Raw code body.",
+            "type": "string"
+          },
+          "lang": {
+            "description": "Optional language identifier (typically a lowercase file extension).",
+            "type": ["string", "null"]
+          },
+          "omitted_lines": {
+            "description": "Optional count of lines omitted when `truncated` is `true`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "start_line": {
+            "description": "Optional 1-indexed starting line number.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "title": {
+            "description": "Optional heading for the block.",
+            "type": ["string", "null"]
+          },
+          "truncated": {
+            "description": "Whether `content` was truncated for display.",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "code",
+            "type": "string"
+          }
+        },
+        "required": ["type", "content"],
+        "type": "object"
+      },
+      {
+        "description": "Unified diff showing file edits.",
+        "properties": {
+          "additions": {
+            "description": "Optional count of added lines.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "content": {
+            "description": "Unified diff body.",
+            "type": "string"
+          },
+          "deletions": {
+            "description": "Optional count of deleted lines.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "lang": {
+            "description": "Optional language identifier for the edited file.",
+            "type": ["string", "null"]
+          },
+          "omitted_lines": {
+            "description": "Optional count of lines omitted when `truncated` is `true`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "path": {
+            "description": "Optional file path associated with the diff.",
+            "type": ["string", "null"]
+          },
+          "truncated": {
+            "description": "Whether `content` was truncated for display.",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "diff",
+            "type": "string"
+          }
+        },
+        "required": ["type", "content"],
+        "type": "object"
+      },
+      {
+        "description": "Markdown document or formatted notes.",
+        "properties": {
+          "content": {
+            "description": "Markdown body.",
+            "type": "string"
+          },
+          "omitted_lines": {
+            "description": "Optional count of lines omitted when `truncated` is `true`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "title": {
+            "description": "Optional heading for the block.",
+            "type": ["string", "null"]
+          },
+          "truncated": {
+            "description": "Whether `content` was truncated for display.",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "markdown",
+            "type": "string"
+          }
+        },
+        "required": ["type", "content"],
+        "type": "object"
+      },
+      {
+        "description": "Structured key-value metadata table.",
+        "properties": {
+          "fields": {
+            "description": "Ordered key-value entries.",
+            "items": {
+              "$ref": "#/$defs/DisplayField"
+            },
+            "type": "array"
+          },
+          "title": {
+            "description": "Optional heading for the block.",
+            "type": ["string", "null"]
+          },
+          "type": {
+            "const": "fields",
+            "type": "string"
+          }
+        },
+        "required": ["type"],
+        "type": "object"
+      },
+      {
+        "description": "Plain preformatted text output (for example stdout or stderr).",
+        "properties": {
+          "content": {
+            "description": "Plain text body.",
+            "type": "string"
+          },
+          "is_error": {
+            "description": "Whether the text represents an error stream (such as stderr).",
+            "type": "boolean"
+          },
+          "omitted_lines": {
+            "description": "Optional count of lines omitted when `truncated` is `true`.",
+            "format": "uint",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "title": {
+            "description": "Optional heading for the block.",
+            "type": ["string", "null"]
+          },
+          "truncated": {
+            "description": "Whether `content` was truncated for display.",
+            "type": "boolean"
+          },
+          "type": {
+            "const": "text",
+            "type": "string"
+          }
+        },
+        "required": ["type", "content"],
+        "type": "object"
+      }
+    ],
+    "title": "DisplayBlock"
+  },
+  "DisplayField": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Key-value pair rendered inside [`DisplayBlock::Fields`].",
+    "properties": {
+      "key": {
+        "description": "Field label.",
+        "type": "string"
+      },
+      "value": {
+        "description": "Single-line field value.",
+        "type": "string"
+      }
+    },
+    "required": ["key", "value"],
+    "title": "DisplayField",
+    "type": "object"
+  },
+  "GlyphsInput": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Glyph capabilities and separator settings passed to plugins.",
+    "properties": {
+      "ascii": {
+        "description": "Whether ASCII-only fallback glyphs should be used.",
+        "type": "boolean"
+      },
+      "nerd": {
+        "description": "Whether Nerd Font icons are active.",
+        "type": "boolean"
+      },
+      "status_separator": {
+        "default": " · ",
+        "description": "Separator placed between adjacent plain-mode segments.",
+        "type": "string"
+      }
+    },
+    "title": "GlyphsInput",
+    "type": "object"
+  },
+  "HookErrorPolicy": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+    "oneOf": [
+      {
+        "const": "allow",
+        "description": "Fail open and allow the operation to proceed (default).",
+        "type": "string"
+      },
+      {
+        "const": "block",
+        "description": "Fail closed and block the operation as if the hook exited with code `2`.",
+        "type": "string"
+      }
+    ],
+    "title": "HookErrorPolicy"
+  },
+  "HookEvent": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Lifecycle event at which a command or plugin hook executes.",
+    "oneOf": [
+      {
+        "const": "SessionStart",
+        "description": "Fired when an agent session starts.",
+        "type": "string"
+      },
+      {
+        "const": "UserPromptSubmit",
+        "description": "Fired before a user prompt is sent to the model. May block or inject context.",
+        "type": "string"
+      },
+      {
+        "const": "PreToolUse",
+        "description": "Fired before a tool call executes. May block, modify input, or inject context.",
+        "type": "string"
+      },
+      {
+        "const": "PermissionRequest",
+        "description": "Fired to decide whether a tool call is permitted. May allow, deny, or ask.",
+        "type": "string"
+      },
+      {
+        "const": "PostToolUse",
+        "description": "Fired after a tool call finishes executing.",
+        "type": "string"
+      },
+      {
+        "const": "PreCompact",
+        "description": "Fired before conversation compaction runs. May inject compaction guidance.",
+        "type": "string"
+      },
+      {
+        "const": "SubagentStop",
+        "description": "Fired when a spawned subagent finishes executing.",
+        "type": "string"
+      },
+      {
+        "const": "TurnEnd",
+        "description": "Fired after each model turn completes.",
+        "type": "string"
+      },
+      {
+        "const": "Stop",
+        "description": "Fired when the agent loop finishes.",
+        "type": "string"
+      },
+      {
+        "const": "PromptWait",
+        "description": "Fired when the interactive UI transitions to waiting for user input.",
+        "type": "string"
+      },
+      {
+        "const": "SessionEnd",
+        "description": "Fired when an agent session ends.",
+        "type": "string"
+      }
+    ],
+    "title": "HookEvent"
+  },
+  "HookSpecificOutput": {
+    "$defs": {
+      "PermissionDecision": {
+        "description": "Decision returned by a permission hook or fallback permission handler.",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Allow the tool call to proceed without prompting.",
+            "type": "string"
+          },
+          {
+            "const": "deny",
+            "description": "Deny and block the tool call.",
+            "type": "string"
+          },
+          {
+            "const": "ask",
+            "description": "Defer to user approval or the fallback permission handler.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Optional structured output parsed from a hook's stdout JSON or `hook/invoke` response.",
+    "properties": {
+      "additionalContext": {
+        "description": "Optional additional context or system message from the hook.",
+        "type": ["string", "null"]
+      },
+      "permissionDecision": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PermissionDecision"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional permission decision (honored on [`HookEvent::PermissionRequest`])."
+      },
+      "permissionDecisionReason": {
+        "description": "Optional human-readable reason for [`Self::permission_decision`].",
+        "type": ["string", "null"]
+      },
+      "updatedInput": {
+        "description": "Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`])."
+      }
+    },
+    "title": "HookSpecificOutput",
+    "type": "object"
+  },
+  "HostAskPermissionParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/ask_permission` callback request.",
+    "properties": {
+      "arguments": {
+        "description": "Tool arguments being evaluated."
+      },
+      "reason": {
+        "description": "Optional human-readable reason for the request.",
+        "type": ["string", "null"]
+      },
+      "tool_name": {
+        "description": "Name of the tool requesting permission.",
+        "type": "string"
+      }
+    },
+    "required": ["tool_name", "arguments"],
+    "title": "HostAskPermissionParams",
+    "type": "object"
+  },
+  "HostAskPermissionResult": {
+    "$defs": {
+      "PermissionDecision": {
+        "description": "Decision returned by a permission hook or fallback permission handler.",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Allow the tool call to proceed without prompting.",
+            "type": "string"
+          },
+          {
+            "const": "deny",
+            "description": "Deny and block the tool call.",
+            "type": "string"
+          },
+          {
+            "const": "ask",
+            "description": "Defer to user approval or the fallback permission handler.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/ask_permission` callback request.",
+    "properties": {
+      "decision": {
+        "$ref": "#/$defs/PermissionDecision",
+        "description": "Permission decision rendered by the host."
+      },
+      "reason": {
+        "description": "Optional human-readable explanation for the decision.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["decision"],
+    "title": "HostAskPermissionResult",
+    "type": "object"
+  },
+  "HostCapabilities": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Host-side capabilities advertised to a plugin during `initialize`.",
+    "properties": {
+      "cancellation": {
+        "description": "Whether the host sends `$/cancelRequest` notifications for cancelled in-flight RPCs.",
+        "type": "boolean"
+      },
+      "host_callbacks": {
+        "description": "Standardized `host/*` callback methods handled by the host.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "title": "HostCapabilities",
+    "type": "object"
+  },
+  "HostCompleteParams": {
+    "$defs": {
+      "ReasoningEffort": {
+        "description": "Wire-neutral reasoning effort level requested from a model.",
+        "oneOf": [
+          {
+            "const": "off",
+            "description": "Disable reasoning / thinking.",
+            "type": "string"
+          },
+          {
+            "const": "low",
+            "description": "Low reasoning budget for fast responses.",
+            "type": "string"
+          },
+          {
+            "const": "medium",
+            "description": "Balanced reasoning budget.",
+            "type": "string"
+          },
+          {
+            "const": "high",
+            "description": "Deep reasoning budget.",
+            "type": "string"
+          },
+          {
+            "const": "xhigh",
+            "description": "Extra-high reasoning budget.",
+            "type": "string"
+          },
+          {
+            "const": "max",
+            "description": "Maximum reasoning budget supported by the provider.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/complete` callback request.",
+    "properties": {
+      "max_tokens": {
+        "description": "Optional maximum output token limit.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "model": {
+        "description": "Optional model key or wire model identifier override.",
+        "type": ["string", "null"]
+      },
+      "profile": {
+        "description": "Optional named model profile resolved from `[profiles]` in host configuration.",
+        "type": ["string", "null"]
+      },
+      "prompt": {
+        "description": "User prompt sent to the model.",
+        "type": "string"
+      },
+      "reasoning_effort": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ReasoningEffort"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional reasoning effort level override."
+      },
+      "system": {
+        "description": "Optional system prompt override for the completion.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["prompt"],
+    "title": "HostCompleteParams",
+    "type": "object"
+  },
+  "HostCompleteResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/complete` callback request.",
+    "properties": {
+      "content": {
+        "description": "Text generated by the model.",
+        "type": "string"
+      }
+    },
+    "required": ["content"],
+    "title": "HostCompleteResult",
+    "type": "object"
+  },
+  "HostInvokeToolParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/invoke_tool` callback request.",
+    "properties": {
+      "arguments": {
+        "description": "JSON arguments passed to the tool."
+      },
+      "name": {
+        "description": "Name of the registered host tool to invoke.",
+        "type": "string"
+      }
+    },
+    "required": ["name", "arguments"],
+    "title": "HostInvokeToolParams",
+    "type": "object"
+  },
+  "HostInvokeToolResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/invoke_tool` callback request.",
+    "properties": {
+      "content": {
+        "description": "Text output returned by the tool.",
+        "type": "string"
+      },
+      "is_error": {
+        "description": "Whether the tool reported an error.",
+        "type": "boolean"
+      }
+    },
+    "required": ["content"],
+    "title": "HostInvokeToolResult",
+    "type": "object"
+  },
+  "HostListPeersParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/list_peers` callback request.",
+    "title": "HostListPeersParams",
+    "type": "object"
+  },
+  "HostListPeersResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/list_peers` callback request.",
+    "properties": {
+      "peers": {
+        "description": "Registered peer identifiers in deterministic sorted order.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": ["peers"],
+    "title": "HostListPeersResult",
+    "type": "object"
+  },
+  "HostLogLevel": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Log severity for standardized `host/log` callbacks.",
+    "oneOf": [
+      {
+        "const": "trace",
+        "description": "Very fine-grained diagnostic trace output.",
+        "type": "string"
+      },
+      {
+        "const": "debug",
+        "description": "Diagnostic debug output.",
+        "type": "string"
+      },
+      {
+        "const": "info",
+        "description": "Informational message.",
+        "type": "string"
+      },
+      {
+        "const": "warn",
+        "description": "Recoverable warning.",
+        "type": "string"
+      },
+      {
+        "const": "error",
+        "description": "Error condition.",
+        "type": "string"
+      }
+    ],
+    "title": "HostLogLevel"
+  },
+  "HostLogParams": {
+    "$defs": {
+      "HostLogLevel": {
+        "description": "Log severity for standardized `host/log` callbacks.",
+        "oneOf": [
+          {
+            "const": "trace",
+            "description": "Very fine-grained diagnostic trace output.",
+            "type": "string"
+          },
+          {
+            "const": "debug",
+            "description": "Diagnostic debug output.",
+            "type": "string"
+          },
+          {
+            "const": "info",
+            "description": "Informational message.",
+            "type": "string"
+          },
+          {
+            "const": "warn",
+            "description": "Recoverable warning.",
+            "type": "string"
+          },
+          {
+            "const": "error",
+            "description": "Error condition.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/log` callback request or notification.",
+    "properties": {
+      "level": {
+        "$ref": "#/$defs/HostLogLevel",
+        "description": "Severity level of the log entry."
+      },
+      "message": {
+        "description": "Human-readable log message.",
+        "type": "string"
+      },
+      "target": {
+        "description": "Optional subsystem or module target name.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["level", "message"],
+    "title": "HostLogParams",
+    "type": "object"
+  },
+  "HostSendMessageParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the standardized `host/send_message` callback request.",
+    "properties": {
+      "body": {
+        "description": "Message text payload delivered to the recipient(s).",
+        "type": "string"
+      },
+      "from": {
+        "description": "Optional sender identifier override. Defaults to the calling plugin's name.",
+        "type": ["string", "null"]
+      },
+      "to": {
+        "description": "Target peer identifier, or `\"*\"` to broadcast to all peers other than the sender.",
+        "type": "string"
+      }
+    },
+    "required": ["to", "body"],
+    "title": "HostSendMessageParams",
+    "type": "object"
+  },
+  "HostSendMessageResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by the host for a `host/send_message` callback request.",
+    "properties": {
+      "delivered_to": {
+        "description": "Peer identifiers that received the message.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": ["delivered_to"],
+    "title": "HostSendMessageResult",
+    "type": "object"
+  },
+  "InitializeParams": {
+    "$defs": {
+      "HostCapabilities": {
+        "description": "Host-side capabilities advertised to a plugin during `initialize`.",
+        "properties": {
+          "cancellation": {
+            "description": "Whether the host sends `$/cancelRequest` notifications for cancelled in-flight RPCs.",
+            "type": "boolean"
+          },
+          "host_callbacks": {
+            "description": "Standardized `host/*` callback methods handled by the host.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent by the host in the `initialize` handshake request.",
+    "properties": {
+      "capabilities": {
+        "$ref": "#/$defs/HostCapabilities",
+        "description": "Host capabilities advertised to the plugin during handshake."
+      },
+      "config": {
+        "default": null,
+        "description": "Opaque plugin configuration forwarded verbatim from `[[plugins]].config`."
+      },
+      "protocol_version": {
+        "default": 1,
+        "description": "Preferred plugin protocol version proposed by the host (defaults to `1`).",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "state_db_path": {
+        "description": "Optional path to the host's SQLite state database.",
+        "type": ["string", "null"]
+      },
+      "supported_protocol_versions": {
+        "description": "All plugin protocol versions supported by the host.",
+        "items": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      }
+    },
+    "title": "InitializeParams",
+    "type": "object"
+  },
+  "InputModality": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Input media modality accepted by a model.",
+    "oneOf": [
+      {
+        "const": "text",
+        "description": "Plain text input.",
+        "type": "string"
+      },
+      {
+        "const": "image",
+        "description": "Raster or vector image input.",
+        "type": "string"
+      },
+      {
+        "const": "pdf",
+        "description": "PDF document input.",
+        "type": "string"
+      },
+      {
+        "const": "audio",
+        "description": "Audio input.",
+        "type": "string"
+      },
+      {
+        "const": "video",
+        "description": "Video input.",
+        "type": "string"
+      }
+    ],
+    "title": "InputModality"
+  },
+  "ModelInput": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Model metadata passed in [`StatusLineInput`].",
+    "properties": {
+      "display_name": {
+        "description": "Human-friendly model display name, when available.",
+        "type": ["string", "null"]
+      },
+      "id": {
+        "description": "Active wire model identifier.",
+        "type": "string"
+      }
+    },
+    "required": ["id"],
+    "title": "ModelInput",
+    "type": "object"
+  },
+  "PermissionDecision": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Decision returned by a permission hook or fallback permission handler.",
+    "oneOf": [
+      {
+        "const": "allow",
+        "description": "Allow the tool call to proceed without prompting.",
+        "type": "string"
+      },
+      {
+        "const": "deny",
+        "description": "Deny and block the tool call.",
+        "type": "string"
+      },
+      {
+        "const": "ask",
+        "description": "Defer to user approval or the fallback permission handler.",
+        "type": "string"
+      }
+    ],
+    "title": "PermissionDecision"
+  },
+  "PluginCapabilities": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
+    "properties": {
+      "cancellation": {
+        "description": "Whether the plugin honors `$/cancelRequest` notifications.",
+        "type": "boolean"
+      },
+      "dynamic_commands": {
+        "description": "Whether the plugin implements dynamic `command/list` queries.",
+        "type": "boolean"
+      },
+      "dynamic_prompt_sections": {
+        "description": "Whether the plugin implements dynamic `prompt/sections` queries.",
+        "type": "boolean"
+      }
+    },
+    "title": "PluginCapabilities",
+    "type": "object"
+  },
+  "PluginCommand": {
+    "$defs": {
+      "PluginCommandArg": {
+        "description": "Argument declaration for a plugin-provided slash command.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": ["string", "null"]
+          },
+          "name": {
+            "description": "Argument name.",
+            "type": "string"
+          },
+          "required": {
+            "description": "Whether the argument must be supplied when invoking the command.",
+            "type": "boolean"
+          }
+        },
+        "required": ["name"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.",
+    "properties": {
+      "arguments": {
+        "description": "Optional argument declarations accepted by `command/invoke`.",
+        "items": {
+          "$ref": "#/$defs/PluginCommandArg"
+        },
+        "type": "array"
+      },
+      "default_keybinding": {
+        "description": "Optional default keybinding hint.",
+        "type": ["string", "null"]
+      },
+      "description": {
+        "description": "Short description shown in command palettes or help output.",
+        "type": "string"
+      },
+      "name": {
+        "description": "Command name (without leading slash).",
+        "type": "string"
+      }
+    },
+    "required": ["name", "description"],
+    "title": "PluginCommand",
+    "type": "object"
+  },
+  "PluginCommandArg": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Argument declaration for a plugin-provided slash command.",
+    "properties": {
+      "description": {
+        "description": "Optional human-readable description.",
+        "type": ["string", "null"]
+      },
+      "name": {
+        "description": "Argument name.",
+        "type": "string"
+      },
+      "required": {
+        "description": "Whether the argument must be supplied when invoking the command.",
+        "type": "boolean"
+      }
+    },
+    "required": ["name"],
+    "title": "PluginCommandArg",
+    "type": "object"
+  },
+  "PluginCommandContext": {
+    "$defs": {
+      "SessionContextSnapshot": {
+        "description": "Snapshot of the active session's context window utilization and message breakdown.",
+        "properties": {
+          "assistant_messages": {
+            "default": 0,
+            "description": "Number of assistant messages in the active conversation history.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "assistant_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by assistant text and tool call arguments.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "attachment_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by multimodal attachments.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "auto_compact_threshold_pct": {
+            "description": "Auto-compaction threshold percentage (`0..=100`), when enabled.",
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "compaction_summary_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by a leading compaction summary message.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "compaction_threshold_tokens": {
+            "description": "Effective auto-compaction threshold in tokens, when enabled and context window is known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "context_window": {
+            "description": "Configured model context window size in tokens, if known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          },
+          "deferred_tools_loaded": {
+            "default": 0,
+            "description": "Number of deferred tool schemas currently loaded in the session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "instructions_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and\nother non-skill, non-MCP sections).",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "largest_tool_output": {
+            "description": "Tool name and estimated token size of the largest tool result in the session, if any.",
+            "maxItems": 2,
+            "minItems": 2,
+            "prefixItems": [
+              {
+                "type": "string"
+              },
+              {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            ],
+            "type": ["array", "null"]
+          },
+          "latest_context_tokens": {
+            "default": 0,
+            "description": "Latest provider-reported context fill in tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "mcp_index_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by MCP / tool index system prompt sections.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "model": {
+            "description": "Active wire model identifier.",
+            "type": "string"
+          },
+          "provider": {
+            "description": "Active provider name, if any.",
+            "type": ["string", "null"]
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by reasoning and redacted reasoning blocks.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_cache_read_tokens": {
+            "default": 0,
+            "description": "Cumulative prompt-cache read tokens reported across turns in the active session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_cache_write_tokens": {
+            "default": 0,
+            "description": "Cumulative prompt-cache write tokens reported across turns in the active session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "session_id": {
+            "description": "Active session identifier, if any.",
+            "type": ["string", "null"]
+          },
+          "session_input_tokens": {
+            "default": 0,
+            "description": "Cumulative uncached input tokens reported across turns in the active session.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "skills_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by the `skills` system prompt section.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "system_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by the active system prompt.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_count": {
+            "default": 0,
+            "description": "Number of registered tools exposed to the model.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_output_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by tool result outputs.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_result_count": {
+            "default": 0,
+            "description": "Number of tool result blocks in the active conversation history.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "tool_schema_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by active tool JSON schemas.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_tokens": {
+            "default": 0,
+            "description": "Estimated tokens occupied by user text turns.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "user_turns": {
+            "default": 0,
+            "description": "Number of human user turns in the active conversation history.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": ["model"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Runtime context passed to a plugin when invoking a slash command via `command/invoke`.",
+    "properties": {
+      "cwd": {
+        "description": "Active workspace directory, if any.",
+        "type": ["string", "null"]
+      },
+      "model": {
+        "description": "Active wire model identifier, if any.",
+        "type": ["string", "null"]
+      },
+      "provider": {
+        "description": "Active provider name, if any.",
+        "type": ["string", "null"]
+      },
+      "render": {
+        "description": "Optional frontend render context (viewport dimensions, glyphs, theme, ANSI palette)."
+      },
+      "session_context": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SessionContextSnapshot"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional snapshot of the active session's context window breakdown."
+      },
+      "session_id": {
+        "description": "Active session identifier, if any.",
+        "type": ["string", "null"]
+      },
+      "state_db_path": {
+        "description": "Path to the host's SQLite state database, when backed by a file on disk.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "PluginCommandContext",
+    "type": "object"
+  },
+  "PluginCommandOutput": {
+    "$defs": {
+      "PluginCommandOutputMode": {
+        "description": "How the host should present or handle output returned by `command/invoke`.",
+        "oneOf": [
+          {
+            "const": "markdown",
+            "description": "Render the output as a Markdown message in the transcript.",
+            "type": "string"
+          },
+          {
+            "const": "system",
+            "description": "Render the output as a plain system notice in the transcript.",
+            "type": "string"
+          },
+          {
+            "const": "prompt",
+            "description": "Submit the output as a user prompt to the agent.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Rendered output returned by a plugin in response to `command/invoke`.",
+    "properties": {
+      "content": {
+        "description": "Rendered prompt or text returned by the command.",
+        "type": "string"
+      },
+      "description": {
+        "description": "Optional short description of the rendered command output.",
+        "type": ["string", "null"]
+      },
+      "mode": {
+        "$ref": "#/$defs/PluginCommandOutputMode",
+        "default": "markdown",
+        "description": "Presentation or dispatch mode for [`Self::content`] (defaults to `markdown`)."
+      },
+      "view": {
+        "description": "Optional opaque frontend view payload rendered by UI hosts when supported."
+      }
+    },
+    "required": ["content"],
+    "title": "PluginCommandOutput",
+    "type": "object"
+  },
+  "PluginCommandOutputMode": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "How the host should present or handle output returned by `command/invoke`.",
+    "oneOf": [
+      {
+        "const": "markdown",
+        "description": "Render the output as a Markdown message in the transcript.",
+        "type": "string"
+      },
+      {
+        "const": "system",
+        "description": "Render the output as a plain system notice in the transcript.",
+        "type": "string"
+      },
+      {
+        "const": "prompt",
+        "description": "Submit the output as a user prompt to the agent.",
+        "type": "string"
+      }
+    ],
+    "title": "PluginCommandOutputMode"
+  },
+  "PluginConfig": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Configuration for a single long-lived stdio JSON-RPC plugin.",
+    "properties": {
+      "command": {
+        "default": [],
+        "description": "Executable and arguments used to launch the plugin process.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "config": {
+        "description": "Optional plugin-specific configuration forwarded verbatim in `initialize`."
+      },
+      "enabled": {
+        "description": "Whether this plugin is enabled (defaults to `true` when omitted).",
+        "type": ["boolean", "null"]
+      },
+      "env": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": {},
+        "description": "Additional environment variables passed to the plugin process.",
+        "type": "object"
+      },
+      "name": {
+        "description": "Human-readable plugin name.",
+        "type": "string"
+      },
+      "timeout_ms": {
+        "description": "Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`],\nor `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      }
+    },
+    "required": ["name"],
+    "title": "PluginConfig",
+    "type": "object"
+  },
+  "PluginHint": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Contextual TUI hint advertised by a plugin in its [`PluginManifest`].",
+    "properties": {
+      "id": {
+        "description": "Stable identifier used for rate limiting and dismissal persistence.",
+        "type": "string"
+      },
+      "priority": {
+        "default": 0,
+        "description": "Optional selection priority (higher values win, defaults to `0`).",
+        "format": "int32",
+        "type": "integer"
+      },
+      "text": {
+        "description": "Single-line tip text rendered in the TUI hint bar.",
+        "type": "string"
+      }
+    },
+    "required": ["id", "text"],
+    "title": "PluginHint",
+    "type": "object"
+  },
+  "PluginHookResult": {
+    "$defs": {
+      "HookSpecificOutput": {
+        "description": "Optional structured output parsed from a hook's stdout JSON or `hook/invoke` response.",
+        "properties": {
+          "additionalContext": {
+            "description": "Optional additional context or system message from the hook.",
+            "type": ["string", "null"]
+          },
+          "permissionDecision": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/PermissionDecision"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional permission decision (honored on [`HookEvent::PermissionRequest`])."
+          },
+          "permissionDecisionReason": {
+            "description": "Optional human-readable reason for [`Self::permission_decision`].",
+            "type": ["string", "null"]
+          },
+          "updatedInput": {
+            "description": "Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`])."
+          }
+        },
+        "type": "object"
+      },
+      "PermissionDecision": {
+        "description": "Decision returned by a permission hook or fallback permission handler.",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Allow the tool call to proceed without prompting.",
+            "type": "string"
+          },
+          {
+            "const": "deny",
+            "description": "Deny and block the tool call.",
+            "type": "string"
+          },
+          {
+            "const": "ask",
+            "description": "Defer to user approval or the fallback permission handler.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `hook/invoke`.",
+    "properties": {
+      "block": {
+        "description": "When `true`, blocks the operation with [`Self::reason`].",
+        "type": "boolean"
+      },
+      "hookSpecificOutput": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HookSpecificOutput"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional structured hook output for input mutation, context, or permission decisions."
+      },
+      "reason": {
+        "description": "Optional human-readable reason when [`Self::block`] is `true`.",
+        "type": ["string", "null"]
+      },
+      "systemMessage": {
+        "description": "Optional system message injected when the hook allows the operation.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "PluginHookResult",
+    "type": "object"
+  },
+  "PluginHookSubscription": {
+    "$defs": {
+      "HookErrorPolicy": {
+        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Fail open and allow the operation to proceed (default).",
+            "type": "string"
+          },
+          {
+            "const": "block",
+            "description": "Fail closed and block the operation as if the hook exited with code `2`.",
+            "type": "string"
+          }
+        ]
+      },
+      "HookEvent": {
+        "description": "Lifecycle event at which a command or plugin hook executes.",
+        "oneOf": [
+          {
+            "const": "SessionStart",
+            "description": "Fired when an agent session starts.",
+            "type": "string"
+          },
+          {
+            "const": "UserPromptSubmit",
+            "description": "Fired before a user prompt is sent to the model. May block or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PreToolUse",
+            "description": "Fired before a tool call executes. May block, modify input, or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PermissionRequest",
+            "description": "Fired to decide whether a tool call is permitted. May allow, deny, or ask.",
+            "type": "string"
+          },
+          {
+            "const": "PostToolUse",
+            "description": "Fired after a tool call finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "PreCompact",
+            "description": "Fired before conversation compaction runs. May inject compaction guidance.",
+            "type": "string"
+          },
+          {
+            "const": "SubagentStop",
+            "description": "Fired when a spawned subagent finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "TurnEnd",
+            "description": "Fired after each model turn completes.",
+            "type": "string"
+          },
+          {
+            "const": "Stop",
+            "description": "Fired when the agent loop finishes.",
+            "type": "string"
+          },
+          {
+            "const": "PromptWait",
+            "description": "Fired when the interactive UI transitions to waiting for user input.",
+            "type": "string"
+          },
+          {
+            "const": "SessionEnd",
+            "description": "Fired when an agent session ends.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].",
+    "properties": {
+      "event": {
+        "$ref": "#/$defs/HookEvent",
+        "description": "Lifecycle event that triggers this hook."
+      },
+      "matchers": {
+        "description": "Tool name filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "on_error": {
+        "$ref": "#/$defs/HookErrorPolicy",
+        "default": "allow",
+        "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+      }
+    },
+    "required": ["event"],
+    "title": "PluginHookSubscription",
+    "type": "object"
+  },
+  "PluginManifest": {
+    "$defs": {
+      "HookErrorPolicy": {
+        "description": "Policy controlling how hook execution errors are handled on blocking-capable events.\n\nHonored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],\n[`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].",
+        "oneOf": [
+          {
+            "const": "allow",
+            "description": "Fail open and allow the operation to proceed (default).",
+            "type": "string"
+          },
+          {
+            "const": "block",
+            "description": "Fail closed and block the operation as if the hook exited with code `2`.",
+            "type": "string"
+          }
+        ]
+      },
+      "HookEvent": {
+        "description": "Lifecycle event at which a command or plugin hook executes.",
+        "oneOf": [
+          {
+            "const": "SessionStart",
+            "description": "Fired when an agent session starts.",
+            "type": "string"
+          },
+          {
+            "const": "UserPromptSubmit",
+            "description": "Fired before a user prompt is sent to the model. May block or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PreToolUse",
+            "description": "Fired before a tool call executes. May block, modify input, or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PermissionRequest",
+            "description": "Fired to decide whether a tool call is permitted. May allow, deny, or ask.",
+            "type": "string"
+          },
+          {
+            "const": "PostToolUse",
+            "description": "Fired after a tool call finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "PreCompact",
+            "description": "Fired before conversation compaction runs. May inject compaction guidance.",
+            "type": "string"
+          },
+          {
+            "const": "SubagentStop",
+            "description": "Fired when a spawned subagent finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "TurnEnd",
+            "description": "Fired after each model turn completes.",
+            "type": "string"
+          },
+          {
+            "const": "Stop",
+            "description": "Fired when the agent loop finishes.",
+            "type": "string"
+          },
+          {
+            "const": "PromptWait",
+            "description": "Fired when the interactive UI transitions to waiting for user input.",
+            "type": "string"
+          },
+          {
+            "const": "SessionEnd",
+            "description": "Fired when an agent session ends.",
+            "type": "string"
+          }
+        ]
+      },
+      "PluginCapabilities": {
+        "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
+        "properties": {
+          "cancellation": {
+            "description": "Whether the plugin honors `$/cancelRequest` notifications.",
+            "type": "boolean"
+          },
+          "dynamic_commands": {
+            "description": "Whether the plugin implements dynamic `command/list` queries.",
+            "type": "boolean"
+          },
+          "dynamic_prompt_sections": {
+            "description": "Whether the plugin implements dynamic `prompt/sections` queries.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "PluginCommand": {
+        "description": "Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.",
+        "properties": {
+          "arguments": {
+            "description": "Optional argument declarations accepted by `command/invoke`.",
+            "items": {
+              "$ref": "#/$defs/PluginCommandArg"
+            },
+            "type": "array"
+          },
+          "default_keybinding": {
+            "description": "Optional default keybinding hint.",
+            "type": ["string", "null"]
+          },
+          "description": {
+            "description": "Short description shown in command palettes or help output.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Command name (without leading slash).",
+            "type": "string"
+          }
+        },
+        "required": ["name", "description"],
+        "type": "object"
+      },
+      "PluginCommandArg": {
+        "description": "Argument declaration for a plugin-provided slash command.",
+        "properties": {
+          "description": {
+            "description": "Optional human-readable description.",
+            "type": ["string", "null"]
+          },
+          "name": {
+            "description": "Argument name.",
+            "type": "string"
+          },
+          "required": {
+            "description": "Whether the argument must be supplied when invoking the command.",
+            "type": "boolean"
+          }
+        },
+        "required": ["name"],
+        "type": "object"
+      },
+      "PluginHint": {
+        "description": "Contextual TUI hint advertised by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "id": {
+            "description": "Stable identifier used for rate limiting and dismissal persistence.",
+            "type": "string"
+          },
+          "priority": {
+            "default": 0,
+            "description": "Optional selection priority (higher values win, defaults to `0`).",
+            "format": "int32",
+            "type": "integer"
+          },
+          "text": {
+            "description": "Single-line tip text rendered in the TUI hint bar.",
+            "type": "string"
+          }
+        },
+        "required": ["id", "text"],
+        "type": "object"
+      },
+      "PluginHookSubscription": {
+        "description": "Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].",
+        "properties": {
+          "event": {
+            "$ref": "#/$defs/HookEvent",
+            "description": "Lifecycle event that triggers this hook."
+          },
+          "matchers": {
+            "description": "Tool name filters (exact names or `globset` globs, such as `[\"write\", \"edit\", \"mcp__*\"]`).\nEmpty or containing `\"*\"` matches all invocations of [`Self::event`].",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "on_error": {
+            "$ref": "#/$defs/HookErrorPolicy",
+            "default": "allow",
+            "description": "Error handling policy for blocking-capable events (defaults to [`HookErrorPolicy::Allow`])."
+          }
+        },
+        "required": ["event"],
+        "type": "object"
+      },
+      "PromptSection": {
+        "description": "A single named section within a system prompt.",
+        "properties": {
+          "content": {
+            "description": "Markdown or plain-text body rendered for this section.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).",
+            "type": "string"
+          }
+        },
+        "required": ["name", "content"],
+        "type": "object"
+      },
+      "ToolDefinition": {
+        "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
+        "properties": {
+          "deferred": {
+            "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
+            "type": "boolean"
+          },
+          "description": {
+            "description": "Natural-language description of what the tool does.",
+            "type": "string"
+          },
+          "display_arg": {
+            "description": "Optional argument key whose value summarizes a tool invocation in UI headers.",
+            "type": ["string", "null"]
+          },
+          "input_schema": {
+            "description": "JSON Schema describing the tool's input object."
+          },
+          "name": {
+            "description": "Unique tool name.",
+            "type": "string"
+          }
+        },
+        "required": ["name", "description", "input_schema"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Capabilities and metadata returned by a plugin in response to `initialize`.",
+    "properties": {
+      "attachment_converters": {
+        "description": "Media types or wildcard patterns (for example `application/pdf`, `video/*`) supported by\nthis plugin's `attachment/convert` RPC.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "capabilities": {
+        "$ref": "#/$defs/PluginCapabilities",
+        "description": "Optional protocol capabilities advertised by the plugin."
+      },
+      "commands": {
+        "default": [],
+        "description": "Commands provided by the plugin.",
+        "items": {
+          "$ref": "#/$defs/PluginCommand"
+        },
+        "type": "array"
+      },
+      "compaction": {
+        "description": "Whether this plugin handles custom conversation compaction via `compaction/compact`.",
+        "type": "boolean"
+      },
+      "hints": {
+        "description": "Static contextual hints contributed by the plugin.",
+        "items": {
+          "$ref": "#/$defs/PluginHint"
+        },
+        "type": "array"
+      },
+      "hooks": {
+        "description": "Lifecycle hooks subscribed by the plugin.",
+        "items": {
+          "$ref": "#/$defs/PluginHookSubscription"
+        },
+        "type": "array"
+      },
+      "name": {
+        "description": "Plugin identifier.",
+        "type": "string"
+      },
+      "prompt_sections": {
+        "description": "Static system prompt sections contributed by the plugin.",
+        "items": {
+          "$ref": "#/$defs/PromptSection"
+        },
+        "type": "array"
+      },
+      "protocol_version": {
+        "description": "Protocol version explicitly selected by the plugin, if any.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "supported_protocol_versions": {
+        "description": "All protocol versions supported by the plugin, when not pinning a single version.",
+        "items": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "type": "array"
+      },
+      "tools": {
+        "default": [],
+        "description": "Tools provided by the plugin.",
+        "items": {
+          "$ref": "#/$defs/ToolDefinition"
+        },
+        "type": "array"
+      },
+      "version": {
+        "description": "Semantic version string reported by the plugin.",
+        "type": "string"
+      }
+    },
+    "required": ["name", "version"],
+    "title": "PluginManifest",
+    "type": "object"
+  },
+  "PluginThemeInput": {
+    "$defs": {
+      "ThemeStyle": {
+        "description": "Serializable style slot passed to plugins in render and statusline contexts.",
+        "properties": {
+          "bg": {
+            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "bold": {
+            "description": "Bold text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "dim": {
+            "description": "Dim text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "fg": {
+            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "italic": {
+            "description": "Italic text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "underlined": {
+            "description": "Underlined text modifier.",
+            "type": ["boolean", "null"]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Semantic theme slots serialized to plugins inside [`RenderContextInput`].",
+    "properties": {
+      "accent": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Accent / highlight bar style."
+      },
+      "border": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Neutral border and divider style."
+      },
+      "border_focused": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Focused border / subtle accent style."
+      },
+      "error": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Error / critical semantic style."
+      },
+      "fg": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Primary body foreground style."
+      },
+      "heading": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Section heading style."
+      },
+      "info": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Informational notice semantic style."
+      },
+      "link": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Link / secondary accent style."
+      },
+      "muted": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Muted / secondary metadata style."
+      },
+      "ok": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Healthy / success semantic style."
+      },
+      "selected": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Highlighted / active selection style."
+      },
+      "table_border": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Table horizontal rule border style."
+      },
+      "table_header": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Table header row style."
+      },
+      "title": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "View title and prominent KPI value style."
+      },
+      "warn": {
+        "$ref": "#/$defs/ThemeStyle",
+        "default": {},
+        "description": "Caution / warning semantic style."
+      }
+    },
+    "title": "PluginThemeInput",
+    "type": "object"
+  },
+  "PluginViewPayload": {
+    "$defs": {
+      "ViewFilter": {
+        "description": "Interactive filter preset shown in a plugin view header.",
+        "properties": {
+          "args": {
+            "default": "",
+            "description": "Raw command argument string passed to `command/invoke` when selected.",
+            "type": "string"
+          },
+          "id": {
+            "description": "Stable filter identifier.",
+            "type": "string"
+          },
+          "label": {
+            "description": "Short display label for the filter.",
+            "type": "string"
+          }
+        },
+        "required": ["id", "label"],
+        "type": "object"
+      },
+      "ViewTab": {
+        "description": "Single pre-rendered tab inside a [`PluginViewPayload`].",
+        "properties": {
+          "filterable": {
+            "description": "Whether top-level view filters apply to this tab.",
+            "type": "boolean"
+          },
+          "id": {
+            "description": "Optional stable tab identifier (defaults to `tab-<idx>` on the host when omitted).",
+            "type": ["string", "null"]
+          },
+          "label": {
+            "description": "Short display label for the tab.",
+            "type": "string"
+          },
+          "lines": {
+            "description": "ANSI SGR-encoded lines rendered for the host viewport.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "scope_label": {
+            "description": "Optional secondary scope label (for example `\"Last 7 days\"` or `\"Current session\"`).",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["label"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Wire payload for a fullscreen plugin view returned in `PluginCommandOutput::view`.",
+    "properties": {
+      "active_filter": {
+        "description": "Identifier of the currently active filter, if any.",
+        "type": ["string", "null"]
+      },
+      "filters": {
+        "description": "Optional filter presets that re-invoke the command with [`ViewFilter::args`].",
+        "items": {
+          "$ref": "#/$defs/ViewFilter"
+        },
+        "type": "array"
+      },
+      "footer": {
+        "description": "Optional custom footer note displayed in the footer chrome.",
+        "type": ["string", "null"]
+      },
+      "lines": {
+        "description": "Raw ANSI-rendered lines (minimal single-tab shorthand).",
+        "items": {
+          "type": "string"
+        },
+        "type": ["array", "null"]
+      },
+      "subtitle": {
+        "description": "Optional secondary subtitle displayed alongside the title.",
+        "type": ["string", "null"]
+      },
+      "tabs": {
+        "description": "Ordered ANSI-rendered tabs (multi-tab form).",
+        "items": {
+          "$ref": "#/$defs/ViewTab"
+        },
+        "type": ["array", "null"]
+      },
+      "title": {
+        "description": "Human-readable view title.",
+        "type": "string"
+      }
+    },
+    "title": "PluginViewPayload",
+    "type": "object"
+  },
+  "PromptSection": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "A single named section within a system prompt.",
+    "properties": {
+      "content": {
+        "description": "Markdown or plain-text body rendered for this section.",
+        "type": "string"
+      },
+      "name": {
+        "description": "Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).",
+        "type": "string"
+      }
+    },
+    "required": ["name", "content"],
+    "title": "PromptSection",
+    "type": "object"
+  },
+  "PromptSectionsParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters sent to a plugin when querying dynamic system prompt sections via `prompt/sections`.",
+    "properties": {
+      "cwd": {
+        "description": "Optional working directory for the current session.",
+        "type": ["string", "null"]
+      },
+      "trusted": {
+        "description": "Whether the host trusts `cwd` to load project-local instructions or configuration.",
+        "type": ["boolean", "null"]
+      }
+    },
+    "title": "PromptSectionsParams",
+    "type": "object"
+  },
+  "PromptSectionsResult": {
+    "$defs": {
+      "PromptSection": {
+        "description": "A single named section within a system prompt.",
+        "properties": {
+          "content": {
+            "description": "Markdown or plain-text body rendered for this section.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).",
+            "type": "string"
+          }
+        },
+        "required": ["name", "content"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `prompt/sections`.",
+    "properties": {
+      "sections": {
+        "default": [],
+        "description": "Dynamic system prompt sections returned by the plugin.",
+        "items": {
+          "$ref": "#/$defs/PromptSection"
+        },
+        "type": "array"
+      }
+    },
+    "title": "PromptSectionsResult",
+    "type": "object"
+  },
+  "PromptWaitKind": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Kind of interactive input wait reported on [`HookEvent::PromptWait`].",
+    "oneOf": [
+      {
+        "const": "idle_prompt",
+        "description": "Agent finished a turn and the composer is idle awaiting the next user prompt.",
+        "type": "string"
+      },
+      {
+        "const": "permission_confirm",
+        "description": "Interactive tool permission confirmation dialog is open awaiting user approval.",
+        "type": "string"
+      }
+    ],
+    "title": "PromptWaitKind"
+  },
+  "ReasoningEffort": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Wire-neutral reasoning effort level requested from a model.",
+    "oneOf": [
+      {
+        "const": "off",
+        "description": "Disable reasoning / thinking.",
+        "type": "string"
+      },
+      {
+        "const": "low",
+        "description": "Low reasoning budget for fast responses.",
+        "type": "string"
+      },
+      {
+        "const": "medium",
+        "description": "Balanced reasoning budget.",
+        "type": "string"
+      },
+      {
+        "const": "high",
+        "description": "Deep reasoning budget.",
+        "type": "string"
+      },
+      {
+        "const": "xhigh",
+        "description": "Extra-high reasoning budget.",
+        "type": "string"
+      },
+      {
+        "const": "max",
+        "description": "Maximum reasoning budget supported by the provider.",
+        "type": "string"
+      }
+    ],
+    "title": "ReasoningEffort"
+  },
+  "RenderContextInput": {
+    "$defs": {
+      "AnsiPalette": {
+        "description": "Pre-rendered ANSI SGR prefixes corresponding to [`PluginThemeInput`] slots.",
+        "properties": {
+          "accent": {
+            "description": "Accent / highlight bar SGR prefix.",
+            "type": "string"
+          },
+          "bold": {
+            "description": "Bold SGR sequence (`\\x1b[1m`).",
+            "type": "string"
+          },
+          "border": {
+            "description": "Neutral border SGR prefix.",
+            "type": "string"
+          },
+          "border_focused": {
+            "description": "Focused border SGR prefix.",
+            "type": "string"
+          },
+          "dim": {
+            "description": "Dim SGR sequence (`\\x1b[2m`).",
+            "type": "string"
+          },
+          "error": {
+            "description": "Error / critical SGR prefix.",
+            "type": "string"
+          },
+          "fg": {
+            "description": "Primary body foreground SGR prefix.",
+            "type": "string"
+          },
+          "heading": {
+            "description": "Section heading SGR prefix.",
+            "type": "string"
+          },
+          "info": {
+            "description": "Informational notice SGR prefix.",
+            "type": "string"
+          },
+          "link": {
+            "description": "Link / secondary accent SGR prefix.",
+            "type": "string"
+          },
+          "muted": {
+            "description": "Muted / secondary metadata SGR prefix.",
+            "type": "string"
+          },
+          "ok": {
+            "description": "Healthy / success SGR prefix.",
+            "type": "string"
+          },
+          "reset": {
+            "description": "Reset SGR sequence (`\\x1b[0m`).",
+            "type": "string"
+          },
+          "selected": {
+            "description": "Highlighted / active selection SGR prefix.",
+            "type": "string"
+          },
+          "table_border": {
+            "description": "Table border SGR prefix.",
+            "type": "string"
+          },
+          "table_header": {
+            "description": "Table header row SGR prefix.",
+            "type": "string"
+          },
+          "title": {
+            "description": "View title SGR prefix.",
+            "type": "string"
+          },
+          "warn": {
+            "description": "Caution / warning SGR prefix.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "reset",
+          "bold",
+          "dim",
+          "fg",
+          "muted",
+          "border",
+          "border_focused",
+          "selected",
+          "title",
+          "heading",
+          "accent",
+          "link",
+          "table_header",
+          "table_border",
+          "ok",
+          "warn",
+          "error",
+          "info"
+        ],
+        "type": "object"
+      },
+      "GlyphsInput": {
+        "description": "Glyph capabilities and separator settings passed to plugins.",
+        "properties": {
+          "ascii": {
+            "description": "Whether ASCII-only fallback glyphs should be used.",
+            "type": "boolean"
+          },
+          "nerd": {
+            "description": "Whether Nerd Font icons are active.",
+            "type": "boolean"
+          },
+          "status_separator": {
+            "default": " · ",
+            "description": "Separator placed between adjacent plain-mode segments.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "PluginThemeInput": {
+        "description": "Semantic theme slots serialized to plugins inside [`RenderContextInput`].",
+        "properties": {
+          "accent": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Accent / highlight bar style."
+          },
+          "border": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Neutral border and divider style."
+          },
+          "border_focused": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Focused border / subtle accent style."
+          },
+          "error": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Error / critical semantic style."
+          },
+          "fg": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Primary body foreground style."
+          },
+          "heading": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Section heading style."
+          },
+          "info": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Informational notice semantic style."
+          },
+          "link": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Link / secondary accent style."
+          },
+          "muted": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Muted / secondary metadata style."
+          },
+          "ok": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Healthy / success semantic style."
+          },
+          "selected": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Highlighted / active selection style."
+          },
+          "table_border": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Table horizontal rule border style."
+          },
+          "table_header": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Table header row style."
+          },
+          "title": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "View title and prominent KPI value style."
+          },
+          "warn": {
+            "$ref": "#/$defs/ThemeStyle",
+            "default": {},
+            "description": "Caution / warning semantic style."
+          }
+        },
+        "type": "object"
+      },
+      "ThemeStyle": {
+        "description": "Serializable style slot passed to plugins in render and statusline contexts.",
+        "properties": {
+          "bg": {
+            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "bold": {
+            "description": "Bold text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "dim": {
+            "description": "Dim text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "fg": {
+            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "italic": {
+            "description": "Italic text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "underlined": {
+            "description": "Underlined text modifier.",
+            "type": ["boolean", "null"]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Frontend render context forwarded in `PluginCommandContext::render`.",
+    "properties": {
+      "ansi": {
+        "$ref": "#/$defs/AnsiPalette",
+        "description": "Pre-rendered ANSI SGR prefixes for zero-dependency script plugins."
+      },
+      "glyphs": {
+        "$ref": "#/$defs/GlyphsInput",
+        "description": "Glyph capabilities and separator string."
+      },
+      "height": {
+        "description": "Available body height in display rows (excluding shell header, dividers, and footer).",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      },
+      "theme": {
+        "$ref": "#/$defs/PluginThemeInput",
+        "description": "Semantic theme palette."
+      },
+      "width": {
+        "description": "Available body width in display columns (excluding shell horizontal padding).",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": ["width", "height", "glyphs", "theme", "ansi"],
+    "title": "RenderContextInput",
+    "type": "object"
+  },
+  "SessionContextSnapshot": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Snapshot of the active session's context window utilization and message breakdown.",
+    "properties": {
+      "assistant_messages": {
+        "default": 0,
+        "description": "Number of assistant messages in the active conversation history.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "assistant_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by assistant text and tool call arguments.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "attachment_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by multimodal attachments.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "auto_compact_threshold_pct": {
+        "description": "Auto-compaction threshold percentage (`0..=100`), when enabled.",
+        "format": "uint8",
+        "maximum": 255,
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "compaction_summary_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by a leading compaction summary message.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "compaction_threshold_tokens": {
+        "description": "Effective auto-compaction threshold in tokens, when enabled and context window is known.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "context_window": {
+        "description": "Configured model context window size in tokens, if known.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "deferred_tools_loaded": {
+        "default": 0,
+        "description": "Number of deferred tool schemas currently loaded in the session.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "instructions_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and\nother non-skill, non-MCP sections).",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "largest_tool_output": {
+        "description": "Tool name and estimated token size of the largest tool result in the session, if any.",
+        "maxItems": 2,
+        "minItems": 2,
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        ],
+        "type": ["array", "null"]
+      },
+      "latest_context_tokens": {
+        "default": 0,
+        "description": "Latest provider-reported context fill in tokens.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "mcp_index_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by MCP / tool index system prompt sections.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "model": {
+        "description": "Active wire model identifier.",
+        "type": "string"
+      },
+      "provider": {
+        "description": "Active provider name, if any.",
+        "type": ["string", "null"]
+      },
+      "reasoning_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by reasoning and redacted reasoning blocks.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "session_cache_read_tokens": {
+        "default": 0,
+        "description": "Cumulative prompt-cache read tokens reported across turns in the active session.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "session_cache_write_tokens": {
+        "default": 0,
+        "description": "Cumulative prompt-cache write tokens reported across turns in the active session.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "session_id": {
+        "description": "Active session identifier, if any.",
+        "type": ["string", "null"]
+      },
+      "session_input_tokens": {
+        "default": 0,
+        "description": "Cumulative uncached input tokens reported across turns in the active session.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "skills_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by the `skills` system prompt section.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "system_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by the active system prompt.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "tool_count": {
+        "default": 0,
+        "description": "Number of registered tools exposed to the model.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "tool_output_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by tool result outputs.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "tool_result_count": {
+        "default": 0,
+        "description": "Number of tool result blocks in the active conversation history.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "tool_schema_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by active tool JSON schemas.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "user_tokens": {
+        "default": 0,
+        "description": "Estimated tokens occupied by user text turns.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "user_turns": {
+        "default": 0,
+        "description": "Number of human user turns in the active conversation history.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": ["model"],
+    "title": "SessionContextSnapshot",
+    "type": "object"
+  },
+  "StatusLineInput": {
+    "$defs": {
+      "ContextInput": {
+        "description": "Context window usage passed in [`StatusLineInput`].",
+        "properties": {
+          "used_tokens": {
+            "description": "Latest-turn context tokens used.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "window_size": {
+            "description": "Maximum context window size in tokens, when known.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": ["integer", "null"]
+          }
+        },
+        "required": ["used_tokens"],
+        "type": "object"
+      },
+      "GlyphsInput": {
+        "description": "Glyph capabilities and separator settings passed to plugins.",
+        "properties": {
+          "ascii": {
+            "description": "Whether ASCII-only fallback glyphs should be used.",
+            "type": "boolean"
+          },
+          "nerd": {
+            "description": "Whether Nerd Font icons are active.",
+            "type": "boolean"
+          },
+          "status_separator": {
+            "default": " · ",
+            "description": "Separator placed between adjacent plain-mode segments.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "ModelInput": {
+        "description": "Model metadata passed in [`StatusLineInput`].",
+        "properties": {
+          "display_name": {
+            "description": "Human-friendly model display name, when available.",
+            "type": ["string", "null"]
+          },
+          "id": {
+            "description": "Active wire model identifier.",
+            "type": "string"
+          }
+        },
+        "required": ["id"],
+        "type": "object"
+      },
+      "ThemeInput": {
+        "description": "Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.",
+        "properties": {
+          "border": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Neutral border color used for neutral pill backgrounds."
+          },
+          "border_focused": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Focused border accent used for the plain model label."
+          },
+          "command": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional theme-level override for `{ command = [...] }` segments."
+          },
+          "expanded": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional theme-level override for the `expanded` segment."
+          },
+          "model": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Optional theme-level override for the `model` segment."
+          },
+          "muted": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Muted separator and secondary metadata style."
+          },
+          "selected": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Highlighted selection style used for the primary model pill and alternating powerline pills."
+          },
+          "status_bar": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Status bar background and default foreground."
+          },
+          "tool_error": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Error / critical semantic color."
+          },
+          "tool_ok": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Healthy / ok semantic color."
+          },
+          "tool_running": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ThemeStyle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Active / warning semantic color."
+          }
+        },
+        "type": "object"
+      },
+      "ThemeStyle": {
+        "description": "Serializable style slot passed to plugins in render and statusline contexts.",
+        "properties": {
+          "bg": {
+            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "bold": {
+            "description": "Bold text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "dim": {
+            "description": "Dim text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "fg": {
+            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "italic": {
+            "description": "Italic text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "underlined": {
+            "description": "Underlined text modifier.",
+            "type": ["boolean", "null"]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "JSON payload sent to `ox-plugin-statusline` `render` calls and `statusline.command` stdin.",
+    "properties": {
+      "active_subagents": {
+        "description": "Number of currently active subagents, omitted when zero.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "config": {
+        "default": null,
+        "description": "Raw statusline plugin options forwarded from `[statusline]`."
+      },
+      "context": {
+        "$ref": "#/$defs/ContextInput",
+        "description": "Context usage details."
+      },
+      "cost_usd": {
+        "description": "Cumulative estimated session cost in USD, when model pricing is configured.",
+        "format": "double",
+        "type": ["number", "null"]
+      },
+      "cwd": {
+        "default": "",
+        "description": "Active working directory path.",
+        "type": "string"
+      },
+      "expanded": {
+        "description": "Whether collapsible tool outputs are currently expanded.",
+        "type": "boolean"
+      },
+      "glyphs": {
+        "$ref": "#/$defs/GlyphsInput",
+        "default": {
+          "status_separator": " · "
+        },
+        "description": "Glyph capability flags and separator string."
+      },
+      "model": {
+        "$ref": "#/$defs/ModelInput",
+        "description": "Active model details."
+      },
+      "output_tokens_per_sec": {
+        "description": "Output token throughput (tokens / s) of the latest completed turn, when available.",
+        "format": "double",
+        "type": ["number", "null"]
+      },
+      "reasoning_effort": {
+        "description": "Active reasoning effort level (lowercase string), when configured.",
+        "type": ["string", "null"]
+      },
+      "status": {
+        "default": "idle",
+        "description": "Current agent status (`idle`, `thinking`, `streaming`, or `tool:<name>`).",
+        "type": "string"
+      },
+      "theme": {
+        "$ref": "#/$defs/ThemeInput",
+        "default": {},
+        "description": "Semantic theme palette and optional statusline overrides."
+      },
+      "width": {
+        "default": 80,
+        "description": "Available terminal width in display columns.",
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "required": ["model", "context"],
+    "title": "StatusLineInput",
+    "type": "object"
+  },
+  "StatusLineOutput": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Rendered statusline output returned by `ox-plugin-statusline` `render` RPC calls.",
+    "properties": {
+      "lines": {
+        "description": "ANSI SGR-styled lines to render in the status bar.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": ["lines"],
+    "title": "StatusLineOutput",
+    "type": "object"
+  },
+  "ThemeInput": {
+    "$defs": {
+      "ThemeStyle": {
+        "description": "Serializable style slot passed to plugins in render and statusline contexts.",
+        "properties": {
+          "bg": {
+            "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "bold": {
+            "description": "Bold text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "dim": {
+            "description": "Dim text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "fg": {
+            "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+            "type": ["string", "null"]
+          },
+          "italic": {
+            "description": "Italic text modifier.",
+            "type": ["boolean", "null"]
+          },
+          "underlined": {
+            "description": "Underlined text modifier.",
+            "type": ["boolean", "null"]
+          }
+        },
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.",
+    "properties": {
+      "border": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Neutral border color used for neutral pill backgrounds."
+      },
+      "border_focused": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Focused border accent used for the plain model label."
+      },
+      "command": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional theme-level override for `{ command = [...] }` segments."
+      },
+      "expanded": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional theme-level override for the `expanded` segment."
+      },
+      "model": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Optional theme-level override for the `model` segment."
+      },
+      "muted": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Muted separator and secondary metadata style."
+      },
+      "selected": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Highlighted selection style used for the primary model pill and alternating powerline pills."
+      },
+      "status_bar": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Status bar background and default foreground."
+      },
+      "tool_error": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Error / critical semantic color."
+      },
+      "tool_ok": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Healthy / ok semantic color."
+      },
+      "tool_running": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ThemeStyle"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Active / warning semantic color."
+      }
+    },
+    "title": "ThemeInput",
+    "type": "object"
+  },
+  "ThemeStyle": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Serializable style slot passed to plugins in render and statusline contexts.",
+    "properties": {
+      "bg": {
+        "description": "Background color (`#RRGGBB` hex or ANSI color name).",
+        "type": ["string", "null"]
+      },
+      "bold": {
+        "description": "Bold text modifier.",
+        "type": ["boolean", "null"]
+      },
+      "dim": {
+        "description": "Dim text modifier.",
+        "type": ["boolean", "null"]
+      },
+      "fg": {
+        "description": "Foreground color (`#RRGGBB` hex or ANSI color name).",
+        "type": ["string", "null"]
+      },
+      "italic": {
+        "description": "Italic text modifier.",
+        "type": ["boolean", "null"]
+      },
+      "underlined": {
+        "description": "Underlined text modifier.",
+        "type": ["boolean", "null"]
+      }
+    },
+    "title": "ThemeStyle",
+    "type": "object"
+  },
+  "ToolCallParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `tool/call` host request.",
+    "properties": {
+      "agent_id": {
+        "description": "Optional calling agent identifier forwarded by the host (for example `\"root\"`,\n`\"subagent-1\"`, or `\"teammate:reviewer\"`).",
+        "type": ["string", "null"]
+      },
+      "arguments": {
+        "default": {},
+        "description": "JSON arguments passed to the tool."
+      },
+      "cwd": {
+        "description": "Optional working directory forwarded by the host.",
+        "type": ["string", "null"]
+      },
+      "name": {
+        "description": "Tool name.",
+        "type": "string"
+      },
+      "session_id": {
+        "description": "Optional active session identifier forwarded by the host.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["name"],
+    "title": "ToolCallParams",
+    "type": "object"
+  },
+  "ToolCallResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result payload for the `tool/call` host request.",
+    "properties": {
+      "content": {
+        "description": "Text output returned to the model.",
+        "type": "string"
+      },
+      "display": {
+        "description": "Optional opaque structured presentation payload for UI hosts."
+      },
+      "is_error": {
+        "description": "Whether the tool reported an error.",
+        "type": "boolean"
+      }
+    },
+    "required": ["content"],
+    "title": "ToolCallResult",
+    "type": "object"
+  },
+  "ToolDefinition": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.",
+    "properties": {
+      "deferred": {
+        "description": "When `true`, the full schema is omitted from model requests until explicitly loaded.",
+        "type": "boolean"
+      },
+      "description": {
+        "description": "Natural-language description of what the tool does.",
+        "type": "string"
+      },
+      "display_arg": {
+        "description": "Optional argument key whose value summarizes a tool invocation in UI headers.",
+        "type": ["string", "null"]
+      },
+      "input_schema": {
+        "description": "JSON Schema describing the tool's input object."
+      },
+      "name": {
+        "description": "Unique tool name.",
+        "type": "string"
+      }
+    },
+    "required": ["name", "description", "input_schema"],
+    "title": "ToolDefinition",
+    "type": "object"
+  },
+  "ToolDisplay": {
+    "$defs": {
+      "DisplayBlock": {
+        "description": "Semantic content block inside [`ToolDisplay`].",
+        "oneOf": [
+          {
+            "description": "Syntax-highlighted source or structured text snippet.",
+            "properties": {
+              "content": {
+                "description": "Raw code body.",
+                "type": "string"
+              },
+              "lang": {
+                "description": "Optional language identifier (typically a lowercase file extension).",
+                "type": ["string", "null"]
+              },
+              "omitted_lines": {
+                "description": "Optional count of lines omitted when `truncated` is `true`.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "start_line": {
+                "description": "Optional 1-indexed starting line number.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "title": {
+                "description": "Optional heading for the block.",
+                "type": ["string", "null"]
+              },
+              "truncated": {
+                "description": "Whether `content` was truncated for display.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "code",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
+          },
+          {
+            "description": "Unified diff showing file edits.",
+            "properties": {
+              "additions": {
+                "description": "Optional count of added lines.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "content": {
+                "description": "Unified diff body.",
+                "type": "string"
+              },
+              "deletions": {
+                "description": "Optional count of deleted lines.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "lang": {
+                "description": "Optional language identifier for the edited file.",
+                "type": ["string", "null"]
+              },
+              "omitted_lines": {
+                "description": "Optional count of lines omitted when `truncated` is `true`.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "path": {
+                "description": "Optional file path associated with the diff.",
+                "type": ["string", "null"]
+              },
+              "truncated": {
+                "description": "Whether `content` was truncated for display.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "diff",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
+          },
+          {
+            "description": "Markdown document or formatted notes.",
+            "properties": {
+              "content": {
+                "description": "Markdown body.",
+                "type": "string"
+              },
+              "omitted_lines": {
+                "description": "Optional count of lines omitted when `truncated` is `true`.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "title": {
+                "description": "Optional heading for the block.",
+                "type": ["string", "null"]
+              },
+              "truncated": {
+                "description": "Whether `content` was truncated for display.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "markdown",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
+          },
+          {
+            "description": "Structured key-value metadata table.",
+            "properties": {
+              "fields": {
+                "description": "Ordered key-value entries.",
+                "items": {
+                  "$ref": "#/$defs/DisplayField"
+                },
+                "type": "array"
+              },
+              "title": {
+                "description": "Optional heading for the block.",
+                "type": ["string", "null"]
+              },
+              "type": {
+                "const": "fields",
+                "type": "string"
+              }
+            },
+            "required": ["type"],
+            "type": "object"
+          },
+          {
+            "description": "Plain preformatted text output (for example stdout or stderr).",
+            "properties": {
+              "content": {
+                "description": "Plain text body.",
+                "type": "string"
+              },
+              "is_error": {
+                "description": "Whether the text represents an error stream (such as stderr).",
+                "type": "boolean"
+              },
+              "omitted_lines": {
+                "description": "Optional count of lines omitted when `truncated` is `true`.",
+                "format": "uint",
+                "minimum": 0,
+                "type": ["integer", "null"]
+              },
+              "title": {
+                "description": "Optional heading for the block.",
+                "type": ["string", "null"]
+              },
+              "truncated": {
+                "description": "Whether `content` was truncated for display.",
+                "type": "boolean"
+              },
+              "type": {
+                "const": "text",
+                "type": "string"
+              }
+            },
+            "required": ["type", "content"],
+            "type": "object"
+          }
+        ]
+      },
+      "DisplayField": {
+        "description": "Key-value pair rendered inside [`DisplayBlock::Fields`].",
+        "properties": {
+          "key": {
+            "description": "Field label.",
+            "type": "string"
+          },
+          "value": {
+            "description": "Single-line field value.",
+            "type": "string"
+          }
+        },
+        "required": ["key", "value"],
+        "type": "object"
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Structured presentation metadata returned alongside a tool's model-facing text output.",
+    "properties": {
+      "blocks": {
+        "description": "Ordered semantic content blocks rendered when expanding the tool output.",
+        "items": {
+          "$ref": "#/$defs/DisplayBlock"
+        },
+        "type": "array"
+      },
+      "preview": {
+        "description": "Optional compact single-line status or result preview (for example `\"+4 -2\"` or `\"42 lines\"`).",
+        "type": ["string", "null"]
+      },
+      "summary": {
+        "description": "Optional single-line header summary identifying the target of the tool call.",
+        "type": ["string", "null"]
+      }
+    },
+    "title": "ToolDisplay",
+    "type": "object"
+  },
+  "ViewFilter": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Interactive filter preset shown in a plugin view header.",
+    "properties": {
+      "args": {
+        "default": "",
+        "description": "Raw command argument string passed to `command/invoke` when selected.",
+        "type": "string"
+      },
+      "id": {
+        "description": "Stable filter identifier.",
+        "type": "string"
+      },
+      "label": {
+        "description": "Short display label for the filter.",
+        "type": "string"
+      }
+    },
+    "required": ["id", "label"],
+    "title": "ViewFilter",
+    "type": "object"
+  },
+  "ViewTab": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Single pre-rendered tab inside a [`PluginViewPayload`].",
+    "properties": {
+      "filterable": {
+        "description": "Whether top-level view filters apply to this tab.",
+        "type": "boolean"
+      },
+      "id": {
+        "description": "Optional stable tab identifier (defaults to `tab-<idx>` on the host when omitted).",
+        "type": ["string", "null"]
+      },
+      "label": {
+        "description": "Short display label for the tab.",
+        "type": "string"
+      },
+      "lines": {
+        "description": "ANSI SGR-encoded lines rendered for the host viewport.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "scope_label": {
+        "description": "Optional secondary scope label (for example `\"Last 7 days\"` or `\"Current session\"`).",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["label"],
+    "title": "ViewTab",
+    "type": "object"
+  }
+}
