@@ -4,6 +4,7 @@ use std::sync::{Mutex as StdMutex, OnceLock};
 use futures_util::StreamExt as _;
 use indoc::formatdoc;
 use tempfile::tempdir;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::Notify;
 
 use super::*;
@@ -356,6 +357,63 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
     tokio::time::timeout(Duration::from_secs(2), cancel_seen.notified())
         .await
         .expect("peer should receive $/cancelRequest");
+}
+
+#[tokio::test]
+async fn shutdown_succeeds_when_peer_closes_without_replying() {
+    let client = ScriptedPlugin::new(test_manifest("close-shutdown"))
+        .on_request("shutdown", |_| ScriptedReply::Close)
+        .connect()
+        .await
+        .unwrap();
+
+    client
+        .shutdown()
+        .await
+        .expect("shutdown should treat peer close as already shut down");
+}
+
+#[tokio::test]
+async fn shutdown_succeeds_when_peer_stdin_breaks_before_reply() {
+    let (client_read, mut peer_write) = tokio::io::duplex(4096);
+    let (client_write, peer_read) = tokio::io::duplex(4096);
+
+    let handshake = async {
+        let mut reader = BufReader::new(peer_read);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.expect("read initialize");
+        let reply = format!(
+            "{}\n",
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "result": test_manifest("broken-pipe-shutdown"),
+            })
+        );
+        peer_write
+            .write_all(reply.as_bytes())
+            .await
+            .expect("write initialize reply");
+        peer_write.flush().await.expect("flush initialize reply");
+    };
+
+    let (client, ()) = tokio::join!(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            Value::Null,
+            Some(Duration::from_secs(2)),
+            Arc::new(NoopHostCallback),
+        ),
+        handshake,
+    );
+    let client = client.expect("initialize client");
+
+    client
+        .shutdown()
+        .await
+        .expect("shutdown should treat broken pipe as already shut down");
+    drop(peer_write);
 }
 
 #[tokio::test]
