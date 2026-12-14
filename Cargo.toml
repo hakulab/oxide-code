@@ -74,6 +74,7 @@ ox-sys = { path = "crates/ox-sys" }
 ox-tui = { path = "crates/ox-tui" }
 ox-tui-ansi = { path = "crates/ox-tui-ansi" }
 ox-tui-svg = { path = "crates/ox-tui-svg" }
+portable-pty = "0.9"
 pulldown-cmark = { version = "0.13", default-features = false }
 ratatui = "0.30"
 regex = "1"
