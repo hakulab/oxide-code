@@ -33,7 +33,7 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │ scroll-down        │ Shift+Down                      │ Scroll transcript down          │
 │ page-up            │ PageUp                          │ Scroll transcript up by page    │
 │ page-down          │ PageDown                        │ Scroll transcript down by page  │
-│ open-palette       │ Ctrl+Shift+P, Shift+Cmd+P       │ Open command palette            │
+│ open-palette       │ Ctrl+Shift+P, Cmd+Shift+P       │ Open command palette            │
 │ open-editor        │ Ctrl+G, Ctrl+X Ctrl+E           │ Edit prompt in $VISUAL / $EDIT… │
 │ open-rewind        │ Esc Esc                         │ Rewind conversation to an earl… │
 │ clear-screen       │ Ctrl+L                          │ Clear screen (keep recent turn… │

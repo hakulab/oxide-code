@@ -5,8 +5,8 @@ expression: "render_width_matrix(&app, &[100, 80, 60, 50, 40, 20], 12)"
 === width 100 ===
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/1)
 ─────────────────────────────────────────────┬──────────────────────────────────────────────────────
->  Implement narrow-width responsi… [current]│ Implement narrow-width responsive TUI chrome fitting
-   just now · test-model · 1 msg · …/project…│ across all surfaces  (session-long-1)
+>  Implement narrow-width respons… [current] │ Implement narrow-width responsive TUI chrome fitting
+   just now · test-model · 1 msg · …/projec… │ across all surfaces  (session-long-1)
                                              │
                                              │ ❯ hello narrow world
                                              │

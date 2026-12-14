@@ -22,8 +22,8 @@ const MAX_OVERLAY_ITEMS: u16 = 6;
 /// Maximum visible wrapped message rows inside a confirm overlay.
 const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
 
-/// Maximum visible wrapped body rows inside an info overlay.
-const MAX_INFO_BODY_LINES: u16 = 12;
+/// Minimum visible wrapped body rows inside an info overlay when the viewport is short.
+const MIN_INFO_BODY_LINES: u16 = 4;
 
 const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
 
@@ -33,7 +33,12 @@ const OVERLAY_HORIZONTAL_CHROME: u16 = 2 + OVERLAY_HORIZONTAL_PADDING * 2;
 /// Placeholder displayed inside empty overlay search bars.
 const SEARCH_PLACEHOLDER: &str = "Type to filter...";
 
-pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool) -> u16 {
+pub(super) fn overlay_height(
+    overlay: &Overlay,
+    ctx: RenderCtx<'_>,
+    viewport_height: u16,
+    ascii: bool,
+) -> u16 {
     match overlay {
         Overlay::Select { .. } => searchable_list_height(overlay.filtered_items().len()),
 
@@ -65,11 +70,12 @@ pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool)
             body, streaming, ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+            let max_body = viewport_height.saturating_sub(10).max(MIN_INFO_BODY_LINES);
             let body_rows = u16::try_from(
                 info_body_lines(body, *streaming, "", content_width, ctx, ascii).len(),
             )
-            .unwrap_or(MAX_INFO_BODY_LINES)
-            .clamp(1, MAX_INFO_BODY_LINES);
+            .unwrap_or(max_body)
+            .clamp(1, max_body);
             // Borders (2) + body lines
             body_rows.saturating_add(2)
         }
@@ -619,6 +625,23 @@ fn render_info_overlay(
     frame: &mut Frame,
     area: Rect,
 ) {
+    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+    let lines = info_body_lines(
+        view.body,
+        view.streaming,
+        view.spinner,
+        content_width,
+        ctx,
+        ascii,
+    );
+    let total_lines = lines.len();
+    let visible_lines = usize::from(area.height.saturating_sub(2));
+    let max_scroll = total_lines.saturating_sub(visible_lines);
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+    let clamped_scroll = view.scroll.get().min(max_scroll_u16);
+    view.scroll.set(clamped_scroll);
+    let scrollable = total_lines > visible_lines;
+
     let streaming_hint;
     let hint = if view.streaming {
         streaming_hint = if view.spinner.is_empty() {
@@ -629,6 +652,8 @@ fn render_info_overlay(
         streaming_hint.as_str()
     } else if view.body.is_empty() {
         "Esc close"
+    } else if !scrollable {
+        "c copy, Esc close"
     } else if ascii {
         "Up/Down scroll, c copy, Esc close"
     } else {
@@ -640,21 +665,25 @@ fn render_info_overlay(
         usize::from(area.width.saturating_sub(2)),
         ascii,
     );
-    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
-    let inner = block.inner(area);
-    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let lines = info_body_lines(
-        view.body,
-        view.streaming,
-        view.spinner,
-        content_width,
-        ctx,
-        ascii,
-    );
-    let max_scroll = lines.len().saturating_sub(usize::from(inner.height));
-    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped_scroll = view.scroll.get().min(max_scroll_u16);
-    view.scroll.set(clamped_scroll);
+    let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
+    if scrollable && visible_lines > 0 {
+        let first = usize::from(clamped_scroll) + 1;
+        let last = (usize::from(clamped_scroll) + visible_lines).min(total_lines);
+        let arrows = if clamped_scroll == 0 {
+            if ascii { "v" } else { "↓" }
+        } else if clamped_scroll >= max_scroll_u16 {
+            if ascii { "^" } else { "↑" }
+        } else if ascii {
+            "^v"
+        } else {
+            "↑↓"
+        };
+        let indicator = format!(" {arrows} {first}-{last}/{total_lines} ");
+        block = block.title_bottom(
+            Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned(),
+        );
+    }
+
     let widget = Paragraph::new(lines)
         .scroll((clamped_scroll, 0))
         .block(block);
@@ -897,7 +926,7 @@ mod tests {
         };
 
         let streaming = Overlay::info("btw: quick", "", true);
-        let h = overlay_height(&streaming, ctx, false);
+        let h = overlay_height(&streaming, ctx, 22, false);
         assert_eq!(h, 3);
         let mut terminal = Terminal::new(TestBackend::new(60, h)).expect("test terminal");
         let mut hits = HitMap::default();
@@ -928,10 +957,31 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n\n");
         let loaded = Overlay::info("btw: quick", body, false);
-        loaded.scroll_info(4, false);
-        let h = overlay_height(&loaded, ctx, false);
+        let h = overlay_height(&loaded, ctx, 22, false);
         assert_eq!(h, 14);
+        // Taller viewport allows the info overlay to grow beyond 12 body lines.
+        assert_eq!(overlay_height(&loaded, ctx, 40, false), 31);
+        // Short viewport falls back to MIN_INFO_BODY_LINES (4) + 2 borders = 6.
+        assert_eq!(overlay_height(&loaded, ctx, 12, false), 6);
+
         let mut terminal = Terminal::new(TestBackend::new(60, h)).expect("test terminal");
+        terminal
+            .draw(|frame| {
+                render_overlay(
+                    &loaded,
+                    ctx,
+                    chrome,
+                    frame,
+                    Rect::new(0, 0, 60, h),
+                    &mut hits,
+                );
+            })
+            .expect("draw top info");
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("↑/↓ scroll, c copy, Esc close"));
+        assert!(text.contains("↓ 1-12/29"));
+
+        loaded.scroll_info(4, false);
         terminal
             .draw(|frame| {
                 render_overlay(
@@ -946,6 +996,7 @@ mod tests {
             .expect("draw loaded info");
         let text = buffer_text(terminal.backend().buffer());
         assert!(text.contains("c copy"));
+        assert!(text.contains("↑↓ 5-16/29"));
         assert!(!text.contains("Line 1\n"));
         assert!(text.contains("Line 3"));
 
@@ -964,6 +1015,8 @@ mod tests {
                 );
             })
             .expect("draw overshot info");
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("↑ 18-29/29"));
         let clamped = match &loaded {
             Overlay::Info { scroll, .. } => scroll.get(),
             _ => unreachable!(),
@@ -971,5 +1024,41 @@ mod tests {
         assert!(clamped < 500);
         loaded.scroll_info(1, true);
         assert!(matches!(&loaded, Overlay::Info { scroll, .. } if scroll.get() == clamped - 1));
+    }
+
+    #[test]
+    fn info_overlay_omits_scroll_indicator_and_hint_when_content_fits() {
+        let theme = Theme::default();
+        let ctx = RenderCtx {
+            width: 60,
+            theme: &theme,
+            expanded: false,
+        };
+        let short = Overlay::info("btw: quick", "Short answer", false);
+        let h = overlay_height(&short, ctx, 24, false);
+        assert_eq!(h, 3);
+        let mut terminal = Terminal::new(TestBackend::new(60, h)).expect("test terminal");
+        let mut hits = HitMap::default();
+        let chrome = OverlayChrome {
+            search_icon: "?",
+            spinner: "⠋",
+            ascii: false,
+        };
+        terminal
+            .draw(|frame| {
+                render_overlay(
+                    &short,
+                    ctx,
+                    chrome,
+                    frame,
+                    Rect::new(0, 0, 60, h),
+                    &mut hits,
+                );
+            })
+            .expect("draw short info");
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("(c copy, Esc close)"));
+        assert!(!text.contains("scroll"));
+        assert!(!text.contains("1-1/1"));
     }
 }

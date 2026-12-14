@@ -1350,18 +1350,40 @@ struct ContextTotals {
     used: u64,
     total: u64,
     free: u64,
+    system: u64,
     conversation: u64,
+    window: Option<u64>,
     fill_pct: Option<f64>,
 }
 
 fn build_context_lines(snapshot: &SessionContextSnapshot, width: u16, ctx: DrawCtx) -> Vec<String> {
-    let used = snapshot.latest_context_tokens;
-    let total = snapshot.context_window.unwrap_or(used);
+    let conversation = snapshot
+        .user_tokens
+        .saturating_add(snapshot.assistant_tokens)
+        .saturating_add(snapshot.compaction_summary_tokens)
+        .saturating_add(snapshot.attachment_tokens);
+    let effective_system = if snapshot.system_tokens > 0 {
+        snapshot.system_tokens
+    } else {
+        snapshot
+            .instructions_tokens
+            .saturating_add(snapshot.skills_tokens)
+            .saturating_add(snapshot.mcp_index_tokens)
+    };
+    let estimated_used = effective_system
+        .saturating_add(snapshot.tool_schema_tokens)
+        .saturating_add(conversation)
+        .saturating_add(snapshot.tool_output_tokens)
+        .saturating_add(snapshot.reasoning_tokens);
+    let used = if snapshot.latest_context_tokens > 0 {
+        snapshot.latest_context_tokens
+    } else {
+        estimated_used
+    };
+    let window = snapshot.context_window.filter(|&w| w > 0);
+    let total = window.unwrap_or(used);
     let free = total.saturating_sub(used);
-    let fill_pct = snapshot
-        .context_window
-        .filter(|&w| w > 0)
-        .map(|w| ratio_pct(used, w));
+    let fill_pct = window.map(|w| ratio_pct(used, w));
     let (status_label, status_style, notice_icon, notice_style, notice_text) = match fill_pct {
         Some(pct) if pct > 80.0 => (
             "Near limit",
@@ -1385,27 +1407,24 @@ fn build_context_lines(snapshot: &SessionContextSnapshot, width: u16, ctx: DrawC
             "Context usage is healthy. Run /compact [focus] to trim older history or /clear to reset.",
         ),
     };
-    let conversation = snapshot
-        .user_tokens
-        .saturating_add(snapshot.assistant_tokens)
-        .saturating_add(snapshot.compaction_summary_tokens)
-        .saturating_add(snapshot.attachment_tokens);
     let totals = ContextTotals {
         used,
         total,
         free,
+        system: effective_system,
         conversation,
+        window,
         fill_pct,
     };
 
     let mut segments = vec![
-        (snapshot.system_tokens, fg_only(ctx.theme.title)),
+        (effective_system, fg_only(ctx.theme.title)),
         (snapshot.tool_schema_tokens, fg_only(ctx.theme.accent)),
         (conversation, fg_only(ctx.theme.ok)),
         (snapshot.tool_output_tokens, fg_only(ctx.theme.warn)),
         (snapshot.reasoning_tokens, fg_only(ctx.theme.error)),
     ];
-    if snapshot.context_window.is_some() {
+    if window.is_some() {
         segments.push((free, fg_only(ctx.theme.muted)));
     }
 
@@ -1551,8 +1570,8 @@ fn build_context_table_spec(
     let mut rows = vec![
         vec![
             "System prompt".into(),
-            format_tokens(snapshot.system_tokens),
-            share(snapshot.system_tokens),
+            format_tokens(totals.system),
+            share(totals.system),
             format_system_prompt_details(snapshot),
         ],
         vec![
@@ -1580,7 +1599,7 @@ fn build_context_table_spec(
             "Reasoning blocks".into(),
         ],
     ];
-    if snapshot.context_window.is_some() {
+    if totals.window.is_some() {
         rows.push(vec![
             "Free space".into(),
             format_tokens(totals.free),
@@ -1613,7 +1632,7 @@ fn build_context_table_spec(
             "Total Used".to_owned(),
             format_tokens(totals.used),
             totals.fill_pct.map_or_else(|| "--".to_owned(), format_pct),
-            snapshot.context_window.map_or_else(
+            totals.window.map_or_else(
                 || "Window size unknown".to_owned(),
                 |w| match snapshot.compaction_threshold_tokens {
                     Some(threshold) => format!(
@@ -2109,6 +2128,53 @@ mod tests {
         assert!(context.contains("Window size unknown"));
         assert!(!context.contains("Free space"));
         assert!(context.contains("Context usage is healthy"));
+    }
+
+    #[test]
+    fn context_tab_estimates_pre_turn_totals_and_shares_before_first_turn() {
+        let mut pre_turn = SessionContextSnapshot {
+            model: "test-model".to_owned(),
+            provider: Some("test-provider".to_owned()),
+            latest_context_tokens: 0,
+            context_window: None,
+            system_tokens: 0,
+            instructions_tokens: 2_000,
+            skills_tokens: 1_000,
+            mcp_index_tokens: 1_000,
+            tool_schema_tokens: 6_000,
+            tool_count: 8,
+            ..SessionContextSnapshot::default()
+        };
+
+        let unknown_window_view = build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&pre_turn),
+            &RenderContext::default(),
+        );
+        let unknown_window = tab_plain(&unknown_window_view, 3);
+        assert!(unknown_window.contains("10.0K used (window unknown)"));
+        assert!(unknown_window.contains("4.0K"));
+        assert!(unknown_window.contains("40.0%"));
+        assert!(unknown_window.contains("6.0K"));
+        assert!(unknown_window.contains("60.0%"));
+        assert!(unknown_window.contains("Total Used"));
+        assert!(!unknown_window.contains("Free space"));
+
+        pre_turn.context_window = Some(100_000);
+        let known_window_view = build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&pre_turn),
+            &RenderContext::default(),
+        );
+        let known_window = tab_plain(&known_window_view, 3);
+        assert!(known_window.contains("10.0% (10.0K / 100.0K)"));
+        assert!(known_window.contains("4.0%"));
+        assert!(known_window.contains("6.0%"));
+        assert!(known_window.contains("Free space"));
+        assert!(known_window.contains("90.0K"));
+        assert!(known_window.contains("90.0%"));
     }
 
     #[test]

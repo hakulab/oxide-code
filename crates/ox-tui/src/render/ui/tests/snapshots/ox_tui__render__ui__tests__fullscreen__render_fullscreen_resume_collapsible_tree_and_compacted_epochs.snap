@@ -6,7 +6,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (1/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  ▶ Auth Refactor [current]                      │ Auth Refactor  (s-root)
-   just now · test-model · 4 msgs · 1 branch · 1 …│
+   just now · test-model · 4 msgs · 1 branch · 1… │
                                                   │ ↑ 1 compacted epoch (press → to expand)
                                                   │
                                                   │ ❯ Compacted early auth
@@ -22,7 +22,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (2/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
 >  ▼ Auth Refactor [current]                      │ Auth Refactor  (s-root)
-   just now · test-model · 4 msgs · 1 branch · 1 …│
+   just now · test-model · 4 msgs · 1 branch · 1… │
    ├─ ⏱ Epoch 1 · 2 msgs                          │ ❯ Compacted early auth
    │  early auth prompt                           │
    └─ OAuth Side Chat [fork]                      │ ❯ active prompt
@@ -38,7 +38,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 ⌕  Search sessions by title, id, model, or path...  [Current Folder] (2/2)
 ──────────────────────────────────────────────────┬───────────────────────────────────────────────────────────
    ▼ Auth Refactor [current]                      │ Epoch 1 (2 msgs)  (s-root)
-   just now · test-model · 4 msgs · 1 branch · 1 …│ Summary: Compacted early auth
+   just now · test-model · 4 msgs · 1 branch · 1… │ Summary: Compacted early auth
 >  ├─ ⏱ Epoch 1 · 2 msgs                          │
    │  early auth prompt                           │ ❯ early auth prompt
    └─ OAuth Side Chat [fork]                      │

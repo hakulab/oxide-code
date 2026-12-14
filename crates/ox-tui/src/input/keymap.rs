@@ -205,11 +205,11 @@ impl fmt::Display for KeyChord {
         if self.modifiers.contains(KeyModifiers::ALT) {
             f.write_str("Alt+")?;
         }
-        if self.modifiers.contains(KeyModifiers::SHIFT) {
-            f.write_str("Shift+")?;
-        }
         if self.modifiers.contains(KeyModifiers::SUPER) {
             f.write_str("Cmd+")?;
+        }
+        if self.modifiers.contains(KeyModifiers::SHIFT) {
+            f.write_str("Shift+")?;
         }
 
         match self.code {

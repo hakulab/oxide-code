@@ -59,14 +59,14 @@ pub(super) fn render_resume(
         let [list_area, preview_area] =
             Layout::horizontal([Constraint::Percentage(45), Constraint::Percentage(55)])
                 .areas(body_area);
-        render_session_list(view, &rows, selected_idx, frame, list_area, hits);
+        render_session_list(view, &rows, selected_idx, true, frame, list_area, hits);
         render_preview_pane(view, selected_row, true, frame, preview_area, hits);
         Some(preview_area.x)
     } else if view.state.show_preview {
         render_preview_pane(view, selected_row, false, frame, body_area, hits);
         None
     } else {
-        render_session_list(view, &rows, selected_idx, frame, body_area, hits);
+        render_session_list(view, &rows, selected_idx, false, frame, body_area, hits);
         None
     };
 
@@ -192,12 +192,13 @@ fn render_session_list(
     view: ResumeRenderCtx<'_>,
     rows: &[ResumeRow<'_>],
     selected_idx: usize,
+    has_right_divider: bool,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
     hits.push(area, HitTarget::ResumeListPane);
-    let inner_width = usize::from(area.width);
+    let inner_width = usize::from(area.width.saturating_sub(u16::from(has_right_divider)));
     let ascii = view.config.glyphs.is_ascii();
     let max_rows = (usize::from(area.height) / 2).max(1);
     view.state.list_page_size.set(max_rows);

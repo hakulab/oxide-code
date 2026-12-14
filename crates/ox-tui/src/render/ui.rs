@@ -300,7 +300,7 @@ fn render_main_layout(
 
     let overlay_height = app
         .overlay()
-        .map(|overlay| overlay::overlay_height(overlay, ctx, ascii));
+        .map(|overlay| overlay::overlay_height(overlay, ctx, root_area.height, ascii));
     let pending_steering = app.pending_steering();
     let pending_steering_rows = pending_steering_height(&pending_steering);
 
