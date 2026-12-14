@@ -467,8 +467,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, McpCommand, RunArgs, SessionArgs, SessionShowArgs, SessionsCommand,
-        run_sessions_command,
+        Cli, Command, McpCommand, PermissionsCommand, RunArgs, SessionArgs, SessionShowArgs,
+        SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -771,5 +771,133 @@ mod tests {
             String::from_utf8(stdout).expect("utf8"),
             "Deleted session session-99\n"
         );
+    }
+
+    #[test]
+    fn cli_parses_permissions_list_and_clear_flags() {
+        let list_default =
+            Cli::try_parse_from(["ox", "permissions", "list"]).expect("parse permissions list");
+        assert!(matches!(
+            list_default.command,
+            Some(Command::Permissions {
+                action: PermissionsCommand::List {
+                    session: None,
+                    project: None,
+                    tool: None,
+                    json: false,
+                },
+                state_db: None,
+            })
+        ));
+
+        let list_filtered = Cli::try_parse_from([
+            "ox",
+            "permissions",
+            "list",
+            "--session",
+            "s-1",
+            "--tool",
+            "bash",
+            "--json",
+            "--state-db",
+            "/tmp/state.db",
+        ])
+        .expect("parse filtered permissions list");
+        assert!(matches!(
+            list_filtered.command,
+            Some(Command::Permissions {
+                action: PermissionsCommand::List {
+                    session: Some(ref sid),
+                    project: None,
+                    tool: Some(ref tool),
+                    json: true,
+                },
+                state_db: Some(ref db),
+            }) if sid == "s-1" && tool == "bash" && db == &PathBuf::from("/tmp/state.db")
+        ));
+
+        let clear_session = Cli::try_parse_from(["ox", "permissions", "clear", "--session", "s-1"])
+            .expect("parse clear --session");
+        assert!(matches!(
+            clear_session.command,
+            Some(Command::Permissions {
+                action: PermissionsCommand::Clear {
+                    session: Some(ref sid),
+                    project: None,
+                    all: false,
+                    tool: None,
+                },
+                state_db: None,
+            }) if sid == "s-1"
+        ));
+
+        let clear_project = Cli::try_parse_from([
+            "ox",
+            "permissions",
+            "clear",
+            "--project",
+            "/tmp/repo",
+            "--tool",
+            "write",
+        ])
+        .expect("parse clear --project");
+        assert!(matches!(
+            clear_project.command,
+            Some(Command::Permissions {
+                action: PermissionsCommand::Clear {
+                    session: None,
+                    project: Some(ref proj),
+                    all: false,
+                    tool: Some(ref tool),
+                },
+                state_db: None,
+            }) if proj == &PathBuf::from("/tmp/repo") && tool == "write"
+        ));
+
+        let clear_all = Cli::try_parse_from(["ox", "permissions", "clear", "--all"])
+            .expect("parse clear --all");
+        assert!(matches!(
+            clear_all.command,
+            Some(Command::Permissions {
+                action: PermissionsCommand::Clear {
+                    session: None,
+                    project: None,
+                    all: true,
+                    tool: None,
+                },
+                state_db: None,
+            })
+        ));
+    }
+
+    #[test]
+    fn cli_rejects_invalid_permissions_scope_combinations() {
+        for invalid in [
+            vec![
+                "ox",
+                "permissions",
+                "list",
+                "--session",
+                "s-1",
+                "--project",
+                "/tmp/repo",
+            ],
+            vec!["ox", "permissions", "clear"],
+            vec!["ox", "permissions", "clear", "--session", "s-1", "--all"],
+            vec![
+                "ox",
+                "permissions",
+                "clear",
+                "--session",
+                "s-1",
+                "--project",
+                "/tmp/repo",
+            ],
+        ] {
+            assert!(
+                Cli::try_parse_from(&invalid).is_err(),
+                "expected parse failure for {invalid:?}"
+            );
+        }
     }
 }

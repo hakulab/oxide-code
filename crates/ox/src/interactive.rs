@@ -31,13 +31,24 @@ use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
-    let state_db_path = ox_core::state::default_state_db_path();
+    let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
+    let state_db_path = state_store.as_ref().and_then(|store| {
+        store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .path()
+            .map(PathBuf::from)
+    });
     let plugins = ws.start_plugins(state_db_path.as_deref(), None).await?;
+    if let Some(store) = &state_store {
+        plugins.host_callback.set_state_store(Arc::clone(store));
+    }
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
     let factory = AcpSessionFactory {
         ws,
         plugins,
+        state_store,
         explicit_system: acp.provider.system,
         cli_reasoning_effort: acp.provider.reasoning_effort,
         max_turns: acp.max_turns,
@@ -56,6 +67,7 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
 struct AcpSessionFactory {
     ws: WorkspaceRuntime,
     plugins: WorkspacePlugins,
+    state_store: Option<Arc<Mutex<StateStore>>>,
     explicit_system: Option<String>,
     cli_reasoning_effort: Option<ReasoningEffort>,
     max_turns: Option<usize>,
@@ -106,14 +118,14 @@ impl AcpSessionFactory {
                 model_resolver,
                 profiles: Arc::new(profiles),
                 permission_handler: None,
-                state_store: None,
+                state_store: self.state_store.clone(),
                 ephemeral_allowlist: None,
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
         self.plugins.host_callback.set_base_spawner(spawner.clone());
-        let agent = self.ws.build_agent(
+        let mut agent = self.ws.build_agent(
             workdir.clone(),
             trust_decision,
             agent_cfg,
@@ -121,6 +133,9 @@ impl AcpSessionFactory {
             skills,
             &self.plugins,
         );
+        if let Some(store) = &self.state_store {
+            agent = agent.with_state_store(Arc::clone(store));
+        }
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.set_workdir(workdir.clone());
@@ -452,6 +467,7 @@ mod tests {
                     prompt_sections: Vec::new(),
                     attachment_resolver: None,
                 },
+                state_store: None,
                 explicit_system: Some("BASE_ACP_PROMPT".to_owned()),
                 cli_reasoning_effort: None,
                 max_turns: Some(DEFAULT_MAX_TURNS),
@@ -534,6 +550,7 @@ mod tests {
                 prompt_sections: Vec::new(),
                 attachment_resolver: None,
             },
+            state_store: None,
             explicit_system: None,
             cli_reasoning_effort: None,
             max_turns: Some(DEFAULT_MAX_TURNS),
