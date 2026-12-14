@@ -481,12 +481,12 @@ fn apply_provider_overrides(
     }
 }
 
-enum ConfigSource {
+pub(crate) enum ConfigSource {
     File(PathBuf),
     Dir(PathBuf),
 }
 
-fn resolve_config_source(
+pub(crate) fn resolve_config_source(
     config_path: Option<PathBuf>,
     default_config_path: Option<PathBuf>,
 ) -> Option<ConfigSource> {
@@ -508,7 +508,7 @@ fn resolve_config_source(
     }
 }
 
-fn load_model_catalog(
+pub(crate) fn load_model_catalog(
     user_catalog_path: Option<&Path>,
     project_root: Option<&Path>,
 ) -> Result<ModelCatalog> {
@@ -519,13 +519,13 @@ fn load_model_catalog(
     )?)
 }
 
-fn user_catalog_path_from_config(config_path: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn user_catalog_path_from_config(config_path: Option<&Path>) -> Option<PathBuf> {
     config_path
         .and_then(Path::parent)
         .map(|dir| dir.join(MODELS_FILENAME))
 }
 
-fn project_catalog_path(project_root: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn project_catalog_path(project_root: Option<&Path>) -> Option<PathBuf> {
     project_root.map(|root| root.join(".ox").join(MODELS_FILENAME))
 }
 

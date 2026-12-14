@@ -22,6 +22,7 @@ ox-jsonrpc.workspace = true
 ox-sys.workspace = true
 ox-tui.workspace = true
 regex.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net"] }
 toml.workspace = true

@@ -49,6 +49,16 @@ pub enum SectionOverride {
     Remove,
 }
 
+/// Result of applying declarative `<section-name>.md` prompt overrides with per-file fault
+/// isolation.
+#[derive(Debug, Default)]
+pub struct PromptOverridesResult {
+    /// Number of sections updated, removed, or registered.
+    pub applied: usize,
+    /// Per-directory or per-file errors recorded without aborting valid siblings.
+    pub errors: Vec<PromptError>,
+}
+
 /// Per-source estimated token breakdown of a rendered [`SystemPromptBuilder`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct PromptTokenBreakdown {
@@ -184,24 +194,70 @@ impl SystemPromptBuilder {
                 source,
             })?;
 
-            if content.trim().is_empty() {
-                if self.apply_override(name, SectionOverride::Remove) {
-                    applied += 1;
-                }
-            } else {
-                let existing_content = self.get_section(name).map_or("", |s| s.content.as_str());
-                let mut render_vars = Vec::with_capacity(vars.len() + 1);
-                render_vars.push(("default", existing_content));
-                render_vars.extend_from_slice(vars);
-                self.add_section(PromptSection::new(
-                    name,
-                    render_template(&content, &render_vars),
-                ));
+            if self.apply_override_file(name, &content, vars) {
                 applied += 1;
             }
         }
 
         Ok(applied)
+    }
+
+    /// Applies declarative `<section-name>.md` overrides from `dir` with per-file fault isolation.
+    ///
+    /// Unreadable or non-UTF-8 `.md` files are recorded in [`PromptOverridesResult::errors`] while
+    /// valid sibling overrides in the same directory continue applying.
+    pub fn apply_overrides_from_dir_fault_isolated(
+        &mut self,
+        dir: impl AsRef<Path>,
+        vars: &[(&str, &str)],
+    ) -> PromptOverridesResult {
+        let dir = dir.as_ref();
+        let paths = match ox_fs::list_files_with_extension(dir, "md") {
+            Ok(paths) => paths,
+            Err(source) => {
+                return PromptOverridesResult {
+                    applied: 0,
+                    errors: vec![PromptError::ReadDir {
+                        path: dir.to_path_buf(),
+                        source,
+                    }],
+                };
+            }
+        };
+
+        let mut applied = 0;
+        let mut errors = Vec::new();
+        for path in paths {
+            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            match fs::read_to_string(&path) {
+                Ok(content) => {
+                    if self.apply_override_file(name, &content, vars) {
+                        applied += 1;
+                    }
+                }
+                Err(source) => errors.push(PromptError::ReadFile { path, source }),
+            }
+        }
+
+        PromptOverridesResult { applied, errors }
+    }
+
+    fn apply_override_file(&mut self, name: &str, content: &str, vars: &[(&str, &str)]) -> bool {
+        if content.trim().is_empty() {
+            self.apply_override(name, SectionOverride::Remove)
+        } else {
+            let existing_content = self.get_section(name).map_or("", |s| s.content.as_str());
+            let mut render_vars = Vec::with_capacity(vars.len() + 1);
+            render_vars.push(("default", existing_content));
+            render_vars.extend_from_slice(vars);
+            self.add_section(PromptSection::new(
+                name,
+                render_template(content, &render_vars),
+            ));
+            true
+        }
     }
 
     /// Renders all non-empty sections in order, separated by blank lines.
@@ -254,6 +310,8 @@ impl SystemPromptBuilder {
 pub struct LoadedInstructions {
     /// Trimmed, non-empty instruction bodies joined with `\n\n`, or `None` when empty.
     pub content: Option<String>,
+    /// Ordered paths of instruction files that contributed non-empty content.
+    pub loaded_paths: Vec<PathBuf>,
     /// Per-file read errors recorded while skipping unreadable or non-UTF-8 files.
     pub errors: Vec<PromptError>,
 }
@@ -261,11 +319,12 @@ pub struct LoadedInstructions {
 /// Loads and concatenates instruction files from `paths` in order.
 ///
 /// Missing (`NotFound`) and whitespace-only files are skipped. Duplicate canonical paths are
-/// included once (first-seen wins), and unreadable or non-UTF-8 files record a
+/// included once (first-seen wins), and dangling symlinks or unreadable / non-UTF-8 files record a
 /// [`PromptError::ReadFile`] in [`LoadedInstructions::errors`] without aborting siblings.
 pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
     let mut seen = BTreeSet::new();
     let mut parts = Vec::new();
+    let mut loaded_paths = Vec::new();
     let mut errors = Vec::new();
 
     for path in paths {
@@ -275,7 +334,15 @@ pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
                     continue;
                 }
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                if fs::symlink_metadata(path).is_ok() {
+                    errors.push(PromptError::ReadFile {
+                        path: path.clone(),
+                        source: err,
+                    });
+                }
+                continue;
+            }
             Err(source) => {
                 errors.push(PromptError::ReadFile {
                     path: path.clone(),
@@ -290,6 +357,7 @@ pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
                 let trimmed = raw.trim();
                 if !trimmed.is_empty() {
                     parts.push(trimmed.to_owned());
+                    loaded_paths.push(path.clone());
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
@@ -301,7 +369,11 @@ pub fn load_instructions(paths: &[PathBuf]) -> LoadedInstructions {
     }
 
     let content = (!parts.is_empty()).then(|| parts.join("\n\n"));
-    LoadedInstructions { content, errors }
+    LoadedInstructions {
+        content,
+        loaded_paths,
+        errors,
+    }
 }
 
 /// Renders `{{name}}` placeholders in `template` using a single-pass scanner.

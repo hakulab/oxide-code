@@ -137,6 +137,12 @@ Event-specific optional fields are omitted when absent:
 
 When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`).
 
+## Execution Trace Log
+
+When a `StateStore` is attached (`$XDG_STATE_HOME/ox/state.db`), `ox` records each matching command and plugin hook invocation into the `hook_traces` table (retaining up to 1,000 most recent rows). Recording is best-effort and never alters hook outcomes.
+
+Each trace entry records the timestamp, session identifier, lifecycle event, tool name, matcher, source kind (`command` or `plugin`), source summary (truncated to 256 characters for command hooks), exit code, error message, wall-clock duration in milliseconds, configured `on_error` policy, and resulting decision. Inspect recent traces offline with `ox doctor` (use `--trace-limit <n>` or `--json`).
+
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
 
 [Lifecycle Events]: #lifecycle-events

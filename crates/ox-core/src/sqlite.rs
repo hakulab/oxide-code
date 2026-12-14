@@ -1,11 +1,13 @@
 //! Shared SQLite connection setup, schema version guard, and timestamp helpers.
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use ox_sys::fs;
-use rusqlite::Connection;
+use ox_sys::fs as ox_fs;
+use rusqlite::{Connection, OpenFlags};
+use serde::Serialize;
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -19,19 +21,19 @@ pub(crate) fn open_sqlite<E>(
 where
     E: From<rusqlite::Error>,
 {
-    fs::ensure_private_parent_dir(path)
+    ox_fs::ensure_private_parent_dir(path)
         .map_err(|source| map_io_err(path.parent().unwrap_or(path).to_path_buf(), source))?;
 
     let conn = Connection::open(path)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     conn.pragma_update(None, "journal_mode", "WAL")?;
 
-    fs::set_private_file_mode(path).map_err(|source| map_io_err(path.to_path_buf(), source))?;
+    ox_fs::set_private_file_mode(path).map_err(|source| map_io_err(path.to_path_buf(), source))?;
     for suffix in ["-wal", "-shm"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
         let sidecar_path = PathBuf::from(sidecar);
-        if let Err(err) = fs::set_private_file_mode(&sidecar_path)
+        if let Err(err) = ox_fs::set_private_file_mode(&sidecar_path)
             && err.kind() != io::ErrorKind::NotFound
         {
             tracing::debug!(
@@ -77,6 +79,135 @@ pub fn now_millis() -> i64 {
     i64::try_from(millis).unwrap_or(i64::MAX)
 }
 
+/// Read-only health inspection snapshot for a SQLite database file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SqliteInspection {
+    /// Filesystem path of the inspected database.
+    pub path: PathBuf,
+    /// Whether the database file exists on disk.
+    pub exists: bool,
+    /// Main database file size in bytes (`0` when missing or unreadable).
+    pub size_bytes: u64,
+    /// Companion `-wal` sidecar size in bytes (`0` when absent).
+    pub wal_size_bytes: u64,
+    /// Schema version read from `PRAGMA user_version`, when readable.
+    pub schema_version: Option<u32>,
+    /// Highest schema version supported by this binary.
+    pub max_supported_version: u32,
+    /// Whether `PRAGMA quick_check(1)` reported `"ok"`.
+    pub integrity_ok: bool,
+    /// Optional error message if opening or inspecting the database failed.
+    pub error: Option<String>,
+}
+
+/// Opens a SQLite database at `path` strictly read-only without creating missing files.
+pub(crate) fn open_sqlite_readonly(path: &Path) -> rusqlite::Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
+    Ok(conn)
+}
+
+/// Performs a read-only inspection of a SQLite database at `path` without creating missing files.
+pub fn inspect_sqlite(path: &Path, max_supported_version: u32) -> SqliteInspection {
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(path).is_ok() {
+                return SqliteInspection {
+                    path: path.to_path_buf(),
+                    exists: true,
+                    size_bytes: 0,
+                    wal_size_bytes: 0,
+                    schema_version: None,
+                    max_supported_version,
+                    integrity_ok: false,
+                    error: Some(err.to_string()),
+                };
+            }
+            return SqliteInspection {
+                path: path.to_path_buf(),
+                exists: false,
+                size_bytes: 0,
+                wal_size_bytes: 0,
+                schema_version: None,
+                max_supported_version,
+                integrity_ok: false,
+                error: None,
+            };
+        }
+        Err(err) => {
+            return SqliteInspection {
+                path: path.to_path_buf(),
+                exists: fs::symlink_metadata(path).is_ok(),
+                size_bytes: 0,
+                wal_size_bytes: 0,
+                schema_version: None,
+                max_supported_version,
+                integrity_ok: false,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+
+    let size_bytes = meta.len();
+    let mut wal_os = path.as_os_str().to_os_string();
+    wal_os.push("-wal");
+    let wal_size_bytes = fs::metadata(PathBuf::from(wal_os)).map_or(0, |m| m.len());
+
+    let conn = match open_sqlite_readonly(path) {
+        Ok(conn) => conn,
+        Err(err) => {
+            return SqliteInspection {
+                path: path.to_path_buf(),
+                exists: true,
+                size_bytes,
+                wal_size_bytes,
+                schema_version: None,
+                max_supported_version,
+                integrity_ok: false,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+
+    let schema_version = match conn.pragma_query_value(None, "user_version", |row| row.get(0)) {
+        Ok(version) => Some(version),
+        Err(err) => {
+            return SqliteInspection {
+                path: path.to_path_buf(),
+                exists: true,
+                size_bytes,
+                wal_size_bytes,
+                schema_version: None,
+                max_supported_version,
+                integrity_ok: false,
+                error: Some(err.to_string()),
+            };
+        }
+    };
+
+    let (integrity_ok, error) =
+        match conn.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0)) {
+            Ok(result) if result.eq_ignore_ascii_case("ok") => (true, None),
+            Ok(result) => (false, Some(format!("SQLite quick_check failed: {result}"))),
+            Err(err) => (false, Some(err.to_string())),
+        };
+
+    SqliteInspection {
+        path: path.to_path_buf(),
+        exists: true,
+        size_bytes,
+        wal_size_bytes,
+        schema_version,
+        max_supported_version,
+        integrity_ok,
+        error,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -84,7 +215,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::open_sqlite;
+    use super::{inspect_sqlite, open_sqlite};
 
     #[test]
     fn open_sqlite_enforces_private_dir_and_file_permissions() {
@@ -143,5 +274,22 @@ mod tests {
             );
             drop(conn);
         }
+    }
+
+    #[test]
+    fn inspect_sqlite_reports_dangling_symlink_as_existing_error_without_creating_target() {
+        let dir = TempDir::new().expect("tempdir");
+        let missing_target = dir.path().join("missing-target.db");
+        let dangling = dir.path().join("dangling.db");
+        std::os::unix::fs::symlink(&missing_target, &dangling).expect("create dangling symlink");
+
+        let inspection = inspect_sqlite(&dangling, 1);
+        assert!(inspection.exists);
+        assert!(!inspection.integrity_ok);
+        assert!(inspection.error.is_some());
+        assert!(
+            !missing_target.exists(),
+            "inspect_sqlite must not create symlink target"
+        );
     }
 }

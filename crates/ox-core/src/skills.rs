@@ -47,6 +47,15 @@ pub fn format_skill_prompt(name: &str, body: &str, args: &str) -> String {
 /// Errors produced while parsing or loading a skill.
 #[derive(Debug, thiserror::Error)]
 pub enum SkillError {
+    /// Failed to read or traverse a skill root directory.
+    #[error("failed to read skill directory {path}: {source}")]
+    ReadDir {
+        /// Path to the unreadable skill root directory.
+        path: PathBuf,
+        /// Underlying I/O error.
+        source: std::io::Error,
+    },
+
     /// Underlying filesystem I/O error.
     #[error("failed to read skill file {path}: {source}")]
     Io {
@@ -139,6 +148,15 @@ impl Skill {
     }
 }
 
+/// Result of discovering skills across roots with per-entry fault isolation.
+#[derive(Debug, Default)]
+pub struct SkillDiscovery {
+    /// Registry containing all valid skills loaded across the search roots.
+    pub registry: SkillRegistry,
+    /// Per-root and per-entry errors collected without aborting valid siblings.
+    pub diagnostics: Vec<SkillError>,
+}
+
 /// Registry of discovered skills ordered deterministically by name.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SkillRegistry {
@@ -170,33 +188,76 @@ impl SkillRegistry {
     /// Missing roots, unreadable directories, and malformed `SKILL.md` files are skipped without
     /// aborting discovery. Earlier roots win on name collision.
     pub fn discover(roots: &[PathBuf]) -> Self {
+        Self::discover_with_diagnostics(roots).registry
+    }
+
+    /// Discovers `*/SKILL.md` files across `roots` in precedence order, returning both the loaded
+    /// [`SkillRegistry`] and any per-root or per-entry [`SkillError`] diagnostics.
+    ///
+    /// Missing roots are skipped silently. Unreadable roots, dangling symlinks, and malformed
+    /// `SKILL.md` files emit a `tracing::warn!` event and are recorded in
+    /// [`SkillDiscovery::diagnostics`] while valid siblings continue loading.
+    pub fn discover_with_diagnostics(roots: &[PathBuf]) -> SkillDiscovery {
         let mut registry = Self::new();
+        let mut diagnostics = Vec::new();
         let mut seen_roots = BTreeSet::new();
+
         for root in roots {
-            let Ok(canonical) = std::fs::canonicalize(root) else {
-                continue;
+            let canonical = match std::fs::canonicalize(root) {
+                Ok(canonical) => canonical,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    if std::fs::symlink_metadata(root).is_ok() {
+                        tracing::warn!(
+                            path = %root.display(),
+                            error = %err,
+                            "skill root is a dangling symlink"
+                        );
+                        diagnostics.push(SkillError::ReadDir {
+                            path: root.clone(),
+                            source: err,
+                        });
+                    }
+                    continue;
+                }
+                Err(source) => {
+                    tracing::warn!(
+                        path = %root.display(),
+                        error = %source,
+                        "failed to resolve skill root directory"
+                    );
+                    diagnostics.push(SkillError::ReadDir {
+                        path: root.clone(),
+                        source,
+                    });
+                    continue;
+                }
             };
             if !seen_roots.insert(canonical) {
                 continue;
             }
-            let Ok(entries) = std::fs::read_dir(root) else {
-                continue;
-            };
 
-            let mut skill_files: Vec<PathBuf> = entries
-                .filter_map(Result::ok)
-                .map(|entry| entry.path().join(SKILL_FILENAME))
-                .filter(|path| path.is_file())
-                .collect();
-            skill_files.sort();
-
+            let skill_files = collect_skill_files_in_root(root, &mut diagnostics);
             for path in skill_files {
-                if let Ok(skill) = parse_skill_file(&path) {
-                    registry.register(skill);
+                match parse_skill_file(&path) {
+                    Ok(skill) => {
+                        registry.register(skill);
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            path = %path.display(),
+                            error = %err,
+                            "failed to load skill"
+                        );
+                        diagnostics.push(err);
+                    }
                 }
             }
         }
-        registry
+
+        SkillDiscovery {
+            registry,
+            diagnostics,
+        }
     }
 
     /// Registers `skill` if its name is not already present, returning `true` when inserted.
@@ -394,6 +455,81 @@ impl Tool for LoadSkillTool {
             Err(err) => Err(ToolError::PreconditionFailed(err.to_string())),
         }
     }
+}
+
+fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -> Vec<PathBuf> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(source) => {
+            tracing::warn!(
+                path = %root.display(),
+                error = %source,
+                "failed to read skill root directory"
+            );
+            diagnostics.push(SkillError::ReadDir {
+                path: root.to_path_buf(),
+                source,
+            });
+            return Vec::new();
+        }
+    };
+
+    let mut skill_files = Vec::new();
+    for entry_res in entries {
+        let entry = match entry_res {
+            Ok(entry) => entry,
+            Err(source) => {
+                tracing::warn!(
+                    path = %root.display(),
+                    error = %source,
+                    "failed to read entry in skill root directory"
+                );
+                diagnostics.push(SkillError::ReadDir {
+                    path: root.to_path_buf(),
+                    source,
+                });
+                continue;
+            }
+        };
+        let entry_path = entry.path();
+        if std::fs::symlink_metadata(&entry_path).is_ok_and(|meta| meta.file_type().is_symlink())
+            && let Err(source) = std::fs::metadata(&entry_path)
+        {
+            tracing::warn!(
+                path = %entry_path.display(),
+                error = %source,
+                "skipping dangling symlink in skill root"
+            );
+            diagnostics.push(SkillError::Io {
+                path: entry_path,
+                source,
+            });
+            continue;
+        }
+
+        let skill_file = entry_path.join(SKILL_FILENAME);
+        match std::fs::symlink_metadata(&skill_file) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || skill_file.is_file() {
+                    skill_files.push(skill_file);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(source) => {
+                tracing::warn!(
+                    path = %skill_file.display(),
+                    error = %source,
+                    "failed to inspect skill file"
+                );
+                diagnostics.push(SkillError::Io {
+                    path: skill_file,
+                    source,
+                });
+            }
+        }
+    }
+    skill_files.sort();
+    skill_files
 }
 
 fn default_roots_from_env(

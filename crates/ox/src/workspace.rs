@@ -25,11 +25,13 @@ use tokio::sync::mpsc;
 pub(crate) use self::callback::WorkspaceHostCallback;
 use self::plugins::{
     PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver,
-    collect_plugin_prompt_sections, resolve_effective_plugins, spawn_plugins_and_hooks,
+    collect_plugin_prompt_sections, spawn_plugins_and_hooks,
 };
-pub(crate) use self::plugins::{SubagentWiring, build_tool_registry, shutdown_plugins};
-pub(crate) use self::prompt::discover_skills;
+pub(crate) use self::plugins::{
+    SubagentWiring, build_tool_registry, resolve_effective_plugins, shutdown_plugins,
+};
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
+pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
 use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
 
@@ -85,6 +87,7 @@ impl WorkspaceRuntime {
     pub(crate) async fn start_plugins(
         &self,
         state_db_path: Option<&Path>,
+        state_store: Option<Arc<Mutex<StateStore>>>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     ) -> Result<WorkspacePlugins> {
         let model_resolver = self
@@ -95,6 +98,7 @@ impl WorkspaceRuntime {
             plugins: &self.runtime.extensions.plugins,
             hooks: self.runtime.extensions.hooks.clone(),
             state_db_path,
+            state_store,
             wire: &self.wire,
             wire_model: &self.runtime.model.wire_model,
             model_resolver: Some(model_resolver),
@@ -125,7 +129,9 @@ impl WorkspaceRuntime {
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
         permissions: PermissionWiring,
     ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
-        let plugins = self.start_plugins(state_db_path, hint_tx).await?;
+        let plugins = self
+            .start_plugins(state_db_path, permissions.state_store.clone(), hint_tx)
+            .await?;
         if let Some(handler) = &permissions.handler {
             plugins
                 .host_callback
