@@ -220,8 +220,8 @@ impl PluginClient {
         &self.manifest
     }
 
-    /// Invokes a plugin tool via `tool/call` with optional working directory and cancellation
-    /// controls.
+    /// Invokes a plugin tool via `tool/call` with optional working directory, caller metadata, and
+    /// cancellation controls.
     pub async fn call_tool(
         &self,
         name: &str,
@@ -409,15 +409,12 @@ impl Tool for PluginTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let mut options = ToolCallOptions::default()
-            .with_cwd(ctx.cwd.as_path())
-            .with_cancel(&ctx.cancel);
-        if let Some(session_id) = ctx.session_id.as_deref() {
-            options = options.with_session_id(session_id);
-        }
-        if let Some(agent_id) = ctx.agent_id.as_deref() {
-            options = options.with_agent_id(agent_id);
-        }
+        let options = ToolCallOptions {
+            cwd: Some(ctx.cwd.as_path()),
+            cancel: Some(&ctx.cancel),
+            session_id: ctx.session_id.as_deref(),
+            agent_id: ctx.agent_id.as_deref(),
+        };
 
         match self.client.call_tool(&self.spec.name, args, options).await {
             Ok(output) => Ok(output),

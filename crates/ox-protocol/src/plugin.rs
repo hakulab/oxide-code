@@ -533,11 +533,11 @@ pub struct ToolCallParams {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
     /// Optional active session identifier forwarded by the host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     /// Optional calling agent identifier forwarded by the host (for example `"root"`,
     /// `"subagent-1"`, or `"teammate:reviewer"`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
 }
 
@@ -835,7 +835,7 @@ mod tests {
         );
 
         let legacy: ToolCallParams =
-            serde_json::from_str(r#"{"name": "echo", "arguments": {}}"#).expect("parse legacy");
+            serde_json::from_str(r#"{"name": "echo"}"#).expect("parse legacy");
         assert_eq!(legacy, minimal);
     }
 

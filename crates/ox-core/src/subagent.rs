@@ -33,13 +33,6 @@ const MAX_SPAWN_TITLE_CHARS: usize = 80;
 
 static SUBAGENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 
-fn generate_subagent_id() -> String {
-    format!(
-        "subagent-{}",
-        SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed)
-    )
-}
-
 /// Default maximum nesting depth for subagent delegation.
 pub const DEFAULT_MAX_DEPTH: usize = 3;
 
@@ -941,6 +934,11 @@ impl Tool for InvokeSubagentTool {
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }
     }
+}
+
+fn generate_subagent_id() -> String {
+    let id = SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("subagent-{id}")
 }
 
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {

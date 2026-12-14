@@ -266,8 +266,9 @@ async fn plugin_tool_call_is_compatible_with_handler_ignoring_metadata() {
             .on_request("tool/call", |params| {
                 let parsed: LegacyToolCallParams =
                     serde_json::from_value(params).expect("legacy handler ignores extra metadata");
+                let name = parsed.name;
                 let msg = parsed.arguments["msg"].as_str().unwrap_or_default();
-                ScriptedReply::Result(json!({ "content": format!("{}:{msg}", parsed.name) }))
+                ScriptedReply::Result(json!({ "content": format!("{name}:{msg}") }))
             })
             .connect()
             .await
