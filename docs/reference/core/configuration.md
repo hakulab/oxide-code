@@ -172,7 +172,13 @@ If none of these fields are set in the provider entry, `--api-key` from the CLI 
 
 #### `auth_command` JSON Payload, Caching, and Refresh
 
-When `auth_command` stdout starts with `{`, it is parsed as a JSON object with optional `token` (`string`), `headers` (`map<string, string>`), and `expires_at` (Unix epoch seconds as a number or an RFC 3339 timestamp string). At least one of a non-empty `token` or a non-empty `headers` map is required. Any other non-empty stdout is treated as a plain-text token.
+When `auth_command` stdout starts with `{`, it is parsed as a JSON object requiring at least one non-empty `token` or `headers` map (any other non-empty stdout is treated as a plain-text token):
+
+- `token` (`string`, optional): Bearer or API token value.
+- `headers` (`map<string, string>`, optional): Additional HTTP headers attached to requests.
+- `expires_at` (`number` or `string`, optional): Expiration time as Unix epoch seconds or an RFC 3339 timestamp string.
+
+Caching and precedence behavior:
 
 - **Header precedence**: `extra_headers` overrides `auth_command` `headers`, which overrides `token` (when an authentication header is not already supplied by `extra_headers` or `headers`), which overrides wire default headers.
 - **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.

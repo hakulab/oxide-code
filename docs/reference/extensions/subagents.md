@@ -32,9 +32,16 @@ description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provide
 `AgentSpawner` accepts a `ModelResolver` (implemented by `ConfigModelResolver`) so subagents can target models on a different provider wire than the parent session. Resolution follows these rules:
 
 1. When `model` is set, it takes precedence over `profile`. The resolver checks `[models.<name>]` and otherwise treats the value as a raw wire model identifier on the parent wire.
-2. When only `profile` is set, the resolver performs a strict lookup in the unified `profiles` map and returns `SpawnError::UnknownProfile` if the profile is missing. If the profile sets `model`, that value resolves against `[models.<name>]` or as a raw wire model identifier on the parent wire. If the profile omits `model`, the subagent inherits the parent's wire and model while still applying the profile's `reasoning_effort`, prompt, skills, and tool constraints.
+
+2. When only `profile` is set, the resolver performs a strict lookup in the unified `profiles` map and returns `SpawnError::UnknownProfile` if the profile is missing:
+
+   - If the profile sets `model`, that value resolves against `[models.<name>]` or as a raw wire model identifier on the parent wire.
+   - If the profile omits `model`, the subagent inherits the parent's wire and model while still applying the profile's `reasoning_effort`, prompt, skills, and tool constraints.
+
 3. When neither `profile` nor `model` is set, the subagent inherits the parent's wire, model, `max_output_tokens`, `context_window`, and `reasoning_effort`.
+
 4. When a configured `[models.<name>]` entry references a provider other than the parent's active provider, `ConfigModelResolver` constructs the provider wire client on demand and caches it by provider name for subsequent spawns. Missing provider keys return `SpawnError::UnknownProvider`.
+
 5. `max_output_tokens`, `context_window`, and clamped `reasoning_effort` are computed from the target model's configuration and the merged [Models] catalog.
 
 ## Unified Agent Profiles
@@ -85,7 +92,11 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 
 `AgentSpawner` tracks `current_depth` (starting at `0`) and rejects any spawn where `current_depth >= max_depth` with `SpawnError::MaxDepthExceeded` before resolving models or initializing wires.
 
-When `read_only` is `true`, `write`, `edit`, and `bash` are stripped from the `ToolRegistry` before `allowed_tools` is applied. Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (registering `invoke_subagent` only when `tools` is unset or includes `"invoke_subagent"`), so subagents can never widen tool access beyond the parent session. If `invoke_subagent` is included in a child registry, `AgentSpawner` automatically re-registers it with `current_depth + 1` and the same model resolver, profiles, and skill registry.
+Tool filtering enforces these invariants across parent and child agents:
+
+- **Read-only stripping**: When `read_only` is `true`, `write`, `edit`, and `bash` are stripped from the `ToolRegistry` before `allowed_tools` is applied.
+- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (registering `invoke_subagent` only when `tools` is unset or includes `"invoke_subagent"`), so subagents can never widen tool access beyond the parent session.
+- **Recursive propagation**: When `invoke_subagent` is included in a child registry, `AgentSpawner` automatically re-registers it with `current_depth + 1` and the same model resolver, profiles, and skill registry.
 
 ## `invoke_subagent` Tool
 

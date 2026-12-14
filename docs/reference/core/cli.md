@@ -111,9 +111,11 @@ Calls and inspects MCP tools exposed by `ox-plugin-mcp --listen <path>` over a l
 
 ### `ox plugin`
 
-Inspects and validates out-of-process stdio JSON-RPC plugins.
+Inspects and validates out-of-process stdio JSON-RPC plugins. `ox plugin test` runs offline protocol conformance checks against a plugin executable, configured `[[plugins]]` name, or official plugin name (see [Plugin Protocol conformance harness]):
 
-- `ox plugin test <target> [-- <args>...] [--config <path>] [--timeout-ms <ms>] [--plugin-config <json>] [--json]`: Run offline protocol conformance checks against a plugin executable, configured `[[plugins]]` name, or official plugin name (see [Plugin Protocol conformance harness](../extensions/plugin-protocol.md#conformance-test-harness-ox-plugin-test)).
+```bash
+ox plugin test <target> [-- <args>...] [--config <path>] [--timeout-ms <ms>] [--plugin-config <json>] [--json]
+```
 
 ## Session Database Path
 
@@ -140,6 +142,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [ACP]: ../extensions/acp.md
 [Commands]: ../tui/commands.md
 [Keybindings]: ../tui/keybindings.md
+[Plugin Protocol conformance harness]: ../extensions/plugin-protocol.md#conformance-test-harness-ox-plugin-test
 [Project Trust]: trust.md
 [provider-flags]: #provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping

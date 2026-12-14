@@ -112,7 +112,12 @@ Single-tab shorthand example:
 
 ### Shell Chrome and Interactions
 
-`ox-tui` draws a 1-row header, top and bottom dividers (omitted when terminal height is under 5 rows), a scrollable ANSI body with 1-column horizontal padding, and a 1-row footer showing `/<command>`, interactive key hints, optional custom `footer` text, and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height. On filterable tabs, the header displays clickable filter pills (`[30d]`) on the right. On non-filterable tabs, it displays `scope_label` or `subtitle`.
+`ox-tui` renders the fullscreen shell in four regions:
+
+- **Header (1 row)**: Shows the title or tab strip on the left. On filterable tabs, the right side displays clickable filter pills (`[30d]`). On non-filterable tabs, it displays `scope_label` or `subtitle`.
+- **Dividers**: Top and bottom horizontal rules, omitted when terminal height is under 5 rows.
+- **Body**: Scrollable ANSI content area with 1-column horizontal padding on each side.
+- **Footer (1 row)**: Shows `/<command>`, interactive key hints, optional custom `footer` text, and a right-aligned scroll indicator (`first-last / total`) whenever content exceeds the viewport height.
 
 | Action        | Keyboard                                                      | Mouse                                                           |
 | ------------- | ------------------------------------------------------------- | --------------------------------------------------------------- |
