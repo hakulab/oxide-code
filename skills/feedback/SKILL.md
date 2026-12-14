@@ -15,7 +15,7 @@ File a bug report or feature request on `hakulab/oxide-code` with safe, redacted
 
 1. **Classify and clarify.**
 
-   Determine whether this is a bug report, label `bug`, or a feature request, label `enhancement`. For bugs, clarify actual behavior, expected behavior, and minimal reproduction steps. For feature requests, clarify the problem, proposed behavior, and alternatives considered.
+   Determine whether this is a bug report (`bug`) or a feature request (`enhancement`). For bugs, clarify actual behavior, expected behavior, and minimal reproduction steps. For feature requests, clarify the problem, proposed behavior, and alternatives considered.
 
 2. **Collect safe diagnostics for bug reports.**
 
@@ -51,7 +51,7 @@ File a bug report or feature request on `hakulab/oxide-code` with safe, redacted
 
    Use a concise, scoped title without a `[Bug]` or `[Feature]` prefix, and use these exact headings and template field IDs:
 
-   - **Bug report**, `bug` label, `bug_report.yml`:
+   - **Bug report** (`bug` label, `bug_report.yml`):
 
      - `version`: `### ox version`
      - `environment`: `### OS and terminal`
@@ -59,7 +59,7 @@ File a bug report or feature request on `hakulab/oxide-code` with safe, redacted
      - `steps`: `### Reproduction steps`
      - `logs`: `### Redacted log excerpt`
 
-   - **Feature request**, `enhancement` label, `feature_request.yml`:
+   - **Feature request** (`enhancement` label, `feature_request.yml`):
 
      - `problem`: `### Problem or use case`
      - `proposal`: `### Proposed behavior`
