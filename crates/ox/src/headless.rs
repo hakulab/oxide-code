@@ -61,11 +61,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     .await
 }
 
-pub(crate) async fn run_complete(wire: &dyn Wire, req: Request) -> Result<()> {
-    run_complete_to(wire, req, std::io::stdout()).await
-}
-
-async fn run_complete_to(
+pub(crate) async fn run_complete(
     wire: &dyn Wire,
     req: Request,
     mut out: impl std::io::Write,
@@ -371,7 +367,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        SessionArg, persist_run_messages, render_agent_stream, run_agent_with_io, run_complete_to,
+        SessionArg, persist_run_messages, render_agent_stream, run_agent_with_io, run_complete,
     };
     use crate::runtime::{
         ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
@@ -381,7 +377,7 @@ mod tests {
     use crate::workspace::WorkspaceRuntime;
 
     #[tokio::test]
-    async fn run_complete_to_appends_single_trailing_newline() {
+    async fn run_complete_appends_single_trailing_newline() {
         for (label, reply, expected) in [
             ("without newline", "hello", "hello\n"),
             ("already has newline", "hello\n", "hello\n"),
@@ -397,9 +393,9 @@ mod tests {
                 reasoning_effort: None,
             };
             let mut out = Vec::new();
-            run_complete_to(&wire, req, &mut out)
+            run_complete(&wire, req, &mut out)
                 .await
-                .expect("run_complete_to should succeed");
+                .expect("run_complete should succeed");
             assert_eq!(
                 String::from_utf8(out).expect("utf8"),
                 expected,

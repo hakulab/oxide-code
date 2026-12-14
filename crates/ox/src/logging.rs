@@ -420,7 +420,7 @@ mod tests {
     fn scrub_secrets_redacts_common_patterns_and_preserves_normal_text() {
         let cases = [
             (
-                "openai/anthropic sk key",
+                "openai / anthropic sk key",
                 "request failed with key=sk-ant-api03-abcdef1234567890 in body",
                 "request failed with key=[REDACTED] in body",
             ),
@@ -477,12 +477,6 @@ mod tests {
         }
     }
 
-    fn rotated_path(base: &Path, index: usize) -> PathBuf {
-        let mut name = OsString::from(base.as_os_str());
-        name.push(format!(".{index}"));
-        PathBuf::from(name)
-    }
-
     fn assert_mode(path: &Path, expected: u32) {
         let actual = fs::metadata(path)
             .expect("path metadata")
@@ -495,5 +489,11 @@ mod tests {
             "unexpected permissions on {}",
             path.display()
         );
+    }
+
+    fn rotated_path(base: &Path, index: usize) -> PathBuf {
+        let mut name = OsString::from(base.as_os_str());
+        name.push(format!(".{index}"));
+        PathBuf::from(name)
     }
 }

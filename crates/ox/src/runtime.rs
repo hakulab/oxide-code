@@ -289,37 +289,6 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
     })
 }
 
-fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: &Path) -> RawTuiConfig {
-    let theme = loaded.config.theme.as_deref().map(|theme| {
-        loaded
-            .resolve_theme(theme)
-            .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
-    });
-    let mut tui = std::mem::take(&mut loaded.config.tui);
-    let preset = if matches!(tui.get("preset"), Some(toml::Value::String(_))) {
-        let Some(toml::Value::String(preset)) = tui.remove("preset") else {
-            unreachable!();
-        };
-        let trimmed = preset.trim();
-        (!trimmed.is_empty()).then(|| {
-            loaded
-                .resolve_tui_preset(trimmed)
-                .map_or_else(|| trimmed.to_owned(), |p| p.display().to_string())
-        })
-    } else {
-        None
-    };
-
-    RawTuiConfig {
-        source_path: Some(path.to_path_buf()),
-        theme,
-        preset,
-        tui,
-        statusline: std::mem::take(&mut loaded.config.statusline),
-        keybindings: std::mem::take(&mut loaded.config.keybindings),
-    }
-}
-
 fn resolve_runtime_from_config(
     mut loaded: LoadedConfig,
     path: &Path,
@@ -408,6 +377,37 @@ fn resolve_runtime_from_config(
             catalog: catalog.clone(),
         },
     })
+}
+
+fn resolve_tui_from_loaded(loaded: &mut LoadedConfig, path: &Path) -> RawTuiConfig {
+    let theme = loaded.config.theme.as_deref().map(|theme| {
+        loaded
+            .resolve_theme(theme)
+            .map_or_else(|| theme.to_owned(), |p| p.display().to_string())
+    });
+    let mut tui = std::mem::take(&mut loaded.config.tui);
+    let preset = if matches!(tui.get("preset"), Some(toml::Value::String(_))) {
+        let Some(toml::Value::String(preset)) = tui.remove("preset") else {
+            unreachable!();
+        };
+        let trimmed = preset.trim();
+        (!trimmed.is_empty()).then(|| {
+            loaded
+                .resolve_tui_preset(trimmed)
+                .map_or_else(|| trimmed.to_owned(), |p| p.display().to_string())
+        })
+    } else {
+        None
+    };
+
+    RawTuiConfig {
+        source_path: Some(path.to_path_buf()),
+        theme,
+        preset,
+        tui,
+        statusline: std::mem::take(&mut loaded.config.statusline),
+        keybindings: std::mem::take(&mut loaded.config.keybindings),
+    }
 }
 
 fn overlay_project_profiles(
@@ -1292,6 +1292,56 @@ mod tests {
         assert!(err.to_string().contains("failed to read config"));
     }
 
+    #[tokio::test]
+    async fn resolve_provider_no_config_fallback_overlays_trusted_project_profiles() {
+        let dir = TempDir::new().expect("tempdir");
+        let project_dir = dir.path().join("project");
+        std::fs::create_dir_all(project_dir.join(".ox").join("profiles"))
+            .expect("create project profiles");
+        std::fs::write(
+            project_dir.join(".ox").join("profiles").join("reviewer.md"),
+            indoc! {"
+                ---
+                description: Project reviewer
+                read_only: true
+                ---
+                Project reviewer prompt.
+            "},
+        )
+        .expect("write project profile");
+
+        let fallback_trusted = resolve_provider(ProviderLookup {
+            project_root: Some(project_dir.as_path()),
+            model_arg: Some(TEST_MODEL),
+            profile_arg: Some("reviewer"),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect("no-config fallback loads trusted project profile");
+        assert_eq!(
+            fallback_trusted
+                .active_profile
+                .as_ref()
+                .and_then(|p| p.description.as_deref()),
+            Some("Project reviewer")
+        );
+
+        let fallback_untrusted_err = resolve_provider(ProviderLookup {
+            model_arg: Some(TEST_MODEL),
+            profile_arg: Some("reviewer"),
+            api_key: Some("cli-key".into()),
+            ..ProviderLookup::default()
+        })
+        .await
+        .expect_err("untrusted no-config fallback must not load .ox/profiles/");
+        assert!(
+            fallback_untrusted_err
+                .to_string()
+                .contains("profile `reviewer` not found")
+        );
+    }
+
     #[test]
     fn apply_provider_overrides_preserves_existing_credential_sources() {
         let mut with_key_file = empty_provider_config(ProviderWire::OpenAi);
@@ -1386,6 +1436,69 @@ mod tests {
         assert_eq!(fast.max_output_tokens, Some(2048));
     }
 
+    fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
+        ProviderConfig {
+            wire,
+            base_url: None,
+            api_key: None,
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        }
+    }
+
+    fn builtin_model_id(wire: ProviderWire) -> String {
+        ModelCatalog::builtin()
+            .models()
+            .find(|model| model.wire == wire)
+            .expect("builtin catalog should include provider wire")
+            .id
+            .clone()
+    }
+
+    async fn resolve_provider_from_toml(
+        toml: &str,
+        mut lookup: ProviderLookup<'_>,
+    ) -> anyhow::Result<ResolvedRuntime> {
+        let file = NamedTempFile::new().expect("create temp config");
+        tokio::fs::write(file.path(), toml)
+            .await
+            .expect("write config");
+        lookup.config_path = Some(file.path().to_path_buf());
+        resolve_provider(lookup).await
+    }
+
+    async fn assert_clamped_efforts(
+        default_cfg_path: &std::path::Path,
+        project_dir: &std::path::Path,
+        cases: &[(
+            Option<&str>,
+            Option<ReasoningEffort>,
+            Option<ReasoningEffort>,
+        )],
+    ) {
+        for &(model_arg, effort_arg, expected) in cases {
+            let runtime = resolve_provider(ProviderLookup {
+                default_config_path: Some(default_cfg_path.to_path_buf()),
+                project_root: Some(project_dir),
+                model_arg,
+                reasoning_effort_arg: effort_arg,
+                ..ProviderLookup::default()
+            })
+            .await
+            .expect("catalog clamp");
+            assert_eq!(
+                runtime.model.reasoning_effort, expected,
+                "{model_arg:?} / {effort_arg:?}"
+            );
+        }
+    }
+
     fn write_layered_profile_fixture(root: &std::path::Path) -> (PathBuf, PathBuf) {
         let pkg = root.join("pkg");
         let project_dir = root.join("project");
@@ -1452,118 +1565,5 @@ mod tests {
         )
         .expect("write config");
         (cfg_path, project_dir)
-    }
-
-    #[tokio::test]
-    async fn resolve_provider_no_config_fallback_overlays_trusted_project_profiles() {
-        let dir = TempDir::new().expect("tempdir");
-        let project_dir = dir.path().join("project");
-        std::fs::create_dir_all(project_dir.join(".ox").join("profiles"))
-            .expect("create project profiles");
-        std::fs::write(
-            project_dir.join(".ox").join("profiles").join("reviewer.md"),
-            indoc! {"
-                ---
-                description: Project reviewer
-                read_only: true
-                ---
-                Project reviewer prompt.
-            "},
-        )
-        .expect("write project profile");
-
-        let fallback_trusted = resolve_provider(ProviderLookup {
-            project_root: Some(project_dir.as_path()),
-            model_arg: Some(TEST_MODEL),
-            profile_arg: Some("reviewer"),
-            api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect("no-config fallback loads trusted project profile");
-        assert_eq!(
-            fallback_trusted
-                .active_profile
-                .as_ref()
-                .and_then(|p| p.description.as_deref()),
-            Some("Project reviewer")
-        );
-
-        let fallback_untrusted_err = resolve_provider(ProviderLookup {
-            model_arg: Some(TEST_MODEL),
-            profile_arg: Some("reviewer"),
-            api_key: Some("cli-key".into()),
-            ..ProviderLookup::default()
-        })
-        .await
-        .expect_err("untrusted no-config fallback must not load .ox/profiles/");
-        assert!(
-            fallback_untrusted_err
-                .to_string()
-                .contains("profile `reviewer` not found")
-        );
-    }
-
-    fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
-        ProviderConfig {
-            wire,
-            base_url: None,
-            api_key: None,
-            api_key_file: None,
-            auth_command: None,
-            extra_headers: BTreeMap::new(),
-            extra_ca_certs: Vec::new(),
-            no_proxy: false,
-            timeout_ms: None,
-            max_retries: None,
-            retry_base_delay_ms: None,
-        }
-    }
-
-    fn builtin_model_id(wire: ProviderWire) -> String {
-        ModelCatalog::builtin()
-            .models()
-            .find(|model| model.wire == wire)
-            .expect("builtin catalog should include provider wire")
-            .id
-            .clone()
-    }
-
-    async fn resolve_provider_from_toml(
-        toml: &str,
-        mut lookup: ProviderLookup<'_>,
-    ) -> anyhow::Result<ResolvedRuntime> {
-        let file = NamedTempFile::new().expect("create temp config");
-        tokio::fs::write(file.path(), toml)
-            .await
-            .expect("write config");
-        lookup.config_path = Some(file.path().to_path_buf());
-        resolve_provider(lookup).await
-    }
-
-    async fn assert_clamped_efforts(
-        default_cfg_path: &std::path::Path,
-        project_dir: &std::path::Path,
-        cases: &[(
-            Option<&str>,
-            Option<ReasoningEffort>,
-            Option<ReasoningEffort>,
-        )],
-    ) {
-        for &(model_arg, effort_arg, expected) in cases {
-            let runtime = resolve_provider(ProviderLookup {
-                default_config_path: Some(default_cfg_path.to_path_buf()),
-                project_root: Some(project_dir),
-                model_arg,
-                reasoning_effort_arg: effort_arg,
-                ..ProviderLookup::default()
-            })
-            .await
-            .expect("catalog clamp");
-            assert_eq!(
-                runtime.model.reasoning_effort, expected,
-                "{model_arg:?} / {effort_arg:?}"
-            );
-        }
     }
 }

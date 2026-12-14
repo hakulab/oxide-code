@@ -136,55 +136,9 @@ impl AcpSessionFactory {
 
 type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 
-struct WorkspacePluginReloader {
-    ws: Arc<WorkspaceRuntime>,
-    host_callback: Arc<WorkspaceHostCallback>,
-    skills: Arc<SkillRegistry>,
-    state_db_path: Option<PathBuf>,
-    explicit_system: Option<String>,
-    runtime_wiring: RuntimeWiring,
-    mailbox: Option<Arc<AgentMailbox>>,
-    active_plugins: ActivePlugins,
-}
-
-#[async_trait]
-impl PluginReloader for WorkspacePluginReloader {
-    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome {
-        let old_plugins = {
-            let mut guard = self
-                .active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        let (plugins, failed) = self
-            .ws
-            .reload_plugins(
-                agent,
-                PluginReloadInputs {
-                    old_clients: &old_plugins,
-                    host_callback: &self.host_callback,
-                    skills: &self.skills,
-                    state_db_path: self.state_db_path.as_deref(),
-                    explicit_system: self.explicit_system.as_deref(),
-                    runtime_wiring: &self.runtime_wiring,
-                    mailbox: self.mailbox.clone(),
-                },
-            )
-            .await;
-        {
-            let mut guard = self
-                .active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.clone_from(&plugins);
-        }
-        PluginReloadOutcome { plugins, failed }
-    }
-}
-
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, active_plugins, peer_handle) = build_chat_agent(chat).await?;
+    let (agent, app, active_plugins, peer_handle) =
+        build_chat_agent(chat, resolve_default_config_path(), true).await?;
     let result = ox_tui::run_tui(agent, app).await;
     if let Some(handle) = peer_handle {
         handle.shutdown().await;
@@ -200,12 +154,6 @@ pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
 }
 
 async fn build_chat_agent(
-    chat: ChatArgs,
-) -> Result<(Agent, App, ActivePlugins, Option<PeerSessionHandle>)> {
-    build_chat_agent_with_default_config(chat, resolve_default_config_path(), true).await
-}
-
-async fn build_chat_agent_with_default_config(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
     interactive: bool,
@@ -304,14 +252,51 @@ async fn build_chat_agent_with_default_config(
     Ok((agent, app, active_plugins, peer_handle))
 }
 
-fn state_store_db_path(store: Option<&Arc<Mutex<StateStore>>>) -> Option<PathBuf> {
-    store.and_then(|store| {
-        store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .path()
-            .map(PathBuf::from)
-    })
+struct WorkspacePluginReloader {
+    ws: Arc<WorkspaceRuntime>,
+    host_callback: Arc<WorkspaceHostCallback>,
+    skills: Arc<SkillRegistry>,
+    state_db_path: Option<PathBuf>,
+    explicit_system: Option<String>,
+    runtime_wiring: RuntimeWiring,
+    mailbox: Option<Arc<AgentMailbox>>,
+    active_plugins: ActivePlugins,
+}
+
+#[async_trait]
+impl PluginReloader for WorkspacePluginReloader {
+    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome {
+        let old_plugins = {
+            let mut guard = self
+                .active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        let (plugins, failed) = self
+            .ws
+            .reload_plugins(
+                agent,
+                PluginReloadInputs {
+                    old_clients: &old_plugins,
+                    host_callback: &self.host_callback,
+                    skills: &self.skills,
+                    state_db_path: self.state_db_path.as_deref(),
+                    explicit_system: self.explicit_system.as_deref(),
+                    runtime_wiring: &self.runtime_wiring,
+                    mailbox: self.mailbox.clone(),
+                },
+            )
+            .await;
+        {
+            let mut guard = self
+                .active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone_from(&plugins);
+        }
+        PluginReloadOutcome { plugins, failed }
+    }
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -325,6 +310,16 @@ fn open_state_store_gracefully() -> Option<StateStore> {
             StateStore::open_in_memory().ok()
         }
     }
+}
+
+fn state_store_db_path(store: Option<&Arc<Mutex<StateStore>>>) -> Option<PathBuf> {
+    store.and_then(|store| {
+        store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .path()
+            .map(PathBuf::from)
+    })
 }
 
 fn build_chat_app(
@@ -486,8 +481,7 @@ mod tests {
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        AcpSessionFactory, attach_chat_session, build_chat_agent_with_default_config,
-        resolve_theme, resolve_tui_preset,
+        AcpSessionFactory, attach_chat_session, build_chat_agent, resolve_theme, resolve_tui_preset,
     };
     use crate::runtime::{
         ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
@@ -739,7 +733,7 @@ mod tests {
             .expect("builtin catalog should not be empty")
             .id
             .clone();
-        let (_agent, app, plugins, _peer_handle) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins, _peer_handle) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -800,7 +794,7 @@ mod tests {
         )
         .await
         .expect("write project models.toml");
-        let (_agent, app, plugins, _peer_handle) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins, _peer_handle) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -835,6 +829,184 @@ mod tests {
             })
         );
         assert!(plugins.lock().expect("lock plugins").is_empty());
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_rejects_invalid_tui_sections() {
+        let base = formatdoc! {r#"
+            default_model = "fast"
+
+            [providers.google]
+            wire = "google"
+            api_key = "test-key"
+
+            [models.fast]
+            provider = "google"
+            model = "{TEST_MODEL}"
+        "#};
+
+        for (expected_msg, section) in [
+            (
+                "`preset` must be a string",
+                indoc! {"
+                    [tui]
+                    preset = 123
+                "},
+            ),
+            (
+                "invalid `[tui]` configuration",
+                indoc! {"
+                    [tui]
+                    unknown_field = true
+                "},
+            ),
+            (
+                "invalid `[statusline]` configuration",
+                indoc! {r#"
+                    [statusline]
+                    enabled = "yes"
+                "#},
+            ),
+            (
+                "invalid `[keybindings]` configuration",
+                indoc! {"
+                    [keybindings]
+                    quit = 123
+                "},
+            ),
+        ] {
+            let cfg_file = NamedTempFile::new().expect("create temp config");
+            tokio::fs::write(cfg_file.path(), format!("{base}\n{section}"))
+                .await
+                .expect("write config");
+            let err = build_chat_agent(
+                ChatArgs {
+                    workspace: WorkspaceArgs {
+                        provider: ProviderArgs {
+                            config: Some(cfg_file.path().to_path_buf()),
+                            ..ProviderArgs::default()
+                        },
+                        cwd: None,
+                        max_turns: Some(DEFAULT_MAX_TURNS),
+                        trust: false,
+                    },
+                    session: ephemeral_session_args(),
+                },
+                None,
+                false,
+            )
+            .await
+            .err()
+            .expect(expected_msg);
+            assert!(
+                err.to_string().contains(expected_msg),
+                "expected `{expected_msg}`, got `{err:#}`"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_rejects_missing_model() {
+        let err = build_chat_agent(
+            ChatArgs {
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs::default(),
+                    cwd: None,
+                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    trust: false,
+                },
+                session: ephemeral_session_args(),
+            },
+            None,
+            false,
+        )
+        .await
+        .err()
+        .expect("missing model should fail");
+        assert!(err.to_string().contains("pass --model"));
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_wires_plugin_prompt_sections_and_shuts_down() {
+        let dir = TempDir::new().expect("create temp dir");
+        let prompt_marker = dir.path().join("prompt-queried");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
+
+        let (_agent, _app, plugins, _peer_handle) = build_chat_agent(
+            ChatArgs {
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: Some(cfg_file.path().to_path_buf()),
+                        ..ProviderArgs::default()
+                    },
+                    cwd: Some(dir.path().to_path_buf()),
+                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    trust: false,
+                },
+                session: ephemeral_session_args(),
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("build_chat_agent with plugins should succeed");
+
+        let clients = plugins.lock().expect("lock plugins").clone();
+        assert_eq!(clients.len(), 1);
+        assert_eq!(clients[0].manifest().name, "chat-plugin");
+        assert!(
+            prompt_marker.exists(),
+            "build_chat_agent should query plugin prompt/sections"
+        );
+
+        shutdown_plugins(&clients).await;
+        assert!(
+            shutdown_marker.exists(),
+            "shutdown_plugins should cleanly shut down chat plugins"
+        );
+    }
+
+    #[tokio::test]
+    async fn build_chat_agent_shuts_down_plugins_when_session_attach_fails() {
+        let dir = TempDir::new().expect("create temp dir");
+        let prompt_marker = dir.path().join("prompt-queried");
+        let shutdown_marker = dir.path().join("plugin-shutdown");
+        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
+        let db_path = dir.path().join("sessions.db");
+
+        let err = build_chat_agent(
+            ChatArgs {
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: Some(cfg_file.path().to_path_buf()),
+                        ..ProviderArgs::default()
+                    },
+                    cwd: Some(dir.path().to_path_buf()),
+                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    trust: false,
+                },
+                session: SessionArgs {
+                    session: Some("missing-session".to_owned()),
+                    session_db: Some(db_path),
+                    ..Default::default()
+                },
+            },
+            None,
+            false,
+        )
+        .await
+        .err()
+        .expect("resuming missing session should fail");
+
+        assert!(
+            err.to_string()
+                .contains("session not found: missing-session")
+        );
+        assert!(
+            shutdown_marker.exists(),
+            "plugins must be shut down when attach_chat_session fails"
+        );
     }
 
     #[test]
@@ -910,184 +1082,6 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn build_chat_agent_rejects_invalid_tui_sections() {
-        let base = formatdoc! {r#"
-            default_model = "fast"
-
-            [providers.google]
-            wire = "google"
-            api_key = "test-key"
-
-            [models.fast]
-            provider = "google"
-            model = "{TEST_MODEL}"
-        "#};
-
-        for (expected_msg, section) in [
-            (
-                "`preset` must be a string",
-                indoc! {"
-                    [tui]
-                    preset = 123
-                "},
-            ),
-            (
-                "invalid `[tui]` configuration",
-                indoc! {"
-                    [tui]
-                    unknown_field = true
-                "},
-            ),
-            (
-                "invalid `[statusline]` configuration",
-                indoc! {r#"
-                    [statusline]
-                    enabled = "yes"
-                "#},
-            ),
-            (
-                "invalid `[keybindings]` configuration",
-                indoc! {"
-                    [keybindings]
-                    quit = 123
-                "},
-            ),
-        ] {
-            let cfg_file = NamedTempFile::new().expect("create temp config");
-            tokio::fs::write(cfg_file.path(), format!("{base}\n{section}"))
-                .await
-                .expect("write config");
-            let err = build_chat_agent_with_default_config(
-                ChatArgs {
-                    workspace: WorkspaceArgs {
-                        provider: ProviderArgs {
-                            config: Some(cfg_file.path().to_path_buf()),
-                            ..ProviderArgs::default()
-                        },
-                        cwd: None,
-                        max_turns: Some(DEFAULT_MAX_TURNS),
-                        trust: false,
-                    },
-                    session: ephemeral_session_args(),
-                },
-                None,
-                false,
-            )
-            .await
-            .err()
-            .expect(expected_msg);
-            assert!(
-                err.to_string().contains(expected_msg),
-                "expected `{expected_msg}`, got `{err:#}`"
-            );
-        }
-    }
-
-    #[tokio::test]
-    async fn build_chat_agent_rejects_missing_model() {
-        let err = build_chat_agent_with_default_config(
-            ChatArgs {
-                workspace: WorkspaceArgs {
-                    provider: ProviderArgs::default(),
-                    cwd: None,
-                    max_turns: Some(DEFAULT_MAX_TURNS),
-                    trust: false,
-                },
-                session: ephemeral_session_args(),
-            },
-            None,
-            false,
-        )
-        .await
-        .err()
-        .expect("missing model should fail");
-        assert!(err.to_string().contains("pass --model"));
-    }
-
-    #[tokio::test]
-    async fn build_chat_agent_wires_plugin_prompt_sections_and_shuts_down() {
-        let dir = TempDir::new().expect("create temp dir");
-        let prompt_marker = dir.path().join("prompt-queried");
-        let shutdown_marker = dir.path().join("plugin-shutdown");
-        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
-
-        let (_agent, _app, plugins, _peer_handle) = build_chat_agent_with_default_config(
-            ChatArgs {
-                workspace: WorkspaceArgs {
-                    provider: ProviderArgs {
-                        config: Some(cfg_file.path().to_path_buf()),
-                        ..ProviderArgs::default()
-                    },
-                    cwd: Some(dir.path().to_path_buf()),
-                    max_turns: Some(DEFAULT_MAX_TURNS),
-                    trust: false,
-                },
-                session: ephemeral_session_args(),
-            },
-            None,
-            false,
-        )
-        .await
-        .expect("build_chat_agent with plugins should succeed");
-
-        let clients = plugins.lock().expect("lock plugins").clone();
-        assert_eq!(clients.len(), 1);
-        assert_eq!(clients[0].manifest().name, "chat-plugin");
-        assert!(
-            prompt_marker.exists(),
-            "build_chat_agent should query plugin prompt/sections"
-        );
-
-        shutdown_plugins(&clients).await;
-        assert!(
-            shutdown_marker.exists(),
-            "shutdown_plugins should cleanly shut down chat plugins"
-        );
-    }
-
-    #[tokio::test]
-    async fn build_chat_agent_shuts_down_plugins_when_session_attach_fails() {
-        let dir = TempDir::new().expect("create temp dir");
-        let prompt_marker = dir.path().join("prompt-queried");
-        let shutdown_marker = dir.path().join("plugin-shutdown");
-        let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
-        let db_path = dir.path().join("sessions.db");
-
-        let err = build_chat_agent_with_default_config(
-            ChatArgs {
-                workspace: WorkspaceArgs {
-                    provider: ProviderArgs {
-                        config: Some(cfg_file.path().to_path_buf()),
-                        ..ProviderArgs::default()
-                    },
-                    cwd: Some(dir.path().to_path_buf()),
-                    max_turns: Some(DEFAULT_MAX_TURNS),
-                    trust: false,
-                },
-                session: SessionArgs {
-                    session: Some("missing-session".to_owned()),
-                    session_db: Some(db_path),
-                    ..Default::default()
-                },
-            },
-            None,
-            false,
-        )
-        .await
-        .err()
-        .expect("resuming missing session should fail");
-
-        assert!(
-            err.to_string()
-                .contains("session not found: missing-session")
-        );
-        assert!(
-            shutdown_marker.exists(),
-            "plugins must be shut down when attach_chat_session fails"
-        );
-    }
-
     #[test]
     fn attach_chat_session_loads_prior_history_into_app_and_agent() {
         let dir = TempDir::new().expect("create temp dir");
@@ -1147,25 +1141,24 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (mut agent, mut app, active_plugins, peer_handle) =
-            build_chat_agent_with_default_config(
-                ChatArgs {
-                    workspace: WorkspaceArgs {
-                        provider: ProviderArgs {
-                            config: Some(cfg_file.path().to_path_buf()),
-                            ..ProviderArgs::default()
-                        },
-                        cwd: Some(dir.path().to_path_buf()),
-                        max_turns: Some(DEFAULT_MAX_TURNS),
-                        trust: false,
+        let (mut agent, mut app, active_plugins, peer_handle) = build_chat_agent(
+            ChatArgs {
+                workspace: WorkspaceArgs {
+                    provider: ProviderArgs {
+                        config: Some(cfg_file.path().to_path_buf()),
+                        ..ProviderArgs::default()
                     },
-                    session: ephemeral_session_args(),
+                    cwd: Some(dir.path().to_path_buf()),
+                    max_turns: Some(DEFAULT_MAX_TURNS),
+                    trust: false,
                 },
-                None,
-                false,
-            )
-            .await
-            .expect("build_chat_agent with plugins should succeed");
+                session: ephemeral_session_args(),
+            },
+            None,
+            false,
+        )
+        .await
+        .expect("build_chat_agent with plugins should succeed");
 
         let reloader = app
             .take_plugin_reloader()
