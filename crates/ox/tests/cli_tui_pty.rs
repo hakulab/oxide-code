@@ -62,9 +62,6 @@ fn chat_tui_real_pty_smoke() {
     pty.send(b"\x1b");
     pty.wait_for_frame_since(after_context, WAIT_TIMEOUT);
 
-    pty.send(b"/permissions\r");
-    pty.wait_for("No tool permission allowlist rules.", WAIT_TIMEOUT);
-
     pty.send(b"/quit\r");
     let status = pty.wait_exit(WAIT_TIMEOUT);
 

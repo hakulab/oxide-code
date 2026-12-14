@@ -34,12 +34,10 @@ use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
 use crate::hooks::{HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
-use crate::permissions::EphemeralAllowlist;
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
-use crate::state::StateStore;
 use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
@@ -262,8 +260,6 @@ pub(super) struct AgentRuntime {
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(super) compaction_confirm_handler: Option<Arc<dyn CompactionConfirmHandler>>,
-    pub(super) state_store: Option<Arc<Mutex<StateStore>>>,
-    pub(super) ephemeral_allowlist: EphemeralAllowlist,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
@@ -297,8 +293,6 @@ impl Agent {
                 system_refresher: None,
                 permission_handler: None,
                 compaction_confirm_handler: None,
-                state_store: None,
-                ephemeral_allowlist: Arc::new(Mutex::new(HashSet::new())),
                 attachment_resolver: None,
                 session: None,
                 shared_session_id: None,
@@ -350,20 +344,6 @@ impl Agent {
         handler: Arc<dyn CompactionConfirmHandler>,
     ) -> Self {
         self.runtime.compaction_confirm_handler = Some(handler);
-        self
-    }
-
-    /// Attaches a shared [`StateStore`] for persisted permission allowlist lookups.
-    #[must_use]
-    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
-        self.runtime.state_store = Some(store);
-        self
-    }
-
-    /// Attaches a shared in-memory `(tool_name, arg_pattern)` allowlist for ephemeral sessions.
-    #[must_use]
-    pub fn with_ephemeral_allowlist(mut self, allowlist: EphemeralAllowlist) -> Self {
-        self.runtime.ephemeral_allowlist = allowlist;
         self
     }
 
@@ -442,14 +422,6 @@ impl Agent {
 
     pub(crate) fn permission_handler(&self) -> Option<&Arc<dyn PermissionHandler>> {
         self.runtime.permission_handler.as_ref()
-    }
-
-    pub(crate) fn state_store(&self) -> Option<&Arc<Mutex<StateStore>>> {
-        self.runtime.state_store.as_ref()
-    }
-
-    pub(crate) const fn ephemeral_allowlist(&self) -> &EphemeralAllowlist {
-        &self.runtime.ephemeral_allowlist
     }
 
     /// Replaces the [`ToolRegistry`] attached to this agent.

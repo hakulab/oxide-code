@@ -5,7 +5,6 @@ mod headless;
 mod interactive;
 mod logging;
 mod mcp;
-mod permissions;
 mod plugin_test;
 mod runtime;
 mod sessions;
@@ -32,17 +31,15 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use clap::{ArgGroup, Args, Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
 use ox_core::client::{ReasoningEffort, Request};
 use ox_core::message::Message;
-use ox_core::permissions::{AllowlistFilter, PermissionScope};
 use ox_core::trust::TrustDecision;
 
 use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
-use crate::permissions::{open_state_store, run_permissions_clear, run_permissions_list};
 use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
@@ -223,15 +220,6 @@ enum Command {
         #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
         socket: Option<PathBuf>,
     },
-    /// Inspect and clear persisted tool permission allowlist rules.
-    Permissions {
-        /// Permission allowlist action.
-        #[command(subcommand)]
-        action: PermissionsCommand,
-        /// Override the SQLite state database path.
-        #[arg(long, global = true)]
-        state_db: Option<PathBuf>,
-    },
     /// Inspect and validate out-of-process plugins.
     Plugin {
         /// Plugin subcommand action.
@@ -309,41 +297,6 @@ enum PluginCommand {
     Test(PluginTestArgs),
 }
 
-#[derive(Debug, Subcommand)]
-enum PermissionsCommand {
-    /// List persisted tool permission allowlist rules.
-    List {
-        /// Filter to a specific session identifier.
-        #[arg(long, conflicts_with = "project")]
-        session: Option<String>,
-        /// Filter to a specific project directory path.
-        #[arg(long, conflicts_with = "session")]
-        project: Option<PathBuf>,
-        /// Filter to a specific tool name.
-        #[arg(long)]
-        tool: Option<String>,
-        /// Emit raw JSON.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Clear persisted tool permission allowlist rules.
-    #[command(group(ArgGroup::new("scope").required(true)))]
-    Clear {
-        /// Clear rules for a specific session identifier.
-        #[arg(long, group = "scope")]
-        session: Option<String>,
-        /// Clear rules for a specific project directory path.
-        #[arg(long, group = "scope")]
-        project: Option<PathBuf>,
-        /// Clear all persisted allowlist rules across all scopes.
-        #[arg(long, group = "scope")]
-        all: bool,
-        /// Restrict clearing to a specific tool name.
-        #[arg(long)]
-        tool: Option<String>,
-    },
-}
-
 /// Parses CLI arguments from the process environment and dispatches the selected command.
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -354,7 +307,6 @@ pub async fn run() -> Result<()> {
             | Command::Complete { .. }
             | Command::Doctor(_)
             | Command::Mcp { .. }
-            | Command::Permissions { .. }
             | Command::Plugin { .. }
             | Command::Run(_)
             | Command::Sessions { .. },
@@ -371,9 +323,6 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Complete { common }) => run_complete_command(common).await,
         Some(Command::Doctor(args)) => run_doctor(args, std::io::stdout()).await,
         Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
-        Some(Command::Permissions { action, state_db }) => {
-            run_permissions_command(action, state_db, std::io::stdout())
-        }
         Some(Command::Plugin { action }) => match action {
             PluginCommand::Test(args) => run_plugin_test(args, std::io::stdout()).await,
         },
@@ -446,51 +395,6 @@ async fn run_sessions_command(
     }
 }
 
-fn run_permissions_command(
-    action: PermissionsCommand,
-    state_db: Option<PathBuf>,
-    stdout: impl std::io::Write,
-) -> Result<()> {
-    let store = open_state_store(state_db)?;
-    match action {
-        PermissionsCommand::List {
-            session,
-            project,
-            tool,
-            json,
-        } => {
-            let filter = build_allowlist_filter(session, project, tool);
-            run_permissions_list(&store, &filter, json, stdout)
-        }
-
-        PermissionsCommand::Clear {
-            session,
-            project,
-            all: _,
-            tool,
-        } => {
-            let filter = build_allowlist_filter(session, project, tool);
-            run_permissions_clear(&store, &filter, stdout)
-        }
-    }
-}
-
-fn build_allowlist_filter(
-    session: Option<String>,
-    project: Option<PathBuf>,
-    tool: Option<String>,
-) -> AllowlistFilter {
-    let scope = if let Some(id) = session {
-        Some(PermissionScope::Session(id))
-    } else {
-        project.map(PermissionScope::project)
-    };
-    AllowlistFilter {
-        scope,
-        tool_name: tool,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -502,8 +406,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, McpCommand, PermissionsCommand, PluginCommand, RunArgs, SessionArgs,
-        SessionShowArgs, SessionsCommand, run_sessions_command,
+        Cli, Command, McpCommand, PluginCommand, RunArgs, SessionArgs, SessionShowArgs,
+        SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -812,134 +716,6 @@ mod tests {
             String::from_utf8(stdout).expect("utf8"),
             "Deleted session session-99\n"
         );
-    }
-
-    #[test]
-    fn cli_parses_permissions_list_and_clear_flags() {
-        let list_default =
-            Cli::try_parse_from(["ox", "permissions", "list"]).expect("parse permissions list");
-        assert!(matches!(
-            list_default.command,
-            Some(Command::Permissions {
-                action: PermissionsCommand::List {
-                    session: None,
-                    project: None,
-                    tool: None,
-                    json: false,
-                },
-                state_db: None,
-            })
-        ));
-
-        let list_filtered = Cli::try_parse_from([
-            "ox",
-            "permissions",
-            "list",
-            "--session",
-            "s-1",
-            "--tool",
-            "bash",
-            "--json",
-            "--state-db",
-            "/tmp/state.db",
-        ])
-        .expect("parse filtered permissions list");
-        assert!(matches!(
-            list_filtered.command,
-            Some(Command::Permissions {
-                action: PermissionsCommand::List {
-                    session: Some(ref sid),
-                    project: None,
-                    tool: Some(ref tool),
-                    json: true,
-                },
-                state_db: Some(ref db),
-            }) if sid == "s-1" && tool == "bash" && db == &PathBuf::from("/tmp/state.db")
-        ));
-
-        let clear_session = Cli::try_parse_from(["ox", "permissions", "clear", "--session", "s-1"])
-            .expect("parse clear --session");
-        assert!(matches!(
-            clear_session.command,
-            Some(Command::Permissions {
-                action: PermissionsCommand::Clear {
-                    session: Some(ref sid),
-                    project: None,
-                    all: false,
-                    tool: None,
-                },
-                state_db: None,
-            }) if sid == "s-1"
-        ));
-
-        let clear_project = Cli::try_parse_from([
-            "ox",
-            "permissions",
-            "clear",
-            "--project",
-            "/tmp/repo",
-            "--tool",
-            "write",
-        ])
-        .expect("parse clear --project");
-        assert!(matches!(
-            clear_project.command,
-            Some(Command::Permissions {
-                action: PermissionsCommand::Clear {
-                    session: None,
-                    project: Some(ref proj),
-                    all: false,
-                    tool: Some(ref tool),
-                },
-                state_db: None,
-            }) if proj == &PathBuf::from("/tmp/repo") && tool == "write"
-        ));
-
-        let clear_all = Cli::try_parse_from(["ox", "permissions", "clear", "--all"])
-            .expect("parse clear --all");
-        assert!(matches!(
-            clear_all.command,
-            Some(Command::Permissions {
-                action: PermissionsCommand::Clear {
-                    session: None,
-                    project: None,
-                    all: true,
-                    tool: None,
-                },
-                state_db: None,
-            })
-        ));
-    }
-
-    #[test]
-    fn cli_rejects_invalid_permissions_scope_combinations() {
-        for invalid in [
-            vec![
-                "ox",
-                "permissions",
-                "list",
-                "--session",
-                "s-1",
-                "--project",
-                "/tmp/repo",
-            ],
-            vec!["ox", "permissions", "clear"],
-            vec!["ox", "permissions", "clear", "--session", "s-1", "--all"],
-            vec![
-                "ox",
-                "permissions",
-                "clear",
-                "--session",
-                "s-1",
-                "--project",
-                "/tmp/repo",
-            ],
-        ] {
-            assert!(
-                Cli::try_parse_from(&invalid).is_err(),
-                "expected parse failure for {invalid:?}"
-            );
-        }
     }
 
     #[test]

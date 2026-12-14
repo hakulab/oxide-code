@@ -369,7 +369,7 @@ Response:
 
 ### `host/ask_permission`
 
-Prompts the unified host permission gate (hooks, `state.db` allowlists, and any attached interactive handler) before executing a sensitive operation (see [Permissions]). `reason` is optional in both request and response.
+Prompts the unified host permission gate (`PermissionRequest` hooks and any attached interactive handler) before executing a sensitive operation (see [Permissions]). `reason` is optional in both request and response.
 
 Request:
 

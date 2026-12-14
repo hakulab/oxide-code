@@ -14,7 +14,6 @@ use ox_core::attachments::AttachmentResolver;
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
-use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint, PluginManager};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
@@ -38,10 +37,9 @@ use crate::WorkspaceArgs;
 use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
 
 #[derive(Clone, Default)]
-pub(crate) struct PermissionWiring {
-    pub(crate) handler: Option<Arc<dyn PermissionHandler>>,
+pub(crate) struct RuntimeWiring {
+    pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) state_store: Option<Arc<Mutex<StateStore>>>,
-    pub(crate) ephemeral_allowlist: Option<EphemeralAllowlist>,
 }
 
 pub(crate) struct WorkspacePlugins {
@@ -64,7 +62,7 @@ pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) skills: &'a Arc<SkillRegistry>,
     pub(crate) state_db_path: Option<&'a Path>,
     pub(crate) explicit_system: Option<&'a str>,
-    pub(crate) permissions: &'a PermissionWiring,
+    pub(crate) runtime_wiring: &'a RuntimeWiring,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
 }
 
@@ -145,24 +143,16 @@ impl WorkspaceRuntime {
         skills: Arc<SkillRegistry>,
         state_db_path: Option<&Path>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-        permissions: PermissionWiring,
+        runtime_wiring: RuntimeWiring,
         mailbox: Option<Arc<AgentMailbox>>,
     ) -> Result<AssembledAgent> {
         let plugins = self
-            .start_plugins(state_db_path, permissions.state_store.clone(), hint_tx)
+            .start_plugins(state_db_path, runtime_wiring.state_store.clone(), hint_tx)
             .await?;
-        if let Some(handler) = &permissions.handler {
+        if let Some(handler) = &runtime_wiring.permission_handler {
             plugins
                 .host_callback
                 .set_permission_handler(Arc::clone(handler));
-        }
-        if let Some(store) = &permissions.state_store {
-            plugins.host_callback.set_state_store(Arc::clone(store));
-        }
-        if let Some(allowlist) = &permissions.ephemeral_allowlist {
-            plugins
-                .host_callback
-                .set_ephemeral_allowlist(Arc::clone(allowlist));
         }
         plugins.host_callback.set_mailbox(mailbox.clone());
 
@@ -182,9 +172,7 @@ impl WorkspaceRuntime {
                 hooks: &plugins.hook_runner,
                 model_resolver,
                 profiles,
-                permission_handler: permissions.handler.clone(),
-                state_store: permissions.state_store.clone(),
-                ephemeral_allowlist: permissions.ephemeral_allowlist.clone(),
+                permission_handler: runtime_wiring.permission_handler.clone(),
                 mailbox,
             },
         );
@@ -200,14 +188,8 @@ impl WorkspaceRuntime {
             &plugins,
         );
         agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
-        if let Some(handler) = permissions.handler {
+        if let Some(handler) = runtime_wiring.permission_handler {
             agent = agent.with_permission_handler(handler);
-        }
-        if let Some(store) = permissions.state_store {
-            agent = agent.with_state_store(store);
-        }
-        if let Some(allowlist) = permissions.ephemeral_allowlist {
-            agent = agent.with_ephemeral_allowlist(allowlist);
         }
 
         Ok(AssembledAgent {
@@ -233,7 +215,7 @@ impl WorkspaceRuntime {
 
         let mut hook_runner =
             HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
-        if let Some(store) = inputs.permissions.state_store.clone() {
+        if let Some(store) = inputs.runtime_wiring.state_store.clone() {
             hook_runner = hook_runner.with_state_store(store);
         }
         inputs.host_callback.set_hooks(hook_runner.clone());
@@ -254,9 +236,7 @@ impl WorkspaceRuntime {
                 hooks: &hook_runner,
                 model_resolver,
                 profiles,
-                permission_handler: inputs.permissions.handler.clone(),
-                state_store: inputs.permissions.state_store.clone(),
-                ephemeral_allowlist: inputs.permissions.ephemeral_allowlist.clone(),
+                permission_handler: inputs.runtime_wiring.permission_handler.clone(),
                 mailbox: inputs.mailbox,
             },
         );

@@ -12,7 +12,7 @@ use serde_json::json;
 
 use super::{key, render_buffer, test_app, type_text};
 use crate::app::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState};
-use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::render::statusline::parse_ansi_lines;
 use crate::test_support::buffer_text;
 
@@ -71,6 +71,39 @@ fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_thro
     assert!(
         app.expanded(),
         "outside click dismissing confirm overlay must not click through to transcript"
+    );
+}
+
+#[test]
+fn permission_overlay_clicks_allow_and_deny_buttons() {
+    let mut app = test_app();
+
+    app.open_overlay(Overlay::permission(
+        "Permission Required",
+        "Allow tool `bash` to run?",
+    ));
+    let buf = render_buffer(&app, 90, 18);
+    let (allow_col, allow_row) = find_text(&buf, "[y] Allow");
+
+    assert_eq!(app.handle_mouse(left_click(allow_col, allow_row)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        app.last_overlay_outcome(),
+        Some(&OverlayOutcome::Permission(PermissionChoice::Allow))
+    );
+
+    app.open_overlay(Overlay::permission(
+        "Permission Required",
+        "Allow tool `bash` to run?",
+    ));
+    let buf = render_buffer(&app, 90, 18);
+    let (deny_col, deny_row) = find_text(&buf, "[n] Deny");
+
+    assert_eq!(app.handle_mouse(left_click(deny_col, deny_row)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        app.last_overlay_outcome(),
+        Some(&OverlayOutcome::Permission(PermissionChoice::Deny))
     );
 }
 

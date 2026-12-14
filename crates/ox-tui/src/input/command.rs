@@ -28,7 +28,6 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "help",
     "palette",
     "peers",
-    "permissions",
     "plugin",
     "quit",
     "resume",
@@ -89,19 +88,6 @@ pub enum SideChatCmd {
     Close,
 }
 
-/// Subcommand parsed from `/permissions [list | clear [session|project|all]]`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionsCmd {
-    /// List persisted tool permission allowlist rules.
-    List,
-    /// Clear allowlist rules for the current session.
-    ClearSession,
-    /// Clear allowlist rules for the current project.
-    ClearProject,
-    /// Clear all persisted allowlist rules.
-    ClearAll,
-}
-
 /// Subcommand parsed from `/plugin <reload>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCmd {
@@ -143,8 +129,6 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
-    /// Inspect or clear persisted tool permission allowlist rules.
-    Permissions(PermissionsCmd),
     /// Manage active plugins (`/plugin reload`).
     Plugin(PluginCmd),
     /// Compact conversation history, with an optional focus instruction.

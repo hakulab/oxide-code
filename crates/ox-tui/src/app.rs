@@ -11,11 +11,11 @@ mod state;
 mod types;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
@@ -25,7 +25,6 @@ use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::AgentMailbox;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::permissions::{EphemeralAllowlist, PermissionScope, canonicalize_json};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
@@ -109,7 +108,6 @@ pub struct App {
     compaction_confirm_rx: Option<CompactionRequestReceiver>,
     active_compaction_confirm: Option<PendingCompactionRequest>,
     queued_compaction_confirms: VecDeque<PendingCompactionRequest>,
-    ephemeral_allowlist: EphemeralAllowlist,
     hit_map: RefCell<HitMap>,
     last_click: Option<LastClick>,
     should_quit: bool,
@@ -152,7 +150,6 @@ impl App {
             compaction_confirm_rx: None,
             active_compaction_confirm: None,
             queued_compaction_confirms: VecDeque::new(),
-            ephemeral_allowlist: Arc::new(Mutex::new(HashSet::new())),
             hit_map: RefCell::new(HitMap::default()),
             last_click: None,
             should_quit: false,
@@ -300,13 +297,6 @@ impl App {
     /// Takes the peer mailbox wake-up [`Notify`] handle for the async runner event loop.
     pub(crate) fn take_mailbox_notify(&mut self) -> Option<Arc<Notify>> {
         self.mailbox_notify.take()
-    }
-    /// Attaches a shared in-memory allowlist used for session approvals when no persisted
-    /// session id is active.
-    #[must_use]
-    pub fn with_ephemeral_allowlist(mut self, allowlist: EphemeralAllowlist) -> Self {
-        self.ephemeral_allowlist = allowlist;
-        self
     }
 
     /// Registers all `user_invocable` skills from `skills` as slash commands and inline triggers.
@@ -1121,58 +1111,7 @@ impl App {
     pub(super) fn resolve_active_permission_choice(&mut self, choice: PermissionChoice) {
         if let Some((_, active)) = self.active_permission.take() {
             let decision = match choice {
-                PermissionChoice::AllowOnce => PermissionDecision::Allow,
-
-                PermissionChoice::AllowSession => {
-                    let canonical_args = canonicalize_json(&active.arguments);
-                    if let (Some(session_id), Some(store)) = (
-                        self.session.session_id.as_deref(),
-                        self.session.state_store.as_ref(),
-                    ) {
-                        let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Err(err) = guard.add_permission_allowlist(
-                            &PermissionScope::Session(session_id.to_owned()),
-                            &active.tool_name,
-                            &canonical_args,
-                        ) {
-                            tracing::warn!(
-                                tool = %active.tool_name,
-                                error = %err,
-                                "failed to persist session permission allowlist rule"
-                            );
-                        }
-                    } else {
-                        let mut guard = self
-                            .ephemeral_allowlist
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner);
-                        guard.insert((active.tool_name.clone(), canonical_args));
-                    }
-                    PermissionDecision::Allow
-                }
-
-                PermissionChoice::AllowProject => {
-                    let canonical_args = canonicalize_json(&active.arguments);
-                    if let (Some(cwd), Some(store)) = (
-                        self.session.cwd.as_deref(),
-                        self.session.state_store.as_ref(),
-                    ) {
-                        let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
-                        if let Err(err) = guard.add_permission_allowlist(
-                            &PermissionScope::project(cwd),
-                            &active.tool_name,
-                            &canonical_args,
-                        ) {
-                            tracing::warn!(
-                                tool = %active.tool_name,
-                                error = %err,
-                                "failed to persist project permission allowlist rule"
-                            );
-                        }
-                    }
-                    PermissionDecision::Allow
-                }
-
+                PermissionChoice::Allow => PermissionDecision::Allow,
                 PermissionChoice::Deny => PermissionDecision::Deny,
             };
             active.respond(decision);

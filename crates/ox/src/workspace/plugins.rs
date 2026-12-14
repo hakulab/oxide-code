@@ -16,7 +16,6 @@ use ox_core::mailbox::{
     AgentMailbox, LIST_PEERS_TOOL_NAME, ListPeersTool, ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME,
     SendMessageTool,
 };
-use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginManager, PromptSectionsParams,
     register_plugin_tools, resolve_plugin_binary_in,
@@ -393,8 +392,6 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) profiles: Arc<BTreeMap<String, AgentProfile>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
-    pub(crate) state_store: Option<Arc<Mutex<StateStore>>>,
-    pub(crate) ephemeral_allowlist: Option<EphemeralAllowlist>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
 }
 
@@ -434,12 +431,6 @@ pub(crate) fn build_tool_registry(
     .with_profiles(subagent.profiles);
     if let Some(handler) = subagent.permission_handler {
         spawner = spawner.with_permission_handler(handler);
-    }
-    if let Some(store) = subagent.state_store {
-        spawner = spawner.with_state_store(store);
-    }
-    if let Some(allowlist) = subagent.ephemeral_allowlist {
-        spawner = spawner.with_ephemeral_allowlist(allowlist);
     }
 
     let mut root_registry = (*base_tools).clone();
@@ -1024,8 +1015,6 @@ mod tests {
                     model_resolver: resolver,
                     profiles: Arc::new(BTreeMap::new()),
                     permission_handler: None,
-                    state_store: None,
-                    ephemeral_allowlist: None,
                     mailbox: None,
                 },
             );
@@ -1098,8 +1087,6 @@ mod tests {
                 model_resolver: make_resolver(),
                 profiles: Arc::new(BTreeMap::new()),
                 permission_handler: None,
-                state_store: None,
-                ephemeral_allowlist: None,
                 mailbox: None,
             },
         );
@@ -1124,8 +1111,6 @@ mod tests {
                 model_resolver: make_resolver(),
                 profiles: Arc::new(BTreeMap::new()),
                 permission_handler: None,
-                state_store: None,
-                ephemeral_allowlist: None,
                 mailbox: None,
             },
         );

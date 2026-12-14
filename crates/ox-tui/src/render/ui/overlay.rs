@@ -333,10 +333,8 @@ struct PermissionView<'a> {
     selected: PermissionChoice,
 }
 
-const PERMISSION_BUTTONS: [(PermissionChoice, &str); 4] = [
-    (PermissionChoice::AllowOnce, " [y] Allow once "),
-    (PermissionChoice::AllowSession, " [s] Session "),
-    (PermissionChoice::AllowProject, " [p] Project "),
+const PERMISSION_BUTTONS: [(PermissionChoice, &str); 2] = [
+    (PermissionChoice::Allow, " [y] Allow "),
     (PermissionChoice::Deny, " [n] Deny "),
 ];
 
@@ -381,7 +379,7 @@ fn render_permission_overlay(
 ) {
     let block_title = format_overlay_title(
         view.title,
-        "y/s/p/n, Esc cancel",
+        "y/n, Esc cancel",
         usize::from(area.width.saturating_sub(2)),
         ascii,
     );

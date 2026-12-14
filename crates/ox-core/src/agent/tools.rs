@@ -249,8 +249,6 @@ async fn check_tool_permission(
         cwd: &ctx.runtime.tool_ctx.cwd,
         session_id: session_id.as_deref(),
         hooks: &ctx.runtime.hooks,
-        state_store: ctx.runtime.state_store.as_deref(),
-        ephemeral_session_allowlist: Some(&ctx.runtime.ephemeral_allowlist),
         handler: ctx.runtime.permission_handler.as_deref(),
     };
     let outcome = evaluate_tool_permission(&gate_ctx, tool_name, arguments, None).await;
