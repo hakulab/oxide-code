@@ -17,7 +17,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 pub use tokio_util::sync::CancellationToken;
 
-use self::compaction::maybe_auto_compact;
+use self::compaction::AutoCompactionGuard;
+pub use self::compaction::DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS;
 use self::hooks::{
     last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
@@ -222,6 +223,30 @@ pub trait PermissionHandler: Send + Sync {
     ) -> PermissionDecision;
 }
 
+/// Context presented when requesting confirmation before automatic compaction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompactionConfirmContext {
+    /// Latest provider-reported context fill in tokens.
+    pub context_tokens: u64,
+    /// Model context window size in tokens.
+    pub context_window: u64,
+    /// Effective auto-compaction threshold in tokens.
+    pub threshold_tokens: u64,
+    /// Number of leading messages that will be summarized.
+    pub messages_to_compact: usize,
+    /// Total number of messages currently in conversation history.
+    pub total_messages: usize,
+}
+
+/// Confirmation handler consulted before automatic compaction when
+/// [`CompactionMode::Confirm`](crate::config::CompactionMode::Confirm) is active.
+#[async_trait]
+pub trait CompactionConfirmHandler: Send + Sync {
+    /// Returns `true` to proceed with automatic compaction or `false` to skip it for the
+    /// current run.
+    async fn confirm(&self, ctx: &CompactionConfirmContext) -> bool;
+}
+
 /// Callback invoked after compaction to rebuild the base system prompt.
 pub type SystemPromptRefresher = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
@@ -236,6 +261,7 @@ pub(super) struct AgentRuntime {
     pub(super) plugins: Option<Arc<PluginManager>>,
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
+    pub(super) compaction_confirm_handler: Option<Arc<dyn CompactionConfirmHandler>>,
     pub(super) state_store: Option<Arc<Mutex<StateStore>>>,
     pub(super) ephemeral_allowlist: EphemeralAllowlist,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
@@ -270,6 +296,7 @@ impl Agent {
                 plugins: None,
                 system_refresher: None,
                 permission_handler: None,
+                compaction_confirm_handler: None,
                 state_store: None,
                 ephemeral_allowlist: Arc::new(Mutex::new(HashSet::new())),
                 attachment_resolver: None,
@@ -312,6 +339,17 @@ impl Agent {
     #[must_use]
     pub fn with_permission_handler(mut self, handler: Arc<dyn PermissionHandler>) -> Self {
         self.runtime.permission_handler = Some(handler);
+        self
+    }
+
+    /// Attaches a [`CompactionConfirmHandler`] consulted before automatic compaction when
+    /// [`CompactionMode::Confirm`](crate::config::CompactionMode::Confirm) is active.
+    #[must_use]
+    pub fn with_compaction_confirm_handler(
+        mut self,
+        handler: Arc<dyn CompactionConfirmHandler>,
+    ) -> Self {
+        self.runtime.compaction_confirm_handler = Some(handler);
         self
     }
 
@@ -459,6 +497,8 @@ impl Agent {
                 stop_block_count: 0,
                 loaded_skills,
                 last_context_fill: 0,
+                session_start_context: None,
+                auto_compaction_guard: AutoCompactionGuard::default(),
             }
             .run(),
         );
@@ -509,6 +549,8 @@ struct LoopState {
     stop_block_count: usize,
     loaded_skills: HashSet<String>,
     last_context_fill: u64,
+    session_start_context: Option<String>,
+    auto_compaction_guard: AutoCompactionGuard,
 }
 
 impl LoopState {
@@ -524,9 +566,11 @@ impl LoopState {
             &mut self.loaded_skills,
         );
 
-        if !run_session_start_hooks(&self.ctx, &mut self.config, &mut self.messages).await {
+        let start = run_session_start_hooks(&self.ctx, &mut self.config, &mut self.messages).await;
+        if !start.proceed {
             return;
         }
+        self.session_start_context = start.session_start_context;
 
         while self.turns < self.config.max_turns {
             match self.step_turn().await {
@@ -553,15 +597,17 @@ impl LoopState {
             return StepOutcome::Aborted;
         }
 
-        maybe_auto_compact(
-            &self.ctx,
-            &mut self.config,
-            &mut self.messages,
-            &mut self.loaded_skills,
-            &mut self.active_deferred_tools,
-            &mut self.last_context_fill,
-        )
-        .await;
+        let cancel = self
+            .steering
+            .as_ref()
+            .map(SteeringReceiver::active_token)
+            .or_else(|| self.external_cancel.clone());
+
+        self.maybe_auto_compact(cancel.as_ref()).await;
+
+        if is_cancelled(self.external_cancel.as_ref()) {
+            return StepOutcome::Aborted;
+        }
 
         self.turns += 1;
 
@@ -580,11 +626,6 @@ impl LoopState {
         }
 
         let req = build_turn_request(&self.config, wire_messages, specs);
-        let cancel = self
-            .steering
-            .as_ref()
-            .map(SteeringReceiver::active_token)
-            .or_else(|| self.external_cancel.clone());
 
         let Some(turn) =
             run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
@@ -597,7 +638,13 @@ impl LoopState {
         }
 
         if let Some(usage) = turn.usage {
-            self.last_context_fill = usage.context_fill();
+            let context_fill = usage.context_fill();
+            self.last_context_fill = context_fill;
+            if let Some(window) = self.config.context_window {
+                let threshold = self.config.compaction.effective_threshold(window);
+                self.auto_compaction_guard
+                    .observe_turn_usage(context_fill, threshold);
+            }
         }
 
         if !turn.assistant_blocks.is_empty() {

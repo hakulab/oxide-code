@@ -49,6 +49,7 @@ pub use self::types::{
     PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState,
     SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
+use crate::compaction::{CompactionRequestReceiver, PendingCompactionRequest};
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
@@ -91,6 +92,9 @@ pub struct App {
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
     next_permission_id: u64,
+    compaction_confirm_rx: Option<CompactionRequestReceiver>,
+    active_compaction_confirm: Option<PendingCompactionRequest>,
+    queued_compaction_confirms: VecDeque<PendingCompactionRequest>,
     ephemeral_allowlist: EphemeralAllowlist,
     hit_map: RefCell<HitMap>,
     last_click: Option<LastClick>,
@@ -128,6 +132,9 @@ impl App {
             active_permission: None,
             queued_permissions: VecDeque::new(),
             next_permission_id: 1,
+            compaction_confirm_rx: None,
+            active_compaction_confirm: None,
+            queued_compaction_confirms: VecDeque::new(),
             ephemeral_allowlist: Arc::new(Mutex::new(HashSet::new())),
             hit_map: RefCell::new(HitMap::default()),
             last_click: None,
@@ -219,6 +226,13 @@ impl App {
     #[must_use]
     pub fn with_permission_receiver(mut self, rx: PermissionRequestReceiver) -> Self {
         self.permission_rx = Some(rx);
+        self
+    }
+
+    /// Attaches a receiver for interactive automatic-compaction confirmation prompts.
+    #[must_use]
+    pub fn with_compaction_confirm_receiver(mut self, rx: CompactionRequestReceiver) -> Self {
+        self.compaction_confirm_rx = Some(rx);
         self
     }
 
@@ -433,6 +447,11 @@ impl App {
     /// Takes the interactive permission request receiver for polling in the TUI event loop.
     pub fn take_permission_receiver(&mut self) -> Option<PermissionRequestReceiver> {
         self.permission_rx.take()
+    }
+
+    /// Takes the interactive compaction confirmation receiver for polling in the TUI event loop.
+    pub fn take_compaction_confirm_receiver(&mut self) -> Option<CompactionRequestReceiver> {
+        self.compaction_confirm_rx.take()
     }
 
     /// Finds an attached [`PluginClient`] by its manifest name.
@@ -1116,6 +1135,66 @@ impl App {
         );
     }
 
+    /// Queues an interactive automatic-compaction confirmation request, opening its overlay
+    /// immediately when no other overlay or compaction confirmation is active.
+    pub fn enqueue_compaction_request(&mut self, request: PendingCompactionRequest) {
+        if request.is_cancelled() {
+            return;
+        }
+        if self.active_compaction_confirm.is_some() || self.overlay.is_some() {
+            self.queued_compaction_confirms.push_back(request);
+        } else {
+            self.activate_compaction_request(request);
+        }
+    }
+
+    /// Declines and clears any active or queued interactive compaction confirmation requests.
+    pub fn cancel_pending_compaction_confirms(&mut self) {
+        if let Some(active) = self.active_compaction_confirm.take() {
+            active.respond(false);
+        }
+        while let Some(queued) = self.queued_compaction_confirms.pop_front() {
+            queued.respond(false);
+        }
+        if matches!(
+            self.overlay,
+            Some(ActiveOverlay {
+                kind: OverlayKind::CompactionConfirm,
+                ..
+            })
+        ) {
+            self.overlay = None;
+        }
+    }
+
+    pub(super) fn resolve_active_compaction_confirm(&mut self, approved: bool) {
+        if let Some(active) = self.active_compaction_confirm.take() {
+            active.respond(approved);
+        }
+        if !approved {
+            self.push_system_message("Skipped automatic compaction.");
+        }
+        self.promote_next_compaction_confirm();
+    }
+
+    pub(super) fn promote_next_compaction_confirm(&mut self) {
+        while let Some(next) = self.queued_compaction_confirms.pop_front() {
+            if !next.is_cancelled() {
+                self.activate_compaction_request(next);
+                return;
+            }
+        }
+    }
+
+    fn activate_compaction_request(&mut self, request: PendingCompactionRequest) {
+        let message = format_compaction_confirm_prompt(&request);
+        self.active_compaction_confirm = Some(request);
+        self.open_overlay_with_kind(
+            Overlay::confirm_with_default("Compact Context?", message, false),
+            OverlayKind::CompactionConfirm,
+        );
+    }
+
     /// Returns the active subagent statuses displayed in the live strip.
     pub fn subagents(&self) -> &[SubagentStatus] {
         &self.subagents
@@ -1250,6 +1329,24 @@ fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
         message.push('`');
     }
     message
+}
+
+fn format_compaction_confirm_prompt(request: &PendingCompactionRequest) -> String {
+    let ctx = &request.context;
+    let pct = ctx
+        .context_tokens
+        .saturating_mul(100)
+        .checked_div(ctx.context_window)
+        .unwrap_or(0)
+        .min(100);
+    format!(
+        "Context usage reached {}/{} tokens ({pct}%, threshold {}).\nSummarize {} of {} messages now?",
+        ctx.context_tokens,
+        ctx.context_window,
+        ctx.threshold_tokens,
+        ctx.messages_to_compact,
+        ctx.total_messages
+    )
 }
 
 #[cfg(test)]

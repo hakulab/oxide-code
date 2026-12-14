@@ -372,6 +372,7 @@ pub(super) enum OverlayKind {
     SideQuestion,
     SideChatList { session_ids: Vec<String> },
     PermissionConfirm,
+    CompactionConfirm,
 }
 
 /// Active inline overlay paired with its completion handler metadata.

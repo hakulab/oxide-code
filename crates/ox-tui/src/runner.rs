@@ -55,6 +55,7 @@ use self::actions::{
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
 use crate::app::{App, FullscreenMode};
+use crate::compaction::{CompactionRequestReceiver, PendingCompactionRequest};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::render;
@@ -585,6 +586,7 @@ where
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let mut permission_rx = app.take_permission_receiver();
+    let mut compaction_confirm_rx = app.take_compaction_confirm_receiver();
     let mut prompt_wait = PromptWaitTracker::new(app);
     let mut spinner_tick: Option<tokio::time::Interval> = None;
     let mut signals_closed = false;
@@ -706,6 +708,18 @@ where
                 }
             }
 
+            maybe_compaction = next_compaction_request(&mut compaction_confirm_rx), if compaction_confirm_rx.is_some() => {
+                match maybe_compaction {
+                    Some(request) => {
+                        app.enqueue_compaction_request(request);
+                        redraw.needs_redraw = true;
+                    }
+                    None => {
+                        compaction_confirm_rx = None;
+                    }
+                }
+            }
+
             Some(lines) = refresher.result_rx.recv(), if refresher.in_flight => {
                 redraw.needs_redraw |= apply_statusline_result(app, &mut refresher, lines);
             }
@@ -727,6 +741,7 @@ where
     }
 
     app.cancel_pending_permissions();
+    app.cancel_pending_compaction_confirms();
     Ok(())
 }
 
@@ -1233,13 +1248,13 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
     app.set_auto_compact_threshold_pct(
         config
             .compaction
-            .enabled
+            .auto_compaction_enabled()
             .then_some(config.compaction.auto_compact_pct),
     );
     app.set_compaction_threshold_tokens(
         config
             .compaction
-            .enabled
+            .auto_compaction_enabled()
             .then(|| {
                 config
                     .context_window
@@ -1345,6 +1360,15 @@ fn handle_plugin_hint_event(
 async fn next_permission_request(
     rx: &mut Option<PermissionRequestReceiver>,
 ) -> Option<PendingPermissionRequest> {
+    match rx.as_mut() {
+        Some(receiver) => receiver.recv().await,
+        None => None,
+    }
+}
+
+async fn next_compaction_request(
+    rx: &mut Option<CompactionRequestReceiver>,
+) -> Option<PendingCompactionRequest> {
     match rx.as_mut() {
         Some(receiver) => receiver.recv().await,
         None => None,

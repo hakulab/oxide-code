@@ -1147,7 +1147,9 @@ mod tests {
                 cwd: Some(dir.path().to_path_buf()),
                 prompt_file: None,
                 prompt_override: None,
+                prompt_append: None,
                 active_skills: None,
+                subagent_outputs: None,
             })
             .await
             .expect("compaction/compact should succeed via host/complete");

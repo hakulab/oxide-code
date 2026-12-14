@@ -227,14 +227,16 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 
 Optional conversation compaction settings controlling automatic context window compaction and summarization prompts. See [Compaction] for trigger thresholds, cut-point rules, deterministic preservation, and plugin overrides.
 
-| Field                | Type      | Default | Description                                                                                             |
-| -------------------- | --------- | ------- | ------------------------------------------------------------------------------------------------------- |
-| `enabled`            | `boolean` | `true`  | Enable automatic compaction when latest-turn context fill reaches the effective threshold               |
-| `auto_compact_pct`   | `integer` | `85`    | Percentage of the model context window (`0..=100`) that triggers automatic compaction                   |
-| `reserve_tokens`     | `integer` | `16384` | Minimum token headroom reserved below the model context window                                          |
-| `keep_recent_tokens` | `integer` | `20000` | Approximate token budget of recent messages preserved verbatim during compaction                        |
-| `prompt`             | `string`  | None    | Optional inline summarization prompt overriding the built-in compaction template                        |
-| `prompt_file`        | `path`    | None    | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template |
+| Field                   | Type      | Default  | Description                                                                                                          |
+| ----------------------- | --------- | -------- | -------------------------------------------------------------------------------------------------------------------- |
+| `enabled`               | `boolean` | `true`   | Enable automatic compaction when latest-turn context fill reaches the effective threshold (`false` acts as `manual`) |
+| `mode`                  | `string`  | `"auto"` | Automatic compaction policy: `"auto"`, `"confirm"`, or `"manual"`                                                    |
+| `auto_compact_pct`      | `integer` | `85`     | Percentage of the model context window (`0..=100`) that triggers automatic compaction                                |
+| `reserve_tokens`        | `integer` | `16384`  | Minimum token headroom reserved below the model context window                                                       |
+| `keep_recent_tokens`    | `integer` | `20000`  | Approximate token budget of recent messages preserved verbatim during compaction                                     |
+| `prompt`                | `string`  | None     | Optional inline summarization prompt overriding the built-in compaction template                                     |
+| `prompt_file`           | `path`    | None     | Optional path to a summarization prompt file overriding both `prompt` and the built-in default template              |
+| `compact_prompt_append` | `string`  | None     | Optional instructions appended after the resolved compaction prompt (supports `{{default}}`, `{{cwd}}`, `{{model}}`) |
 
 ## Extensions
 
