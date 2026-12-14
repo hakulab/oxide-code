@@ -26,83 +26,11 @@ def run-cargo [
 
   if $result.exit_code != 0 {
     if ($result.stderr | is-not-empty) {
-      print --stderr --no-newline $result.stderr
+      print -e -n $result.stderr
     }
     let joined = ($args | str join " ")
     error make {msg: $"cargo ($joined) failed with exit code ($result.exit_code)"}
   }
-}
-
-# Resolve a binary on PATH, following symlinks and up to 6 shell wrapper scripts.
-def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
-  let found = (which $cmd | where type == "external" | get -o 0.path)
-  if $found == null {
-    return null
-  }
-
-  let exec_re = r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))'#
-  mut current = ($found | path expand)
-
-  for _ in 0..<6 {
-    let size = (try { ls --all $current | get 0.size | into int } catch { 0 })
-    if $size <= 0 or $size > 4096 {
-      break
-    }
-
-    let text = (try { open --raw $current | into string } catch { null })
-    if $text == null or not ($text | str starts-with "#!") {
-      break
-    }
-
-    mut target_str: oneof<string, nothing> = null
-    for line in ($text | lines) {
-      let parsed = ($line | parse --regex $exec_re)
-      if ($parsed | is-not-empty) {
-        let row = ($parsed | first)
-        let candidate = (
-          [$row.dq $row.sq $row.bare]
-          | where { ($in | is-not-empty) }
-          | get -o 0
-        )
-        if $candidate != null {
-          $target_str = $candidate
-        }
-      }
-    }
-
-    if $target_str == null or not ($target_str | path exists) {
-      break
-    }
-
-    let resolved = ($target_str | path expand)
-    if $resolved == $current {
-      break
-    }
-    $current = $resolved
-  }
-
-  $current
-}
-
-def binary-size-mib [binary: path]: nothing -> float {
-  let bytes = (ls --all $binary | get 0.size | into int)
-  ($bytes / $BYTES_PER_MIB) | math round --precision 2
-}
-
-def version-string [binary: path]: nothing -> string {
-  let result = (^$binary --version | complete)
-  let raw = if ($result.stdout | str trim | is-not-empty) {
-    $result.stdout
-  } else {
-    $result.stderr
-  }
-
-  $raw
-  | lines
-  | each { $in | str trim }
-  | where { ($in | is-not-empty) }
-  | get -o 0
-  | default "unknown"
 }
 
 def percentile [
@@ -140,8 +68,8 @@ def measure-startup [
   )
 
   {
-    median_ms: ($samples | math median | math round --precision 2)
-    p95_ms: (percentile $samples 95.0 | math round --precision 2)
+    median_ms: ($samples | math median | math round -p 2)
+    p95_ms: (percentile $samples 95.0 | math round -p 2)
   }
 }
 
@@ -149,19 +77,18 @@ def parse-peak-rss-mib [
   stderr: string
   is_macos: bool
 ]: nothing -> oneof<float, nothing> {
-  if $is_macos {
-    let parsed = ($stderr | parse --regex '(?m)^\s*(?<val>\d+)\s+maximum resident set size\b')
-    if ($parsed | is-empty) {
-      return null
-    }
-    (($parsed | first | get val | into float) / $BYTES_PER_MIB)
+  let pattern = if $is_macos {
+    '(?m)^\s*(?<val>\d+)\s+maximum resident set size\b'
   } else {
-    let parsed = ($stderr | parse --regex '(?m)Maximum resident set size \(kbytes\):\s*(?<val>\d+)')
-    if ($parsed | is-empty) {
-      return null
-    }
-    (($parsed | first | get val | into float) / $KIB_PER_MIB)
+    '(?m)Maximum resident set size \(kbytes\):\s*(?<val>\d+)'
   }
+  let divisor = if $is_macos { $BYTES_PER_MIB } else { $KIB_PER_MIB }
+
+  let parsed = ($stderr | parse -r $pattern)
+  if ($parsed | is-empty) {
+    return null
+  }
+  (($parsed | first | get val | into float) / $divisor)
 }
 
 def measure-peak-rss [
@@ -191,11 +118,11 @@ def measure-peak-rss [
     return null
   }
 
-  $values | math median | math round --precision 2
+  $values | math median | math round -p 2
 }
 
 def shell-quote [value: string]: nothing -> string {
-  let escaped = ($value | str replace --all "'" "'\\''")
+  let escaped = ($value | str replace -a "'" "'\\''")
   $"'($escaped)'"
 }
 
@@ -218,6 +145,13 @@ def measure-pty-idle-rss [
     ^$probe ($is_macos | into string) ($wait_sec | into string) $linux_cmd $binary ...$args
     | complete
   )
+  if $result.exit_code != 0 {
+    if ($result.stderr | is-not-empty) {
+      print -e -n $result.stderr
+    }
+    error make {msg: $"($probe) failed with exit code ($result.exit_code)"}
+  }
+
   let raw = ($result.stdout | str trim)
   if ($raw | is-empty) {
     return null
@@ -227,7 +161,28 @@ def measure-pty-idle-rss [
   if $kib == null {
     return null
   }
-  ($kib / $KIB_PER_MIB) | math round --precision 2
+  ($kib / $KIB_PER_MIB) | math round -p 2
+}
+
+def version-string [binary: path]: nothing -> string {
+  let result = (^$binary --version | complete)
+  let raw = if ($result.stdout | str trim | is-not-empty) {
+    $result.stdout
+  } else {
+    $result.stderr
+  }
+
+  $raw
+  | lines
+  | each { $in | str trim }
+  | where { ($in | is-not-empty) }
+  | get -o 0
+  | default "unknown"
+}
+
+def binary-size-mib [binary: path]: nothing -> float {
+  let bytes = (ls -a $binary | get 0.size | into int)
+  ($bytes / $BYTES_PER_MIB) | math round -p 2
 }
 
 def measure-cli [
@@ -256,13 +211,64 @@ def measure-cli [
   }
 }
 
+# Resolve a binary on PATH, following symlinks and up to 6 shell wrapper scripts.
+def resolve-binary [cmd: string]: nothing -> oneof<path, nothing> {
+  let found = (which $cmd | where type == "external" | get -o 0.path)
+  if $found == null {
+    return null
+  }
+
+  let exec_re = r#'^\s*exec\s+(?:-a\s+\S+\s+)?(?:"(?<dq>[^"]+)"|'(?<sq>[^']+)'|(?<bare>\S+))'#
+  mut current = ($found | path expand)
+
+  for _ in 0..<6 {
+    let size = (try { ls -a $current | get 0.size | into int } catch { 0 })
+    if $size <= 0 or $size > 4096 {
+      break
+    }
+
+    let text = (try { open -r $current | into string } catch { null })
+    if $text == null or not ($text | str starts-with "#!") {
+      break
+    }
+
+    mut target_str: oneof<string, nothing> = null
+    for line in ($text | lines) {
+      let parsed = ($line | parse -r $exec_re)
+      if ($parsed | is-not-empty) {
+        let row = ($parsed | first)
+        let candidate = (
+          [$row.dq $row.sq $row.bare]
+          | where { ($in | is-not-empty) }
+          | get -o 0
+        )
+        if $candidate != null {
+          $target_str = $candidate
+        }
+      }
+    }
+
+    if $target_str == null or not ($target_str | path exists) {
+      break
+    }
+
+    let resolved = ($target_str | path expand)
+    if $resolved == $current {
+      break
+    }
+    $current = $resolved
+  }
+
+  $current
+}
+
 def format-ns [ns: float]: nothing -> string {
   if $ns < 1000.0 {
-    $"($ns | math round --precision 1 | into string) ns"
+    $"($ns | math round -p 1 | into string) ns"
   } else if $ns < 1000000.0 {
-    $"($ns / 1000.0 | math round --precision 2 | into string) µs"
+    $"($ns / 1000.0 | math round -p 2 | into string) µs"
   } else {
-    $"($ns / 1000000.0 | math round --precision 2 | into string) ms"
+    $"($ns / 1000000.0 | math round -p 2 | into string) ms"
   }
 }
 
@@ -275,7 +281,7 @@ def run-criterion-benches [repo_root: path]: nothing -> list<record> {
   let estimate_files = (glob $pattern | sort)
 
   $estimate_files
-  | where { (ls --all $in | get 0.modified) >= $started_at }
+  | where { (ls -a $in | get 0.modified) >= $started_at }
   | each {|estimate_file|
     let bench_dir = ($estimate_file | path dirname)
     let meta = (open ($bench_dir | path join "benchmark.json"))
@@ -285,7 +291,7 @@ def run-criterion-benches [repo_root: path]: nothing -> list<record> {
     {
       group: ($meta.group_id | into string)
       name: ($meta.function_id | into string)
-      median_ns: ($median_ns | math round --precision 2)
+      median_ns: ($median_ns | math round -p 2)
       median_human: (format-ns $median_ns)
     }
   }
@@ -326,7 +332,7 @@ def read-linux-cpu-model []: nothing -> oneof<string, nothing> {
     return null
   }
 
-  let text = (try { open --raw "/proc/cpuinfo" | into string } catch { return null })
+  let text = (try { open -r "/proc/cpuinfo" | into string } catch { return null })
   let line = (
     $text
     | lines
@@ -337,7 +343,13 @@ def read-linux-cpu-model []: nothing -> oneof<string, nothing> {
     return null
   }
 
-  let value = ($line | split row --number 2 ":" | get -o 1 | default "" | str trim)
+  let value = (
+    $line
+    | split row -n 2 ":"
+    | get -o 1
+    | default ""
+    | str trim
+  )
   if ($value | is-empty) {
     null
   } else {
@@ -412,31 +424,31 @@ def main [
     run-cargo ["build" "--release" "-p" "ox"] $repo_root
   }
 
-  let idle_config = (mktemp --tmpdir --suffix ".toml" "ox-bench-XXXXXX")
-  (
-    '
-    default_model = "bench"
-
-    [providers.anthropic]
-    wire = "anthropic"
-    api_key = "bench-dummy"
-
-    [models.bench]
-    provider = "anthropic"
-    model = "claude-sonnet-5-5"
-    '
-    | str dedent
-  )
-  | save -f $idle_config
-  let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
-
+  let idle_config = (mktemp -t --suffix ".toml" "ox-bench-XXXXXX")
   mut targets = try {
+    (
+      '
+      default_model = "bench"
+
+      [providers.anthropic]
+      wire = "anthropic"
+      api_key = "bench-dummy"
+
+      [models.bench]
+      provider = "anthropic"
+      model = "claude-sonnet-5-5"
+      '
+      | str dedent
+    )
+    | save -f $idle_config
+    let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
     [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
   } catch {|err|
     rm -f $idle_config
-    error make $err
+    $err.raw
   }
   rm -f $idle_config
+
   if $compare {
     for name in $COMPARE_TARGETS {
       let resolved = (resolve-binary $name)
@@ -459,5 +471,5 @@ def main [
     criterion: $criterion
   }
 
-  $report | to json --indent 2 | print
+  $report | to json -i 2 | print
 }
