@@ -20,6 +20,7 @@ use crate::input::paste::{
     PasteResult, parse_missing_local_media_paths, parse_pasted_data_uri, parse_pasted_file_paths,
 };
 use crate::input::plain_char;
+use crate::input::text_input::TextInput;
 use crate::input::trigger::{
     TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
     expand_inline_skills,
@@ -699,10 +700,6 @@ impl App {
 
     pub(super) fn execute_input_command(&mut self, command: CommandId) {
         match command {
-            CommandId::InsertNewline => {
-                self.composer.input.insert_char('\n');
-                self.composer.reset_history_browsing();
-            }
             CommandId::Backspace => {
                 self.composer.backspace_at_cursor();
                 self.composer.reset_history_browsing();
@@ -710,44 +707,6 @@ impl App {
             CommandId::Delete => {
                 self.composer.delete_at_cursor();
                 self.composer.reset_history_browsing();
-            }
-            CommandId::MoveCursorLeft => self.composer.input.move_left(),
-            CommandId::MoveCursorRight => self.composer.input.move_right(),
-            CommandId::MoveCursorHome => self.composer.input.move_home(),
-            CommandId::MoveCursorEnd => self.composer.input.move_end(),
-            CommandId::MoveLineStart => self.composer.input.move_line_start(),
-            CommandId::MoveLineEnd => self.composer.input.move_line_end(),
-            CommandId::MoveWordLeft => self.composer.input.move_word_left(),
-            CommandId::MoveWordRight => self.composer.input.move_word_right(),
-            CommandId::KillToLineStart => {
-                self.composer.input.kill_to_line_start();
-                self.composer.reset_history_browsing();
-            }
-            CommandId::KillToLineEnd => {
-                self.composer.input.kill_to_line_end();
-                self.composer.reset_history_browsing();
-            }
-            CommandId::KillWordLeft => {
-                self.composer.input.kill_word_left();
-                self.composer.reset_history_browsing();
-            }
-            CommandId::KillWordRight => {
-                self.composer.input.kill_word_right();
-                self.composer.reset_history_browsing();
-            }
-            CommandId::Yank => {
-                self.composer.input.yank();
-                self.composer.reset_history_browsing();
-            }
-            CommandId::Undo => {
-                if self.composer.input.undo() {
-                    self.composer.reset_history_browsing();
-                }
-            }
-            CommandId::Redo => {
-                if self.composer.input.redo() {
-                    self.composer.reset_history_browsing();
-                }
             }
             CommandId::HistoryPrev => {
                 if self.composer.is_empty() && self.recall_pending_steering() {
@@ -763,7 +722,11 @@ impl App {
                 }
             }
             CommandId::ReverseSearch => self.open_reverse_search(),
-            _ => {}
+            other => {
+                if apply_text_input_command(&mut self.composer.input, other) {
+                    self.composer.reset_history_browsing();
+                }
+            }
         }
     }
 
@@ -952,6 +915,74 @@ impl App {
         };
         let trigger = self.tui_config.input.triggers.skill;
         expand_inline_skills(&text, trigger, skills)
+    }
+}
+
+/// Applies a pure [`TextInput`] cursor or editing command.
+///
+/// Returns `true` when the command may have mutated the buffer so callers that
+/// track prompt history browsing can reset it.
+pub(super) fn apply_text_input_command(input: &mut TextInput, command: CommandId) -> bool {
+    match command {
+        CommandId::InsertNewline => {
+            input.insert_char('\n');
+            true
+        }
+        CommandId::MoveCursorLeft => {
+            input.move_left();
+            false
+        }
+        CommandId::MoveCursorRight => {
+            input.move_right();
+            false
+        }
+        CommandId::MoveCursorHome => {
+            input.move_home();
+            false
+        }
+        CommandId::MoveCursorEnd => {
+            input.move_end();
+            false
+        }
+        CommandId::MoveLineStart => {
+            input.move_line_start();
+            false
+        }
+        CommandId::MoveLineEnd => {
+            input.move_line_end();
+            false
+        }
+        CommandId::MoveWordLeft => {
+            input.move_word_left();
+            false
+        }
+        CommandId::MoveWordRight => {
+            input.move_word_right();
+            false
+        }
+        CommandId::KillToLineStart => {
+            input.kill_to_line_start();
+            true
+        }
+        CommandId::KillToLineEnd => {
+            input.kill_to_line_end();
+            true
+        }
+        CommandId::KillWordLeft => {
+            input.kill_word_left();
+            true
+        }
+        CommandId::KillWordRight => {
+            input.kill_word_right();
+            true
+        }
+        CommandId::Yank => {
+            input.yank();
+            true
+        }
+        CommandId::Undo => input.undo(),
+        CommandId::Redo => input.redo(),
+        _ => false,
     }
 }
 

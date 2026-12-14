@@ -6,6 +6,7 @@ use crossterm::event::KeyEvent;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::message::Message;
 
+use super::dispatch::apply_text_input_command;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
 };
@@ -369,27 +370,11 @@ impl App {
             return;
         };
         match command {
-            CommandId::InsertNewline => side.input.insert_char('\n'),
             CommandId::Backspace => side.input.backspace(),
             CommandId::Delete | CommandId::DeleteOrEof => side.input.delete(),
-            CommandId::MoveCursorLeft => side.input.move_left(),
-            CommandId::MoveCursorRight => side.input.move_right(),
-            CommandId::MoveWordLeft => side.input.move_word_left(),
-            CommandId::MoveWordRight => side.input.move_word_right(),
-            CommandId::MoveLineStart => side.input.move_line_start(),
-            CommandId::MoveLineEnd => side.input.move_line_end(),
-            CommandId::MoveCursorHome => side.input.move_home(),
-            CommandId::MoveCursorEnd => side.input.move_end(),
-            CommandId::KillWordLeft => side.input.kill_word_left(),
-            CommandId::KillWordRight => side.input.kill_word_right(),
-            CommandId::KillToLineStart => side.input.kill_to_line_start(),
-            CommandId::KillToLineEnd => side.input.kill_to_line_end(),
-            CommandId::Yank => side.input.yank(),
-            CommandId::Undo => _ = side.input.undo(),
-            CommandId::Redo => _ = side.input.redo(),
             CommandId::HistoryPrev => _ = side.input.move_up(),
             CommandId::HistoryNext => _ = side.input.move_down(),
-            _ => {}
+            other => _ = apply_text_input_command(&mut side.input, other),
         }
     }
 }
@@ -425,43 +410,63 @@ mod tests {
 
         assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 
-        type_text(&mut app, "hello world");
+        type_text(&mut app, "hello world!");
         app.handle_key(shift(KeyCode::Enter));
-        type_text(&mut app, "second line");
+        type_text(&mut app, "second lines!");
         assert_eq!(
             app.side_chat().expect("side").input(),
-            "hello world\nsecond line"
+            "hello world!\nsecond lines!"
         );
 
-        app.handle_key(key(KeyCode::Up));
-        app.handle_key(key(KeyCode::Down));
-        app.handle_key(key(KeyCode::Left));
-        app.handle_key(key(KeyCode::Right));
-        app.handle_key(key(KeyCode::Home));
-        app.handle_key(key(KeyCode::End));
-        app.handle_key(ctrl('a'));
-        app.handle_key(ctrl('e'));
-        app.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::CONTROL));
-        app.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::CONTROL));
-        app.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::CONTROL));
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::CONTROL));
-
         app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world!\nsecond lines"
+        );
+
         app.handle_key(key(KeyCode::Left));
         app.handle_key(key(KeyCode::Delete));
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world!\nsecond line"
+        );
+
         app.handle_key(ctrl('w'));
-        app.handle_key(KeyEvent::new(KeyCode::Delete, KeyModifiers::ALT));
-        app.handle_key(ctrl('u'));
-        app.handle_key(ctrl('k'));
-        app.handle_key(ctrl('y'));
-        app.handle_key(KeyEvent::new(KeyCode::Char('z'), KeyModifiers::ALT));
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world!\nsecond "
+        );
+
+        app.handle_key(alt('z'));
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world!\nsecond line"
+        );
+
         app.handle_key(KeyEvent::new(
             KeyCode::Char('z'),
             KeyModifiers::ALT | KeyModifiers::SHIFT,
         ));
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world!\nsecond "
+        );
 
-        app.handle_paste(" pasted".into());
-        assert!(app.side_chat().expect("side").input().contains("pasted"));
+        app.handle_key(key(KeyCode::Up));
+        app.handle_key(ctrl('e'));
+        app.handle_key(key(KeyCode::Backspace));
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world\nsecond "
+        );
+
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(ctrl('e'));
+        app.handle_paste("pasted".into());
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "hello world\nsecond pasted"
+        );
 
         let expanded_before = app.expanded();
         app.handle_key(ctrl('o'));

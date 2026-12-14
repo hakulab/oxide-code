@@ -151,7 +151,7 @@ fn glyph_frames_parsing_cycling_and_fallbacks() {
         assert_eq!(empty.frame(0), None);
     }
 
-    let empty_table: toml::Table = toml::from_str(indoc! {r"
+    let empty_table: toml::Table = toml::from_str(indoc! {"
         [glyphs]
         spinner = []
         tool_running = []
@@ -392,13 +392,13 @@ fn tui_config_rejects_unknown_fields() {
 
 #[test]
 fn hints_overrides_apply_from_preset_and_user_table() {
-    let preset = load_tui_preset_from_toml(indoc! {r"
+    let preset = load_tui_preset_from_toml(indoc! {"
         [hints]
         max_shows_per_hint = 5
         cooldown_secs = 3600
     "})
     .expect("preset with hints should parse");
-    let user: toml::Table = toml::from_str(indoc! {r"
+    let user: toml::Table = toml::from_str(indoc! {"
         [hints]
         enabled = false
         min_interval_secs = 60
@@ -416,7 +416,7 @@ fn hints_overrides_apply_from_preset_and_user_table() {
 fn chord_timeout_ms_defaults_overrides_and_clamps_to_minimum() {
     assert_eq!(TuiConfig::default().input.chord_timeout_ms, 500);
 
-    let custom: toml::Table = toml::from_str(indoc! {r"
+    let custom: toml::Table = toml::from_str(indoc! {"
         [input]
         chord_timeout_ms = 750
     "})
@@ -424,7 +424,7 @@ fn chord_timeout_ms_defaults_overrides_and_clamps_to_minimum() {
     let resolved = resolve_tui_config(None, None, &custom).expect("resolve custom chord timeout");
     assert_eq!(resolved.input.chord_timeout_ms, 750);
 
-    let clamped_table: toml::Table = toml::from_str(indoc! {r"
+    let clamped_table: toml::Table = toml::from_str(indoc! {"
         [input]
         chord_timeout_ms = 10
     "})
