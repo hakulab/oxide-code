@@ -4,15 +4,15 @@ use crossterm::event::KeyCode;
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
-use ox_core::plugin::{PluginClient, PluginCommand, PluginManifest};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-use ox_core::test_support::{ScriptedPlugin, TEST_MODEL, TEST_PROVIDER};
+use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
 use tempfile::TempDir;
 
 use super::super::{AppAction, TranscriptEntry};
 use super::{key, test_app, type_text};
 use crate::input::overlay::Overlay;
 use crate::style::config::TuiConfig;
+use crate::test_support::{mock_plugin, plugin_cmd};
 
 #[test]
 fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
@@ -462,8 +462,15 @@ fn context_command_opens_context_breakdown_info_overlay() {
 
 #[tokio::test]
 async fn with_plugins_surfaces_collision_warnings_and_preserves_them_across_with_messages() {
-    let alpha = mock_plugin("alpha", &["deploy", "help"]).await;
-    let beta = mock_plugin("beta", &["deploy"]).await;
+    let alpha = mock_plugin(
+        "alpha",
+        vec![
+            plugin_cmd("deploy", "alpha deploy"),
+            plugin_cmd("help", "alpha help"),
+        ],
+    )
+    .await;
+    let beta = mock_plugin("beta", vec![plugin_cmd("deploy", "beta deploy")]).await;
 
     let app = test_app().with_plugins(vec![alpha, beta]);
     let expected_deploy = TranscriptEntry::System(
@@ -479,32 +486,4 @@ async fn with_plugins_surfaces_collision_warnings_and_preserves_them_across_with
     let resumed = app.with_messages(vec![Message::user("hello"), Message::assistant("hi")]);
     assert!(resumed.entries().contains(&expected_deploy));
     assert!(resumed.entries().contains(&expected_help));
-}
-
-async fn mock_plugin(name: &str, commands: &[&str]) -> Arc<PluginClient> {
-    let manifest = PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands: commands
-            .iter()
-            .map(|cmd| PluginCommand {
-                name: (*cmd).into(),
-                description: format!("{name} {cmd}"),
-                default_keybinding: None,
-                arguments: Vec::new(),
-            })
-            .collect(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-    };
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .connect()
-            .await
-            .expect("connect mock plugin"),
-    )
 }

@@ -2,15 +2,15 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use indoc::indoc;
-use ox_core::plugin::{PluginClient, PluginCommand, PluginManifest};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
+use ox_core::test_support::TEST_MODEL;
 use tempfile::TempDir;
 
 use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, SideChatCmd};
 use crate::app::TranscriptEntry;
 use crate::input::keymap::{CommandId, KeyChord, Keymap};
 use crate::input::overlay::Overlay;
+use crate::test_support::{mock_plugin, plugin_cmd};
 
 #[test]
 fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
@@ -579,10 +579,35 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
             args: String::new(),
         })
     );
+
+    let delta = mock_plugin("delta", vec![plugin_cmd("deploy", "Delta deploy")]).await;
+    let third = registry.register_plugin_commands(&[delta]);
+
+    assert_eq!(third.registered, 1);
+    assert_eq!(
+        third.warnings,
+        vec![
+            "Plugin command collision on `/deploy` between `alpha`, `beta`, `delta`; bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`, `/delta:deploy`).",
+        ]
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/deploy"),
+        Some(CommandEffect::SystemMessage(
+            "unknown command: /deploy (try /help)".into()
+        ))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/delta:deploy canary"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "delta".into(),
+            command: "deploy".into(),
+            args: "canary".into(),
+        })
+    );
 }
 
 #[tokio::test]
-async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overrides_skills() {
+async fn register_plugin_commands_normalizes_names_and_overrides_skills() {
     let temp = TempDir::new().expect("tempdir");
     write_sample_skills(temp.path());
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
@@ -592,7 +617,6 @@ async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overri
         vec![
             plugin_cmd("/  My  Cmd ", "Normalized command"),
             plugin_cmd("My Cmd", "Duplicate after normalization"),
-            plugin_cmd("custom:already", "Pre-qualified command"),
             plugin_cmd(" /  ", "Empty command"),
             plugin_cmd("review", "Overrides review skill"),
         ],
@@ -607,7 +631,7 @@ async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overri
 
     let result = registry.register_plugin_commands(&[messy, empty_ns, duplicate_qualified]);
 
-    assert_eq!(result.registered, 3);
+    assert_eq!(result.registered, 2);
     assert!(
         result
             .warnings
@@ -632,12 +656,10 @@ async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overri
             .iter()
             .any(|w| w.contains("`/My-Plugin:My-Cmd` collides with an existing command"))
     );
-    assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w.contains("Plugin command collision on `/My-Cmd`"))
-    );
+    assert!(result.warnings.contains(
+        &"Plugin command collision on `/My-Cmd` between `  My  Plugin `, `My-Plugin`; bare `/My-Cmd` disabled (use `/My-Plugin:My-Cmd`)."
+            .to_owned()
+    ));
 
     assert_eq!(
         registry.dispatch_stateless("/My-Plugin:My-Cmd arg"),
@@ -653,15 +675,6 @@ async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overri
             "unknown command: /My-Cmd (try /help)".into()
         ))
     );
-    assert_eq!(
-        registry.dispatch_stateless("/custom:already"),
-        Some(CommandEffect::InvokePluginCommand {
-            plugin: "  My  Plugin ".into(),
-            command: "custom:already".into(),
-            args: String::new(),
-        })
-    );
-    assert_eq!(registry.aliases_for("custom:already"), [] as [&str; 0]);
 
     let expected_review = Some(CommandEffect::InvokePluginCommand {
         plugin: "  My  Plugin ".into(),
@@ -675,31 +688,61 @@ async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overri
     );
 }
 
-fn plugin_cmd(name: &str, description: &str) -> PluginCommand {
-    PluginCommand {
-        name: name.into(),
-        description: description.into(),
-        default_keybinding: None,
-        arguments: Vec::new(),
-    }
-}
-
-async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClient> {
-    let manifest = PluginManifest {
-        name: name.into(),
-        version: "0.1.0".into(),
-        tools: Vec::new(),
-        commands,
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-    };
-    Arc::new(
-        ScriptedPlugin::new(manifest)
-            .connect()
-            .await
-            .expect("connect mock plugin"),
+#[tokio::test]
+async fn register_plugin_commands_validates_prequalified_and_does_not_alias_skipped() {
+    let prequalified = mock_plugin(
+        "provider",
+        vec![
+            plugin_cmd("custom:already", "Pre-qualified command"),
+            plugin_cmd(":", "Bare colon"),
+            plugin_cmd(":cmd", "Empty namespace segment"),
+            plugin_cmd("ns:", "Empty command segment"),
+        ],
     )
+    .await;
+    let colliding = mock_plugin(
+        "custom",
+        vec![plugin_cmd("already", "Collides with pre-qualified")],
+    )
+    .await;
+
+    let mut registry = CommandRegistry::with_builtins();
+    let result = registry.register_plugin_commands(&[prequalified, colliding]);
+
+    assert_eq!(result.registered, 1);
+    for invalid in [":", ":cmd", "ns:"] {
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w.contains(&format!("invalid qualified name `{invalid}`"))),
+            "missing warning for invalid qualified name `{invalid}`"
+        );
+        assert!(
+            !registry.specs().iter().any(|spec| spec.name == invalid),
+            "invalid qualified name `{invalid}` must not be registered"
+        );
+    }
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("`/custom:already` collides with an existing command"))
+    );
+
+    assert_eq!(
+        registry.dispatch_stateless("/custom:already"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "provider".into(),
+            command: "custom:already".into(),
+            args: String::new(),
+        })
+    );
+    assert_eq!(registry.aliases_for("custom:already"), [] as [&str; 0]);
+    assert_eq!(
+        registry.dispatch_stateless("/already"),
+        Some(CommandEffect::SystemMessage(
+            "unknown command: /already (try /help)".into()
+        ))
+    );
 }

@@ -373,17 +373,14 @@ pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use indoc::indoc;
-    use ox_core::plugin::{PluginClient, PluginCommand, PluginManifest};
     use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-    use ox_core::test_support::ScriptedPlugin;
     use tempfile::TempDir;
 
     use super::{TriggerContext, TriggerRouter, expand_inline_skills};
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
+    use crate::test_support::{mock_plugin, plugin_cmd};
 
     #[test]
     fn shared_prefix_merges_commands_and_skills_at_line_start_and_skills_only_inline() {
@@ -537,31 +534,12 @@ mod tests {
         let metrics = mock_plugin(
             "ox-metrics",
             vec![
-                PluginCommand {
-                    name: "stats".into(),
-                    description: "Usage statistics".into(),
-                    default_keybinding: None,
-                    arguments: Vec::new(),
-                },
-                PluginCommand {
-                    name: "deploy".into(),
-                    description: "Metrics deploy".into(),
-                    default_keybinding: None,
-                    arguments: Vec::new(),
-                },
+                plugin_cmd("stats", "Usage statistics"),
+                plugin_cmd("deploy", "Metrics deploy"),
             ],
         )
         .await;
-        let ops = mock_plugin(
-            "ox-ops",
-            vec![PluginCommand {
-                name: "deploy".into(),
-                description: "Ops deploy".into(),
-                default_keybinding: None,
-                arguments: Vec::new(),
-            }],
-        )
-        .await;
+        let ops = mock_plugin("ox-ops", vec![plugin_cmd("deploy", "Ops deploy")]).await;
         let mut commands = CommandRegistry::with_builtins();
         _ = commands.register_plugin_commands(&[metrics, ops]);
         let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
@@ -597,26 +575,6 @@ mod tests {
             .map(|c| c.label.as_str())
             .collect();
         assert_eq!(deploy_labels, vec!["ox-metrics:deploy", "ox-ops:deploy"]);
-    }
-
-    async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClient> {
-        let manifest = PluginManifest {
-            name: name.into(),
-            version: "0.1.0".into(),
-            tools: Vec::new(),
-            commands,
-            hooks: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_converters: Vec::new(),
-            hints: Vec::new(),
-            compaction: false,
-        };
-        Arc::new(
-            ScriptedPlugin::new(manifest)
-                .connect()
-                .await
-                .expect("connect mock plugin"),
-        )
     }
 
     fn write_skill(root: &std::path::Path, dir: &str, content: &str) {

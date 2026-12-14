@@ -190,6 +190,14 @@ pub struct PluginCommandRegistration {
 pub struct CommandRegistry {
     commands: BTreeMap<String, RegisteredCommand>,
     aliases: BTreeMap<String, String>,
+    contested_plugin_aliases: BTreeMap<String, Vec<(String, String)>>,
+}
+
+#[derive(Debug, Clone)]
+struct BareClaim {
+    plugin: String,
+    qualified: String,
+    registered: bool,
 }
 
 impl CommandRegistry {
@@ -249,7 +257,7 @@ impl CommandRegistry {
         plugins: &[Arc<PluginClient>],
     ) -> PluginCommandRegistration {
         let mut warnings = Vec::new();
-        let mut bare_claims: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let mut bare_claims: BTreeMap<String, Vec<BareClaim>> = BTreeMap::new();
         let registered =
             self.register_qualified_plugin_commands(plugins, &mut bare_claims, &mut warnings);
         self.register_plugin_bare_aliases(bare_claims, &mut warnings);
@@ -263,7 +271,7 @@ impl CommandRegistry {
     fn register_qualified_plugin_commands(
         &mut self,
         plugins: &[Arc<PluginClient>],
-        bare_claims: &mut BTreeMap<String, Vec<(String, String)>>,
+        bare_claims: &mut BTreeMap<String, Vec<BareClaim>>,
         warnings: &mut Vec<String>,
     ) -> usize {
         let mut registered = 0;
@@ -288,23 +296,10 @@ impl CommandRegistry {
 
             let mut seen_in_plugin = HashSet::new();
             for cmd in &manifest.commands {
-                let norm_cmd = normalize_command_name(&cmd.name);
-                if norm_cmd.is_empty() {
-                    tracing::warn!(
-                        plugin = %plugin_name,
-                        command = %cmd.name,
-                        "skipping plugin command with empty name"
-                    );
-                    warnings.push(format!(
-                        "Plugin `{plugin_name}` declared a command with an empty name; skipping."
-                    ));
+                let Some((qualified, bare_candidate)) =
+                    qualify_plugin_command(&plugin_name, &plugin_ns, &cmd.name, warnings)
+                else {
                     continue;
-                }
-
-                let (qualified, bare_candidate) = if norm_cmd.contains(':') {
-                    (norm_cmd, None)
-                } else {
-                    (format!("{plugin_ns}:{norm_cmd}"), Some(norm_cmd))
                 };
 
                 if !seen_in_plugin.insert(qualified.clone()) {
@@ -329,16 +324,16 @@ impl CommandRegistry {
                         "Plugin `{plugin_name}` command `/{qualified}` collides with an existing command; keeping first registration."
                     ));
                     if let Some(bare) = bare_candidate {
-                        bare_claims
-                            .entry(bare)
-                            .or_default()
-                            .push((plugin_name.clone(), qualified));
+                        bare_claims.entry(bare).or_default().push(BareClaim {
+                            plugin: plugin_name.clone(),
+                            qualified,
+                            registered: false,
+                        });
                     }
                     continue;
                 }
 
                 let usage = format_command_usage(&cmd.arguments);
-
                 let plugin = plugin_name.clone();
                 let command = cmd.name.clone();
                 self.register_with_context(
@@ -357,10 +352,11 @@ impl CommandRegistry {
                 registered += 1;
 
                 if let Some(bare) = bare_candidate {
-                    bare_claims
-                        .entry(bare)
-                        .or_default()
-                        .push((plugin_name.clone(), qualified));
+                    bare_claims.entry(bare).or_default().push(BareClaim {
+                        plugin: plugin_name.clone(),
+                        qualified,
+                        registered: true,
+                    });
                 }
             }
         }
@@ -370,7 +366,7 @@ impl CommandRegistry {
 
     fn register_plugin_bare_aliases(
         &mut self,
-        bare_claims: BTreeMap<String, Vec<(String, String)>>,
+        bare_claims: BTreeMap<String, Vec<BareClaim>>,
         warnings: &mut Vec<String>,
     ) {
         for (bare, claimants) in bare_claims {
@@ -380,21 +376,21 @@ impl CommandRegistry {
                     .get(&bare)
                     .is_some_and(|existing| matches!(existing.spec.source, CommandSource::BuiltIn));
             if collides_with_builtin {
-                for (plugin, qualified) in &claimants {
-                    tracing::warn!(
-                        plugin = %plugin,
-                        command = %bare,
-                        qualified = %qualified,
-                        "plugin command collides with built-in command"
-                    );
-                    warnings.push(format!(
-                        "Plugin `{plugin}` command `/{bare}` collides with built-in command `/{bare}`; use `/{qualified}` instead."
-                    ));
-                }
+                warn_builtin_collision(&bare, "command", &claimants, warnings);
                 continue;
             }
 
-            let mut all_claimants = Vec::new();
+            let mut all_claimants: Vec<BareClaim> = Vec::new();
+            if let Some(prior) = self.contested_plugin_aliases.get(&bare) {
+                for (plugin, qualified) in prior {
+                    all_claimants.push(BareClaim {
+                        plugin: plugin.clone(),
+                        qualified: qualified.clone(),
+                        registered: true,
+                    });
+                }
+            }
+
             if let Some(target) = self.aliases.get(&bare).cloned() {
                 let existing_plugin =
                     self.commands
@@ -405,35 +401,35 @@ impl CommandRegistry {
                         });
                 if let Some(existing_plugin) = existing_plugin {
                     self.aliases.remove(&bare);
-                    all_claimants.push((existing_plugin, target));
+                    all_claimants.push(BareClaim {
+                        plugin: existing_plugin,
+                        qualified: target,
+                        registered: true,
+                    });
                 } else {
-                    for (plugin, qualified) in &claimants {
-                        tracing::warn!(
-                            plugin = %plugin,
-                            command = %bare,
-                            qualified = %qualified,
-                            "plugin command collides with built-in alias"
-                        );
-                        warnings.push(format!(
-                            "Plugin `{plugin}` command `/{bare}` collides with built-in alias `/{bare}`; use `/{qualified}` instead."
-                        ));
-                    }
+                    warn_builtin_collision(&bare, "alias", &claimants, warnings);
                     continue;
                 }
             }
-            all_claimants.extend(claimants);
+
+            for claim in claimants {
+                if !all_claimants
+                    .iter()
+                    .any(|c| c.plugin == claim.plugin && c.qualified == claim.qualified)
+                {
+                    all_claimants.push(claim);
+                }
+            }
 
             if all_claimants.len() > 1 {
-                let plugins_csv = all_claimants
-                    .iter()
-                    .map(|(plugin, _)| format!("`{plugin}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let qualified_csv = all_claimants
-                    .iter()
-                    .map(|(_, qualified)| format!("`/{qualified}`"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
+                self.contested_plugin_aliases.insert(
+                    bare.clone(),
+                    all_claimants
+                        .iter()
+                        .map(|c| (c.plugin.clone(), c.qualified.clone()))
+                        .collect(),
+                );
+                let (plugins_csv, qualified_csv) = format_collision_lists(&all_claimants);
                 tracing::warn!(
                     command = %bare,
                     plugins = %plugins_csv,
@@ -445,7 +441,9 @@ impl CommandRegistry {
                 continue;
             }
 
-            if let Some((_, qualified)) = all_claimants.into_iter().next() {
+            if let Some(claim) = all_claimants.into_iter().next()
+                && claim.registered
+            {
                 if self
                     .commands
                     .get(&bare)
@@ -453,7 +451,7 @@ impl CommandRegistry {
                 {
                     self.commands.remove(&bare);
                 }
-                self.register_alias(bare, qualified);
+                self.register_alias(bare, claim.qualified);
             }
         }
     }
@@ -631,6 +629,43 @@ fn normalize_plugin_namespace(raw: &str) -> String {
     raw.split_whitespace().collect::<Vec<_>>().join("-")
 }
 
+fn qualify_plugin_command(
+    plugin_name: &str,
+    plugin_ns: &str,
+    raw_cmd: &str,
+    warnings: &mut Vec<String>,
+) -> Option<(String, Option<String>)> {
+    let norm_cmd = normalize_command_name(raw_cmd);
+    if norm_cmd.is_empty() {
+        tracing::warn!(
+            plugin = %plugin_name,
+            command = %raw_cmd,
+            "skipping plugin command with empty name"
+        );
+        warnings.push(format!(
+            "Plugin `{plugin_name}` declared a command with an empty name; skipping."
+        ));
+        return None;
+    }
+
+    if let Some((ns, name)) = norm_cmd.split_once(':') {
+        if ns.is_empty() || name.is_empty() {
+            tracing::warn!(
+                plugin = %plugin_name,
+                command = %raw_cmd,
+                "skipping plugin command with invalid qualified name"
+            );
+            warnings.push(format!(
+                "Plugin `{plugin_name}` declared a command with an invalid qualified name `{norm_cmd}`; skipping."
+            ));
+            return None;
+        }
+        Some((norm_cmd, None))
+    } else {
+        Some((format!("{plugin_ns}:{norm_cmd}"), Some(norm_cmd)))
+    }
+}
+
 fn normalize_command_name(raw: &str) -> String {
     raw.trim()
         .trim_start_matches('/')
@@ -653,6 +688,47 @@ fn format_command_usage(arguments: &[ox_core::plugin::PluginCommandArg]) -> Opti
             .collect::<Vec<_>>()
             .join(" ")
     })
+}
+
+fn warn_builtin_collision(
+    bare: &str,
+    kind: &str,
+    claimants: &[BareClaim],
+    warnings: &mut Vec<String>,
+) {
+    for claim in claimants {
+        tracing::warn!(
+            plugin = %claim.plugin,
+            command = %bare,
+            qualified = %claim.qualified,
+            kind,
+            "plugin command collides with built-in"
+        );
+        warnings.push(format!(
+            "Plugin `{}` command `/{bare}` collides with built-in {kind} `/{bare}`; use `/{}` instead.",
+            claim.plugin, claim.qualified
+        ));
+    }
+}
+
+fn format_collision_lists(claimants: &[BareClaim]) -> (String, String) {
+    let mut seen_plugins = HashSet::new();
+    let plugins_csv = claimants
+        .iter()
+        .filter(|claim| seen_plugins.insert(claim.plugin.as_str()))
+        .map(|claim| format!("`{}`", claim.plugin))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    let mut seen_qualified = HashSet::new();
+    let qualified_csv = claimants
+        .iter()
+        .filter(|claim| seen_qualified.insert(claim.qualified.as_str()))
+        .map(|claim| format!("`/{}`", claim.qualified))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    (plugins_csv, qualified_csv)
 }
 
 #[cfg(test)]
