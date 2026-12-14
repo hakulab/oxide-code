@@ -271,6 +271,30 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
     );
 }
 
+#[test]
+fn side_chat_header_normalizes_default_and_prefixed_titles() {
+    for (raw_title, expected, forbidden) in [
+        ("", "Side chat", Some("Side: ")),
+        ("Side chat", "Side chat", Some("Side: Side chat")),
+        ("side: Audit", "side: Audit", Some("Side: side:")),
+        ("Cache audit", "Side: Cache audit", None),
+    ] {
+        let mut app = test_app().with_messages(vec![Message::user("main hello")]);
+        app.open_side_chat(None, raw_title.into(), app.messages().to_vec(), 1);
+        let rendered = render_to_string(&app, 120, 24);
+        assert!(
+            rendered.contains(expected),
+            "raw title {raw_title:?} expected header {expected:?} in:\n{rendered}"
+        );
+        if let Some(bad) = forbidden {
+            assert!(
+                !rendered.contains(bad),
+                "raw title {raw_title:?} must not render {bad:?} in:\n{rendered}"
+            );
+        }
+    }
+}
+
 const fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
     MouseEvent {
         kind,

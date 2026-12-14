@@ -171,8 +171,17 @@ fn render_side_header(
         format!("{spinner} ")
     });
     let prefix_w = spinner_prefix.as_deref().map_or(0, UnicodeWidthStr::width);
-    let title = &side.title;
-    let title_text = format!("Side: {title}");
+    let trimmed = side.title.trim();
+    let title_text = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("side chat") {
+        "Side chat".to_owned()
+    } else if trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("side:"))
+    {
+        trimmed.to_owned()
+    } else {
+        format!("Side: {trimmed}")
+    };
     let hint_w = hint.width();
 
     let mut spans = Vec::new();

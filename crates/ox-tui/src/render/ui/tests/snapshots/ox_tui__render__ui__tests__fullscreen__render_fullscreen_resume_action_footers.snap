@@ -42,7 +42,7 @@ Delete session s-empty? [y/N]
 ? s-active  [Current Folder] (1/3)
 ---------------------------------------------+------------------------------------------------------
 > (untitled) [current]                       | (untitled)  (s-active)
-  just now | test-model | 1 msg | 1 branch...|
+  just now | test-model | 1 msg | 1 branc... |
                                              | > only one
                                              |
                                              |

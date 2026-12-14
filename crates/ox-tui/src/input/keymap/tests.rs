@@ -231,7 +231,7 @@ fn key_chord_parses_and_formats_canonically() {
                 KeyCode::Char('p'),
                 KeyModifiers::SUPER | KeyModifiers::SHIFT,
             ),
-            "Shift+Cmd+P",
+            "Cmd+Shift+P",
         ),
         (
             "opt+backspace",
@@ -361,7 +361,7 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
             CommandId::Undo,
             &["Ctrl+Shift+-", "Ctrl+_", "Alt+Z", "Cmd+Z"],
         ),
-        (CommandId::Redo, &["Alt+Shift+Z", "Shift+Cmd+Z"]),
+        (CommandId::Redo, &["Alt+Shift+Z", "Cmd+Shift+Z"]),
         (
             CommandId::PasteClipboard,
             &["Shift+Insert", "Ctrl+V", "Alt+V"],
@@ -374,7 +374,7 @@ fn chords_for_orders_plain_shift_ctrl_alt_cmd() {
             CommandId::InsertNewline,
             &["Shift+Enter", "Ctrl+J", "Alt+Enter"],
         ),
-        (CommandId::OpenPalette, &["Ctrl+Shift+P", "Shift+Cmd+P"]),
+        (CommandId::OpenPalette, &["Ctrl+Shift+P", "Cmd+Shift+P"]),
     ];
 
     for &(cmd, expected) in cases {
