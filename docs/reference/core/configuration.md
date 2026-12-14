@@ -146,19 +146,19 @@ env = { RUST_LOG = "info" }
 
 Each table under `[providers.<name>]` defines connection, authentication, and TLS settings for a named provider.
 
-| Field                 | Type                  | Default  | Description                                                             |
-| --------------------- | --------------------- | -------- | ----------------------------------------------------------------------- |
-| `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"`, or `"anthropic"`                 |
-| `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                     |
-| `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                               |
-| `api_key_file`        | `path`                | None     | Path to a file containing the API key                                   |
-| `auth_command`        | `string[]`            | None     | Command whose stdout prints a bearer token or API key                   |
-| `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted)       |
-| `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                      |
-| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                             |
-| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                |
-| `max_retries`         | `integer`             | None     | Maximum number of retry attempts for transient HTTP or transport errors |
-| `retry_base_delay_ms` | `integer`             | None     | Base backoff delay in milliseconds between retry attempts               |
+| Field                 | Type                  | Default  | Description                                                                |
+| --------------------- | --------------------- | -------- | -------------------------------------------------------------------------- |
+| `wire`                | `string`              | Required | Wire protocol: `"google"`, `"openai"`, or `"anthropic"`                    |
+| `base_url`            | `string`              | None     | Endpoint URL overriding the wire's default base URL                        |
+| `api_key`             | `string`              | None     | Inline API key (redacted in debug output)                                  |
+| `api_key_file`        | `path`                | None     | Path to a file containing the API key                                      |
+| `auth_command`        | `string[]`            | None     | Command whose stdout prints a plain-text token or a JSON credential object |
+| `extra_headers`       | `map<string, string>` | None     | Additional HTTP headers sent with every request (values redacted)          |
+| `extra_ca_certs`      | `path[]`              | None     | PEM CA certificate files used for TLS verification                         |
+| `no_proxy`            | `boolean`             | `false`  | Disable system and environment HTTP proxies                                |
+| `timeout_ms`          | `integer`             | None     | Per-request HTTP timeout in milliseconds                                   |
+| `max_retries`         | `integer`             | None     | Maximum number of retry attempts for transient HTTP or transport errors    |
+| `retry_base_delay_ms` | `integer`             | None     | Base backoff delay in milliseconds between retry attempts                  |
 
 #### Credential Resolution Precedence
 
@@ -169,6 +169,14 @@ Provider credentials are resolved in the following order, trimming surrounding w
 3. `auth_command`
 
 If none of these fields are set in the provider entry, `--api-key` from the CLI is used when supplied.
+
+#### `auth_command` JSON Payload, Caching, and Refresh
+
+When `auth_command` stdout starts with `{`, it is parsed as a JSON object with optional `token` (`string`), `headers` (`map<string, string>`), and `expires_at` (Unix epoch seconds as a number or an RFC 3339 timestamp string). At least one of a non-empty `token` or a non-empty `headers` map is required. Any other non-empty stdout is treated as a plain-text token.
+
+- **Header precedence**: `extra_headers` overrides `auth_command` `headers`, which overrides `token` (when an authentication header is not already supplied by `extra_headers` or `headers`), which overrides wire default headers.
+- **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.
+- **HTTP 401 refresh**: When a request authenticated by `auth_command` receives HTTP 401, the client refreshes the credential once and retries the request a single time.
 
 ### `[models.<name>]`
 

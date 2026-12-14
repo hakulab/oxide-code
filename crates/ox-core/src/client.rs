@@ -1,6 +1,7 @@
 //! Streaming LLM wire trait, request / event types, and shared HTTP client builder.
 
 pub mod anthropic;
+mod auth;
 pub mod google;
 pub mod openai;
 
@@ -22,6 +23,7 @@ use serde_json::Value;
 use sse_stream::SseByteStream;
 use thiserror::Error;
 
+use self::auth::{CredentialCache, WireAuthSpec};
 use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
 
@@ -236,19 +238,22 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
     if !config.extra_headers.is_empty() {
         let mut headers = HeaderMap::new();
         for (name, value) in &config.extra_headers {
-            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
-                ClientError::InvalidHeader {
-                    name: name.clone(),
-                    message: err.to_string(),
-                }
-            })?;
-            let header_value = header_value(name, value)?;
-            headers.insert(header_name, header_value);
+            let name_header = header_name(name)?;
+            let value_header = header_value(name, value)?;
+            headers.insert(name_header, value_header);
         }
         builder = builder.default_headers(headers);
     }
 
     Ok(builder.build()?)
+}
+
+/// Parses `name` into an HTTP [`HeaderName`], mapping errors to [`ClientError::InvalidHeader`].
+pub(crate) fn header_name(name: &str) -> Result<HeaderName, ClientError> {
+    HeaderName::from_bytes(name.as_bytes()).map_err(|err| ClientError::InvalidHeader {
+        name: name.to_owned(),
+        message: err.to_string(),
+    })
 }
 
 /// Parses `value` into an HTTP [`HeaderValue`], mapping errors to [`ClientError::InvalidHeader`].
@@ -267,74 +272,53 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
         .any(|k| k.eq_ignore_ascii_case(name))
 }
 
-/// Resolves an API credential from `config`, or falls back to the non-empty `env_var` env var.
-pub(crate) async fn resolve_credential(
-    config: &ProviderConfig,
-    env_var: &str,
-) -> Result<Option<String>, ClientError> {
-    if let Some(key) = config.resolve_api_key().await? {
-        return Ok(Some(key));
-    }
-
-    if let Ok(env_key) = std::env::var(env_var) {
-        let trimmed = env_key.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed.to_owned()));
-        }
-    }
-
-    Ok(None)
-}
-
-/// Resolves an optional authentication header unless `config.extra_headers` already defines any
-/// header listed in `existing_headers`.
-pub(crate) async fn resolve_auth_header(
-    config: &ProviderConfig,
-    existing_headers: &[&str],
-    env_var: &str,
-    header_name: &'static str,
-    bearer: bool,
-) -> Result<Option<(&'static str, HeaderValue)>, ClientError> {
-    if existing_headers
-        .iter()
-        .any(|name| has_extra_header(config, name))
-    {
-        return Ok(None);
-    }
-    let Some(credential) = resolve_credential(config, env_var).await? else {
-        return Ok(None);
-    };
-    let raw = if bearer {
-        format!("Bearer {credential}")
-    } else {
-        credential
-    };
-    Ok(Some((header_name, header_value(header_name, &raw)?)))
-}
-
-/// POSTs `body` as JSON to `url` with `headers` and retry, returning an SSE event stream driven
-/// by `parser`.
+/// POSTs `body` as JSON to `url` with resolved auth headers and retry, refreshing `auth_command`
+/// credentials once on HTTP 401, and returns an SSE event stream driven by `parser`.
 pub(crate) async fn post_sse<B, P>(
     http: &reqwest::Client,
     config: &ProviderConfig,
+    credentials: &CredentialCache,
+    auth_spec: WireAuthSpec,
     url: &str,
     body: &B,
-    headers: &[(&str, HeaderValue)],
     parser: P,
 ) -> Result<EventStream, ClientError>
 where
     B: Serialize + Sync,
     P: SseParser,
 {
-    let response = send_with_retry(config, || {
+    let auth = credentials.resolve(config, auth_spec).await?;
+    let response = match send_post_json(http, config, url, body, &auth.headers).await {
+        Ok(response) => response,
+        Err(ClientError::HttpStatus { status: 401, .. }) if auth.from_auth_command => {
+            let refreshed = credentials
+                .refresh_after_unauthorized(config, auth_spec, auth.generation)
+                .await?;
+            send_post_json(http, config, url, body, &refreshed.headers).await?
+        }
+        Err(err) => return Err(err),
+    };
+    Ok(sse_event_stream(response, parser))
+}
+
+async fn send_post_json<B>(
+    http: &reqwest::Client,
+    config: &ProviderConfig,
+    url: &str,
+    body: &B,
+    headers: &[(HeaderName, HeaderValue)],
+) -> Result<reqwest::Response, ClientError>
+where
+    B: Serialize + Sync,
+{
+    send_with_retry(config, || {
         let mut request = http.post(url).json(body);
         for (name, value) in headers {
-            request = request.header(*name, value.clone());
+            request = request.header(name, value.clone());
         }
         request
     })
-    .await?;
-    Ok(sse_event_stream(response, parser))
+    .await
 }
 
 /// Stateful parser that translates SSE `data:` payloads into [`ResponseEvent`] items.

@@ -19,6 +19,7 @@ base64.workspace = true
 futures-util.workspace = true
 globset.workspace = true
 indoc.workspace = true
+jiff.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
 ox-sys.workspace = true
