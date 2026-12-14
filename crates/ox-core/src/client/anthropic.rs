@@ -4,14 +4,14 @@ use std::collections::VecDeque;
 
 use async_trait::async_trait;
 use futures_util::Stream;
-use reqwest::header::HeaderValue;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::client::auth::{CredentialCache, WireAuthSpec};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, has_extra_header, post_sse,
-    resolve_auth_header, sse_event_stream_from_bytes,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
+    sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
@@ -30,13 +30,18 @@ pub const DEFAULT_MAX_TOKENS: u32 = 8192;
 pub struct AnthropicWire {
     http: reqwest::Client,
     config: ProviderConfig,
+    credentials: CredentialCache,
 }
 
 impl AnthropicWire {
     /// Creates a new [`AnthropicWire`] from a [`ProviderConfig`].
     pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            credentials: CredentialCache::new(),
+        })
     }
 
     fn endpoint(&self) -> String {
@@ -59,32 +64,19 @@ impl Wire for AnthropicWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint();
         let body = AnthropicRequest::from_request(&req)?;
-
-        let mut headers = Vec::new();
-        if !has_extra_header(&self.config, "anthropic-version") {
-            headers.push((
-                "anthropic-version",
-                HeaderValue::from_static(DEFAULT_ANTHROPIC_VERSION),
-            ));
-        }
-        if let Some(auth) = resolve_auth_header(
-            &self.config,
-            &["authorization", "x-api-key"],
-            "ANTHROPIC_API_KEY",
-            "x-api-key",
-            false,
-        )
-        .await?
-        {
-            headers.push(auth);
-        }
-
         post_sse(
             &self.http,
             &self.config,
+            &self.credentials,
+            WireAuthSpec {
+                existing_auth_headers: &["authorization", "x-api-key"],
+                env_var: "ANTHROPIC_API_KEY",
+                token_header: "x-api-key",
+                bearer: false,
+                default_headers: &[("anthropic-version", DEFAULT_ANTHROPIC_VERSION)],
+            },
             &url,
             &body,
-            &headers,
             AnthropicSseParser::default(),
         )
         .await

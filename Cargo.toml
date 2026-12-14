@@ -62,6 +62,7 @@ futures-util = "0.3"
 globset = "0.4"
 indoc = "2"
 insta = { version = "1", default-features = false, features = ["json"] }
+jiff = { version = "1", default-features = false, features = ["std"] }
 ox-acp = { path = "crates/ox-acp" }
 ox-core = { path = "crates/ox-core" }
 ox-jsonrpc = { path = "crates/ox-jsonrpc" }

@@ -8,9 +8,10 @@ use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::client::auth::{CredentialCache, WireAuthSpec};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, resolve_auth_header,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
@@ -33,6 +34,7 @@ pub enum GoogleAuthStyle {
 pub struct GoogleWire {
     http: reqwest::Client,
     config: ProviderConfig,
+    credentials: CredentialCache,
     auth_style: GoogleAuthStyle,
 }
 
@@ -56,6 +58,7 @@ impl GoogleWire {
         Ok(Self {
             http,
             config,
+            credentials: CredentialCache::new(),
             auth_style,
         })
     }
@@ -83,24 +86,23 @@ impl Wire for GoogleWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint(&req.model);
         let body = GeminiRequest::from_request(&req)?;
-        let (header_name, bearer) = match self.auth_style {
+        let (token_header, bearer) = match self.auth_style {
             GoogleAuthStyle::ApiKeyHeader => ("x-goog-api-key", false),
             GoogleAuthStyle::Bearer => (AUTHORIZATION.as_str(), true),
         };
-        let auth = resolve_auth_header(
-            &self.config,
-            &["authorization", "x-goog-api-key"],
-            "GEMINI_API_KEY",
-            header_name,
-            bearer,
-        )
-        .await?;
         post_sse(
             &self.http,
             &self.config,
+            &self.credentials,
+            WireAuthSpec {
+                existing_auth_headers: &["authorization", "x-goog-api-key"],
+                env_var: "GEMINI_API_KEY",
+                token_header,
+                bearer,
+                default_headers: &[],
+            },
             &url,
             &body,
-            auth.as_slice(),
             GoogleSseParser::default(),
         )
         .await

@@ -4,10 +4,12 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 use std::process::Stdio;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use jiff::Timestamp;
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use serde::{Deserialize, Serialize};
+use serde_json::error::Category;
 use tokio::process::Command;
 
 use super::ConfigError;
@@ -50,7 +52,8 @@ pub struct ProviderConfig {
     pub api_key: Option<String>,
     /// Path to a file containing the API key.
     pub api_key_file: Option<PathBuf>,
-    /// Command whose stdout prints a bearer token or API key (args redacted in [`fmt::Debug`]).
+    /// Command whose stdout prints a bearer token, API key, or JSON credential object (args
+    /// redacted in [`fmt::Debug`]).
     pub auth_command: Option<Vec<String>>,
     /// Additional HTTP headers sent with every request (values redacted in [`fmt::Debug`]).
     #[serde(default)]
@@ -70,14 +73,78 @@ pub struct ProviderConfig {
     pub retry_base_delay_ms: Option<u64>,
 }
 
+/// Resolved authentication credential returned by a provider configuration.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ResolvedCredential {
+    /// Optional bearer token or API key (redacted in [`fmt::Debug`]).
+    pub token: Option<String>,
+    /// Additional HTTP headers supplied by `auth_command` (values redacted in [`fmt::Debug`]).
+    pub headers: BTreeMap<String, String>,
+    /// Optional expiration timestamp after which cached credentials should be refreshed.
+    pub expires_at: Option<SystemTime>,
+}
+
+impl ResolvedCredential {
+    /// Returns `true` if this credential is still fresh at `now`, accounting for an
+    /// `early_refresh` margin before [`Self::expires_at`].
+    ///
+    /// Credentials without an `expires_at` timestamp never expire by TTL.
+    pub fn is_fresh_at(&self, now: SystemTime, early_refresh: Duration) -> bool {
+        let Some(expires_at) = self.expires_at else {
+            return true;
+        };
+        expires_at
+            .duration_since(now)
+            .is_ok_and(|remaining| remaining > early_refresh)
+    }
+}
+
+impl fmt::Debug for ResolvedCredential {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_headers: BTreeMap<&str, &str> = self
+            .headers
+            .keys()
+            .map(|k| (k.as_str(), "[REDACTED]"))
+            .collect();
+        f.debug_struct("ResolvedCredential")
+            .field("token", &self.token.as_ref().map(|_| "[REDACTED]"))
+            .field("headers", &redacted_headers)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
+}
+
 impl ProviderConfig {
     /// Resolves the provider's API key or token from `api_key`, `api_key_file`, or `auth_command`,
     /// trimming surrounding whitespace.
     pub async fn resolve_api_key(&self) -> Result<Option<String>, ConfigError> {
+        Ok(self.resolve_credential().await?.and_then(|cred| cred.token))
+    }
+
+    /// Resolves the provider's credential (optional token, extra headers, and expiration) from
+    /// `api_key`, `api_key_file`, or `auth_command`.
+    pub async fn resolve_credential(&self) -> Result<Option<ResolvedCredential>, ConfigError> {
+        Ok(self
+            .resolve_credential_with_source()
+            .await?
+            .map(|(credential, _)| credential))
+    }
+
+    /// Resolves the provider's credential along with whether it was produced by `auth_command`.
+    pub(crate) async fn resolve_credential_with_source(
+        &self,
+    ) -> Result<Option<(ResolvedCredential, bool)>, ConfigError> {
         if let Some(key) = &self.api_key {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_owned()));
+                return Ok(Some((
+                    ResolvedCredential {
+                        token: Some(trimmed.to_owned()),
+                        headers: BTreeMap::new(),
+                        expires_at: None,
+                    },
+                    false,
+                )));
             }
         }
 
@@ -91,7 +158,14 @@ impl ProviderConfig {
                     })?;
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_owned()));
+                return Ok(Some((
+                    ResolvedCredential {
+                        token: Some(trimmed.to_owned()),
+                        headers: BTreeMap::new(),
+                        expires_at: None,
+                    },
+                    false,
+                )));
             }
         }
 
@@ -141,13 +215,141 @@ impl ProviderConfig {
                     source,
                 }
             })?;
-            let trimmed = stdout.trim();
-            if !trimmed.is_empty() {
-                return Ok(Some(trimmed.to_owned()));
+            if let Some(credential) = parse_auth_command_output(program, &stdout)? {
+                return Ok(Some((credential, true)));
             }
         }
 
         Ok(None)
+    }
+}
+
+#[derive(Deserialize)]
+struct AuthCommandJson {
+    token: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    expires_at: Option<ExpiresAtValue>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ExpiresAtValue {
+    Int(i64),
+    Float(f64),
+    String(String),
+}
+
+pub(crate) fn parse_auth_command_output(
+    program: &str,
+    stdout: &str,
+) -> Result<Option<ResolvedCredential>, ConfigError> {
+    let trimmed = stdout.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+
+    if !trimmed.starts_with('{') {
+        return Ok(Some(ResolvedCredential {
+            token: Some(trimmed.to_owned()),
+            headers: BTreeMap::new(),
+            expires_at: None,
+        }));
+    }
+
+    let parsed: AuthCommandJson = serde_json::from_str(trimmed).map_err(|err| {
+        let message = match err.classify() {
+            Category::Syntax | Category::Eof => format!(
+                "malformed JSON payload at line {}, column {}",
+                err.line(),
+                err.column()
+            ),
+            Category::Data => format!(
+                "invalid JSON credential schema at line {}, column {}",
+                err.line(),
+                err.column()
+            ),
+            Category::Io => "failed to read JSON credential payload".into(),
+        };
+        auth_output_error(program, message)
+    })?;
+
+    let token = parsed.token.and_then(|raw| {
+        let trimmed = raw.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_owned())
+    });
+
+    for name in parsed.headers.keys() {
+        if name.is_empty() || name.chars().any(char::is_whitespace) {
+            return Err(auth_output_error(
+                program,
+                "headers must not contain empty or whitespace header names",
+            ));
+        }
+    }
+
+    let expires_at = parsed
+        .expires_at
+        .map(|value| parse_expires_at(program, value))
+        .transpose()?;
+
+    if token.is_none() && parsed.headers.is_empty() {
+        return Err(auth_output_error(
+            program,
+            "JSON payload must provide a non-empty `token` or at least one entry in `headers`",
+        ));
+    }
+
+    Ok(Some(ResolvedCredential {
+        token,
+        headers: parsed.headers,
+        expires_at,
+    }))
+}
+
+fn parse_expires_at(program: &str, value: ExpiresAtValue) -> Result<SystemTime, ConfigError> {
+    match value {
+        ExpiresAtValue::Int(secs) => {
+            let duration = Duration::from_secs(secs.unsigned_abs());
+            let time = if secs >= 0 {
+                UNIX_EPOCH.checked_add(duration)
+            } else {
+                UNIX_EPOCH.checked_sub(duration)
+            };
+            time.ok_or_else(|| auth_output_error(program, "expires_at timestamp is out of range"))
+        }
+
+        ExpiresAtValue::Float(secs) => {
+            if !secs.is_finite() {
+                return Err(auth_output_error(
+                    program,
+                    "expires_at must be a finite Unix timestamp",
+                ));
+            }
+            let duration = Duration::try_from_secs_f64(secs.abs())
+                .map_err(|_| auth_output_error(program, "expires_at timestamp is out of range"))?;
+            let time = if secs >= 0.0 {
+                UNIX_EPOCH.checked_add(duration)
+            } else {
+                UNIX_EPOCH.checked_sub(duration)
+            };
+            time.ok_or_else(|| auth_output_error(program, "expires_at timestamp is out of range"))
+        }
+
+        ExpiresAtValue::String(raw) => {
+            let ts: Timestamp = raw.trim().parse().map_err(|_| {
+                auth_output_error(program, "expires_at must be a valid RFC 3339 timestamp")
+            })?;
+            SystemTime::try_from(ts)
+                .map_err(|_| auth_output_error(program, "expires_at timestamp is out of range"))
+        }
+    }
+}
+
+fn auth_output_error(program: &str, message: impl Into<String>) -> ConfigError {
+    ConfigError::AuthCommandOutput {
+        program: program.to_owned(),
+        message: message.into(),
     }
 }
 
@@ -401,5 +603,205 @@ mod tests {
             ..base
         };
         assert!(format!("{empty_cmd:?}").contains("auth_command: Some([])"));
+    }
+
+    #[test]
+    fn parse_auth_command_output_accepts_plaintext_and_json_variants() {
+        let epoch_1700m = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let epoch_1700m_half = UNIX_EPOCH + Duration::from_millis(1_700_000_000_500);
+        let headers = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|&(k, v)| (k.to_owned(), v.to_owned()))
+                .collect()
+        };
+
+        let cases = [
+            ("blank stdout", "  \t\n ", None),
+            (
+                "legacy plain-text",
+                "  plain-secret-token \n",
+                Some(ResolvedCredential {
+                    token: Some("plain-secret-token".into()),
+                    headers: BTreeMap::new(),
+                    expires_at: None,
+                }),
+            ),
+            (
+                "json token only",
+                r#"{"token":"  json-tok  "}"#,
+                Some(ResolvedCredential {
+                    token: Some("json-tok".into()),
+                    headers: BTreeMap::new(),
+                    expires_at: None,
+                }),
+            ),
+            (
+                "json headers only",
+                r#"{"headers":{"x-tenant":"acme","x-key":"hdr-secret"}}"#,
+                Some(ResolvedCredential {
+                    token: None,
+                    headers: headers(&[("x-tenant", "acme"), ("x-key", "hdr-secret")]),
+                    expires_at: None,
+                }),
+            ),
+            (
+                "json token + headers + unknown fields",
+                r#"{"token":"tok","headers":{"x-tenant":"acme"},"extra":123,"nested":{"ok":true}}"#,
+                Some(ResolvedCredential {
+                    token: Some("tok".into()),
+                    headers: headers(&[("x-tenant", "acme")]),
+                    expires_at: None,
+                }),
+            ),
+            (
+                "expires_at unix i64",
+                r#"{"token":"tok","expires_at":1700000000}"#,
+                Some(ResolvedCredential {
+                    token: Some("tok".into()),
+                    headers: BTreeMap::new(),
+                    expires_at: Some(epoch_1700m),
+                }),
+            ),
+            (
+                "expires_at unix f64",
+                r#"{"token":"tok","expires_at":1700000000.5}"#,
+                Some(ResolvedCredential {
+                    token: Some("tok".into()),
+                    headers: BTreeMap::new(),
+                    expires_at: Some(epoch_1700m_half),
+                }),
+            ),
+            (
+                "expires_at rfc3339 Z",
+                r#"{"token":"tok","expires_at":"2023-11-14T22:13:20Z"}"#,
+                Some(ResolvedCredential {
+                    token: Some("tok".into()),
+                    headers: BTreeMap::new(),
+                    expires_at: Some(epoch_1700m),
+                }),
+            ),
+            (
+                "expires_at rfc3339 offset",
+                r#"{"token":"tok","expires_at":"2023-11-15T00:13:20+02:00"}"#,
+                Some(ResolvedCredential {
+                    token: Some("tok".into()),
+                    headers: BTreeMap::new(),
+                    expires_at: Some(epoch_1700m),
+                }),
+            ),
+        ];
+
+        for (label, stdout, expected) in cases {
+            let actual = parse_auth_command_output("auth-helper", stdout)
+                .unwrap_or_else(|err| panic!("case `{label}` failed: {err:?}"));
+            assert_eq!(actual, expected, "case `{label}`");
+        }
+    }
+
+    #[test]
+    fn parse_auth_command_output_rejects_invalid_json_without_leaking_secrets() {
+        const CANARY: &str = "canary-secret-token-9876";
+
+        let cases = [
+            (
+                "malformed json",
+                format!(r#"{{"token":"{CANARY}""#),
+                "malformed JSON",
+            ),
+            ("empty object", "{}".into(), "must provide"),
+            (
+                "blank token and empty headers",
+                r#"{"token":"  \n ","headers":{}}"#.into(),
+                "must provide",
+            ),
+            (
+                "wrong token type",
+                format!(r#"{{"token":123,"headers":{{"x-k":"{CANARY}"}}}}"#),
+                "invalid JSON credential schema",
+            ),
+            (
+                "wrong headers type",
+                format!(r#"{{"token":"{CANARY}","headers":"bad"}}"#),
+                "invalid JSON credential schema",
+            ),
+            (
+                "wrong expires_at type",
+                format!(r#"{{"token":"{CANARY}","expires_at":true}}"#),
+                "invalid JSON credential schema",
+            ),
+            (
+                "invalid rfc3339",
+                format!(r#"{{"token":"{CANARY}","expires_at":"not-a-timestamp"}}"#),
+                "RFC 3339",
+            ),
+            (
+                "empty header name",
+                format!(r#"{{"headers":{{"":"{CANARY}"}}}}"#),
+                "empty or whitespace header names",
+            ),
+            (
+                "whitespace header name",
+                format!(r#"{{"headers":{{"X Bad":"{CANARY}"}}}}"#),
+                "empty or whitespace header names",
+            ),
+        ];
+
+        for (label, stdout, expected_msg) in cases {
+            let err = parse_auth_command_output("auth-helper", &stdout)
+                .expect_err(&format!("case `{label}` must fail"));
+            assert!(
+                matches!(
+                    &err,
+                    ConfigError::AuthCommandOutput { program, message }
+                        if program == "auth-helper" && message.contains(expected_msg)
+                ),
+                "case `{label}` got unexpected error: {err:?}"
+            );
+            assert!(
+                !err.to_string().contains(CANARY) && !format!("{err:?}").contains(CANARY),
+                "case `{label}` leaked secret in error: {err:?}"
+            );
+        }
+
+        for (label, value) in [
+            ("nan float", ExpiresAtValue::Float(f64::NAN)),
+            ("inf float", ExpiresAtValue::Float(f64::INFINITY)),
+            ("neg inf float", ExpiresAtValue::Float(f64::NEG_INFINITY)),
+        ] {
+            let err = parse_expires_at("auth-helper", value)
+                .expect_err(&format!("case `{label}` must fail"));
+            assert!(
+                matches!(
+                    &err,
+                    ConfigError::AuthCommandOutput { program, message }
+                        if program == "auth-helper" && message.contains("finite")
+                ),
+                "case `{label}` got unexpected error: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_credential_debug_redacts_secrets_and_preserves_metadata() {
+        let mut headers = BTreeMap::new();
+        headers.insert("x-api-key".into(), "secret-header-val".into());
+        headers.insert("x-tenant".into(), "secret-tenant-val".into());
+
+        let expires_at = UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let cred = ResolvedCredential {
+            token: Some("secret-bearer-token".into()),
+            headers,
+            expires_at: Some(expires_at),
+        };
+
+        let rendered = format!("{cred:?}");
+        assert!(!rendered.contains("secret-bearer-token"));
+        assert!(!rendered.contains("secret-header-val"));
+        assert!(!rendered.contains("secret-tenant-val"));
+        assert!(rendered.contains("x-api-key"));
+        assert!(rendered.contains("x-tenant"));
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(rendered.contains(&format!("expires_at: Some({expires_at:?})")));
     }
 }

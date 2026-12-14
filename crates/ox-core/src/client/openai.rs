@@ -8,9 +8,10 @@ use reqwest::header::AUTHORIZATION;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::client::auth::{CredentialCache, WireAuthSpec};
 use crate::client::{
     ClientError, EventStream, ReasoningEffort, Request, ResponseEvent, SseParser, StopReason,
-    Usage, Wire, build_http_client, extract_base64_attachment, post_sse, resolve_auth_header,
+    Usage, Wire, build_http_client, extract_base64_attachment, post_sse,
     sse_event_stream_from_bytes,
 };
 use crate::config::ProviderConfig;
@@ -24,13 +25,18 @@ pub const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 pub struct OpenAiWire {
     http: reqwest::Client,
     config: ProviderConfig,
+    credentials: CredentialCache,
 }
 
 impl OpenAiWire {
     /// Creates a new [`OpenAiWire`] from a [`ProviderConfig`].
     pub fn new(config: ProviderConfig) -> Result<Self, ClientError> {
         let http = build_http_client(&config)?;
-        Ok(Self { http, config })
+        Ok(Self {
+            http,
+            config,
+            credentials: CredentialCache::new(),
+        })
     }
 
     fn endpoint(&self) -> String {
@@ -49,20 +55,19 @@ impl Wire for OpenAiWire {
     async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
         let url = self.endpoint();
         let body = ResponsesRequest::from_request(&req)?;
-        let auth = resolve_auth_header(
-            &self.config,
-            &["authorization"],
-            "OPENAI_API_KEY",
-            AUTHORIZATION.as_str(),
-            true,
-        )
-        .await?;
         post_sse(
             &self.http,
             &self.config,
+            &self.credentials,
+            WireAuthSpec {
+                existing_auth_headers: &["authorization"],
+                env_var: "OPENAI_API_KEY",
+                token_header: AUTHORIZATION.as_str(),
+                bearer: true,
+                default_headers: &[],
+            },
             &url,
             &body,
-            auth.as_slice(),
             OpenAiSseParser::default(),
         )
         .await

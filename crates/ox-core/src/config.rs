@@ -21,7 +21,7 @@ pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use profile::{
     AgentProfile, ProfileError, discover_profiles_in_dir, parse_profile_content, parse_profile_file,
 };
-pub use provider::{ModelConfig, ProviderConfig, ProviderWire};
+pub use provider::{ModelConfig, ProviderConfig, ProviderWire, ResolvedCredential};
 
 /// Errors produced while loading or resolving configuration.
 #[derive(Debug, Error)]
@@ -108,6 +108,14 @@ pub enum ConfigError {
         program: String,
         /// UTF-8 decoding error.
         source: std::string::FromUtf8Error,
+    },
+    /// `auth_command` produced malformed or empty JSON credential output.
+    #[error("auth_command `{program}` produced invalid output: {message}")]
+    AuthCommandOutput {
+        /// Executable name.
+        program: String,
+        /// Validation or parse failure summary.
+        message: String,
     },
 }
 

@@ -1,6 +1,6 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -9,17 +9,19 @@ use futures_util::{StreamExt as _, stream};
 use indoc::indoc;
 use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
 use sse_stream::Error as SseError;
-use wiremock::matchers::method;
+use tempfile::tempdir;
+use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
 use super::{
-    ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, ResponseEvent, SseParser,
-    StopReason, build_http_client, collect_sse_chunks, map_sse_error, normalize_media_type,
-    parse_retry_after, resolve_credential, retry_delay, send_with_retry,
+    ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
+    SseParser, StopReason, build_http_client, build_wire, collect_sse_chunks, map_sse_error,
+    normalize_media_type, parse_retry_after, resolve_credential, retry_delay, send_with_retry,
     sse_event_stream_from_bytes,
 };
-use crate::config::ProviderWire;
-use crate::test_support::test_provider_config;
+use crate::config::{ProviderConfig, ProviderWire};
+use crate::message::Message;
+use crate::test_support::{TEST_MODEL, fixture_script, test_provider_config};
 
 const TEST_CA_PEM: &str = indoc! {"
     -----BEGIN CERTIFICATE-----
@@ -473,4 +475,341 @@ async fn send_with_retry_triggers_timeout_cleanly() {
         .expect_err("request exceeding timeout_ms must time out");
     assert!(matches!(err, ClientError::Http(ref e) if e.is_timeout()));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+}
+
+#[derive(Clone, Copy)]
+struct WireFixture {
+    wire: ProviderWire,
+    cmd_auth_header: &'static str,
+    cmd_bearer: bool,
+    key_auth_header: &'static str,
+    key_bearer: bool,
+    sse_ok: &'static str,
+}
+
+impl WireFixture {
+    fn base_url(self, server_uri: &str) -> String {
+        match self.wire {
+            ProviderWire::OpenAi => format!("{server_uri}/v1"),
+            ProviderWire::Anthropic => server_uri.to_owned(),
+            ProviderWire::Google => format!("{server_uri}/v1beta"),
+        }
+    }
+
+    fn format_cmd_token(self, token: &str) -> String {
+        if self.cmd_bearer {
+            format!("Bearer {token}")
+        } else {
+            token.to_owned()
+        }
+    }
+
+    fn format_key_token(self, token: &str) -> String {
+        if self.key_bearer {
+            format!("Bearer {token}")
+        } else {
+            token.to_owned()
+        }
+    }
+}
+
+const WIRE_FIXTURES: [WireFixture; 3] = [
+    WireFixture {
+        wire: ProviderWire::OpenAi,
+        cmd_auth_header: "authorization",
+        cmd_bearer: true,
+        key_auth_header: "authorization",
+        key_bearer: true,
+        sse_ok: indoc! {r#"
+            event: response.output_text.delta
+            data: {"type":"response.output_text.delta","delta":"ok"}
+
+            event: response.completed
+            data: {"type":"response.completed","response":{}}
+
+        "#},
+    },
+    WireFixture {
+        wire: ProviderWire::Anthropic,
+        cmd_auth_header: "x-api-key",
+        cmd_bearer: false,
+        key_auth_header: "x-api-key",
+        key_bearer: false,
+        sse_ok: indoc! {r#"
+            event: content_block_delta
+            data: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok"}}
+
+            event: message_stop
+            data: {"type":"message_stop"}
+
+        "#},
+    },
+    WireFixture {
+        wire: ProviderWire::Google,
+        cmd_auth_header: "authorization",
+        cmd_bearer: true,
+        key_auth_header: "x-goog-api-key",
+        key_bearer: false,
+        sse_ok: indoc! {r#"
+            data: {"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}]}
+
+        "#},
+    },
+];
+
+fn sample_request() -> Request {
+    Request {
+        model: TEST_MODEL.into(),
+        system: None,
+        messages: vec![Message::user("ping")],
+        tools: Vec::new(),
+        max_output_tokens: None,
+        reasoning_effort: None,
+    }
+}
+
+fn auth_counter_config(
+    fixture: WireFixture,
+    server_uri: &str,
+    counter_file: &Path,
+    extra_headers: BTreeMap<String, String>,
+) -> ProviderConfig {
+    ProviderConfig {
+        base_url: Some(fixture.base_url(server_uri)),
+        auth_command: Some(vec![
+            "sh".into(),
+            fixture_script("auth_counter.sh")
+                .to_string_lossy()
+                .into_owned(),
+            counter_file.to_string_lossy().into_owned(),
+        ]),
+        extra_headers,
+        no_proxy: true,
+        max_retries: Some(0),
+        ..test_provider_config(fixture.wire)
+    }
+}
+
+fn read_counter(path: &Path) -> u32 {
+    std::fs::read_to_string(path)
+        .expect("counter file should exist")
+        .trim()
+        .parse()
+        .expect("counter should be numeric")
+}
+
+#[tokio::test]
+async fn json_auth_command_injects_headers_and_caches_across_streams() {
+    for fixture in WIRE_FIXTURES {
+        let server = MockServer::start().await;
+        let dir = tempdir().unwrap();
+        let counter = dir.path().join("count");
+
+        Mock::given(method("POST"))
+            .and(header(
+                fixture.cmd_auth_header,
+                fixture.format_cmd_token("tok-1"),
+            ))
+            .and(header("x-tenant", "tenant-1"))
+            .and(header("x-override", "from-extra"))
+            .and(header("x-attempt", "1"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(fixture.sse_ok),
+            )
+            .expect(2)
+            .mount(&server)
+            .await;
+
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("X-Override".into(), "from-extra".into());
+        let wire = build_wire(auth_counter_config(
+            fixture,
+            &server.uri(),
+            &counter,
+            extra_headers,
+        ))
+        .unwrap();
+
+        for _ in 0..2 {
+            let events: Vec<ResponseEvent> = wire
+                .stream(sample_request())
+                .await
+                .unwrap_or_else(|err| panic!("wire {:?} stream failed: {err:?}", fixture.wire))
+                .collect::<Vec<_>>()
+                .await
+                .into_iter()
+                .map(Result::unwrap)
+                .collect();
+            assert!(
+                events.contains(&ResponseEvent::TextDelta("ok".into())),
+                "wire {:?} missing expected text delta: {events:?}",
+                fixture.wire
+            );
+        }
+
+        assert_eq!(
+            read_counter(&counter),
+            1,
+            "wire {:?} should reuse cached auth_command credential",
+            fixture.wire
+        );
+    }
+}
+
+#[tokio::test]
+async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
+    for fixture in WIRE_FIXTURES {
+        let server = MockServer::start().await;
+        let dir = tempdir().unwrap();
+        let counter = dir.path().join("count");
+
+        Mock::given(method("POST"))
+            .and(header(
+                fixture.cmd_auth_header,
+                fixture.format_cmd_token("tok-1"),
+            ))
+            .and(header("x-attempt", "1"))
+            .respond_with(ResponseTemplate::new(401).set_body_string("expired"))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        Mock::given(method("POST"))
+            .and(header(
+                fixture.cmd_auth_header,
+                fixture.format_cmd_token("tok-2"),
+            ))
+            .and(header("x-attempt", "2"))
+            .respond_with(
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(fixture.sse_ok),
+            )
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let wire = build_wire(auth_counter_config(
+            fixture,
+            &server.uri(),
+            &counter,
+            BTreeMap::new(),
+        ))
+        .unwrap();
+
+        let events: Vec<ResponseEvent> = wire
+            .stream(sample_request())
+            .await
+            .unwrap_or_else(|err| panic!("wire {:?} 401 refresh failed: {err:?}", fixture.wire))
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(Result::unwrap)
+            .collect();
+
+        assert!(
+            events.contains(&ResponseEvent::TextDelta("ok".into())),
+            "wire {:?} missing text delta after refresh: {events:?}",
+            fixture.wire
+        );
+        assert_eq!(
+            read_counter(&counter),
+            2,
+            "wire {:?} should run auth_command twice on 401 refresh",
+            fixture.wire
+        );
+    }
+}
+
+#[tokio::test]
+async fn auth_command_401_retry_is_capped_at_one_refresh() {
+    for fixture in WIRE_FIXTURES {
+        let server = MockServer::start().await;
+        let dir = tempdir().unwrap();
+        let counter = dir.path().join("count");
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        Mock::given(method("POST"))
+            .respond_with(SequenceResponder {
+                responses: vec![ResponseTemplate::new(401).set_body_string("unauthorized")],
+                calls: Arc::clone(&calls),
+            })
+            .mount(&server)
+            .await;
+
+        let wire = build_wire(auth_counter_config(
+            fixture,
+            &server.uri(),
+            &counter,
+            BTreeMap::new(),
+        ))
+        .unwrap();
+
+        let Err(err) = wire.stream(sample_request()).await else {
+            panic!("wire {:?} repeated 401 must fail", fixture.wire);
+        };
+        assert!(
+            matches!(err, ClientError::HttpStatus { status: 401, .. }),
+            "wire {:?} expected 401 HttpStatus, got {err:?}",
+            fixture.wire
+        );
+        assert_eq!(
+            read_counter(&counter),
+            2,
+            "wire {:?} should run auth_command exactly twice",
+            fixture.wire
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            2,
+            "wire {:?} server should receive exactly 2 requests",
+            fixture.wire
+        );
+    }
+}
+
+#[tokio::test]
+async fn static_api_key_does_not_retry_on_401() {
+    for fixture in WIRE_FIXTURES {
+        let server = MockServer::start().await;
+        let calls = Arc::new(AtomicUsize::new(0));
+
+        Mock::given(method("POST"))
+            .and(header(
+                fixture.key_auth_header,
+                fixture.format_key_token("static-key"),
+            ))
+            .respond_with(SequenceResponder {
+                responses: vec![ResponseTemplate::new(401).set_body_string("invalid key")],
+                calls: Arc::clone(&calls),
+            })
+            .mount(&server)
+            .await;
+
+        let wire = build_wire(ProviderConfig {
+            base_url: Some(fixture.base_url(&server.uri())),
+            api_key: Some("static-key".into()),
+            no_proxy: true,
+            max_retries: Some(0),
+            ..test_provider_config(fixture.wire)
+        })
+        .unwrap();
+
+        let Err(err) = wire.stream(sample_request()).await else {
+            panic!("wire {:?} static api_key 401 must fail", fixture.wire);
+        };
+        assert!(
+            matches!(err, ClientError::HttpStatus { status: 401, .. }),
+            "wire {:?} expected 401 HttpStatus, got {err:?}",
+            fixture.wire
+        );
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "wire {:?} static api_key must not retry on 401",
+            fixture.wire
+        );
+    }
 }
