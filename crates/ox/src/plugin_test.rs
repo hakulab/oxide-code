@@ -19,6 +19,7 @@ use ox_core::plugin::{
     HostSendMessageResult, PluginClient, PluginConfig, PluginError, PromptSectionsParams,
     RPC_INVALID_PARAMS, RPC_METHOD_NOT_FOUND, RpcError, ToolCallOptions, resolve_plugin_binary,
 };
+use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::runtime::resolve_default_config_path;
@@ -55,24 +56,15 @@ pub(crate) struct PluginTestArgs {
     pub(crate) json: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
 enum CheckStatus {
     Pass,
     Skip,
     Fail,
 }
 
-impl CheckStatus {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pass => "pass",
-            Self::Skip => "skip",
-            Self::Fail => "fail",
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct CheckResult {
     name: String,
     status: CheckStatus,
@@ -80,7 +72,7 @@ struct CheckResult {
     detail: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct ConformanceReport {
     target: String,
     plugin_name: Option<String>,
@@ -113,31 +105,6 @@ impl ConformanceReport {
             CheckStatus::Fail => self.failed += 1,
         }
         self.checks.push(check);
-    }
-
-    fn to_json(&self) -> Value {
-        let checks: Vec<Value> = self
-            .checks
-            .iter()
-            .map(|c| {
-                json!({
-                    "name": c.name,
-                    "status": c.status.as_str(),
-                    "duration_ms": c.duration_ms,
-                    "detail": c.detail,
-                })
-            })
-            .collect();
-        json!({
-            "target": self.target,
-            "plugin_name": self.plugin_name,
-            "plugin_version": self.plugin_version,
-            "protocol_version": self.protocol_version,
-            "passed": self.passed,
-            "skipped": self.skipped,
-            "failed": self.failed,
-            "checks": checks,
-        })
     }
 }
 
@@ -186,7 +153,7 @@ impl HostCallback for ConformanceHostCallback {
     }
 }
 
-/// Resolves the target plugin, runs all 10 conformance checks, writes the report, and returns an
+/// Resolves the target plugin, runs the conformance suite, writes the report, and returns an
 /// error when any check fails.
 pub(crate) async fn run_plugin_test(args: PluginTestArgs, mut stdout: impl Write) -> Result<()> {
     let plugin_cfg = resolve_target_plugin(&args)?;
@@ -842,11 +809,7 @@ fn write_report(
     stdout: &mut impl Write,
 ) -> Result<()> {
     if json_mode {
-        writeln!(
-            stdout,
-            "{}",
-            serde_json::to_string_pretty(&report.to_json())?
-        )?;
+        writeln!(stdout, "{}", serde_json::to_string_pretty(report)?)?;
         return Ok(());
     }
 
@@ -887,7 +850,7 @@ fn elapsed_ms(start: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use indoc::formatdoc;
+    use indoc::{formatdoc, indoc};
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
         HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
@@ -899,27 +862,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-
-    fn conformance_fixture_script() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conformance_plugin.sh")
-    }
-
-    fn base_manifest() -> PluginManifest {
-        PluginManifest {
-            name: "demo".into(),
-            version: "1.0.0".into(),
-            protocol_version: Some(1),
-            supported_protocol_versions: Vec::new(),
-            capabilities: PluginCapabilities::default(),
-            tools: Vec::new(),
-            commands: Vec::new(),
-            hooks: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_converters: Vec::new(),
-            hints: Vec::new(),
-            compaction: false,
-        }
-    }
 
     #[tokio::test]
     async fn conformance_host_callback_stubs_all_seven_host_methods() {
@@ -1077,6 +1019,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_plugin_test_rejects_empty_manifest_name_and_prints_target_header() {
+        let script_path = conformance_fixture_script();
+
+        let args = PluginTestArgs {
+            target: "bash".into(),
+            args: vec![
+                script_path.to_string_lossy().into_owned(),
+                "empty_name".into(),
+            ],
+            config: None,
+            timeout_ms: 3_000,
+            plugin_config: None,
+            json: false,
+        };
+        let mut out = Vec::new();
+        let err = run_plugin_test(args, &mut out)
+            .await
+            .expect_err("empty manifest name must fail");
+        assert!(err.to_string().contains("1 check(s) failed"));
+
+        let text = String::from_utf8(out).expect("utf8 output");
+        assert!(text.contains("Plugin target: bash"));
+        assert!(text.contains("manifest `name` and `version` must be non-empty"));
+    }
+
+    #[tokio::test]
     async fn resolve_target_plugin_loads_and_folds_configured_plugin_entries() {
         let dir = TempDir::new().expect("temp dir");
         let script_path = conformance_fixture_script();
@@ -1133,11 +1101,11 @@ mod tests {
     fn resolve_target_plugin_handles_overrides_and_resolution_errors() {
         let dir = TempDir::new().expect("temp dir");
         let config_path = dir.path().join("config.toml");
-        let config_toml = formatdoc! {r#"
+        let config_toml = indoc! {r#"
             [[plugins]]
             name = "with-cmd"
             command = ["echo", "hi"]
-            config = {{ mode = "initial" }}
+            config = { mode = "initial" }
 
             [[plugins]]
             name = "missing-cmd"
@@ -1198,32 +1166,6 @@ mod tests {
         })
         .expect_err("unresolved plugin target must fail");
         assert!(unknown.to_string().contains("could not resolve plugin"));
-    }
-
-    #[tokio::test]
-    async fn run_plugin_test_rejects_empty_manifest_name_and_prints_target_header() {
-        let script_path = conformance_fixture_script();
-
-        let args = PluginTestArgs {
-            target: "bash".into(),
-            args: vec![
-                script_path.to_string_lossy().into_owned(),
-                "empty_name".into(),
-            ],
-            config: None,
-            timeout_ms: 3_000,
-            plugin_config: None,
-            json: false,
-        };
-        let mut out = Vec::new();
-        let err = run_plugin_test(args, &mut out)
-            .await
-            .expect_err("empty manifest name must fail");
-        assert!(err.to_string().contains("1 check(s) failed"));
-
-        let text = String::from_utf8(out).expect("utf8 output");
-        assert!(text.contains("Plugin target: bash"));
-        assert!(text.contains("manifest `name` and `version` must be non-empty"));
     }
 
     #[tokio::test]
@@ -1541,5 +1483,26 @@ mod tests {
         let res = check_shutdown(&client).await;
         assert_eq!(res.status, CheckStatus::Fail);
         assert!(res.detail.contains("shutdown failed"));
+    }
+
+    fn conformance_fixture_script() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conformance_plugin.sh")
+    }
+
+    fn base_manifest() -> PluginManifest {
+        PluginManifest {
+            name: "demo".into(),
+            version: "1.0.0".into(),
+            protocol_version: Some(1),
+            supported_protocol_versions: Vec::new(),
+            capabilities: PluginCapabilities::default(),
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks: Vec::new(),
+            prompt_sections: Vec::new(),
+            attachment_converters: Vec::new(),
+            hints: Vec::new(),
+            compaction: false,
+        }
     }
 }

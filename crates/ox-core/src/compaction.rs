@@ -594,16 +594,22 @@ fn format_subagent_entry(profile: Option<&str>, task: &str, body: &str) -> Strin
     match profile {
         Some(profile) => {
             let escaped_profile = escape_xml_attr(profile);
-            format!(
-                "<subagent profile=\"{escaped_profile}\" task=\"{escaped_task}\">\n{body}\n</subagent>"
-            )
+            formatdoc! {r#"
+                <subagent profile="{escaped_profile}" task="{escaped_task}">
+                {body}
+                </subagent>"#
+            }
         }
-        None => format!("<subagent task=\"{escaped_task}\">\n{body}\n</subagent>"),
+        None => formatdoc! {r#"
+            <subagent task="{escaped_task}">
+            {body}
+            </subagent>"#
+        },
     }
 }
 
 /// Prunes active deferred tools after compaction using greedy selection over their serialized
-/// [`ToolSpec`](crate::message::ToolSpec) character lengths.
+/// [`ToolSpec`] character lengths.
 ///
 /// Candidates are ordered by `last_used_turn` descending (breaking ties by tool name ascending).
 /// Each tool whose serialized schema fits within the remaining `max_chars` budget is preserved,

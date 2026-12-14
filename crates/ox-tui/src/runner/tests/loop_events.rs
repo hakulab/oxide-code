@@ -1609,7 +1609,7 @@ async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
     assert!(peer_markdown.contains("repo `repo-b`"));
     assert!(peer_markdown.contains(&repo_b.display().to_string()));
     assert!(peer_markdown.contains(&format!("pid {}", handle_b.record().pid)));
-    assert!(peer_markdown.contains("Backend"));
+    assert!(peer_markdown.contains("(Backend)"));
 
     handle_b.shutdown().await;
     handle_a.shutdown().await;

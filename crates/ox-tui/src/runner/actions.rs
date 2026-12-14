@@ -223,7 +223,7 @@ async fn handle_list_peers(app: &mut App) {
             let title = session
                 .title
                 .as_deref()
-                .map(|title| format!(" — {title}"))
+                .map(|title| format!(" ({title})"))
                 .unwrap_or_default();
             lines.push(format!(
                 "- `{}` ({repo}cwd `{}`, pid {}){title}",

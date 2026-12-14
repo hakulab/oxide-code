@@ -299,7 +299,7 @@ impl CommandRegistry {
                     "skipping plugin commands with empty namespace"
                 );
                 warnings.push(format!(
-                    "Plugin `{plugin_name}` has an empty namespace; skipping its slash commands."
+                    "Plugin `{plugin_name}` has an empty namespace. Skipping its slash commands."
                 ));
                 continue;
             }
@@ -319,7 +319,7 @@ impl CommandRegistry {
                         "skipping duplicate command declaration in plugin manifest"
                     );
                     warnings.push(format!(
-                        "Plugin `{plugin_name}` declared duplicate command `/{qualified}`; keeping first declaration."
+                        "Plugin `{plugin_name}` declared duplicate command `/{qualified}`. Keeping first declaration."
                     ));
                     continue;
                 }
@@ -331,7 +331,7 @@ impl CommandRegistry {
                         "skipping duplicate qualified plugin command"
                     );
                     warnings.push(format!(
-                        "Plugin `{plugin_name}` command `/{qualified}` collides with an existing command; keeping first registration."
+                        "Plugin `{plugin_name}` command `/{qualified}` collides with an existing command. Keeping first registration."
                     ));
                     if let Some(bare) = bare_candidate {
                         bare_claims.entry(bare).or_default().push(BareClaim {
@@ -443,10 +443,10 @@ impl CommandRegistry {
                 tracing::warn!(
                     command = %bare,
                     plugins = %plugins_csv,
-                    "plugin command collision; bare alias disabled"
+                    "plugin command collision, bare alias disabled"
                 );
                 warnings.push(format!(
-                    "Plugin command collision on `/{bare}` between {plugins_csv}; bare `/{bare}` disabled (use {qualified_csv})."
+                    "Plugin command collision on `/{bare}` between {plugins_csv}. Bare `/{bare}` disabled (use {qualified_csv})."
                 ));
                 continue;
             }
@@ -653,7 +653,7 @@ fn qualify_plugin_command(
             "skipping plugin command with empty name"
         );
         warnings.push(format!(
-            "Plugin `{plugin_name}` declared a command with an empty name; skipping."
+            "Plugin `{plugin_name}` declared a command with an empty name. Skipping."
         ));
         return None;
     }
@@ -666,7 +666,7 @@ fn qualify_plugin_command(
                 "skipping plugin command with invalid qualified name"
             );
             warnings.push(format!(
-                "Plugin `{plugin_name}` declared a command with an invalid qualified name `{norm_cmd}`; skipping."
+                "Plugin `{plugin_name}` declared a command with an invalid qualified name `{norm_cmd}`. Skipping."
             ));
             return None;
         }
@@ -715,7 +715,7 @@ fn warn_builtin_collision(
             "plugin command collides with built-in"
         );
         warnings.push(format!(
-            "Plugin `{}` command `/{bare}` collides with built-in {kind} `/{bare}`; use `/{}` instead.",
+            "Plugin `{}` command `/{bare}` collides with built-in {kind} `/{bare}`. Use `/{}` instead.",
             claim.plugin, claim.qualified
         ));
     }

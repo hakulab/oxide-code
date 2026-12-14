@@ -435,10 +435,10 @@ async fn register_plugin_commands_namespaces_commands_and_protects_builtins() {
     assert_eq!(
         result.warnings,
         vec![
-            "Plugin `ox-stats` command `/context` collides with built-in command `/context`; use `/ox-stats:context` instead.",
-            "Plugin `ox-stats` command `/exit` collides with built-in alias `/exit`; use `/ox-stats:exit` instead.",
-            "Plugin `ox-stats` command `/export` collides with built-in command `/export`; use `/ox-stats:export` instead.",
-            "Plugin `ox-stats` command `/help` collides with built-in command `/help`; use `/ox-stats:help` instead.",
+            "Plugin `ox-stats` command `/context` collides with built-in command `/context`. Use `/ox-stats:context` instead.",
+            "Plugin `ox-stats` command `/exit` collides with built-in alias `/exit`. Use `/ox-stats:exit` instead.",
+            "Plugin `ox-stats` command `/export` collides with built-in command `/export`. Use `/ox-stats:export` instead.",
+            "Plugin `ox-stats` command `/help` collides with built-in command `/help`. Use `/ox-stats:help` instead.",
         ]
     );
 
@@ -523,7 +523,7 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
     assert_eq!(
         first.warnings,
         vec![
-            "Plugin command collision on `/deploy` between `alpha`, `beta`; bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).",
+            "Plugin command collision on `/deploy` between `alpha`, `beta`. Bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).",
         ]
     );
     assert_eq!(
@@ -564,7 +564,7 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
     assert_eq!(
         second.warnings,
         vec![
-            "Plugin command collision on `/status` between `alpha`, `gamma`; bare `/status` disabled (use `/alpha:status`, `/gamma:status`).",
+            "Plugin command collision on `/status` between `alpha`, `gamma`. Bare `/status` disabled (use `/alpha:status`, `/gamma:status`).",
         ]
     );
     assert_eq!(
@@ -589,7 +589,7 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
     assert_eq!(
         third.warnings,
         vec![
-            "Plugin command collision on `/deploy` between `alpha`, `beta`, `delta`; bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`, `/delta:deploy`).",
+            "Plugin command collision on `/deploy` between `alpha`, `beta`, `delta`. Bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`, `/delta:deploy`).",
         ]
     );
     assert_eq!(
@@ -659,7 +659,7 @@ async fn register_plugin_commands_normalizes_names_and_overrides_skills() {
             .any(|w| w.contains("`/My-Plugin:My-Cmd` collides with an existing command"))
     );
     assert!(result.warnings.contains(
-        &"Plugin command collision on `/My-Cmd` between `  My  Plugin `, `My-Plugin`; bare `/My-Cmd` disabled (use `/My-Plugin:My-Cmd`)."
+        &"Plugin command collision on `/My-Cmd` between `  My  Plugin `, `My-Plugin`. Bare `/My-Cmd` disabled (use `/My-Plugin:My-Cmd`)."
             .to_owned()
     ));
 
@@ -794,7 +794,7 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
         contested
             .warnings
             .iter()
-            .any(|w| w.contains("bare `/review` disabled"))
+            .any(|w| w.contains("Bare `/review` disabled"))
     );
 
     registry.clear_plugin_commands();
