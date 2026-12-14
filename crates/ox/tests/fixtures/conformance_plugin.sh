@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-mode=$1
+mode="$1"
 
 extract_id() {
   printf '%s' "$1" | sed -n 's/.*"id":\([0-9]*\).*/\1/p'

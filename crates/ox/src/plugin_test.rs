@@ -22,7 +22,7 @@ use ox_core::plugin::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::runtime::resolve_default_config_path;
+use crate::runtime::{ConfigSource, resolve_config_source, resolve_default_config_path};
 use crate::workspace::{fold_configured_plugins, resolve_official_plugin_binary};
 
 const DEFAULT_CONFORMANCE_TIMEOUT_MS: u64 = 5_000;
@@ -175,7 +175,7 @@ fn resolve_target_plugin(args: &PluginTestArgs) -> Result<PluginConfig> {
     let plugin_config_override = match &args.plugin_config {
         Some(raw) => Some(
             serde_json::from_str::<Value>(raw)
-                .with_context(|| "invalid JSON supplied to `--plugin-config`")?,
+                .context("invalid JSON supplied to `--plugin-config`")?,
         ),
         None => None,
     };
@@ -244,22 +244,17 @@ fn resolve_from_config(
     target: &str,
     explicit_config: Option<&Path>,
 ) -> Result<Option<PluginConfig>> {
-    let loaded = if let Some(path) = explicit_config {
-        Config::load_from_file(path)
-            .with_context(|| format!("failed to load config `{}`", path.display()))?
-    } else {
-        let Some(default_path) = resolve_default_config_path() else {
-            return Ok(None);
-        };
-        if default_path.is_file() {
-            Config::load_from_file(&default_path)
-                .with_context(|| format!("failed to load config `{}`", default_path.display()))?
-        } else if let Some(parent) = default_path.parent().filter(|dir| dir.is_dir()) {
-            Config::load_from_dir(parent)
-                .with_context(|| format!("failed to load config dir `{}`", parent.display()))?
-        } else {
-            return Ok(None);
-        }
+    let Some(source) = resolve_config_source(
+        explicit_config.map(Path::to_path_buf),
+        resolve_default_config_path(),
+    ) else {
+        return Ok(None);
+    };
+    let loaded = match source {
+        ConfigSource::File(path) => Config::load_from_file(&path)
+            .with_context(|| format!("failed to load config `{}`", path.display()))?,
+        ConfigSource::Dir(dir) => Config::load_from_dir(&dir)
+            .with_context(|| format!("failed to load config dir `{}`", dir.display()))?,
     };
 
     let folded = fold_configured_plugins(&loaded.config.plugins);
@@ -850,18 +845,28 @@ fn elapsed_ms(start: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
     use indoc::{formatdoc, indoc};
+    use ox_core::hooks::{HookErrorPolicy, HookEvent};
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
         HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
-        PluginCapabilities, PluginCommand, PluginHookSubscription, PluginManifest, ToolCallResult,
-        ToolDefinition,
+        HostCallback as _, PluginCapabilities, PluginCommand, PluginHookSubscription,
+        PluginManifest, RPC_METHOD_NOT_FOUND, RpcError, ToolCallResult, ToolDefinition,
     };
     use ox_core::prompt::PromptSection;
     use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::*;
+    use super::{
+        CheckStatus, ConformanceHostCallback, LIVENESS_PROBE, POST_CANCEL_PROBE, PluginTestArgs,
+        check_attachment_converter, check_cancellation, check_commands, check_compaction,
+        check_hooks, check_malformed_request, check_prompt_sections, check_shutdown, check_tools,
+        resolve_target_plugin, run_plugin_test, sample_hook_input,
+    };
 
     #[tokio::test]
     async fn conformance_host_callback_stubs_all_seven_host_methods() {
@@ -1300,7 +1305,7 @@ mod tests {
         with_hook.hooks.push(PluginHookSubscription {
             event: HookEvent::PreToolUse,
             matchers: Vec::new(),
-            on_error: ox_core::hooks::HookErrorPolicy::Allow,
+            on_error: HookErrorPolicy::Allow,
         });
         let client = ScriptedPlugin::new(with_hook.clone())
             .on_request("hook/invoke", |_| {

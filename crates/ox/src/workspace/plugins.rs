@@ -168,13 +168,13 @@ fn resolve_effective_plugins_with_ctx(
                 tracing::warn!(
                     plugin = spec.name,
                     binary = spec.binary,
-                    "official plugin binary not found; skipping configured override"
+                    "official plugin binary not found, skipping configured override"
                 );
             } else {
                 tracing::debug!(
                     plugin = spec.name,
                     binary = spec.binary,
-                    "official plugin binary not found; skipping auto-enable"
+                    "official plugin binary not found, skipping auto-enable"
                 );
             }
             continue;
@@ -962,6 +962,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+        let disabled = vec![PluginConfig {
+            enabled: Some(false),
+            ..plugin_entry("disabled-plugin")
+        }];
+        let clients = spawn_plugins(&disabled, callback, None)
+            .await
+            .expect("disabled plugin should be skipped");
+        assert!(clients.is_empty());
+    }
+
+    #[tokio::test]
+    async fn spawn_plugins_reports_plugin_name_context_on_failure() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+        let bad = vec![plugin_entry("broken-plugin")];
+        let err = spawn_plugins(&bad, callback, None)
+            .await
+            .expect_err("empty command should fail");
+        assert!(
+            err.to_string()
+                .contains("failed to start plugin `broken-plugin`")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_plugins_shuts_down_started_plugins_on_partial_failure() {
+        let dir = TempDir::new().expect("create temp dir");
+        let shutdown_marker = dir.path().join("first-plugin-shutdown");
+        let callback = test_callback(dir.path());
+
+        let plugins = vec![
+            PluginConfig {
+                command: mock_plugin_command("echo_shutdown", &[&shutdown_marker]),
+                timeout_ms: Some(5_000),
+                ..plugin_entry("healthy-first")
+            },
+            plugin_entry("broken-second"),
+        ];
+
+        let err = spawn_plugins(&plugins, callback, None)
+            .await
+            .expect_err("second plugin failure should abort spawn_plugins");
+        assert!(
+            err.to_string()
+                .contains("failed to start plugin `broken-second`")
+        );
+        assert!(
+            shutdown_marker.exists(),
+            "first plugin must be shut down when a later plugin fails to start"
+        );
+    }
+
+    #[tokio::test]
     async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
         let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
 
@@ -1068,7 +1124,6 @@ mod tests {
             ))
         };
 
-        // Allowlist excluding `invoke_subagent` hides `invoke_subagent` from root tools.
         let no_invoke_profile = ox_core::config::AgentProfile {
             tools: Some(vec!["load_skill".to_owned()]),
             read_only: true,
@@ -1093,7 +1148,6 @@ mod tests {
         assert!(tools.get("load_skill").is_some());
         assert!(tools.get("invoke_subagent").is_none());
 
-        // Allowlist including `invoke_subagent` registers it while keeping base tools filtered.
         let with_invoke_profile = ox_core::config::AgentProfile {
             tools: Some(vec!["invoke_subagent".to_owned()]),
             ..ox_core::config::AgentProfile::default()
@@ -1116,62 +1170,6 @@ mod tests {
         );
         assert!(tools.get("load_skill").is_none());
         assert!(tools.get("invoke_subagent").is_some());
-    }
-
-    #[tokio::test]
-    async fn spawn_plugins_skips_disabled_entries_even_with_empty_command() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = test_callback(dir.path());
-        let disabled = vec![PluginConfig {
-            enabled: Some(false),
-            ..plugin_entry("disabled-plugin")
-        }];
-        let clients = spawn_plugins(&disabled, callback, None)
-            .await
-            .expect("disabled plugin should be skipped");
-        assert!(clients.is_empty());
-    }
-
-    #[tokio::test]
-    async fn spawn_plugins_reports_plugin_name_context_on_failure() {
-        let dir = TempDir::new().expect("create temp dir");
-        let callback = test_callback(dir.path());
-        let bad = vec![plugin_entry("broken-plugin")];
-        let err = spawn_plugins(&bad, callback, None)
-            .await
-            .expect_err("empty command should fail");
-        assert!(
-            err.to_string()
-                .contains("failed to start plugin `broken-plugin`")
-        );
-    }
-
-    #[tokio::test]
-    async fn spawn_plugins_shuts_down_started_plugins_on_partial_failure() {
-        let dir = TempDir::new().expect("create temp dir");
-        let shutdown_marker = dir.path().join("first-plugin-shutdown");
-        let callback = test_callback(dir.path());
-
-        let plugins = vec![
-            PluginConfig {
-                command: mock_plugin_command("echo_shutdown", &[&shutdown_marker]),
-                timeout_ms: Some(5_000),
-                ..plugin_entry("healthy-first")
-            },
-            plugin_entry("broken-second"),
-        ];
-
-        let err = spawn_plugins(&plugins, callback, None)
-            .await
-            .expect_err("second plugin failure should abort spawn_plugins");
-        assert!(
-            err.to_string()
-                .contains("failed to start plugin `broken-second`")
-        );
-        assert!(
-            shutdown_marker.exists(),
-            "first plugin must be shut down when a later plugin fails to start"
-        );
     }
 
     #[tokio::test]
@@ -1328,7 +1326,14 @@ mod tests {
 
     fn write_executable(dir: &Path, name: &str) -> std::path::PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write plugin stub");
+        std::fs::write(
+            &path,
+            indoc! {"
+                #!/bin/sh
+                exit 0
+            "},
+        )
+        .expect("write plugin stub");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
             .expect("chmod executable");
         path

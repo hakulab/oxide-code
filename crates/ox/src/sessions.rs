@@ -233,15 +233,15 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
             &node.ancestor_continuations,
             node.is_last_sibling,
         );
-        let compacted_suffix = match session.compaction_count {
-            0 => String::new(),
-            n => format!(" [{n} compacted]"),
-        };
-        writeln!(
+        write!(
             stdout,
-            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {prefix}{}{compacted_suffix}",
+            "{:<id_width$}  {:<model_width$}  {:<updated_width$}  {prefix}{}",
             session.id, session.model, updated, session.title
         )?;
+        if session.compaction_count > 0 {
+            write!(stdout, " [{} compacted]", session.compaction_count)?;
+        }
+        writeln!(stdout)?;
     }
     Ok(())
 }
@@ -486,19 +486,18 @@ async fn run_sessions_live_in(
         "PEER", "PID", "REPO"
     )?;
     for (record, repo) in live.iter().zip(&repo_names) {
-        let title_suffix = record
-            .title
-            .as_deref()
-            .map(|title| format!(" ({title})"))
-            .unwrap_or_default();
-        writeln!(
+        write!(
             stdout,
-            "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  {}{title_suffix}",
+            "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  {}",
             record.peer_id(),
             record.pid,
             repo,
             record.cwd.display()
         )?;
+        if let Some(title) = record.title.as_deref() {
+            write!(stdout, " ({title})")?;
+        }
+        writeln!(stdout)?;
     }
     Ok(())
 }
@@ -506,16 +505,21 @@ async fn run_sessions_live_in(
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
 
     use indoc::indoc;
+    use ox_core::agent::steering_channel;
+    use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::session::SessionStore;
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
+    use serde_json::Value;
+    use tempfile::TempDir;
 
     use super::{
         ActiveSession, SessionContext, SessionMode, derive_session_title, format_timestamp_millis,
         persist_new_messages, prepare_session, resolve_session_db_path, run_sessions_delete,
-        run_sessions_list, run_sessions_show,
+        run_sessions_list, run_sessions_live_in, run_sessions_show,
     };
     use crate::SessionShowArgs;
 
@@ -1187,11 +1191,11 @@ mod tests {
 
     #[tokio::test]
     async fn run_sessions_live_formats_empty_table_and_json_output() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let registry = ox_core::mailbox::PeerRegistry::new(dir.path().join("peers"));
+        let dir = TempDir::new().expect("tempdir");
+        let registry = PeerRegistry::new(dir.path().join("peers"));
 
         let mut empty_out = Vec::new();
-        super::run_sessions_live_in(&registry, false, &mut empty_out)
+        run_sessions_live_in(&registry, false, &mut empty_out)
             .await
             .expect("empty live sessions");
         assert_eq!(
@@ -1199,13 +1203,13 @@ mod tests {
             "No live sessions found.\n"
         );
 
-        let mailbox = std::sync::Arc::new(ox_core::mailbox::AgentMailbox::new());
-        let (tx, _rx) = ox_core::agent::steering_channel();
-        _ = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, tx);
-        let handle = ox_core::mailbox::PeerSessionHandle::start(
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx, _rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, tx);
+        let handle = PeerSessionHandle::start(
             registry.clone(),
             mailbox,
-            ox_core::mailbox::ROOT_PEER_ID,
+            ROOT_PEER_ID,
             "live-1",
             dir.path().to_path_buf(),
             Some("Demo".to_owned()),
@@ -1213,7 +1217,7 @@ mod tests {
         .expect("start live peer handle");
 
         let mut table_out = Vec::new();
-        super::run_sessions_live_in(&registry, false, &mut table_out)
+        run_sessions_live_in(&registry, false, &mut table_out)
             .await
             .expect("table live sessions");
         let table = String::from_utf8(table_out).expect("utf8");
@@ -1222,11 +1226,10 @@ mod tests {
         assert!(table.contains("(Demo)"));
 
         let mut json_out = Vec::new();
-        super::run_sessions_live_in(&registry, true, &mut json_out)
+        run_sessions_live_in(&registry, true, &mut json_out)
             .await
             .expect("json live sessions");
-        let parsed: serde_json::Value =
-            serde_json::from_slice(&json_out).expect("valid JSON array");
+        let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON array");
         assert_eq!(parsed.as_array().map(Vec::len), Some(1));
         assert_eq!(parsed[0]["session_id"], "live-1");
 

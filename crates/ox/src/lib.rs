@@ -357,7 +357,7 @@ async fn run_complete_command(common: PromptArgs) -> Result<()> {
         max_output_tokens: runtime.model.max_output_tokens,
         reasoning_effort: runtime.model.reasoning_effort,
     };
-    run_complete(&*wire, req).await
+    run_complete(&*wire, req, std::io::stdout()).await
 }
 
 async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<()> {
@@ -425,6 +425,132 @@ mod tests {
             Some(TEST_MODEL)
         );
         assert_eq!(cli.chat.workspace.max_turns, None);
+    }
+
+    #[test]
+    fn cli_parses_doctor_defaults_and_flags() {
+        let default_cli = Cli::try_parse_from(["ox", "doctor"]).expect("parse default ox doctor");
+        let Some(Command::Doctor(args)) = default_cli.command else {
+            panic!("expected Doctor command");
+        };
+        assert_eq!(args.config, None);
+        assert_eq!(args.cwd, None);
+        assert!(!args.trust);
+        assert_eq!(args.session_db, None);
+        assert_eq!(args.state_db, None);
+        assert!(!args.json);
+        assert_eq!(args.trace_limit, 20);
+
+        let full_cli = Cli::try_parse_from([
+            "ox",
+            "doctor",
+            "-c",
+            "/tmp/config.toml",
+            "-C",
+            "/tmp/work",
+            "--trust",
+            "--session-db",
+            "/tmp/sessions.db",
+            "--state-db",
+            "/tmp/state.db",
+            "--json",
+            "--trace-limit",
+            "5",
+        ])
+        .expect("parse full ox doctor");
+        let Some(Command::Doctor(full)) = full_cli.command else {
+            panic!("expected Doctor command");
+        };
+        assert_eq!(full.config, Some(PathBuf::from("/tmp/config.toml")));
+        assert_eq!(full.cwd, Some(PathBuf::from("/tmp/work")));
+        assert!(full.trust);
+        assert_eq!(full.session_db, Some(PathBuf::from("/tmp/sessions.db")));
+        assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
+        assert!(full.json);
+        assert_eq!(full.trace_limit, 5);
+    }
+
+    #[test]
+    fn cli_parses_mcp_global_socket_before_and_after_subcommand() {
+        let before = Cli::try_parse_from(["ox", "mcp", "--socket", "/tmp/mcp.sock", "list"])
+            .expect("parse ox mcp --socket before subcommand");
+        assert!(matches!(
+            before.command,
+            Some(Command::Mcp {
+                action: McpCommand::List { json: false },
+                socket: Some(ref path),
+            }) if path == &PathBuf::from("/tmp/mcp.sock")
+        ));
+
+        let after = Cli::try_parse_from([
+            "ox",
+            "mcp",
+            "call",
+            "demo__echo",
+            "{}",
+            "--socket",
+            "/tmp/mcp.sock",
+        ])
+        .expect("parse ox mcp --socket after subcommand");
+        assert!(matches!(
+            after.command,
+            Some(Command::Mcp {
+                action: McpCommand::Call { ref tool, arguments: Some(ref args) },
+                socket: Some(ref path),
+            }) if tool == "demo__echo" && args == "{}" && path == &PathBuf::from("/tmp/mcp.sock")
+        ));
+    }
+
+    #[test]
+    fn cli_parses_plugin_test_flags_and_trailing_args() {
+        let default = Cli::try_parse_from(["ox", "plugin", "test", "demo"])
+            .expect("parse default plugin test");
+        assert!(matches!(
+            default.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Test(ref args),
+            }) if args.target == "demo"
+                && args.args.is_empty()
+                && args.config.is_none()
+                && args.timeout_ms == 5_000
+                && args.plugin_config.is_none()
+                && !args.json
+        ));
+
+        let full = Cli::try_parse_from([
+            "ox",
+            "plugin",
+            "test",
+            "/usr/local/bin/demo-plugin",
+            "--config",
+            "/tmp/ox.toml",
+            "--timeout-ms",
+            "1500",
+            "--plugin-config",
+            r#"{"mode":"strict"}"#,
+            "--json",
+            "--",
+            "--serve",
+            "--port",
+            "8080",
+        ])
+        .expect("parse full plugin test");
+        assert!(matches!(
+            full.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Test(ref args),
+            }) if args.target == "/usr/local/bin/demo-plugin"
+                && args.args == vec!["--serve", "--port", "8080"]
+                && args.config == Some(PathBuf::from("/tmp/ox.toml"))
+                && args.timeout_ms == 1_500
+                && args.plugin_config.as_deref() == Some(r#"{"mode":"strict"}"#)
+                && args.json
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "plugin", "test"]).is_err(),
+            "missing plugin test target must fail"
+        );
     }
 
     #[test]
@@ -499,37 +625,6 @@ mod tests {
     }
 
     #[test]
-    fn cli_parses_mcp_global_socket_before_and_after_subcommand() {
-        let before = Cli::try_parse_from(["ox", "mcp", "--socket", "/tmp/mcp.sock", "list"])
-            .expect("parse ox mcp --socket before subcommand");
-        assert!(matches!(
-            before.command,
-            Some(Command::Mcp {
-                action: McpCommand::List { json: false },
-                socket: Some(ref path),
-            }) if path == &PathBuf::from("/tmp/mcp.sock")
-        ));
-
-        let after = Cli::try_parse_from([
-            "ox",
-            "mcp",
-            "call",
-            "demo__echo",
-            "{}",
-            "--socket",
-            "/tmp/mcp.sock",
-        ])
-        .expect("parse ox mcp --socket after subcommand");
-        assert!(matches!(
-            after.command,
-            Some(Command::Mcp {
-                action: McpCommand::Call { ref tool, arguments: Some(ref args) },
-                socket: Some(ref path),
-            }) if tool == "demo__echo" && args == "{}" && path == &PathBuf::from("/tmp/mcp.sock")
-        ));
-    }
-
-    #[test]
     fn cli_parses_sessions_subcommands() {
         let list = Cli::try_parse_from(["ox", "sessions", "list", "--session-db", "/tmp/ox.db"])
             .expect("parse ox sessions list");
@@ -578,6 +673,28 @@ mod tests {
                 }),
                 session_db: None,
             }) if id == "session-42"
+        ));
+    }
+
+    #[test]
+    fn cli_parses_sessions_live_with_and_without_json() {
+        let plain = Cli::try_parse_from(["ox", "sessions", "live"]).expect("parse sessions live");
+        assert!(matches!(
+            plain.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Live { json: false },
+                session_db: None,
+            })
+        ));
+
+        let as_json = Cli::try_parse_from(["ox", "sessions", "live", "--json"])
+            .expect("parse sessions live --json");
+        assert!(matches!(
+            as_json.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Live { json: true },
+                session_db: None,
+            })
         ));
     }
 
@@ -716,122 +833,5 @@ mod tests {
             String::from_utf8(stdout).expect("utf8"),
             "Deleted session session-99\n"
         );
-    }
-
-    #[test]
-    fn cli_parses_doctor_defaults_and_flags() {
-        let default_cli = Cli::try_parse_from(["ox", "doctor"]).expect("parse default ox doctor");
-        let Some(Command::Doctor(args)) = default_cli.command else {
-            panic!("expected Doctor command");
-        };
-        assert_eq!(args.config, None);
-        assert_eq!(args.cwd, None);
-        assert!(!args.trust);
-        assert_eq!(args.session_db, None);
-        assert_eq!(args.state_db, None);
-        assert!(!args.json);
-        assert_eq!(args.trace_limit, 20);
-
-        let full_cli = Cli::try_parse_from([
-            "ox",
-            "doctor",
-            "-c",
-            "/tmp/config.toml",
-            "-C",
-            "/tmp/work",
-            "--trust",
-            "--session-db",
-            "/tmp/sessions.db",
-            "--state-db",
-            "/tmp/state.db",
-            "--json",
-            "--trace-limit",
-            "5",
-        ])
-        .expect("parse full ox doctor");
-        let Some(Command::Doctor(full)) = full_cli.command else {
-            panic!("expected Doctor command");
-        };
-        assert_eq!(full.config, Some(PathBuf::from("/tmp/config.toml")));
-        assert_eq!(full.cwd, Some(PathBuf::from("/tmp/work")));
-        assert!(full.trust);
-        assert_eq!(full.session_db, Some(PathBuf::from("/tmp/sessions.db")));
-        assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
-        assert!(full.json);
-        assert_eq!(full.trace_limit, 5);
-    }
-
-    #[test]
-    fn cli_parses_plugin_test_flags_and_trailing_args() {
-        let default = Cli::try_parse_from(["ox", "plugin", "test", "demo"])
-            .expect("parse default plugin test");
-        assert!(matches!(
-            default.command,
-            Some(Command::Plugin {
-                action: PluginCommand::Test(ref args),
-            }) if args.target == "demo"
-                && args.args.is_empty()
-                && args.config.is_none()
-                && args.timeout_ms == 5_000
-                && args.plugin_config.is_none()
-                && !args.json
-        ));
-
-        let full = Cli::try_parse_from([
-            "ox",
-            "plugin",
-            "test",
-            "/usr/local/bin/demo-plugin",
-            "--config",
-            "/tmp/ox.toml",
-            "--timeout-ms",
-            "1500",
-            "--plugin-config",
-            r#"{"mode":"strict"}"#,
-            "--json",
-            "--",
-            "--serve",
-            "--port",
-            "8080",
-        ])
-        .expect("parse full plugin test");
-        assert!(matches!(
-            full.command,
-            Some(Command::Plugin {
-                action: PluginCommand::Test(ref args),
-            }) if args.target == "/usr/local/bin/demo-plugin"
-                && args.args == vec!["--serve", "--port", "8080"]
-                && args.config == Some(PathBuf::from("/tmp/ox.toml"))
-                && args.timeout_ms == 1_500
-                && args.plugin_config.as_deref() == Some(r#"{"mode":"strict"}"#)
-                && args.json
-        ));
-
-        assert!(
-            Cli::try_parse_from(["ox", "plugin", "test"]).is_err(),
-            "missing plugin test target must fail"
-        );
-    }
-
-    #[test]
-    fn cli_parses_sessions_live_with_and_without_json() {
-        let plain = Cli::try_parse_from(["ox", "sessions", "live"]).expect("parse sessions live");
-        assert!(matches!(
-            plain.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Live { json: false },
-                session_db: None,
-            })
-        ));
-
-        let as_json = Cli::try_parse_from(["ox", "sessions", "live", "--json"])
-            .expect("parse sessions live --json");
-        assert!(matches!(
-            as_json.command,
-            Some(Command::Sessions {
-                action: SessionsCommand::Live { json: true },
-                session_db: None,
-            })
-        ));
     }
 }

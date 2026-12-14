@@ -26,8 +26,8 @@ use serde::Serialize;
 
 use crate::logging;
 use crate::runtime::{
-    ConfigSource, load_model_catalog, resolve_config_source, resolve_default_config_path,
-    resolve_workdir, user_catalog_path_from_config,
+    ConfigSource, load_model_catalog, project_catalog_path, resolve_config_source,
+    resolve_default_config_path, resolve_workdir, user_catalog_path_from_config,
 };
 use crate::sessions::resolve_session_db_path;
 use crate::workspace::{collect_skill_roots, resolve_effective_plugins, resolve_workspace_trust};
@@ -74,7 +74,7 @@ pub(crate) struct DoctorArgs {
 /// Outcome severity for a single diagnostic check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
-pub(crate) enum CheckStatus {
+enum CheckStatus {
     /// Check passed with no issues.
     Pass,
     /// Check completed with non-fatal warnings.
@@ -95,49 +95,49 @@ impl CheckStatus {
 
 /// Result of a single diagnostic check.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct DiagnosticCheck {
+struct DiagnosticCheck {
     /// Stable identifier for this check.
-    pub(crate) name: String,
+    name: String,
     /// Overall check status.
-    pub(crate) status: CheckStatus,
+    status: CheckStatus,
     /// One-line summary of the check outcome.
-    pub(crate) summary: String,
+    summary: String,
     /// Supporting detail lines (paths, counts, or error messages).
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub(crate) details: Vec<String>,
+    details: Vec<String>,
 }
 
 /// Aggregate pass / warn / fail counts across all diagnostic checks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
-pub(crate) struct DoctorSummary {
+struct DoctorSummary {
     /// Number of passing checks.
-    pub(crate) pass: usize,
+    pass: usize,
     /// Number of warning checks.
-    pub(crate) warn: usize,
+    warn: usize,
     /// Number of failing checks.
-    pub(crate) fail: usize,
+    fail: usize,
 }
 
 /// Read-only snapshot of recent hook execution traces from `state.db`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct HookTraceSection {
+struct HookTraceSection {
     /// Total number of hook trace rows stored in `state.db`.
-    pub(crate) total: usize,
+    total: usize,
     /// Number of hook trace rows included in `entries`.
-    pub(crate) shown: usize,
+    shown: usize,
     /// Most recent hook execution trace entries (newest first).
-    pub(crate) entries: Vec<HookTraceEvent>,
+    entries: Vec<HookTraceEvent>,
 }
 
 /// Complete diagnostic report produced by `ox doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub(crate) struct DoctorReport {
+struct DoctorReport {
     /// Ordered list of diagnostic check results.
-    pub(crate) checks: Vec<DiagnosticCheck>,
+    checks: Vec<DiagnosticCheck>,
     /// Recent hook execution traces read from `state.db`.
-    pub(crate) hook_traces: HookTraceSection,
+    hook_traces: HookTraceSection,
     /// Aggregate check counts.
-    pub(crate) summary: DoctorSummary,
+    summary: DoctorSummary,
 }
 
 /// Runs all offline read-only diagnostic checks, writes the report to `stdout`, and returns an
@@ -152,7 +152,7 @@ pub(crate) async fn run_doctor(args: DoctorArgs, mut stdout: impl Write) -> Resu
 }
 
 /// Collects all diagnostic checks and recent hook traces without writing to stdout.
-pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
+async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let workdir = resolve_workdir(args.cwd.clone())?;
     let trust = resolve_workspace_trust(&workdir, args.trust, false);
     let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
@@ -388,11 +388,8 @@ fn check_models_catalog(
             if let Some(path) = user_path.filter(|p| p.is_file()) {
                 details.push(format!("user catalog: {}", path.display()));
             }
-            if let Some(root) = project_root {
-                let project_path = root.join(".ox").join("models.toml");
-                if project_path.is_file() {
-                    details.push(format!("project catalog: {}", project_path.display()));
-                }
+            if let Some(project_path) = project_catalog_path(project_root).filter(|p| p.is_file()) {
+                details.push(format!("project catalog: {}", project_path.display()));
             }
             DiagnosticCheck {
                 name: "models_catalog".to_owned(),
@@ -941,7 +938,7 @@ fn check_tls_proxy(loaded_config: Option<&LoadedConfig>) -> DiagnosticCheck {
 }
 
 /// Redacts embedded `user:pass@` authority credentials in a proxy URL to `[REDACTED]@`.
-pub(crate) fn redact_proxy_url(raw: &str) -> String {
+fn redact_proxy_url(raw: &str) -> String {
     let (prefix, rest) = match raw.find("://") {
         Some(idx) => (&raw[..idx + 3], &raw[idx + 3..]),
         None => ("", raw),
@@ -951,7 +948,7 @@ pub(crate) fn redact_proxy_url(raw: &str) -> String {
     let suffix = &rest[authority_end..];
 
     match authority.rfind('@') {
-        Some(at_idx) => format!("{prefix}[REDACTED]@{}", &authority[at_idx + 1..]) + suffix,
+        Some(at_idx) => format!("{prefix}[REDACTED]@{}{suffix}", &authority[at_idx + 1..]),
         None => raw.to_owned(),
     }
 }

@@ -514,6 +514,7 @@ fn emit_plugin_log(params: &HostLogParams) {
 mod tests {
     use std::collections::BTreeMap;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use async_trait::async_trait;
@@ -790,6 +791,164 @@ mod tests {
             .await
             .expect_err("malformed params should return invalid params");
         assert_eq!(bad_params_err.code, RPC_INVALID_PARAMS);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_enforces_permission_gate_and_handler() {
+        let dir = TempDir::new().expect("create temp dir");
+        let deny_calls = Arc::new(AtomicUsize::new(0));
+        let ask_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(CountingTool {
+            name: "deny_tool",
+            calls: Arc::clone(&deny_calls),
+        }));
+        registry.register(Arc::new(CountingTool {
+            name: "ask_tool",
+            calls: Arc::clone(&ask_calls),
+        }));
+
+        let hooks = HookRunner::new(vec![
+            HookConfig {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["deny_tool".into()],
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}\n'"#
+                        .into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: HookErrorPolicy::default(),
+            },
+            HookConfig {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["ask_tool".into()],
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm invoke"}}\n'"#
+                        .into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: HookErrorPolicy::default(),
+            },
+        ]);
+
+        let callback = test_callback(dir.path());
+        callback.set_tools(Arc::new(registry));
+        callback.set_hooks(hooks);
+
+        let deny_res = invoke_tool_result(&callback, "deny_tool").await;
+        assert!(deny_res.is_error);
+        assert!(deny_res.content.contains("blocked by policy"));
+        assert_eq!(deny_calls.load(Ordering::SeqCst), 0);
+
+        let fail_closed = invoke_tool_result(&callback, "ask_tool").await;
+        assert!(fail_closed.is_error);
+        assert!(fail_closed.content.contains("approval required"));
+        assert_eq!(ask_calls.load(Ordering::SeqCst), 0);
+
+        let deny_handler_calls = Arc::new(AtomicUsize::new(0));
+        callback.set_permission_handler(Arc::new(CountingCallbackHandler {
+            decision: PermissionDecision::Deny,
+            calls: Arc::clone(&deny_handler_calls),
+        }));
+        let handler_deny = invoke_tool_result(&callback, "ask_tool").await;
+        assert!(handler_deny.is_error);
+        assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ask_calls.load(Ordering::SeqCst), 0);
+
+        let allow_handler_calls = Arc::new(AtomicUsize::new(0));
+        callback.set_permission_handler(Arc::new(CountingCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&allow_handler_calls),
+        }));
+        let handler_allow = invoke_tool_result(&callback, "ask_tool").await;
+        assert!(!handler_allow.is_error);
+        assert_eq!(handler_allow.content, "executed");
+        assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ask_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permission_hooks() {
+        let dir = TempDir::new().expect("create temp dir");
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls_ref = Arc::clone(&hook_calls);
+
+        let caller_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "ox-plugin-caller".into(),
+                version: "0.1.0".into(),
+                protocol_version: None,
+                supported_protocol_versions: Vec::new(),
+                capabilities: ox_core::plugin::PluginCapabilities::default(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+            })
+            .on_request("hook/invoke", move |_| {
+                hook_calls_ref.fetch_add(1, Ordering::SeqCst);
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "denied by caller plugin hook",
+                    },
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect caller plugin"),
+        );
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool {
+            name: "ok_tool",
+            fail: false,
+        }));
+
+        let callback = Arc::new(test_callback(dir.path()));
+        callback.set_tools(Arc::new(registry));
+        callback.set_hooks(HookRunner::default().with_plugins(vec![caller_plugin]));
+
+        let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
+        self_scoped.set_manifest_name("ox-plugin-caller".into());
+        let self_val = self_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "self" } }),
+            )
+            .await
+            .expect("self invoke_tool should skip calling plugin hook");
+        let self_res: HostInvokeToolResult =
+            serde_json::from_value(self_val).expect("deserialize self result");
+        assert!(!self_res.is_error);
+        assert_eq!(self_res.content, "echo:self");
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+
+        let other_scoped = ScopedHostCallback::new("other".into(), Arc::clone(&callback));
+        other_scoped.set_manifest_name("ox-plugin-other".into());
+        let other_val = other_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "other" } }),
+            )
+            .await
+            .expect("other plugin invoke_tool should consult caller plugin hook");
+        let other_res: HostInvokeToolResult =
+            serde_json::from_value(other_val).expect("deserialize other result");
+        assert!(other_res.is_error);
+        assert!(other_res.content.contains("denied by caller plugin hook"));
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
@@ -1353,7 +1512,6 @@ mod tests {
 
         let scoped = ScopedHostCallback::new("coord-plugin".to_owned(), Arc::clone(&callback));
 
-        // Direct send defaults `from` to the calling plugin's name.
         let direct_val = scoped
             .handle_request(
                 HOST_METHOD_SEND_MESSAGE,
@@ -1370,7 +1528,6 @@ mod tests {
         assert_eq!(alpha_inbox[0].from, "coord-plugin");
         assert_eq!(alpha_inbox[0].body, "check tests");
 
-        // Explicit `from` overrides the calling plugin's name.
         let explicit_val = scoped
             .handle_request(
                 HOST_METHOD_SEND_MESSAGE,
@@ -1387,7 +1544,6 @@ mod tests {
         assert_eq!(beta_inbox[0].from, "lead");
         assert_eq!(beta_inbox[0].body, "override sender");
 
-        // Broadcast sends to every registered peer other than `from`.
         let broadcast_val = scoped
             .handle_request(
                 HOST_METHOD_SEND_MESSAGE,
@@ -1402,7 +1558,6 @@ mod tests {
         assert_eq!(mailbox.drain_inbox("beta").len(), 1);
         assert_eq!(mailbox.drain_inbox("coord-plugin"), []);
 
-        // Padded explicit `from` is trimmed so broadcast still excludes the sender.
         let padded_val = scoped
             .handle_request(
                 HOST_METHOD_SEND_MESSAGE,
@@ -1568,7 +1723,6 @@ mod tests {
         assert!(steering_msg.text.contains("sync schema"));
         assert_eq!(mailbox_b.drain_inbox(ROOT_PEER_ID).len(), 1);
 
-        // Stale peer with refused socket returns INTERNAL_ERROR.
         let registry = PeerRegistry::new(registry_dir);
         let stale_sock = registry.socket_path("stale-peer");
         {
@@ -1616,84 +1770,14 @@ mod tests {
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
     }
 
-    #[tokio::test]
-    async fn workspace_host_callback_invoke_tool_enforces_permission_gate_and_handler() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let dir = TempDir::new().expect("create temp dir");
-        let deny_calls = Arc::new(AtomicUsize::new(0));
-        let ask_calls = Arc::new(AtomicUsize::new(0));
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(CountingTool {
-            name: "deny_tool",
-            calls: Arc::clone(&deny_calls),
-        }));
-        registry.register(Arc::new(CountingTool {
-            name: "ask_tool",
-            calls: Arc::clone(&ask_calls),
-        }));
-
-        let hooks = HookRunner::new(vec![
-            HookConfig {
-                event: HookEvent::PermissionRequest,
-                matchers: vec!["deny_tool".into()],
-                command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}\n'"#
-                        .into(),
-                ],
-                timeout_ms: Some(5_000),
-                on_error: HookErrorPolicy::default(),
-            },
-            HookConfig {
-                event: HookEvent::PermissionRequest,
-                matchers: vec!["ask_tool".into()],
-                command: vec![
-                    "sh".into(),
-                    "-c".into(),
-                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm invoke"}}\n'"#
-                        .into(),
-                ],
-                timeout_ms: Some(5_000),
-                on_error: HookErrorPolicy::default(),
-            },
-        ]);
-
-        let callback = test_callback(dir.path());
-        callback.set_tools(Arc::new(registry));
-        callback.set_hooks(hooks);
-
-        let deny_res = invoke_tool_result(&callback, "deny_tool").await;
-        assert!(deny_res.is_error);
-        assert!(deny_res.content.contains("blocked by policy"));
-        assert_eq!(deny_calls.load(Ordering::SeqCst), 0);
-
-        let fail_closed = invoke_tool_result(&callback, "ask_tool").await;
-        assert!(fail_closed.is_error);
-        assert!(fail_closed.content.contains("approval required"));
-        assert_eq!(ask_calls.load(Ordering::SeqCst), 0);
-
-        let deny_handler_calls = Arc::new(AtomicUsize::new(0));
-        callback.set_permission_handler(Arc::new(CountingCallbackHandler {
-            decision: PermissionDecision::Deny,
-            calls: Arc::clone(&deny_handler_calls),
-        }));
-        let handler_deny = invoke_tool_result(&callback, "ask_tool").await;
-        assert!(handler_deny.is_error);
-        assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(ask_calls.load(Ordering::SeqCst), 0);
-
-        let allow_handler_calls = Arc::new(AtomicUsize::new(0));
-        callback.set_permission_handler(Arc::new(CountingCallbackHandler {
-            decision: PermissionDecision::Allow,
-            calls: Arc::clone(&allow_handler_calls),
-        }));
-        let handler_allow = invoke_tool_result(&callback, "ask_tool").await;
-        assert!(!handler_allow.is_error);
-        assert_eq!(handler_allow.content, "executed");
-        assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(ask_calls.load(Ordering::SeqCst), 1);
+    fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
+        WorkspaceHostCallback::new(
+            workdir.to_path_buf(),
+            Arc::new(ScriptedWire::from_turns([])),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        )
     }
 
     async fn invoke_tool_result(
@@ -1708,143 +1792,6 @@ mod tests {
             .await
             .expect("invoke_tool returns structured result");
         serde_json::from_value(val).expect("deserialize invoke_tool result")
-    }
-
-    struct CountingTool {
-        name: &'static str,
-        calls: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    #[async_trait]
-    impl Tool for CountingTool {
-        fn spec(&self) -> ToolSpec {
-            ToolSpec {
-                name: self.name.into(),
-                description: "counting tool".into(),
-                input_schema: json!({ "type": "object" }),
-                deferred: false,
-                display_arg: None,
-            }
-        }
-
-        async fn execute(
-            &self,
-            _ctx: &ToolContext,
-            _input: Value,
-        ) -> Result<ToolOutput, ToolError> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(ToolOutput::ok("executed"))
-        }
-    }
-
-    struct CountingCallbackHandler {
-        decision: PermissionDecision,
-        calls: Arc<std::sync::atomic::AtomicUsize>,
-    }
-
-    #[async_trait]
-    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
-        async fn check(
-            &self,
-            _tool_name: &str,
-            _arguments: &Value,
-            _reason: Option<&str>,
-        ) -> PermissionDecision {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.decision
-        }
-    }
-
-    #[tokio::test]
-    async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permission_hooks() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let dir = TempDir::new().expect("create temp dir");
-        let hook_calls = Arc::new(AtomicUsize::new(0));
-        let hook_calls_ref = Arc::clone(&hook_calls);
-
-        let caller_plugin = Arc::new(
-            ScriptedPlugin::new(PluginManifest {
-                name: "ox-plugin-caller".into(),
-                version: "0.1.0".into(),
-                protocol_version: None,
-                supported_protocol_versions: Vec::new(),
-                capabilities: ox_core::plugin::PluginCapabilities::default(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: vec![PluginHookSubscription {
-                    event: HookEvent::PermissionRequest,
-                    matchers: Vec::new(),
-                    on_error: HookErrorPolicy::Allow,
-                }],
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-            })
-            .on_request("hook/invoke", move |_| {
-                hook_calls_ref.fetch_add(1, Ordering::SeqCst);
-                ScriptedReply::Result(json!({
-                    "hookSpecificOutput": {
-                        "permissionDecision": "deny",
-                        "permissionDecisionReason": "denied by caller plugin hook",
-                    },
-                }))
-            })
-            .connect()
-            .await
-            .expect("connect caller plugin"),
-        );
-
-        let mut registry = ToolRegistry::new();
-        registry.register(Arc::new(StubTool {
-            name: "ok_tool",
-            fail: false,
-        }));
-
-        let callback = Arc::new(test_callback(dir.path()));
-        callback.set_tools(Arc::new(registry));
-        callback.set_hooks(HookRunner::default().with_plugins(vec![caller_plugin]));
-
-        let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
-        self_scoped.set_manifest_name("ox-plugin-caller".into());
-        let self_val = self_scoped
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "ok_tool", "arguments": { "text": "self" } }),
-            )
-            .await
-            .expect("self invoke_tool should skip calling plugin hook");
-        let self_res: HostInvokeToolResult =
-            serde_json::from_value(self_val).expect("deserialize self result");
-        assert!(!self_res.is_error);
-        assert_eq!(self_res.content, "echo:self");
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
-
-        let other_scoped = ScopedHostCallback::new("other".into(), Arc::clone(&callback));
-        other_scoped.set_manifest_name("ox-plugin-other".into());
-        let other_val = other_scoped
-            .handle_request(
-                HOST_METHOD_INVOKE_TOOL,
-                json!({ "name": "ok_tool", "arguments": { "text": "other" } }),
-            )
-            .await
-            .expect("other plugin invoke_tool should consult caller plugin hook");
-        let other_res: HostInvokeToolResult =
-            serde_json::from_value(other_val).expect("deserialize other result");
-        assert!(other_res.is_error);
-        assert!(other_res.content.contains("denied by caller plugin hook"));
-        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
-    }
-
-    fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {
-        WorkspaceHostCallback::new(
-            workdir.to_path_buf(),
-            Arc::new(ScriptedWire::from_turns([])),
-            TEST_MODEL.to_owned(),
-            None,
-            None,
-        )
     }
 
     struct StubTool {
@@ -1874,6 +1821,51 @@ mod tests {
                     .unwrap_or("default");
                 Ok(ToolOutput::ok(format!("echo:{text}")))
             }
+        }
+    }
+
+    struct CountingTool {
+        name: &'static str,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for CountingTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "counting tool".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _input: Value,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(ToolOutput::ok("executed"))
+        }
+    }
+
+    struct CountingCallbackHandler {
+        decision: PermissionDecision,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
+        async fn check(
+            &self,
+            _tool_name: &str,
+            _arguments: &Value,
+            _reason: Option<&str>,
+        ) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.decision
         }
     }
 }
