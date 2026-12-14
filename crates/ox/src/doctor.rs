@@ -202,6 +202,7 @@ pub(crate) async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     checks.push(check_hooks(
         configured_hooks,
         plugin_hook_count,
+        &workdir,
         path_env.as_deref(),
     ));
 
@@ -634,6 +635,7 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
 fn check_hooks(
     hooks: &[HookConfig],
     plugin_hook_count: usize,
+    workdir: &Path,
     path_env: Option<&OsStr>,
 ) -> DiagnosticCheck {
     let mut has_fail = false;
@@ -652,9 +654,14 @@ fn check_hooks(
                 details.push(format!("{label}: executable name is empty"));
             }
             Some(program) => {
-                if !executable_exists(program, path_env) {
+                if !executable_exists(program, workdir, path_env) {
                     has_warn = true;
-                    details.push(format!("{label}: executable `{program}` not found on PATH"));
+                    let reason = if is_path_qualified(program) {
+                        "not found or not executable"
+                    } else {
+                        "not found on PATH"
+                    };
+                    details.push(format!("{label}: executable `{program}` {reason}"));
                 }
             }
         }
@@ -719,7 +726,7 @@ fn check_state_storage(
     };
 
     let inspection = StateStore::inspect(&path);
-    let check = storage_check_from_inspection("storage:state.db", &inspection);
+    let mut check = storage_check_from_inspection("storage:state.db", &inspection);
     let hook_traces = if check.status == CheckStatus::Pass && inspection.exists {
         match read_hook_traces_readonly(&path, trace_limit) {
             Ok((total, entries)) => HookTraceSection {
@@ -727,7 +734,13 @@ fn check_state_storage(
                 shown: entries.len(),
                 entries,
             },
-            Err(_) => HookTraceSection::default(),
+            Err(err) => {
+                check.status = CheckStatus::Warn;
+                check
+                    .details
+                    .push(format!("failed to read hook traces: {err}"));
+                HookTraceSection::default()
+            }
         }
     } else {
         HookTraceSection::default()
@@ -908,10 +921,20 @@ pub(crate) fn redact_proxy_url(raw: &str) -> String {
     }
 }
 
-fn executable_exists(program: &str, path_env: Option<&OsStr>) -> bool {
+fn is_path_qualified(program: &str) -> bool {
     let candidate = Path::new(program);
-    if candidate.components().count() > 1 || candidate.is_absolute() {
-        return is_executable_file(candidate);
+    candidate.is_absolute() || candidate.components().count() > 1
+}
+
+fn executable_exists(program: &str, workdir: &Path, path_env: Option<&OsStr>) -> bool {
+    let candidate = Path::new(program);
+    if is_path_qualified(program) {
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            workdir.join(candidate)
+        };
+        return is_executable_file(&resolved);
     }
 
     let Some(paths) = path_env else {
@@ -998,12 +1021,12 @@ mod tests {
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::sqlite::SqliteInspection;
     use ox_core::state::{HookTraceEvent, StateStore};
-    use ox_core::test_support::TEST_MODEL;
+    use ox_core::test_support::{TEST_MODEL, execute_state_sql};
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_hooks, collect_report, redact_proxy_url, run_doctor,
-        storage_check_from_inspection,
+        CheckStatus, DoctorArgs, check_hooks, check_state_storage, collect_report,
+        redact_proxy_url, run_doctor, storage_check_from_inspection,
     };
     use crate::test_support::mock_plugin_script;
 
@@ -1105,23 +1128,42 @@ mod tests {
     #[test]
     fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
         let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let scripts_dir = workdir.join("scripts");
+        std::fs::create_dir_all(&scripts_dir).expect("create scripts dir");
+
         let bin = dir.path().join("my-hook");
         std::fs::write(&bin, "#!/bin/sh\nexit 0\n").expect("write bin");
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
+        let rel_hook = scripts_dir.join("local-hook.sh");
+        std::fs::write(&rel_hook, "#!/bin/sh\nexit 0\n").expect("write rel hook");
+        std::fs::set_permissions(&rel_hook, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod rel hook");
+
         let valid = check_hooks(
-            &[HookConfig {
-                event: HookEvent::PreToolUse,
-                matchers: vec!["bash".into(), "mcp__*".into()],
-                command: vec!["my-hook".into()],
-                timeout_ms: None,
-                on_error: HookErrorPolicy::Allow,
-            }],
+            &[
+                HookConfig {
+                    event: HookEvent::PreToolUse,
+                    matchers: vec!["bash".into(), "mcp__*".into()],
+                    command: vec!["my-hook".into()],
+                    timeout_ms: None,
+                    on_error: HookErrorPolicy::Allow,
+                },
+                HookConfig {
+                    event: HookEvent::PostToolUse,
+                    matchers: Vec::new(),
+                    command: vec!["./scripts/local-hook.sh".into()],
+                    timeout_ms: None,
+                    on_error: HookErrorPolicy::Allow,
+                },
+            ],
             2,
+            &workdir,
             Some(OsStr::new(dir.path())),
         );
         assert_eq!(valid.status, CheckStatus::Pass);
-        assert!(valid.summary.contains("1 command hook(s), 2 plugin hook"));
+        assert!(valid.summary.contains("2 command hook(s), 2 plugin hook"));
 
         let missing_bin = check_hooks(
             &[HookConfig {
@@ -1132,9 +1174,36 @@ mod tests {
                 on_error: HookErrorPolicy::Allow,
             }],
             0,
+            &workdir,
             Some(OsStr::new(dir.path())),
         );
         assert_eq!(missing_bin.status, CheckStatus::Warn);
+        assert!(
+            missing_bin
+                .details
+                .iter()
+                .any(|d| d.contains("not found on PATH"))
+        );
+
+        let missing_rel = check_hooks(
+            &[HookConfig {
+                event: HookEvent::PreToolUse,
+                matchers: Vec::new(),
+                command: vec!["./scripts/missing.sh".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            }],
+            0,
+            &workdir,
+            Some(OsStr::new(dir.path())),
+        );
+        assert_eq!(missing_rel.status, CheckStatus::Warn);
+        assert!(
+            missing_rel
+                .details
+                .iter()
+                .any(|d| d.contains("not found or not executable"))
+        );
 
         let bad_glob = check_hooks(
             &[HookConfig {
@@ -1145,6 +1214,7 @@ mod tests {
                 on_error: HookErrorPolicy::Allow,
             }],
             0,
+            &workdir,
             Some(OsStr::new(dir.path())),
         );
         assert_eq!(bad_glob.status, CheckStatus::Fail);
@@ -1158,9 +1228,33 @@ mod tests {
                 on_error: HookErrorPolicy::Allow,
             }],
             0,
+            &workdir,
             None,
         );
         assert_eq!(empty_cmd.status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn check_state_storage_downgrades_to_warn_when_hook_traces_query_fails() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("broken-traces.db");
+        let store = StateStore::open(&db_path).expect("open state store");
+        execute_state_sql(
+            &store,
+            "DROP TABLE hook_traces; CREATE TABLE hook_traces (wrong_col TEXT);",
+        );
+        drop(store);
+
+        let (check, traces) = check_state_storage(Some(db_path), 10);
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(traces.total, 0);
+        assert_eq!(traces.entries, Vec::new());
+        assert!(
+            check
+                .details
+                .iter()
+                .any(|d| d.contains("failed to read hook traces"))
+        );
     }
 
     #[tokio::test]

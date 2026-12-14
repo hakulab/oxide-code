@@ -747,6 +747,14 @@ pub(crate) fn test_provider_config(wire: ProviderWire) -> ProviderConfig {
     }
 }
 
+/// Executes a raw SQL batch against `store` for schema-drift and fault-injection tests.
+pub fn execute_state_sql(store: &StateStore, sql: &str) {
+    store
+        .conn()
+        .execute_batch(sql)
+        .expect("execute state SQL batch");
+}
+
 /// Returns a minimal [`PluginManifest`] named `name` at version `"0.1.0"` with empty capabilities.
 #[cfg(test)]
 pub(crate) fn test_manifest(name: &str) -> PluginManifest {

@@ -115,6 +115,18 @@ pub fn inspect_sqlite(path: &Path, max_supported_version: u32) -> SqliteInspecti
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if fs::symlink_metadata(path).is_ok() {
+                return SqliteInspection {
+                    path: path.to_path_buf(),
+                    exists: true,
+                    size_bytes: 0,
+                    wal_size_bytes: 0,
+                    schema_version: None,
+                    max_supported_version,
+                    integrity_ok: false,
+                    error: Some(err.to_string()),
+                };
+            }
             return SqliteInspection {
                 path: path.to_path_buf(),
                 exists: false,
@@ -203,7 +215,7 @@ mod tests {
 
     use tempfile::TempDir;
 
-    use super::open_sqlite;
+    use super::{inspect_sqlite, open_sqlite};
 
     #[test]
     fn open_sqlite_enforces_private_dir_and_file_permissions() {
@@ -262,5 +274,22 @@ mod tests {
             );
             drop(conn);
         }
+    }
+
+    #[test]
+    fn inspect_sqlite_reports_dangling_symlink_as_existing_error_without_creating_target() {
+        let dir = TempDir::new().expect("tempdir");
+        let missing_target = dir.path().join("missing-target.db");
+        let dangling = dir.path().join("dangling.db");
+        std::os::unix::fs::symlink(&missing_target, &dangling).expect("create dangling symlink");
+
+        let inspection = inspect_sqlite(&dangling, 1);
+        assert!(inspection.exists);
+        assert!(!inspection.integrity_ok);
+        assert!(inspection.error.is_some());
+        assert!(
+            !missing_target.exists(),
+            "inspect_sqlite must not create symlink target"
+        );
     }
 }

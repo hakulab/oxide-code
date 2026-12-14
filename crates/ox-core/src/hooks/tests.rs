@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use indoc::indoc;
 use serde_json::json;
@@ -9,6 +9,7 @@ use super::{
     PermissionHookOutcome, PromptWaitKind,
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
+use crate::state::StateStore;
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, assert_process_exits, fixture_script, test_manifest,
     wait_for_pid_file,
@@ -922,10 +923,6 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
 
 #[tokio::test]
 async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_without_plugin() {
-    use std::sync::Mutex;
-
-    use crate::state::StateStore;
-
     let dir = tempdir().expect("create tempdir");
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),
@@ -991,10 +988,6 @@ async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_wi
 
 #[tokio::test]
 async fn runner_records_block_error_policy_and_timeout_hook_traces() {
-    use std::sync::Mutex;
-
-    use crate::state::StateStore;
-
     let dir = tempdir().expect("create tempdir");
     let store = Arc::new(Mutex::new(
         StateStore::open_in_memory().expect("open in-memory state store"),

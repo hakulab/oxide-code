@@ -207,14 +207,7 @@ pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> 
 /// Fails with [`ClientError::CaCert`] if the file is unreadable, contains invalid PEM data, or
 /// contains zero certificates.
 pub fn validate_ca_cert_file(path: &Path) -> Result<usize, ClientError> {
-    let pem = std::fs::read(path).map_err(|err| ClientError::CaCert {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })?;
-    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
-        path: path.to_path_buf(),
-        message: err.to_string(),
-    })?;
+    let certs = load_ca_cert_bundle(path)?;
     if certs.is_empty() {
         return Err(ClientError::CaCert {
             path: path.to_path_buf(),
@@ -222,6 +215,17 @@ pub fn validate_ca_cert_file(path: &Path) -> Result<usize, ClientError> {
         });
     }
     Ok(certs.len())
+}
+
+fn load_ca_cert_bundle(path: &Path) -> Result<Vec<reqwest::Certificate>, ClientError> {
+    let pem = std::fs::read(path).map_err(|err| ClientError::CaCert {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })
 }
 
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and
@@ -242,16 +246,7 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
 
     let mut extra_certs = Vec::new();
     for cert_path in &config.extra_ca_certs {
-        let pem = std::fs::read(cert_path).map_err(|err| ClientError::CaCert {
-            path: cert_path.clone(),
-            message: err.to_string(),
-        })?;
-        let certs =
-            reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
-                path: cert_path.clone(),
-                message: err.to_string(),
-            })?;
-        extra_certs.extend(certs);
+        extra_certs.extend(load_ca_cert_bundle(cert_path)?);
     }
     if !extra_certs.is_empty() {
         builder = builder.tls_certs_merge(extra_certs);

@@ -656,15 +656,7 @@ impl HookAccumulator {
             }) => Some(outcome),
 
             Err(message) => {
-                if on_error == HookErrorPolicy::Block
-                    && matches!(
-                        self.input.event,
-                        HookEvent::UserPromptSubmit
-                            | HookEvent::PreToolUse
-                            | HookEvent::PermissionRequest
-                            | HookEvent::Stop
-                    )
-                {
+                if on_error == HookErrorPolicy::Block && is_blocking_event(self.input.event) {
                     Some(HookOutcome::Block { reason: message })
                 } else {
                     Some(HookOutcome::Error { message })
@@ -777,14 +769,7 @@ fn run_trace_outcome(
             ..
         }) => ("error", Some(message.clone())),
         Err(message) => {
-            let decision = if on_error == HookErrorPolicy::Block
-                && matches!(
-                    event,
-                    HookEvent::UserPromptSubmit
-                        | HookEvent::PreToolUse
-                        | HookEvent::PermissionRequest
-                        | HookEvent::Stop
-                ) {
+            let decision = if on_error == HookErrorPolicy::Block && is_blocking_event(event) {
                 "block"
             } else {
                 "error"
@@ -792,6 +777,16 @@ fn run_trace_outcome(
             (decision, Some(message.clone()))
         }
     }
+}
+
+const fn is_blocking_event(event: HookEvent) -> bool {
+    matches!(
+        event,
+        HookEvent::UserPromptSubmit
+            | HookEvent::PreToolUse
+            | HookEvent::PermissionRequest
+            | HookEvent::Stop
+    )
 }
 
 fn permission_trace_decision(
