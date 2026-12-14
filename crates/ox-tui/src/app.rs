@@ -10,7 +10,7 @@ mod side_chat;
 mod state;
 mod types;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -489,6 +489,10 @@ impl App {
 
     pub(crate) fn set_viewport_height(&self, height: u16) {
         self.transcript.viewport_height.set(height);
+    }
+
+    pub(crate) const fn viewport_height_cell(&self) -> &Cell<u16> {
+        &self.transcript.viewport_height
     }
 
     pub(crate) fn page_scroll_step(&self) -> u16 {

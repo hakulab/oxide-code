@@ -871,6 +871,43 @@ fn apply_clipboard_paste_outcome_reports_error() {
     ));
 }
 
+#[test]
+fn apply_clipboard_paste_outcome_rejects_image_in_focused_side_chat() {
+    let mut app = App::new("test-model");
+    app.open_side_chat(None, "Image test".into(), Vec::new(), 0);
+    let main_entries_before = app.entries().len();
+
+    apply_clipboard_paste_outcome(
+        &mut app,
+        Ok(ClipboardContent::Image {
+            media_type: "image/png".into(),
+            bytes: b"\x89PNG\r\n\x1a\nclip".to_vec(),
+        }),
+    );
+
+    assert_eq!(app.pending_attachments(), []);
+    assert_eq!(app.entries().len(), main_entries_before);
+    assert!(matches!(
+        app.side_chat().expect("side").entries.last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("image attachments")
+    ));
+}
+
+#[test]
+fn apply_clipboard_paste_outcome_reports_error_in_focused_side_chat() {
+    let mut app = App::new("test-model");
+    app.open_side_chat(None, "Error test".into(), Vec::new(), 0);
+    let main_entries_before = app.entries().len();
+
+    apply_clipboard_paste_outcome(&mut app, Err("socket unavailable".into()));
+
+    assert_eq!(app.entries().len(), main_entries_before);
+    assert!(matches!(
+        app.side_chat().expect("side").entries.last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("socket unavailable")
+    ));
+}
+
 #[tokio::test]
 async fn spawn_clipboard_paste_with_forwards_content() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();

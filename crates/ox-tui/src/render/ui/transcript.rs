@@ -48,6 +48,7 @@ struct PreparedTranscript<'a> {
 #[derive(Clone, Copy)]
 pub(super) struct EntriesView<'a> {
     pub(super) entries: &'a [TranscriptEntry],
+    pub(super) hidden_turns: usize,
     pub(super) scroll: u16,
     pub(super) viewport_height: &'a Cell<u16>,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
@@ -80,8 +81,13 @@ pub(super) fn render_entries(
         },
     };
     let mut caches = view.markdown_caches.borrow_mut();
-    let (raw_lines, _, raw_spans) =
-        build_transcript_lines(view.entries, 0, None, prepared.ctx, &mut caches);
+    let (raw_lines, _, raw_spans) = build_transcript_lines(
+        view.entries,
+        view.hidden_turns,
+        None,
+        prepared.ctx,
+        &mut caches,
+    );
     let (lines, raw_to_wrapped) =
         wrap_owned_lines_with_offsets(raw_lines, usize::from(prepared.ctx.inner_width));
 
@@ -108,30 +114,20 @@ pub(super) fn render_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    hits.push(area, HitTarget::TranscriptPane);
-    let prepared = prepare_transcript_frame(app, ctx, config, area);
-    let mut caches = app.markdown_caches().borrow_mut();
-    let (raw_lines, _, raw_spans) = build_transcript_lines(
-        app.visible_entries(),
-        app.hidden_turns(),
-        None,
-        prepared.ctx,
-        &mut caches,
-    );
-    let (lines, raw_to_wrapped) =
-        wrap_owned_lines_with_offsets(raw_lines, usize::from(prepared.ctx.inner_width));
-
-    let max_scroll = lines.len().saturating_sub(prepared.inner_height);
-    let scroll_offset = usize::from(app.scroll()).min(max_scroll);
-    let start = max_scroll.saturating_sub(scroll_offset);
-
-    finish_transcript_render(
-        prepared,
-        lines,
-        &raw_spans,
-        &raw_to_wrapped,
-        start,
+    render_entries(
+        EntriesView {
+            entries: app.visible_entries(),
+            hidden_turns: app.hidden_turns(),
+            scroll: app.scroll(),
+            viewport_height: app.viewport_height_cell(),
+            markdown_caches: app.markdown_caches(),
+            spinner_tick: app.spinner_tick(),
+            pane_target: HitTarget::TranscriptPane,
+        },
+        ctx,
+        config,
         frame,
+        area,
         hits,
     );
 }
