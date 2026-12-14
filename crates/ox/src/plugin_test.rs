@@ -665,7 +665,9 @@ async fn check_compaction(client: &PluginClient) -> CheckResult {
         cwd: None,
         prompt_file: None,
         prompt_override: None,
+        prompt_append: None,
         active_skills: None,
+        subagent_outputs: None,
     };
     match client.compact(&params).await {
         Ok(res) if !res.summary.trim().is_empty() => CheckResult {

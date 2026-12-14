@@ -532,12 +532,20 @@
         "description": "Prior compaction summary when performing an incremental compaction.",
         "type": ["string", "null"]
       },
+      "prompt_append": {
+        "description": "Optional instructions appended after the resolved compaction prompt from\n`[compaction].compact_prompt_append`.",
+        "type": ["string", "null"]
+      },
       "prompt_file": {
         "description": "Optional custom compaction prompt file path from `[compaction].prompt_file`.",
         "type": ["string", "null"]
       },
       "prompt_override": {
         "description": "Optional inline compaction prompt override from `[compaction].prompt`.",
+        "type": ["string", "null"]
+      },
+      "subagent_outputs": {
+        "description": "Pre-formatted `<subagent-outputs>` block preserving recent subagent results across\ncompaction.",
         "type": ["string", "null"]
       },
       "trigger": {
