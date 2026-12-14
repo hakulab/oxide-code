@@ -6,7 +6,7 @@ use tempfile::tempdir;
 
 use super::{
     HookConfig, HookErrorPolicy, HookEvent, HookInput, HookOutcome, HookRunner, PermissionDecision,
-    PermissionHookOutcome, PromptWaitKind,
+    PromptWaitKind,
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
 use crate::state::StateStore;
@@ -359,24 +359,28 @@ async fn runner_honors_on_error_block_on_blocking_events() {
 
 #[tokio::test]
 async fn prompt_wait_is_non_blocking_even_with_on_error_block() {
+    let dir = tempdir().expect("create tempdir");
     let mut hook = sh_hook(
         HookEvent::PromptWait,
         None,
-        r"printf 'failed\n' >&2; exit 1",
+        r"printf 'prompt-wait stderr marker\n' >&2; exit 1",
     );
     hook.on_error = HookErrorPolicy::Block;
     let runner = HookRunner::new(vec![hook]);
 
     let outcome = runner
         .run(&HookInput::prompt_wait(
-            "/workspace",
+            dir.path(),
             None,
             PromptWaitKind::IdlePrompt,
         ))
         .await;
     assert!(
-        matches!(outcome, HookOutcome::Error { ref message } if message.contains("failed")),
-        "expected HookOutcome::Error, got {outcome:?}"
+        matches!(
+            outcome,
+            HookOutcome::Error { ref message } if message.contains("prompt-wait stderr marker")
+        ),
+        "expected HookOutcome::Error with stderr marker, got {outcome:?}"
     );
 }
 
@@ -648,71 +652,72 @@ async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
     let dir = tempdir().expect("create tempdir");
     let input = HookInput::permission_request(dir.path(), "mcp__git__status", json!({}), None);
 
-    // No-opinion hook falls through to a decisive allow hook matched by mcp__* glob.
-    let allow_runner = HookRunner::new(vec![
-        sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 0"),
-        sh_hook(
-            HookEvent::PermissionRequest,
-            Some("mcp__*"),
-            r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}'"#,
-        ),
-    ]);
-    assert_eq!(
-        allow_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Allow,
-            reason: Some("safe read".into()),
-        })
-    );
-
-    // Ask decision short-circuits.
-    let ask_runner = HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some("mcp__*"),
-        r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}'"#,
-    )]);
-    assert_eq!(
-        ask_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Ask,
-            reason: Some("confirm".into()),
-        })
-    );
-
-    // Exit code 2 maps to Deny.
-    let exit2_runner = HookRunner::new(vec![sh_hook(
-        HookEvent::PermissionRequest,
-        Some("mcp__*"),
-        r"printf 'blocked by policy\n' >&2; exit 2",
-    )]);
-    assert_eq!(
-        exit2_runner.evaluate_permission(&input).await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Deny,
-            reason: Some("blocked by policy".into()),
-        })
-    );
-
-    // on_error = block maps error to Deny, while on_error = allow falls through to None.
     let mut fail_closed = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
     fail_closed.on_error = HookErrorPolicy::Block;
-    assert!(matches!(
-        HookRunner::new(vec![fail_closed])
-            .evaluate_permission(&input)
-            .await,
-        Some(PermissionHookOutcome {
-            decision: PermissionDecision::Deny,
-            reason: Some(_),
-        })
-    ));
 
-    let fail_open = sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 1");
-    assert_eq!(
-        HookRunner::new(vec![fail_open])
-            .evaluate_permission(&input)
-            .await,
-        None
-    );
+    let cases = [
+        (
+            "fallthrough noop to allow",
+            vec![
+                sh_hook(HookEvent::PermissionRequest, Some("mcp__*"), "exit 0"),
+                sh_hook(
+                    HookEvent::PermissionRequest,
+                    Some("mcp__*"),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow","permissionDecisionReason":"safe read"}}'"#,
+                ),
+            ],
+            Some((PermissionDecision::Allow, Some("safe read"))),
+        ),
+        (
+            "ask short-circuits",
+            vec![sh_hook(
+                HookEvent::PermissionRequest,
+                Some("mcp__*"),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm"}}'"#,
+            )],
+            Some((PermissionDecision::Ask, Some("confirm"))),
+        ),
+        (
+            "exit 2 maps to deny",
+            vec![sh_hook(
+                HookEvent::PermissionRequest,
+                Some("mcp__*"),
+                r"printf 'blocked by policy\n' >&2; exit 2",
+            )],
+            Some((PermissionDecision::Deny, Some("blocked by policy"))),
+        ),
+        (
+            "on_error block maps error to deny",
+            vec![fail_closed],
+            Some((PermissionDecision::Deny, None)),
+        ),
+        (
+            "on_error allow falls through to none",
+            vec![sh_hook(
+                HookEvent::PermissionRequest,
+                Some("mcp__*"),
+                "exit 1",
+            )],
+            None,
+        ),
+    ];
+
+    for (label, hooks, expected) in cases {
+        let actual = HookRunner::new(hooks).evaluate_permission(&input).await;
+        match expected {
+            None => assert_eq!(actual, None, "case: {label}"),
+            Some((expected_decision, expected_reason)) => {
+                let outcome = actual.unwrap_or_else(|| panic!("case {label}: expected Some"));
+                assert_eq!(outcome.decision, expected_decision, "case: {label}");
+                match expected_reason {
+                    Some(reason) => {
+                        assert_eq!(outcome.reason.as_deref(), Some(reason), "case: {label}");
+                    }
+                    None => assert!(outcome.reason.is_some(), "case: {label}"),
+                }
+            }
+        }
+    }
 }
 
 #[tokio::test]

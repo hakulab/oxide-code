@@ -309,7 +309,7 @@ pub(crate) fn extract_active_skills_block_excluding(
     for pinned in pinned_skills {
         names.remove(pinned);
     }
-    format_active_skills_block(&names, skills)
+    format_active_skills_block_with_budget(&names, skills, MAX_PRESERVED_SKILLS_CHARS)
 }
 
 fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -> BTreeSet<String> {
@@ -343,10 +343,6 @@ fn collect_active_skill_names(prefix: &[Message], prior_summary: Option<&str>) -
     }
 
     names
-}
-
-fn format_active_skills_block(names: &BTreeSet<String>, skills: &SkillRegistry) -> Option<String> {
-    format_active_skills_block_with_budget(names, skills, MAX_PRESERVED_SKILLS_CHARS)
 }
 
 fn format_active_skills_block_with_budget(

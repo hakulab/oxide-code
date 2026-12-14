@@ -16,131 +16,6 @@ use crate::test_support::{
 };
 use crate::tools::ToolRegistry;
 
-/// Scripted wire that pauses the first turn until released so tests can inject mid-turn mail
-/// deterministically.
-struct GatedWire {
-    turns: Mutex<VecDeque<ScriptedTurn>>,
-    requests: Mutex<Vec<Request>>,
-    first_turn_entered: Arc<Notify>,
-    release_first_turn: Arc<Notify>,
-}
-
-impl GatedWire {
-    fn new(
-        turns: impl IntoIterator<Item = ScriptedTurn>,
-        first_turn_entered: Arc<Notify>,
-        release_first_turn: Arc<Notify>,
-    ) -> Self {
-        Self {
-            turns: Mutex::new(turns.into_iter().collect()),
-            requests: Mutex::new(Vec::new()),
-            first_turn_entered,
-            release_first_turn,
-        }
-    }
-
-    fn recorded_requests(&self) -> Vec<Request> {
-        crate::lock_unpoisoned(&self.requests).clone()
-    }
-}
-
-#[async_trait]
-impl Wire for GatedWire {
-    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        let turn_index = {
-            let mut requests = crate::lock_unpoisoned(&self.requests);
-            requests.push(req);
-            requests.len()
-        };
-
-        if turn_index == 1 {
-            self.first_turn_entered.notify_one();
-            self.release_first_turn.notified().await;
-        }
-
-        let turn = crate::lock_unpoisoned(&self.turns)
-            .pop_front()
-            .expect("GatedWire ran out of turns");
-        turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
-    }
-}
-
-/// Deterministic multi-peer wire that routes scripted turns by [`Request::system`] peer key.
-struct RoutingWire {
-    queues: Mutex<BTreeMap<String, VecDeque<ScriptedTurn>>>,
-    recorded: Mutex<BTreeMap<String, Vec<Request>>>,
-}
-
-impl RoutingWire {
-    fn new(queues: BTreeMap<String, Vec<ScriptedTurn>>) -> Self {
-        let queues = queues
-            .into_iter()
-            .map(|(k, v)| (k, VecDeque::from(v)))
-            .collect();
-        Self {
-            queues: Mutex::new(queues),
-            recorded: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn recorded_for(&self, key: &str) -> Vec<Request> {
-        crate::lock_unpoisoned(&self.recorded)
-            .get(key)
-            .cloned()
-            .unwrap_or_default()
-    }
-}
-
-#[async_trait]
-impl Wire for RoutingWire {
-    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
-        let key = req
-            .system
-            .clone()
-            .expect("RoutingWire expects system prompt to identify peer");
-        crate::lock_unpoisoned(&self.recorded)
-            .entry(key.clone())
-            .or_default()
-            .push(req);
-
-        let turn = crate::lock_unpoisoned(&self.queues)
-            .get_mut(&key)
-            .and_then(VecDeque::pop_front)
-            .unwrap_or_else(|| panic!("no scripted turn remaining for peer `{key}`"));
-        turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
-    }
-}
-
-async fn wait_for_snapshot(
-    team: &TeamHandle,
-    name: &str,
-    predicate: impl Fn(&TeammateSnapshot) -> bool,
-) -> TeammateSnapshot {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            if let Some(snapshot) = team.snapshots().into_iter().find(|s| s.name == name)
-                && predicate(&snapshot)
-            {
-                return snapshot;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap_or_else(|_| panic!("timed out waiting for teammate `{name}` snapshot condition"))
-}
-
-fn message_text(msg: &Message) -> String {
-    msg.content
-        .iter()
-        .filter_map(|block| match block {
-            ContentBlock::Text { text } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
 #[tokio::test]
 async fn teammates_exchange_messages_and_wake_idle_peer() {
     let dir = tempdir().unwrap();
@@ -467,4 +342,129 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
             "second reply",
         ]
     );
+}
+
+/// Deterministic multi-peer wire that routes scripted turns by [`Request::system`] peer key.
+struct RoutingWire {
+    queues: Mutex<BTreeMap<String, VecDeque<ScriptedTurn>>>,
+    recorded: Mutex<BTreeMap<String, Vec<Request>>>,
+}
+
+impl RoutingWire {
+    fn new(queues: BTreeMap<String, Vec<ScriptedTurn>>) -> Self {
+        let queues = queues
+            .into_iter()
+            .map(|(k, v)| (k, VecDeque::from(v)))
+            .collect();
+        Self {
+            queues: Mutex::new(queues),
+            recorded: Mutex::new(BTreeMap::new()),
+        }
+    }
+
+    fn recorded_for(&self, key: &str) -> Vec<Request> {
+        crate::lock_unpoisoned(&self.recorded)
+            .get(key)
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+#[async_trait]
+impl Wire for RoutingWire {
+    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+        let key = req
+            .system
+            .clone()
+            .expect("RoutingWire expects system prompt to identify peer");
+        crate::lock_unpoisoned(&self.recorded)
+            .entry(key.clone())
+            .or_default()
+            .push(req);
+
+        let turn = crate::lock_unpoisoned(&self.queues)
+            .get_mut(&key)
+            .and_then(VecDeque::pop_front)
+            .unwrap_or_else(|| panic!("no scripted turn remaining for peer `{key}`"));
+        turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
+    }
+}
+
+async fn wait_for_snapshot(
+    team: &TeamHandle,
+    name: &str,
+    predicate: impl Fn(&TeammateSnapshot) -> bool,
+) -> TeammateSnapshot {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Some(snapshot) = team.snapshots().into_iter().find(|s| s.name == name)
+                && predicate(&snapshot)
+            {
+                return snapshot;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for teammate `{name}` snapshot condition"))
+}
+
+/// Scripted wire that pauses the first turn until released so tests can inject mid-turn mail
+/// deterministically.
+struct GatedWire {
+    turns: Mutex<VecDeque<ScriptedTurn>>,
+    requests: Mutex<Vec<Request>>,
+    first_turn_entered: Arc<Notify>,
+    release_first_turn: Arc<Notify>,
+}
+
+impl GatedWire {
+    fn new(
+        turns: impl IntoIterator<Item = ScriptedTurn>,
+        first_turn_entered: Arc<Notify>,
+        release_first_turn: Arc<Notify>,
+    ) -> Self {
+        Self {
+            turns: Mutex::new(turns.into_iter().collect()),
+            requests: Mutex::new(Vec::new()),
+            first_turn_entered,
+            release_first_turn,
+        }
+    }
+
+    fn recorded_requests(&self) -> Vec<Request> {
+        crate::lock_unpoisoned(&self.requests).clone()
+    }
+}
+
+#[async_trait]
+impl Wire for GatedWire {
+    async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+        let turn_index = {
+            let mut requests = crate::lock_unpoisoned(&self.requests);
+            requests.push(req);
+            requests.len()
+        };
+
+        if turn_index == 1 {
+            self.first_turn_entered.notify_one();
+            self.release_first_turn.notified().await;
+        }
+
+        let turn = crate::lock_unpoisoned(&self.turns)
+            .pop_front()
+            .expect("GatedWire ran out of turns");
+        turn.map(|events| Box::pin(stream::iter(events)) as EventStream)
+    }
+}
+
+fn message_text(msg: &Message) -> String {
+    msg.content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }

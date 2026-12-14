@@ -7,7 +7,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use indoc::formatdoc;
-use ox_protocol::display::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
+use ox_protocol::display::{
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
+};
 use ox_sys::xdg;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -424,25 +426,19 @@ impl Tool for LoadSkillTool {
                 let line_word = if line_count == 1 { "line" } else { "lines" };
                 let (snippet, truncated, omitted_lines) =
                     truncate_display_text(&body, MAX_DISPLAY_LINES, MAX_DISPLAY_BYTES);
-                let mut block = json!({
-                    "type": "markdown",
-                    "content": snippet,
-                });
-                if truncated && let Some(obj) = block.as_object_mut() {
-                    obj.insert("truncated".into(), json!(true));
-                    if let Some(omitted) = omitted_lines {
-                        obj.insert("omitted_lines".into(), json!(omitted));
-                    }
+                let mut display = ToolDisplay::default()
+                    .with_summary(name)
+                    .with_preview(format!("{line_count} {line_word}"));
+                if !snippet.is_empty() {
+                    display = display.with_block(DisplayBlock::Markdown {
+                        title: None,
+                        content: snippet,
+                        truncated,
+                        omitted_lines: truncated.then_some(omitted_lines).flatten(),
+                    });
                 }
-                let mut display = json!({
-                    "summary": name,
-                    "preview": format!("{line_count} {line_word}"),
-                });
-                if !snippet.is_empty()
-                    && let Some(obj) = display.as_object_mut()
-                {
-                    obj.insert("blocks".into(), json!([block]));
-                }
+                let display = serde_json::to_value(display)
+                    .expect("ToolDisplay serialization should never fail");
                 Ok(ToolOutput::ok(body).with_display(display))
             }
 
@@ -455,6 +451,30 @@ impl Tool for LoadSkillTool {
             Err(err) => Err(ToolError::PreconditionFailed(err.to_string())),
         }
     }
+}
+
+fn default_roots_from_env(
+    cwd: &Path,
+    xdg_config_home: Option<&OsStr>,
+    home: Option<&OsStr>,
+) -> Vec<PathBuf> {
+    let mut roots = vec![
+        cwd.join(".agents").join("skills"),
+        cwd.join(".ox").join("skills"),
+    ];
+
+    if let Some(config_dir) = xdg::config_home_from(xdg_config_home, home) {
+        roots.push(config_dir.join("ox").join("skills"));
+    }
+
+    if let Some(home_config_dir) = xdg::config_home_from(None, home) {
+        let fallback = home_config_dir.join("ox").join("skills");
+        if !roots.contains(&fallback) {
+            roots.push(fallback);
+        }
+    }
+
+    roots
 }
 
 fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -> Vec<PathBuf> {
@@ -530,30 +550,6 @@ fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -
     }
     skill_files.sort();
     skill_files
-}
-
-fn default_roots_from_env(
-    cwd: &Path,
-    xdg_config_home: Option<&OsStr>,
-    home: Option<&OsStr>,
-) -> Vec<PathBuf> {
-    let mut roots = vec![
-        cwd.join(".agents").join("skills"),
-        cwd.join(".ox").join("skills"),
-    ];
-
-    if let Some(config_dir) = xdg::config_home_from(xdg_config_home, home) {
-        roots.push(config_dir.join("ox").join("skills"));
-    }
-
-    if let Some(home_config_dir) = xdg::config_home_from(None, home) {
-        let fallback = home_config_dir.join("ox").join("skills");
-        if !roots.contains(&fallback) {
-            roots.push(fallback);
-        }
-    }
-
-    roots
 }
 
 fn parse_skill_file(path: &Path) -> Result<Skill, SkillError> {

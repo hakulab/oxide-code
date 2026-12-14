@@ -275,13 +275,7 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
         "},
     );
 
-    write_skill(
-        &local_root,
-        "broken",
-        indoc! {"
-            # No frontmatter here
-        "},
-    );
+    write_skill(&local_root, "broken", "# No frontmatter here\n");
 
     write_skill(
         &global_root,

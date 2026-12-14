@@ -18,6 +18,14 @@ use crate::tools::{
 };
 use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
 
+struct ToolBatchState<'a> {
+    loaded_skills: &'a mut HashSet<String>,
+    active_deferred_tools: &'a mut BTreeMap<String, usize>,
+    current_turn: usize,
+    last_assistant_message: Option<&'a str>,
+    cancel: Option<&'a CancellationToken>,
+}
+
 pub(super) async fn execute_tools(
     ctx: &RunContext,
     loaded_skills: &mut HashSet<String>,
@@ -27,10 +35,17 @@ pub(super) async fn execute_tools(
     last_assistant_message: Option<&str>,
     cancel: Option<&CancellationToken>,
 ) -> Option<Vec<ContentBlock>> {
+    let mut state = ToolBatchState {
+        loaded_skills,
+        active_deferred_tools,
+        current_turn,
+        last_assistant_message,
+        cancel,
+    };
     let mut tool_results = Vec::with_capacity(tool_calls.len());
 
     for (id, name, mut arguments) in tool_calls {
-        if cancel.is_some_and(CancellationToken::is_cancelled) {
+        if state.cancel.is_some_and(CancellationToken::is_cancelled) {
             let output = ToolOutput::error(CANCELLED_BY_USER_MESSAGE);
             if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
                 return None;
@@ -40,7 +55,7 @@ pub(super) async fn execute_tools(
 
         let (pre_blocked, pre_context) = tokio::select! {
             biased;
-            () = cancelled_or_pending(cancel) => {
+            () = cancelled_or_pending(state.cancel) => {
                 (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
             }
             outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
@@ -74,18 +89,8 @@ pub(super) async fn execute_tools(
         } else {
             tokio::select! {
                 biased;
-                () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
-                output = run_single_tool(
-                    ctx,
-                    loaded_skills,
-                    active_deferred_tools,
-                    current_turn,
-                    &name,
-                    &arguments,
-                    pre_context,
-                    last_assistant_message,
-                    cancel,
-                ) => output,
+                () = cancelled_or_pending(state.cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
+                output = run_single_tool(ctx, &mut state, &name, &arguments, pre_context) => output,
             }
         };
 
@@ -95,169 +100,6 @@ pub(super) async fn execute_tools(
     }
 
     Some(tool_results)
-}
-
-fn emit_tool_result(
-    ctx: &RunContext,
-    tool_results: &mut Vec<ContentBlock>,
-    call_id: String,
-    name: String,
-    output: ToolOutput,
-) -> bool {
-    if ctx
-        .tx
-        .send(AgentEvent::ToolResult {
-            call_id: call_id.clone(),
-            name,
-            content: output.content.clone(),
-            is_error: output.is_error,
-            display: output.display,
-        })
-        .is_err()
-    {
-        return false;
-    }
-
-    tool_results.push(ContentBlock::ToolResult {
-        call_id,
-        content: output.content,
-        is_error: output.is_error,
-    });
-    true
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal helper forwards per-turn state from execute_tools"
-)]
-async fn run_single_tool(
-    ctx: &RunContext,
-    loaded_skills: &mut HashSet<String>,
-    active_deferred_tools: &mut BTreeMap<String, usize>,
-    current_turn: usize,
-    name: &str,
-    arguments: &Value,
-    pre_context: Option<String>,
-    last_assistant_message: Option<&str>,
-    cancel: Option<&CancellationToken>,
-) -> ToolOutput {
-    if let Some(out) = check_tool_permission(ctx, name, arguments).await {
-        return out;
-    }
-
-    let injected_skills =
-        collect_matching_skills(&ctx.runtime.skills, loaded_skills, name, arguments);
-
-    let mut out = if name == LOAD_TOOL_SCHEMAS_NAME {
-        let (out, activated) = execute_load_tool_schemas(arguments, &ctx.runtime.tools);
-        for tool_name in activated {
-            active_deferred_tools.insert(tool_name, current_turn);
-        }
-        out
-    } else {
-        if ctx
-            .runtime
-            .tools
-            .get(name)
-            .is_some_and(|tool| tool.spec().deferred)
-        {
-            active_deferred_tools.insert(name.to_owned(), current_turn);
-        }
-        let tool_ctx = match cancel {
-            Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
-            None => ctx.runtime.tool_ctx.clone(),
-        };
-        match ctx
-            .runtime
-            .tools
-            .execute(&tool_ctx, name, arguments.clone())
-            .await
-        {
-            Ok(out) => out,
-            Err(err) => ToolOutput::error(err.to_string()),
-        }
-    };
-    record_explicit_skill_load(loaded_skills, name, arguments, out.is_error);
-
-    let post_context = if ctx.runtime.hooks.is_empty() {
-        None
-    } else {
-        let post_input = HookInput::post_tool_use(
-            &ctx.runtime.tool_ctx.cwd,
-            name,
-            arguments.clone(),
-            &out.content,
-            out.is_error,
-        )
-        .with_session_id(ctx.session_id())
-        .with_last_assistant_message(last_assistant_message.map(str::to_owned));
-        match ctx.runtime.hooks.run(&post_input).await {
-            HookOutcome::Allow { system_message, .. } => system_message,
-            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
-        }
-    };
-
-    if let Some(pre) = pre_context {
-        append_tool_context(&mut out.content, &pre);
-    }
-    if let Some(post) = post_context {
-        append_tool_context(&mut out.content, &post);
-    }
-    for skill_ctx in injected_skills {
-        append_tool_context(&mut out.content, &skill_ctx);
-    }
-    out
-}
-
-async fn run_pre_tool_hooks(
-    ctx: &RunContext,
-    name: &str,
-    arguments: &mut Value,
-) -> (Option<ToolOutput>, Option<String>) {
-    if ctx.runtime.hooks.is_empty() {
-        return (None, None);
-    }
-    let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone())
-        .with_session_id(ctx.session_id());
-    match ctx.runtime.hooks.run(&pre_input).await {
-        HookOutcome::Block { reason } => (
-            Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
-            None,
-        ),
-
-        HookOutcome::Allow {
-            system_message,
-            updated_input,
-        } => {
-            if let Some(updated) = updated_input {
-                *arguments = updated;
-            }
-            (None, system_message)
-        }
-
-        HookOutcome::Error { .. } => (None, None),
-    }
-}
-
-async fn check_tool_permission(
-    ctx: &RunContext,
-    tool_name: &str,
-    arguments: &Value,
-) -> Option<ToolOutput> {
-    let session_id = ctx.session_id();
-    let gate_ctx = PermissionGateContext {
-        cwd: &ctx.runtime.tool_ctx.cwd,
-        session_id: session_id.as_deref(),
-        hooks: &ctx.runtime.hooks,
-        handler: ctx.runtime.permission_handler.as_deref(),
-    };
-    let outcome = evaluate_tool_permission(&gate_ctx, tool_name, arguments, None).await;
-    match outcome.decision {
-        PermissionDecision::Allow => None,
-        decision @ (PermissionDecision::Deny | PermissionDecision::Ask) => Some(ToolOutput::error(
-            format_permission_denied(decision, outcome.reason.as_deref()),
-        )),
-    }
 }
 
 pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {
@@ -293,6 +135,165 @@ pub(super) fn inject_pinned_skills(
                 );
             }
         }
+    }
+}
+
+fn emit_tool_result(
+    ctx: &RunContext,
+    tool_results: &mut Vec<ContentBlock>,
+    call_id: String,
+    name: String,
+    output: ToolOutput,
+) -> bool {
+    if ctx
+        .tx
+        .send(AgentEvent::ToolResult {
+            call_id: call_id.clone(),
+            name,
+            content: output.content.clone(),
+            is_error: output.is_error,
+            display: output.display,
+        })
+        .is_err()
+    {
+        return false;
+    }
+
+    tool_results.push(ContentBlock::ToolResult {
+        call_id,
+        content: output.content,
+        is_error: output.is_error,
+    });
+    true
+}
+
+async fn run_pre_tool_hooks(
+    ctx: &RunContext,
+    name: &str,
+    arguments: &mut Value,
+) -> (Option<ToolOutput>, Option<String>) {
+    if ctx.runtime.hooks.is_empty() {
+        return (None, None);
+    }
+    let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone())
+        .with_session_id(ctx.session_id());
+    match ctx.runtime.hooks.run(&pre_input).await {
+        HookOutcome::Block { reason } => (
+            Some(ToolOutput::error(format!("Blocked by hook: {reason}"))),
+            None,
+        ),
+
+        HookOutcome::Allow {
+            system_message,
+            updated_input,
+        } => {
+            if let Some(updated) = updated_input {
+                *arguments = updated;
+            }
+            (None, system_message)
+        }
+
+        HookOutcome::Error { .. } => (None, None),
+    }
+}
+
+async fn run_single_tool(
+    ctx: &RunContext,
+    state: &mut ToolBatchState<'_>,
+    name: &str,
+    arguments: &Value,
+    pre_context: Option<String>,
+) -> ToolOutput {
+    if let Some(out) = check_tool_permission(ctx, name, arguments).await {
+        return out;
+    }
+
+    let injected_skills =
+        collect_matching_skills(&ctx.runtime.skills, state.loaded_skills, name, arguments);
+
+    let mut out = if name == LOAD_TOOL_SCHEMAS_NAME {
+        let (out, activated) = execute_load_tool_schemas(arguments, &ctx.runtime.tools);
+        for tool_name in activated {
+            state
+                .active_deferred_tools
+                .insert(tool_name, state.current_turn);
+        }
+        out
+    } else {
+        if ctx
+            .runtime
+            .tools
+            .get(name)
+            .is_some_and(|tool| tool.spec().deferred)
+        {
+            state
+                .active_deferred_tools
+                .insert(name.to_owned(), state.current_turn);
+        }
+        let tool_ctx = match state.cancel {
+            Some(token) => ctx.runtime.tool_ctx.clone().with_cancel(token.clone()),
+            None => ctx.runtime.tool_ctx.clone(),
+        };
+        match ctx
+            .runtime
+            .tools
+            .execute(&tool_ctx, name, arguments.clone())
+            .await
+        {
+            Ok(out) => out,
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
+    };
+    record_explicit_skill_load(state.loaded_skills, name, arguments, out.is_error);
+
+    let post_context = if ctx.runtime.hooks.is_empty() {
+        None
+    } else {
+        let post_input = HookInput::post_tool_use(
+            &ctx.runtime.tool_ctx.cwd,
+            name,
+            arguments.clone(),
+            &out.content,
+            out.is_error,
+        )
+        .with_session_id(ctx.session_id())
+        .with_last_assistant_message(state.last_assistant_message.map(str::to_owned));
+        match ctx.runtime.hooks.run(&post_input).await {
+            HookOutcome::Allow { system_message, .. } => system_message,
+            HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,
+        }
+    };
+
+    if let Some(pre) = pre_context {
+        append_tool_context(&mut out.content, &pre);
+    }
+    if let Some(post) = post_context {
+        append_tool_context(&mut out.content, &post);
+    }
+    for skill_ctx in injected_skills {
+        append_tool_context(&mut out.content, &skill_ctx);
+    }
+    out
+}
+
+async fn check_tool_permission(
+    ctx: &RunContext,
+    tool_name: &str,
+    arguments: &Value,
+) -> Option<ToolOutput> {
+    let session_id = ctx.session_id();
+    let gate_ctx = PermissionGateContext {
+        cwd: &ctx.runtime.tool_ctx.cwd,
+        session_id: session_id.as_deref(),
+        hooks: &ctx.runtime.hooks,
+        handler: ctx.runtime.permission_handler.as_deref(),
+    };
+    let outcome = evaluate_tool_permission(&gate_ctx, tool_name, arguments, None).await;
+    match outcome.decision {
+        PermissionDecision::Allow => None,
+        decision @ (PermissionDecision::Deny | PermissionDecision::Ask) => Some(ToolOutput::error(
+            format_permission_denied(decision, outcome.reason.as_deref()),
+        )),
     }
 }
 

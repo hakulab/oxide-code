@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
-use indoc::formatdoc;
+use indoc::{formatdoc, indoc};
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::Notify;
@@ -564,7 +564,7 @@ async fn invoke_command_forwards_session_context_render_and_opaque_view() {
         "tabs": [{
             "id": "overview",
             "label": "Overview",
-            "lines": [concat!("hello \x1b[1m", "world", "\x1b[0m")],
+            "lines": ["hello \x1b[1m world\x1b[0m"],
         }],
     });
     let reply_view = expected_view.clone();
@@ -1137,7 +1137,6 @@ async fn reentrant_host_callback_invokes_second_tool_call_without_deadlock() {
                 )
                 .await;
 
-                // Receive tool/call A.
                 let call_a = peer.read_message().await.unwrap();
                 assert_eq!(call_a["params"]["name"], "outer");
 
@@ -1150,7 +1149,6 @@ async fn reentrant_host_callback_invokes_second_tool_call_without_deadlock() {
                 }))
                 .await;
 
-                // Read messages until we have seen both tool/call B and the callback reply.
                 let mut call_b_replied = false;
                 let mut cb_reply: Option<Value> = None;
                 while !(call_b_replied && cb_reply.is_some()) {
@@ -1214,11 +1212,9 @@ async fn cancel_token_sends_cancel_request_ignores_late_response_and_keeps_trans
             assert_eq!(cancel["params"]["id"], call_id);
             assert!(cancel.get("id").is_none());
 
-            // Late response for the cancelled request must be ignored.
             peer.respond_ok(&call_id, json!({ "content": "stale" }))
                 .await;
 
-            // Next request should succeed normally.
             let next = peer.read_message().await.unwrap();
             assert_eq!(next["params"]["name"], "follow_up");
             peer.respond_ok(&next["id"], json!({ "content": "fresh" }))
@@ -1432,14 +1428,19 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
 
 #[test]
 fn resolve_plugin_binary_in_prefers_exe_dir_skips_relative_path_and_checks_exec_bit() {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let exe_dir = tempfile::tempdir().expect("exe dir");
     let path_dir = tempfile::tempdir().expect("path dir");
 
     let write_bin = |dir: &std::path::Path, name: &str, mode: u32| {
         let path = dir.join(name);
-        std::fs::write(&path, "#!/bin/sh\nexit 0\n").expect("write stub");
+        std::fs::write(
+            &path,
+            indoc! {"
+                #!/bin/sh
+                exit 0
+            "},
+        )
+        .expect("write stub");
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).expect("chmod");
         path
     };
@@ -1481,112 +1482,6 @@ fn resolve_plugin_binary_in_prefers_exe_dir_skips_relative_path_and_checks_exec_
         resolve_plugin_binary("ox-plugin-definitely-nonexistent-xyz"),
         None
     );
-}
-
-struct RecordingCallback {
-    calls: StdMutex<Vec<(String, Value)>>,
-}
-
-impl RecordingCallback {
-    fn new() -> Self {
-        Self {
-            calls: StdMutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl HostCallback for RecordingCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((method.to_owned(), params.clone()));
-        match method {
-            "ui/confirm" => Ok(json!({ "confirmed": true })),
-
-            _ => Err(RpcError::method_not_found(method)),
-        }
-    }
-}
-
-struct StandardizedCallback {
-    notifications: StdMutex<Vec<HostLogParams>>,
-    permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
-}
-
-impl StandardizedCallback {
-    fn new() -> Self {
-        Self {
-            notifications: StdMutex::new(Vec::new()),
-            permission_requests: StdMutex::new(Vec::new()),
-        }
-    }
-}
-
-#[async_trait]
-impl HostCallback for StandardizedCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        match HostRequest::parse(method, params)? {
-            Some(HostRequest::AskPermission(req)) => {
-                self.permission_requests.lock().unwrap().push(req);
-                let reply = HostAskPermissionResult {
-                    decision: PermissionDecision::Allow,
-                    reason: Some("approved by test host".into()),
-                };
-                Ok(serde_json::to_value(reply).unwrap())
-            }
-
-            _ => Err(RpcError::method_not_found(method)),
-        }
-    }
-
-    async fn handle_notification(&self, method: &str, params: Value) {
-        if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
-            self.notifications.lock().unwrap().push(log);
-        }
-    }
-}
-
-struct ReentrantCallback {
-    client: OnceLock<Arc<PluginClient>>,
-}
-
-impl ReentrantCallback {
-    fn new() -> Self {
-        Self {
-            client: OnceLock::new(),
-        }
-    }
-
-    fn set_client(&self, client: Arc<PluginClient>) {
-        assert!(self.client.set(client).is_ok(), "client already set");
-    }
-}
-
-#[async_trait]
-impl HostCallback for ReentrantCallback {
-    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-        match HostRequest::parse(method, params)? {
-            Some(HostRequest::InvokeTool(req)) => {
-                let client = self
-                    .client
-                    .get()
-                    .ok_or_else(|| RpcError::internal_error("client not initialized"))?;
-                let out = client
-                    .call_tool(&req.name, req.arguments, ToolCallOptions::default())
-                    .await
-                    .map_err(|err| RpcError::internal_error(err.to_string()))?;
-                Ok(serde_json::to_value(HostInvokeToolResult {
-                    content: out.content,
-                    is_error: out.is_error,
-                })
-                .unwrap())
-            }
-
-            _ => Err(RpcError::method_not_found(method)),
-        }
-    }
 }
 
 #[tokio::test]
@@ -2197,4 +2092,110 @@ fn write_restart_script(dir: &Path, name: &str, body: &str) -> PathBuf {
     perms.set_mode(0o755);
     std::fs::set_permissions(&path, perms).expect("chmod script");
     path
+}
+
+struct RecordingCallback {
+    calls: StdMutex<Vec<(String, Value)>>,
+}
+
+impl RecordingCallback {
+    fn new() -> Self {
+        Self {
+            calls: StdMutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl HostCallback for RecordingCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), params.clone()));
+        match method {
+            "ui/confirm" => Ok(json!({ "confirmed": true })),
+
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+}
+
+struct StandardizedCallback {
+    notifications: StdMutex<Vec<HostLogParams>>,
+    permission_requests: StdMutex<Vec<HostAskPermissionParams>>,
+}
+
+impl StandardizedCallback {
+    fn new() -> Self {
+        Self {
+            notifications: StdMutex::new(Vec::new()),
+            permission_requests: StdMutex::new(Vec::new()),
+        }
+    }
+}
+
+#[async_trait]
+impl HostCallback for StandardizedCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match HostRequest::parse(method, params)? {
+            Some(HostRequest::AskPermission(req)) => {
+                self.permission_requests.lock().unwrap().push(req);
+                let reply = HostAskPermissionResult {
+                    decision: PermissionDecision::Allow,
+                    reason: Some("approved by test host".into()),
+                };
+                Ok(serde_json::to_value(reply).unwrap())
+            }
+
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
+
+    async fn handle_notification(&self, method: &str, params: Value) {
+        if let Ok(Some(HostRequest::Log(log))) = HostRequest::parse(method, params) {
+            self.notifications.lock().unwrap().push(log);
+        }
+    }
+}
+
+struct ReentrantCallback {
+    client: OnceLock<Arc<PluginClient>>,
+}
+
+impl ReentrantCallback {
+    fn new() -> Self {
+        Self {
+            client: OnceLock::new(),
+        }
+    }
+
+    fn set_client(&self, client: Arc<PluginClient>) {
+        assert!(self.client.set(client).is_ok(), "client already set");
+    }
+}
+
+#[async_trait]
+impl HostCallback for ReentrantCallback {
+    async fn handle_request(&self, method: &str, params: Value) -> Result<Value, RpcError> {
+        match HostRequest::parse(method, params)? {
+            Some(HostRequest::InvokeTool(req)) => {
+                let client = self
+                    .client
+                    .get()
+                    .ok_or_else(|| RpcError::internal_error("client not initialized"))?;
+                let out = client
+                    .call_tool(&req.name, req.arguments, ToolCallOptions::default())
+                    .await
+                    .map_err(|err| RpcError::internal_error(err.to_string()))?;
+                Ok(serde_json::to_value(HostInvokeToolResult {
+                    content: out.content,
+                    is_error: out.is_error,
+                })
+                .unwrap())
+            }
+
+            _ => Err(RpcError::method_not_found(method)),
+        }
+    }
 }

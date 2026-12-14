@@ -27,498 +27,6 @@ use crate::tui::{
     ViewTab,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct SchemaBreakingChange {
-    path: String,
-    reason: String,
-}
-
-impl fmt::Display for SchemaBreakingChange {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.path, self.reason)
-    }
-}
-
-fn insert_schema<T: JsonSchema>(map: &mut BTreeMap<String, Value>, name: &str) {
-    let schema = schemars::schema_for!(T);
-    let value = serde_json::to_value(schema).expect("serialize JSON schema");
-    _ = map.insert(name.to_owned(), value);
-}
-
-fn current_v1_wire_schema() -> Value {
-    let mut schemas = BTreeMap::new();
-
-    insert_schema::<AttachmentConvertParams>(&mut schemas, "AttachmentConvertParams");
-    insert_schema::<AttachmentConvertResult>(&mut schemas, "AttachmentConvertResult");
-    insert_schema::<CommandInvokeParams>(&mut schemas, "CommandInvokeParams");
-    insert_schema::<CommandListResult>(&mut schemas, "CommandListResult");
-    insert_schema::<CompactionRpcParams>(&mut schemas, "CompactionRpcParams");
-    insert_schema::<CompactionRpcResult>(&mut schemas, "CompactionRpcResult");
-    insert_schema::<HookErrorPolicy>(&mut schemas, "HookErrorPolicy");
-    insert_schema::<HookEvent>(&mut schemas, "HookEvent");
-    insert_schema::<HookSpecificOutput>(&mut schemas, "HookSpecificOutput");
-    insert_schema::<HostAskPermissionParams>(&mut schemas, "HostAskPermissionParams");
-    insert_schema::<HostAskPermissionResult>(&mut schemas, "HostAskPermissionResult");
-    insert_schema::<HostCapabilities>(&mut schemas, "HostCapabilities");
-    insert_schema::<HostCompleteParams>(&mut schemas, "HostCompleteParams");
-    insert_schema::<HostCompleteResult>(&mut schemas, "HostCompleteResult");
-    insert_schema::<HostInvokeToolParams>(&mut schemas, "HostInvokeToolParams");
-    insert_schema::<HostInvokeToolResult>(&mut schemas, "HostInvokeToolResult");
-    insert_schema::<HostListPeersParams>(&mut schemas, "HostListPeersParams");
-    insert_schema::<HostListPeersResult>(&mut schemas, "HostListPeersResult");
-    insert_schema::<HostLogLevel>(&mut schemas, "HostLogLevel");
-    insert_schema::<HostLogParams>(&mut schemas, "HostLogParams");
-    insert_schema::<HostSendMessageParams>(&mut schemas, "HostSendMessageParams");
-    insert_schema::<HostSendMessageResult>(&mut schemas, "HostSendMessageResult");
-    insert_schema::<InitializeParams>(&mut schemas, "InitializeParams");
-    insert_schema::<InputModality>(&mut schemas, "InputModality");
-    insert_schema::<PeerSessionInfo>(&mut schemas, "PeerSessionInfo");
-    insert_schema::<PermissionDecision>(&mut schemas, "PermissionDecision");
-    insert_schema::<PluginCapabilities>(&mut schemas, "PluginCapabilities");
-    insert_schema::<PluginCommand>(&mut schemas, "PluginCommand");
-    insert_schema::<PluginCommandArg>(&mut schemas, "PluginCommandArg");
-    insert_schema::<PluginCommandContext>(&mut schemas, "PluginCommandContext");
-    insert_schema::<PluginCommandOutput>(&mut schemas, "PluginCommandOutput");
-    insert_schema::<PluginCommandOutputMode>(&mut schemas, "PluginCommandOutputMode");
-    insert_schema::<PluginConfig>(&mut schemas, "PluginConfig");
-    insert_schema::<PluginHint>(&mut schemas, "PluginHint");
-    insert_schema::<PluginHookResult>(&mut schemas, "PluginHookResult");
-    insert_schema::<PluginHookSubscription>(&mut schemas, "PluginHookSubscription");
-    insert_schema::<PluginManifest>(&mut schemas, "PluginManifest");
-    insert_schema::<PromptSection>(&mut schemas, "PromptSection");
-    insert_schema::<PromptSectionsParams>(&mut schemas, "PromptSectionsParams");
-    insert_schema::<PromptSectionsResult>(&mut schemas, "PromptSectionsResult");
-    insert_schema::<PromptWaitKind>(&mut schemas, "PromptWaitKind");
-    insert_schema::<ReasoningEffort>(&mut schemas, "ReasoningEffort");
-    insert_schema::<SessionContextSnapshot>(&mut schemas, "SessionContextSnapshot");
-    insert_schema::<ToolCallParams>(&mut schemas, "ToolCallParams");
-    insert_schema::<ToolCallResult>(&mut schemas, "ToolCallResult");
-    insert_schema::<ToolDefinition>(&mut schemas, "ToolDefinition");
-
-    insert_schema::<DisplayBlock>(&mut schemas, "DisplayBlock");
-    insert_schema::<DisplayField>(&mut schemas, "DisplayField");
-    insert_schema::<ToolDisplay>(&mut schemas, "ToolDisplay");
-
-    insert_schema::<AnsiPalette>(&mut schemas, "AnsiPalette");
-    insert_schema::<ContextInput>(&mut schemas, "ContextInput");
-    insert_schema::<GlyphsInput>(&mut schemas, "GlyphsInput");
-    insert_schema::<ModelInput>(&mut schemas, "ModelInput");
-    insert_schema::<PluginThemeInput>(&mut schemas, "PluginThemeInput");
-    insert_schema::<PluginViewPayload>(&mut schemas, "PluginViewPayload");
-    insert_schema::<RenderContextInput>(&mut schemas, "RenderContextInput");
-    insert_schema::<StatusLineInput>(&mut schemas, "StatusLineInput");
-    insert_schema::<StatusLineOutput>(&mut schemas, "StatusLineOutput");
-    insert_schema::<ThemeInput>(&mut schemas, "ThemeInput");
-    insert_schema::<ThemeStyle>(&mut schemas, "ThemeStyle");
-    insert_schema::<ViewFilter>(&mut schemas, "ViewFilter");
-    insert_schema::<ViewTab>(&mut schemas, "ViewTab");
-
-    serde_json::to_value(schemas).expect("serialize v1 schema map")
-}
-
-fn check_schema_compatibility(golden: &Value, current: &Value) -> Vec<SchemaBreakingChange> {
-    let mut changes = Vec::new();
-    let Some(golden_map) = golden.as_object() else {
-        changes.push(SchemaBreakingChange {
-            path: "$".into(),
-            reason: "golden wire schema root must be a JSON object".into(),
-        });
-        return changes;
-    };
-    let Some(current_map) = current.as_object() else {
-        changes.push(SchemaBreakingChange {
-            path: "$".into(),
-            reason: "current wire schema root must be a JSON object".into(),
-        });
-        return changes;
-    };
-
-    for (dto_name, golden_schema) in golden_map {
-        let Some(current_schema) = current_map.get(dto_name) else {
-            changes.push(SchemaBreakingChange {
-                path: dto_name.clone(),
-                reason: "removed DTO".into(),
-            });
-            continue;
-        };
-
-        let mut ctx =
-            SchemaCompareCtx::new(extract_defs(golden_schema), extract_defs(current_schema));
-        ctx.compare(dto_name, golden_schema, current_schema);
-        changes.extend(ctx.changes);
-    }
-
-    changes
-}
-
-fn extract_defs(root: &Value) -> Option<&serde_json::Map<String, Value>> {
-    root.get("$defs")
-        .or_else(|| root.get("definitions"))
-        .and_then(Value::as_object)
-}
-
-fn resolve_ref<'a>(
-    schema: &'a Value,
-    defs: Option<&'a serde_json::Map<String, Value>>,
-) -> (&'a Value, Option<&'a str>) {
-    let Some(ref_str) = schema.get("$ref").and_then(Value::as_str) else {
-        return (schema, None);
-    };
-    let def_name = ref_str
-        .strip_prefix("#/$defs/")
-        .or_else(|| ref_str.strip_prefix("#/definitions/"));
-    if let (Some(name), Some(map)) = (def_name, defs)
-        && let Some(target) = map.get(name)
-    {
-        return (target, Some(ref_str));
-    }
-    (schema, Some(ref_str))
-}
-
-fn is_unconstrained_schema(schema: &Value) -> bool {
-    match schema {
-        Value::Bool(true) => true,
-        Value::Object(obj) => {
-            !obj.contains_key("type")
-                && !obj.contains_key("const")
-                && !obj.contains_key("enum")
-                && !obj.contains_key("oneOf")
-                && !obj.contains_key("anyOf")
-                && !obj.contains_key("properties")
-                && !obj.contains_key("$ref")
-        }
-        _ => false,
-    }
-}
-
-fn is_null_schema(schema: &Value) -> bool {
-    schema.get("type").and_then(Value::as_str) == Some("null")
-}
-
-fn unwrap_nullable_union(schema: &Value) -> Option<&Value> {
-    let branches = schema
-        .get("anyOf")
-        .or_else(|| schema.get("oneOf"))
-        .and_then(Value::as_array)?;
-    if branches.len() != 2 {
-        return None;
-    }
-    if is_null_schema(&branches[0]) && !is_null_schema(&branches[1]) {
-        Some(&branches[1])
-    } else if is_null_schema(&branches[1]) && !is_null_schema(&branches[0]) {
-        Some(&branches[0])
-    } else {
-        None
-    }
-}
-
-fn schema_types(schema: &Value) -> Option<BTreeSet<String>> {
-    match schema.get("type") {
-        Some(Value::String(ty)) => Some(BTreeSet::from([ty.clone()])),
-        Some(Value::Array(arr)) => {
-            let set: BTreeSet<String> = arr
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
-            (!set.is_empty()).then_some(set)
-        }
-        _ => None,
-    }
-}
-
-fn union_variant_discriminator(variant: &Value) -> Option<String> {
-    if let Some(const_val) = variant.get("const") {
-        return Some(format!("const:{const_val}"));
-    }
-    if let Some(enum_arr) = variant.get("enum").and_then(Value::as_array)
-        && enum_arr.len() == 1
-    {
-        return Some(format!("const:{}", enum_arr[0]));
-    }
-    if let Some(props) = variant.get("properties").and_then(Value::as_object)
-        && let Some(type_prop) = props.get("type")
-    {
-        if let Some(tag) = type_prop.get("const").and_then(Value::as_str) {
-            return Some(format!("tag:{tag}"));
-        }
-        if let Some(arr) = type_prop.get("enum").and_then(Value::as_array)
-            && arr.len() == 1
-            && let Some(tag) = arr[0].as_str()
-        {
-            return Some(format!("tag:{tag}"));
-        }
-    }
-    None
-}
-
-fn current_allows_literal(current: &Value, expected: &Value) -> bool {
-    if is_unconstrained_schema(current) {
-        return true;
-    }
-    if current.get("const") == Some(expected) {
-        return true;
-    }
-    if let Some(enum_arr) = current.get("enum").and_then(Value::as_array)
-        && enum_arr.contains(expected)
-    {
-        return true;
-    }
-    if let Some(branches) = current
-        .get("oneOf")
-        .or_else(|| current.get("anyOf"))
-        .and_then(Value::as_array)
-    {
-        return branches
-            .iter()
-            .any(|branch| current_allows_literal(branch, expected));
-    }
-    false
-}
-
-fn current_allows_unconstrained_type(current: &Value, ty: &str) -> bool {
-    if is_unconstrained_schema(current) {
-        return true;
-    }
-    if current.get("enum").is_none()
-        && current.get("const").is_none()
-        && schema_types(current).is_some_and(|types| types.contains(ty))
-    {
-        return true;
-    }
-    if let Some(branches) = current
-        .get("oneOf")
-        .or_else(|| current.get("anyOf"))
-        .and_then(Value::as_array)
-    {
-        return branches
-            .iter()
-            .any(|branch| current_allows_unconstrained_type(branch, ty));
-    }
-    false
-}
-
-struct SchemaCompareCtx<'a> {
-    g_defs: Option<&'a serde_json::Map<String, Value>>,
-    c_defs: Option<&'a serde_json::Map<String, Value>>,
-    visited: BTreeSet<(String, String)>,
-    changes: Vec<SchemaBreakingChange>,
-}
-
-impl<'a> SchemaCompareCtx<'a> {
-    fn new(
-        g_defs: Option<&'a serde_json::Map<String, Value>>,
-        c_defs: Option<&'a serde_json::Map<String, Value>>,
-    ) -> Self {
-        Self {
-            g_defs,
-            c_defs,
-            visited: BTreeSet::new(),
-            changes: Vec::new(),
-        }
-    }
-
-    fn push(&mut self, path: impl Into<String>, reason: impl Into<String>) {
-        self.changes.push(SchemaBreakingChange {
-            path: path.into(),
-            reason: reason.into(),
-        });
-    }
-
-    fn compare(&mut self, path: &str, golden_raw: &Value, current_raw: &Value) {
-        let (golden, g_ref) = resolve_ref(golden_raw, self.g_defs);
-        let (current, c_ref) = resolve_ref(current_raw, self.c_defs);
-
-        if let (Some(gr), Some(cr)) = (g_ref, c_ref)
-            && !self.visited.insert((gr.to_owned(), cr.to_owned()))
-        {
-            return;
-        }
-        if is_unconstrained_schema(current) {
-            return;
-        }
-
-        match (
-            unwrap_nullable_union(golden),
-            unwrap_nullable_union(current),
-        ) {
-            (Some(g_inner), Some(c_inner)) => {
-                self.compare(path, g_inner, c_inner);
-                return;
-            }
-            (None, Some(c_inner)) => {
-                self.compare(path, golden, c_inner);
-                return;
-            }
-            (Some(g_inner), None) => {
-                if !schema_types(current).is_some_and(|t| t.contains("null")) {
-                    self.push(path, "narrowed nullable schema to non-nullable");
-                }
-                self.compare(path, g_inner, current);
-                return;
-            }
-            (None, None) => {}
-        }
-
-        self.compare_scalar_constraints(path, golden, current);
-        self.compare_object_and_collections(path, golden, current);
-        self.compare_unions(path, golden, current);
-    }
-
-    fn compare_scalar_constraints(&mut self, path: &str, golden: &Value, current: &Value) {
-        if golden.get("additionalProperties") != Some(&Value::Bool(false))
-            && current.get("additionalProperties") == Some(&Value::Bool(false))
-        {
-            self.push(path, "introduced `additionalProperties: false`");
-        }
-
-        if let Some(g_const) = golden.get("const")
-            && !current_allows_literal(current, g_const)
-        {
-            self.push(path, format!("removed const discriminator {g_const}"));
-        }
-
-        if let Some(g_enum) = golden.get("enum").and_then(Value::as_array) {
-            for val in g_enum {
-                if !current_allows_literal(current, val) {
-                    self.push(path, format!("removed enum value {val}"));
-                }
-            }
-        }
-
-        if let Some(g_types) = schema_types(golden) {
-            let golden_has_literal_restriction =
-                golden.get("const").is_some() || golden.get("enum").is_some();
-            if golden_has_literal_restriction {
-                if let Some(c_types) = schema_types(current) {
-                    for ty in &g_types {
-                        if !c_types.contains(ty) {
-                            self.push(
-                                path,
-                                format!(
-                                    "incompatible or narrowed type: golden allowed `{ty}`, current allows {c_types:?}"
-                                ),
-                            );
-                        }
-                    }
-                }
-            } else {
-                for ty in &g_types {
-                    if !current_allows_unconstrained_type(current, ty) {
-                        self.push(
-                            path,
-                            format!(
-                                "incompatible or narrowed type: golden allowed unconstrained `{ty}`, current narrows or omits it"
-                            ),
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    fn compare_object_and_collections(&mut self, path: &str, golden: &Value, current: &Value) {
-        if let Some(g_props) = golden.get("properties").and_then(Value::as_object) {
-            let c_props = current.get("properties").and_then(Value::as_object);
-            for (prop_name, g_prop) in g_props {
-                let prop_path = format!("{path}.{prop_name}");
-                let Some(c_prop) = c_props.and_then(|map| map.get(prop_name)) else {
-                    self.push(prop_path, "removed property");
-                    continue;
-                };
-                self.compare(&prop_path, g_prop, c_prop);
-            }
-        }
-
-        let g_required: BTreeSet<&str> = golden
-            .get("required")
-            .and_then(Value::as_array)
-            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-            .unwrap_or_default();
-        if let Some(c_req_arr) = current.get("required").and_then(Value::as_array) {
-            for req in c_req_arr.iter().filter_map(Value::as_str) {
-                if !g_required.contains(req) {
-                    self.push(format!("{path}.{req}"), "newly required property");
-                }
-            }
-        }
-
-        if let (Some(g_items), Some(c_items)) = (golden.get("items"), current.get("items")) {
-            self.compare(&format!("{path}[]"), g_items, c_items);
-        }
-        if let Some(g_prefix) = golden.get("prefixItems").and_then(Value::as_array) {
-            match current.get("prefixItems").and_then(Value::as_array) {
-                Some(c_prefix) if c_prefix.len() == g_prefix.len() => {
-                    for (idx, (g_item, c_item)) in g_prefix.iter().zip(c_prefix.iter()).enumerate()
-                    {
-                        self.compare(&format!("{path}[{idx}]"), g_item, c_item);
-                    }
-                }
-                _ => self.push(path, "incompatible tuple `prefixItems` shape"),
-            }
-        }
-
-        if let (Some(g_add), Some(c_add)) = (
-            golden.get("additionalProperties").filter(|v| v.is_object()),
-            current
-                .get("additionalProperties")
-                .filter(|v| v.is_object()),
-        ) {
-            self.compare(&format!("{path}.*"), g_add, c_add);
-        }
-    }
-
-    fn compare_unions(&mut self, path: &str, golden: &Value, current: &Value) {
-        for keyword in ["oneOf", "anyOf"] {
-            let Some(g_variants) = golden.get(keyword).and_then(Value::as_array) else {
-                continue;
-            };
-            let Some(c_variants) = current
-                .get(keyword)
-                .or_else(|| current.get("oneOf"))
-                .or_else(|| current.get("anyOf"))
-                .and_then(Value::as_array)
-            else {
-                self.push(path, format!("removed `{keyword}` union"));
-                continue;
-            };
-
-            for (idx, g_var) in g_variants.iter().enumerate() {
-                if let Some(disc) = union_variant_discriminator(g_var) {
-                    let matched = c_variants
-                        .iter()
-                        .find(|c_var| union_variant_discriminator(c_var).as_deref() == Some(&disc));
-                    let Some(c_var) = matched else {
-                        self.push(
-                            format!("{path}<{disc}>"),
-                            format!("removed union variant `{disc}`"),
-                        );
-                        continue;
-                    };
-                    self.compare(&format!("{path}<{disc}>"), g_var, c_var);
-                } else {
-                    let any_compatible = c_variants.iter().any(|c_var| {
-                        let mut probe = SchemaCompareCtx {
-                            g_defs: self.g_defs,
-                            c_defs: self.c_defs,
-                            visited: self.visited.clone(),
-                            changes: Vec::new(),
-                        };
-                        probe.compare(&format!("{path}[{idx}]"), g_var, c_var);
-                        probe.changes.is_empty()
-                    });
-                    if !any_compatible {
-                        self.push(
-                            format!("{path}[{idx}]"),
-                            "removed or incompatible union variant",
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[test]
 fn wire_schema_matches_golden() {
     let golden_path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("schemas/v1/wire-schema.json");
@@ -529,7 +37,7 @@ fn wire_schema_matches_golden() {
     if !golden_path.exists() {
         assert!(
             update || force_update,
-            "missing golden wire schema at {}. Re-run with UPDATE_WIRE_SCHEMA=1 to generate it",
+            "missing golden wire schema at {}. Re-run with UPDATE_WIRE_SCHEMA=1 to generate it.",
             golden_path.display()
         );
         if let Some(parent) = golden_path.parent() {
@@ -651,22 +159,6 @@ fn negotiate_protocol_handles_explicit_supported_legacy_and_mismatches() {
             host_versions: vec![2],
             plugin_versions: vec![PROTOCOL_VERSION],
         })
-    );
-}
-
-fn assert_tolerates_unknown<T: DeserializeOwned>(name: &str, mut value: Value) {
-    let obj = value
-        .as_object_mut()
-        .expect("test fixture must be a JSON object");
-    _ = obj.insert(
-        "_future_unknown_field".into(),
-        json!({ "nested": [1, "two", true] }),
-    );
-    let result = serde_json::from_value::<T>(value);
-    assert!(
-        result.is_ok(),
-        "DTO `{name}` rejected unknown field: {:?}",
-        result.err()
     );
 }
 
@@ -919,4 +411,512 @@ fn check_schema_compatibility_allows_additive_and_rejects_breaking_changes() {
             "breaking case `{label}` must fail compatibility check"
         );
     }
+}
+
+fn current_v1_wire_schema() -> Value {
+    let mut schemas = BTreeMap::new();
+
+    insert_schema::<AttachmentConvertParams>(&mut schemas, "AttachmentConvertParams");
+    insert_schema::<AttachmentConvertResult>(&mut schemas, "AttachmentConvertResult");
+    insert_schema::<CommandInvokeParams>(&mut schemas, "CommandInvokeParams");
+    insert_schema::<CommandListResult>(&mut schemas, "CommandListResult");
+    insert_schema::<CompactionRpcParams>(&mut schemas, "CompactionRpcParams");
+    insert_schema::<CompactionRpcResult>(&mut schemas, "CompactionRpcResult");
+    insert_schema::<HookErrorPolicy>(&mut schemas, "HookErrorPolicy");
+    insert_schema::<HookEvent>(&mut schemas, "HookEvent");
+    insert_schema::<HookSpecificOutput>(&mut schemas, "HookSpecificOutput");
+    insert_schema::<HostAskPermissionParams>(&mut schemas, "HostAskPermissionParams");
+    insert_schema::<HostAskPermissionResult>(&mut schemas, "HostAskPermissionResult");
+    insert_schema::<HostCapabilities>(&mut schemas, "HostCapabilities");
+    insert_schema::<HostCompleteParams>(&mut schemas, "HostCompleteParams");
+    insert_schema::<HostCompleteResult>(&mut schemas, "HostCompleteResult");
+    insert_schema::<HostInvokeToolParams>(&mut schemas, "HostInvokeToolParams");
+    insert_schema::<HostInvokeToolResult>(&mut schemas, "HostInvokeToolResult");
+    insert_schema::<HostListPeersParams>(&mut schemas, "HostListPeersParams");
+    insert_schema::<HostListPeersResult>(&mut schemas, "HostListPeersResult");
+    insert_schema::<HostLogLevel>(&mut schemas, "HostLogLevel");
+    insert_schema::<HostLogParams>(&mut schemas, "HostLogParams");
+    insert_schema::<HostSendMessageParams>(&mut schemas, "HostSendMessageParams");
+    insert_schema::<HostSendMessageResult>(&mut schemas, "HostSendMessageResult");
+    insert_schema::<InitializeParams>(&mut schemas, "InitializeParams");
+    insert_schema::<InputModality>(&mut schemas, "InputModality");
+    insert_schema::<PeerSessionInfo>(&mut schemas, "PeerSessionInfo");
+    insert_schema::<PermissionDecision>(&mut schemas, "PermissionDecision");
+    insert_schema::<PluginCapabilities>(&mut schemas, "PluginCapabilities");
+    insert_schema::<PluginCommand>(&mut schemas, "PluginCommand");
+    insert_schema::<PluginCommandArg>(&mut schemas, "PluginCommandArg");
+    insert_schema::<PluginCommandContext>(&mut schemas, "PluginCommandContext");
+    insert_schema::<PluginCommandOutput>(&mut schemas, "PluginCommandOutput");
+    insert_schema::<PluginCommandOutputMode>(&mut schemas, "PluginCommandOutputMode");
+    insert_schema::<PluginConfig>(&mut schemas, "PluginConfig");
+    insert_schema::<PluginHint>(&mut schemas, "PluginHint");
+    insert_schema::<PluginHookResult>(&mut schemas, "PluginHookResult");
+    insert_schema::<PluginHookSubscription>(&mut schemas, "PluginHookSubscription");
+    insert_schema::<PluginManifest>(&mut schemas, "PluginManifest");
+    insert_schema::<PromptSection>(&mut schemas, "PromptSection");
+    insert_schema::<PromptSectionsParams>(&mut schemas, "PromptSectionsParams");
+    insert_schema::<PromptSectionsResult>(&mut schemas, "PromptSectionsResult");
+    insert_schema::<PromptWaitKind>(&mut schemas, "PromptWaitKind");
+    insert_schema::<ReasoningEffort>(&mut schemas, "ReasoningEffort");
+    insert_schema::<SessionContextSnapshot>(&mut schemas, "SessionContextSnapshot");
+    insert_schema::<ToolCallParams>(&mut schemas, "ToolCallParams");
+    insert_schema::<ToolCallResult>(&mut schemas, "ToolCallResult");
+    insert_schema::<ToolDefinition>(&mut schemas, "ToolDefinition");
+
+    insert_schema::<DisplayBlock>(&mut schemas, "DisplayBlock");
+    insert_schema::<DisplayField>(&mut schemas, "DisplayField");
+    insert_schema::<ToolDisplay>(&mut schemas, "ToolDisplay");
+
+    insert_schema::<AnsiPalette>(&mut schemas, "AnsiPalette");
+    insert_schema::<ContextInput>(&mut schemas, "ContextInput");
+    insert_schema::<GlyphsInput>(&mut schemas, "GlyphsInput");
+    insert_schema::<ModelInput>(&mut schemas, "ModelInput");
+    insert_schema::<PluginThemeInput>(&mut schemas, "PluginThemeInput");
+    insert_schema::<PluginViewPayload>(&mut schemas, "PluginViewPayload");
+    insert_schema::<RenderContextInput>(&mut schemas, "RenderContextInput");
+    insert_schema::<StatusLineInput>(&mut schemas, "StatusLineInput");
+    insert_schema::<StatusLineOutput>(&mut schemas, "StatusLineOutput");
+    insert_schema::<ThemeInput>(&mut schemas, "ThemeInput");
+    insert_schema::<ThemeStyle>(&mut schemas, "ThemeStyle");
+    insert_schema::<ViewFilter>(&mut schemas, "ViewFilter");
+    insert_schema::<ViewTab>(&mut schemas, "ViewTab");
+
+    serde_json::to_value(schemas).expect("serialize v1 schema map")
+}
+
+fn insert_schema<T: JsonSchema>(map: &mut BTreeMap<String, Value>, name: &str) {
+    let schema = schemars::schema_for!(T);
+    let value = serde_json::to_value(schema).expect("serialize JSON schema");
+    _ = map.insert(name.to_owned(), value);
+}
+
+fn check_schema_compatibility(golden: &Value, current: &Value) -> Vec<SchemaBreakingChange> {
+    let mut changes = Vec::new();
+    let Some(golden_map) = golden.as_object() else {
+        changes.push(SchemaBreakingChange {
+            path: "$".into(),
+            reason: "golden wire schema root must be a JSON object".into(),
+        });
+        return changes;
+    };
+    let Some(current_map) = current.as_object() else {
+        changes.push(SchemaBreakingChange {
+            path: "$".into(),
+            reason: "current wire schema root must be a JSON object".into(),
+        });
+        return changes;
+    };
+
+    for (dto_name, golden_schema) in golden_map {
+        let Some(current_schema) = current_map.get(dto_name) else {
+            changes.push(SchemaBreakingChange {
+                path: dto_name.clone(),
+                reason: "removed DTO".into(),
+            });
+            continue;
+        };
+
+        let mut ctx =
+            SchemaCompareCtx::new(extract_defs(golden_schema), extract_defs(current_schema));
+        ctx.compare(dto_name, golden_schema, current_schema);
+        changes.extend(ctx.changes);
+    }
+
+    changes
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SchemaBreakingChange {
+    path: String,
+    reason: String,
+}
+
+impl fmt::Display for SchemaBreakingChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.reason)
+    }
+}
+
+struct SchemaCompareCtx<'a> {
+    g_defs: Option<&'a serde_json::Map<String, Value>>,
+    c_defs: Option<&'a serde_json::Map<String, Value>>,
+    visited: BTreeSet<(String, String)>,
+    changes: Vec<SchemaBreakingChange>,
+}
+
+impl<'a> SchemaCompareCtx<'a> {
+    fn new(
+        g_defs: Option<&'a serde_json::Map<String, Value>>,
+        c_defs: Option<&'a serde_json::Map<String, Value>>,
+    ) -> Self {
+        Self {
+            g_defs,
+            c_defs,
+            visited: BTreeSet::new(),
+            changes: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, path: impl Into<String>, reason: impl Into<String>) {
+        self.changes.push(SchemaBreakingChange {
+            path: path.into(),
+            reason: reason.into(),
+        });
+    }
+
+    fn compare(&mut self, path: &str, golden_raw: &Value, current_raw: &Value) {
+        let (golden, g_ref) = resolve_ref(golden_raw, self.g_defs);
+        let (current, c_ref) = resolve_ref(current_raw, self.c_defs);
+
+        if let (Some(gr), Some(cr)) = (g_ref, c_ref)
+            && !self.visited.insert((gr.to_owned(), cr.to_owned()))
+        {
+            return;
+        }
+        if is_unconstrained_schema(current) {
+            return;
+        }
+
+        match (
+            unwrap_nullable_union(golden),
+            unwrap_nullable_union(current),
+        ) {
+            (Some(g_inner), Some(c_inner)) => {
+                self.compare(path, g_inner, c_inner);
+                return;
+            }
+            (None, Some(c_inner)) => {
+                self.compare(path, golden, c_inner);
+                return;
+            }
+            (Some(g_inner), None) => {
+                if !schema_types(current).is_some_and(|t| t.contains("null")) {
+                    self.push(path, "narrowed nullable schema to non-nullable");
+                }
+                self.compare(path, g_inner, current);
+                return;
+            }
+            (None, None) => {}
+        }
+
+        self.compare_scalar_constraints(path, golden, current);
+        self.compare_object_and_collections(path, golden, current);
+        self.compare_unions(path, golden, current);
+    }
+
+    fn compare_scalar_constraints(&mut self, path: &str, golden: &Value, current: &Value) {
+        if golden.get("additionalProperties") != Some(&Value::Bool(false))
+            && current.get("additionalProperties") == Some(&Value::Bool(false))
+        {
+            self.push(path, "introduced `additionalProperties: false`");
+        }
+
+        if let Some(g_const) = golden.get("const")
+            && !current_allows_literal(current, g_const)
+        {
+            self.push(path, format!("removed const discriminator {g_const}"));
+        }
+
+        if let Some(g_enum) = golden.get("enum").and_then(Value::as_array) {
+            for val in g_enum {
+                if !current_allows_literal(current, val) {
+                    self.push(path, format!("removed enum value {val}"));
+                }
+            }
+        }
+
+        if let Some(g_types) = schema_types(golden) {
+            let golden_has_literal_restriction =
+                golden.get("const").is_some() || golden.get("enum").is_some();
+            if golden_has_literal_restriction {
+                if let Some(c_types) = schema_types(current) {
+                    for ty in &g_types {
+                        if !c_types.contains(ty) {
+                            self.push(
+                                path,
+                                format!(
+                                    "incompatible or narrowed type: golden allowed `{ty}`, current allows {c_types:?}"
+                                ),
+                            );
+                        }
+                    }
+                }
+            } else {
+                for ty in &g_types {
+                    if !current_allows_unconstrained_type(current, ty) {
+                        self.push(
+                            path,
+                            format!(
+                                "incompatible or narrowed type: golden allowed unconstrained `{ty}`, current narrows or omits it"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn compare_object_and_collections(&mut self, path: &str, golden: &Value, current: &Value) {
+        if let Some(g_props) = golden.get("properties").and_then(Value::as_object) {
+            let c_props = current.get("properties").and_then(Value::as_object);
+            for (prop_name, g_prop) in g_props {
+                let prop_path = format!("{path}.{prop_name}");
+                let Some(c_prop) = c_props.and_then(|map| map.get(prop_name)) else {
+                    self.push(prop_path, "removed property");
+                    continue;
+                };
+                self.compare(&prop_path, g_prop, c_prop);
+            }
+        }
+
+        let g_required: BTreeSet<&str> = golden
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        if let Some(c_req_arr) = current.get("required").and_then(Value::as_array) {
+            for req in c_req_arr.iter().filter_map(Value::as_str) {
+                if !g_required.contains(req) {
+                    self.push(format!("{path}.{req}"), "newly required property");
+                }
+            }
+        }
+
+        if let (Some(g_items), Some(c_items)) = (golden.get("items"), current.get("items")) {
+            self.compare(&format!("{path}[]"), g_items, c_items);
+        }
+        if let Some(g_prefix) = golden.get("prefixItems").and_then(Value::as_array) {
+            match current.get("prefixItems").and_then(Value::as_array) {
+                Some(c_prefix) if c_prefix.len() == g_prefix.len() => {
+                    for (idx, (g_item, c_item)) in g_prefix.iter().zip(c_prefix.iter()).enumerate()
+                    {
+                        self.compare(&format!("{path}[{idx}]"), g_item, c_item);
+                    }
+                }
+                _ => self.push(path, "incompatible tuple `prefixItems` shape"),
+            }
+        }
+
+        if let (Some(g_add), Some(c_add)) = (
+            golden.get("additionalProperties").filter(|v| v.is_object()),
+            current
+                .get("additionalProperties")
+                .filter(|v| v.is_object()),
+        ) {
+            self.compare(&format!("{path}.*"), g_add, c_add);
+        }
+    }
+
+    fn compare_unions(&mut self, path: &str, golden: &Value, current: &Value) {
+        for keyword in ["oneOf", "anyOf"] {
+            let Some(g_variants) = golden.get(keyword).and_then(Value::as_array) else {
+                continue;
+            };
+            let Some(c_variants) = current
+                .get(keyword)
+                .or_else(|| current.get("oneOf"))
+                .or_else(|| current.get("anyOf"))
+                .and_then(Value::as_array)
+            else {
+                self.push(path, format!("removed `{keyword}` union"));
+                continue;
+            };
+
+            for (idx, g_var) in g_variants.iter().enumerate() {
+                if let Some(disc) = union_variant_discriminator(g_var) {
+                    let matched = c_variants
+                        .iter()
+                        .find(|c_var| union_variant_discriminator(c_var).as_deref() == Some(&disc));
+                    let Some(c_var) = matched else {
+                        self.push(
+                            format!("{path}<{disc}>"),
+                            format!("removed union variant `{disc}`"),
+                        );
+                        continue;
+                    };
+                    self.compare(&format!("{path}<{disc}>"), g_var, c_var);
+                } else {
+                    let any_compatible = c_variants.iter().any(|c_var| {
+                        let mut probe = SchemaCompareCtx {
+                            g_defs: self.g_defs,
+                            c_defs: self.c_defs,
+                            visited: self.visited.clone(),
+                            changes: Vec::new(),
+                        };
+                        probe.compare(&format!("{path}[{idx}]"), g_var, c_var);
+                        probe.changes.is_empty()
+                    });
+                    if !any_compatible {
+                        self.push(
+                            format!("{path}[{idx}]"),
+                            "removed or incompatible union variant",
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn extract_defs(root: &Value) -> Option<&serde_json::Map<String, Value>> {
+    root.get("$defs")
+        .or_else(|| root.get("definitions"))
+        .and_then(Value::as_object)
+}
+
+fn resolve_ref<'a>(
+    schema: &'a Value,
+    defs: Option<&'a serde_json::Map<String, Value>>,
+) -> (&'a Value, Option<&'a str>) {
+    let Some(ref_str) = schema.get("$ref").and_then(Value::as_str) else {
+        return (schema, None);
+    };
+    let def_name = ref_str
+        .strip_prefix("#/$defs/")
+        .or_else(|| ref_str.strip_prefix("#/definitions/"));
+    if let (Some(name), Some(map)) = (def_name, defs)
+        && let Some(target) = map.get(name)
+    {
+        return (target, Some(ref_str));
+    }
+    (schema, Some(ref_str))
+}
+
+fn is_unconstrained_schema(schema: &Value) -> bool {
+    match schema {
+        Value::Bool(true) => true,
+        Value::Object(obj) => {
+            !obj.contains_key("type")
+                && !obj.contains_key("const")
+                && !obj.contains_key("enum")
+                && !obj.contains_key("oneOf")
+                && !obj.contains_key("anyOf")
+                && !obj.contains_key("properties")
+                && !obj.contains_key("$ref")
+        }
+        _ => false,
+    }
+}
+
+fn unwrap_nullable_union(schema: &Value) -> Option<&Value> {
+    let branches = schema
+        .get("anyOf")
+        .or_else(|| schema.get("oneOf"))
+        .and_then(Value::as_array)?;
+    if branches.len() != 2 {
+        return None;
+    }
+    if is_null_schema(&branches[0]) && !is_null_schema(&branches[1]) {
+        Some(&branches[1])
+    } else if is_null_schema(&branches[1]) && !is_null_schema(&branches[0]) {
+        Some(&branches[0])
+    } else {
+        None
+    }
+}
+
+fn is_null_schema(schema: &Value) -> bool {
+    schema.get("type").and_then(Value::as_str) == Some("null")
+}
+
+fn schema_types(schema: &Value) -> Option<BTreeSet<String>> {
+    match schema.get("type") {
+        Some(Value::String(ty)) => Some(BTreeSet::from([ty.clone()])),
+        Some(Value::Array(arr)) => {
+            let set: BTreeSet<String> = arr
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            (!set.is_empty()).then_some(set)
+        }
+        _ => None,
+    }
+}
+
+fn current_allows_literal(current: &Value, expected: &Value) -> bool {
+    if is_unconstrained_schema(current) {
+        return true;
+    }
+    if current.get("const") == Some(expected) {
+        return true;
+    }
+    if let Some(enum_arr) = current.get("enum").and_then(Value::as_array)
+        && enum_arr.contains(expected)
+    {
+        return true;
+    }
+    if let Some(branches) = current
+        .get("oneOf")
+        .or_else(|| current.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        return branches
+            .iter()
+            .any(|branch| current_allows_literal(branch, expected));
+    }
+    false
+}
+
+fn current_allows_unconstrained_type(current: &Value, ty: &str) -> bool {
+    if is_unconstrained_schema(current) {
+        return true;
+    }
+    if current.get("enum").is_none()
+        && current.get("const").is_none()
+        && schema_types(current).is_some_and(|types| types.contains(ty))
+    {
+        return true;
+    }
+    if let Some(branches) = current
+        .get("oneOf")
+        .or_else(|| current.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        return branches
+            .iter()
+            .any(|branch| current_allows_unconstrained_type(branch, ty));
+    }
+    false
+}
+
+fn union_variant_discriminator(variant: &Value) -> Option<String> {
+    if let Some(const_val) = variant.get("const") {
+        return Some(format!("const:{const_val}"));
+    }
+    if let Some(enum_arr) = variant.get("enum").and_then(Value::as_array)
+        && enum_arr.len() == 1
+    {
+        return Some(format!("const:{}", enum_arr[0]));
+    }
+    if let Some(props) = variant.get("properties").and_then(Value::as_object)
+        && let Some(type_prop) = props.get("type")
+    {
+        if let Some(tag) = type_prop.get("const").and_then(Value::as_str) {
+            return Some(format!("tag:{tag}"));
+        }
+        if let Some(arr) = type_prop.get("enum").and_then(Value::as_array)
+            && arr.len() == 1
+            && let Some(tag) = arr[0].as_str()
+        {
+            return Some(format!("tag:{tag}"));
+        }
+    }
+    None
+}
+
+fn assert_tolerates_unknown<T: DeserializeOwned>(name: &str, mut value: Value) {
+    let obj = value
+        .as_object_mut()
+        .expect("test fixture must be a JSON object");
+    _ = obj.insert(
+        "_future_unknown_field".into(),
+        json!({ "nested": [1, "two", true] }),
+    );
+    let result = serde_json::from_value::<T>(value);
+    assert!(
+        result.is_ok(),
+        "DTO `{name}` rejected unknown field: {:?}",
+        result.err()
+    );
 }

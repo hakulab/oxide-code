@@ -127,9 +127,9 @@ mod tests {
         assert_eq!(cfg.mode, CompactionMode::Auto);
         assert_eq!(cfg.effective_mode(), CompactionMode::Auto);
         assert!(cfg.auto_compaction_enabled());
-        assert_eq!(cfg.auto_compact_pct, DEFAULT_AUTO_COMPACT_PCT);
-        assert_eq!(cfg.reserve_tokens, DEFAULT_RESERVE_TOKENS);
-        assert_eq!(cfg.keep_recent_tokens, DEFAULT_KEEP_RECENT_TOKENS);
+        assert_eq!(cfg.auto_compact_pct, 85);
+        assert_eq!(cfg.reserve_tokens, 16_384);
+        assert_eq!(cfg.keep_recent_tokens, 20_000);
         assert!(cfg.prompt.is_none());
         assert!(cfg.prompt_file.is_none());
         assert!(cfg.compact_prompt_append.is_none());

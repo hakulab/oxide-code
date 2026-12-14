@@ -443,20 +443,19 @@ impl HookRunner {
             let exit_code = trace_exit_code(&raw);
             let executed = raw.map_err(|err| err.to_string());
             let (decision, error) = run_trace_outcome(acc.input.event, &executed, hook.on_error);
-            self.record_trace(&HookTraceEvent {
-                ts_ms: now_millis(),
-                session_id: acc.input.session_id.clone(),
-                event: hook_event_name(acc.input.event).to_owned(),
-                tool_name: acc.input.tool_name.clone(),
-                matcher: join_matchers(&hook.matchers),
-                source_kind: "command".to_owned(),
-                source: format_command_source(&hook.command),
-                exit_code,
-                error,
-                duration_ms,
-                on_error: hook_error_policy_name(hook.on_error).to_owned(),
-                decision: decision.to_owned(),
-            });
+            self.record_hook_trace(
+                &acc.input,
+                HookTraceMeta {
+                    matchers: &hook.matchers,
+                    source_kind: "command",
+                    source: format_command_source(&hook.command),
+                    exit_code,
+                    error,
+                    duration_ms,
+                    on_error: hook.on_error,
+                    decision,
+                },
+            );
 
             if let Some(short_circuit) = acc.apply(executed, hook.on_error) {
                 return short_circuit;
@@ -477,20 +476,19 @@ impl HookRunner {
                     .map_err(|err| err.to_string());
                 let duration_ms = elapsed_millis(started);
                 let (decision, error) = run_trace_outcome(acc.input.event, &executed, sub.on_error);
-                self.record_trace(&HookTraceEvent {
-                    ts_ms: now_millis(),
-                    session_id: acc.input.session_id.clone(),
-                    event: hook_event_name(acc.input.event).to_owned(),
-                    tool_name: acc.input.tool_name.clone(),
-                    matcher: join_matchers(&sub.matchers),
-                    source_kind: "plugin".to_owned(),
-                    source: plugin.manifest().name.clone(),
-                    exit_code: None,
-                    error,
-                    duration_ms,
-                    on_error: hook_error_policy_name(sub.on_error).to_owned(),
-                    decision: decision.to_owned(),
-                });
+                self.record_hook_trace(
+                    &acc.input,
+                    HookTraceMeta {
+                        matchers: &sub.matchers,
+                        source_kind: "plugin",
+                        source: plugin.manifest().name.clone(),
+                        exit_code: None,
+                        error,
+                        duration_ms,
+                        on_error: sub.on_error,
+                        decision,
+                    },
+                );
 
                 if let Some(short_circuit) = acc.apply(executed, sub.on_error) {
                     return short_circuit;
@@ -529,20 +527,19 @@ impl HookRunner {
             let error = executed.as_ref().err().cloned();
             let outcome = extract_permission_outcome(executed, hook.on_error);
             let decision = permission_trace_decision(outcome.as_ref(), error.is_some());
-            self.record_trace(&HookTraceEvent {
-                ts_ms: now_millis(),
-                session_id: input.session_id.clone(),
-                event: hook_event_name(input.event).to_owned(),
-                tool_name: input.tool_name.clone(),
-                matcher: join_matchers(&hook.matchers),
-                source_kind: "command".to_owned(),
-                source: format_command_source(&hook.command),
-                exit_code,
-                error,
-                duration_ms,
-                on_error: hook_error_policy_name(hook.on_error).to_owned(),
-                decision: decision.to_owned(),
-            });
+            self.record_hook_trace(
+                input,
+                HookTraceMeta {
+                    matchers: &hook.matchers,
+                    source_kind: "command",
+                    source: format_command_source(&hook.command),
+                    exit_code,
+                    error,
+                    duration_ms,
+                    on_error: hook.on_error,
+                    decision,
+                },
+            );
 
             if let Some(decision) = outcome {
                 return Some(decision);
@@ -565,20 +562,19 @@ impl HookRunner {
                 let error = executed.as_ref().err().cloned();
                 let outcome = extract_permission_outcome(executed, sub.on_error);
                 let decision = permission_trace_decision(outcome.as_ref(), error.is_some());
-                self.record_trace(&HookTraceEvent {
-                    ts_ms: now_millis(),
-                    session_id: input.session_id.clone(),
-                    event: hook_event_name(input.event).to_owned(),
-                    tool_name: input.tool_name.clone(),
-                    matcher: join_matchers(&sub.matchers),
-                    source_kind: "plugin".to_owned(),
-                    source: plugin.manifest().name.clone(),
-                    exit_code: None,
-                    error,
-                    duration_ms,
-                    on_error: hook_error_policy_name(sub.on_error).to_owned(),
-                    decision: decision.to_owned(),
-                });
+                self.record_hook_trace(
+                    input,
+                    HookTraceMeta {
+                        matchers: &sub.matchers,
+                        source_kind: "plugin",
+                        source: plugin.manifest().name.clone(),
+                        exit_code: None,
+                        error,
+                        duration_ms,
+                        on_error: sub.on_error,
+                        decision,
+                    },
+                );
 
                 if let Some(decision) = outcome {
                     return Some(decision);
@@ -589,15 +585,40 @@ impl HookRunner {
         None
     }
 
-    fn record_trace(&self, event: &HookTraceEvent) {
+    fn record_hook_trace(&self, input: &HookInput, meta: HookTraceMeta<'_>) {
         let Some(store) = &self.state_store else {
             return;
         };
+        let event = HookTraceEvent {
+            ts_ms: now_millis(),
+            session_id: input.session_id.clone(),
+            event: hook_event_name(input.event).to_owned(),
+            tool_name: input.tool_name.clone(),
+            matcher: join_matchers(meta.matchers),
+            source_kind: meta.source_kind.to_owned(),
+            source: meta.source,
+            exit_code: meta.exit_code,
+            error: meta.error,
+            duration_ms: meta.duration_ms,
+            on_error: hook_error_policy_name(meta.on_error).to_owned(),
+            decision: meta.decision.to_owned(),
+        };
         let guard = crate::lock_unpoisoned(store);
-        if let Err(err) = guard.record_hook_trace_bounded(event, DEFAULT_MAX_HOOK_TRACES) {
+        if let Err(err) = guard.record_hook_trace_bounded(&event, DEFAULT_MAX_HOOK_TRACES) {
             tracing::debug!(error = %err, "failed to record hook execution trace");
         }
     }
+}
+
+struct HookTraceMeta<'a> {
+    matchers: &'a [String],
+    source_kind: &'static str,
+    source: String,
+    exit_code: Option<i32>,
+    error: Option<String>,
+    duration_ms: i64,
+    on_error: HookErrorPolicy,
+    decision: &'static str,
 }
 
 struct HookAccumulator {

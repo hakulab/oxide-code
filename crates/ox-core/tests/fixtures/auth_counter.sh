@@ -3,21 +3,21 @@
 
 set -eu
 
-counter_file=$1
+counter_file="$1"
 shift
 
 sleep_secs=
 expires_at=
 bad_first_header=0
 
-while [ $# -gt 0 ]; do
+while [ "$#" -gt 0 ]; do
   case "$1" in
     --sleep)
-      sleep_secs=$2
+      sleep_secs="$2"
       shift 2
       ;;
     --expires-at)
-      expires_at=$2
+      expires_at="$2"
       shift 2
       ;;
     --bad-first-header)
@@ -36,7 +36,7 @@ if [ -n "$sleep_secs" ]; then
 fi
 
 printf 'x\n' >>"$counter_file"
-count=$(wc -l <"$counter_file" | tr -d '[:space:]')
+count="$(wc -l <"$counter_file" | tr -d '[:space:]')"
 
 if [ "$bad_first_header" -eq 1 ] && [ "$count" -eq 1 ]; then
   printf '%s\n' '{"token":"tok-1","headers":{"X-Bad":"line1\r\nline2"}}'

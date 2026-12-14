@@ -11,9 +11,13 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 
 use super::PermissionHandler;
-use crate::client::{ClientError, ResponseEvent, Wire};
+use crate::client::{ClientError, ResponseEvent, StopReason, Usage, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
 use crate::message::ToolSpec;
+use crate::plugin::{PluginManager, PluginManifest};
+use crate::test_support::{
+    ScriptedPlugin, ScriptedReply, ScriptedTurn, events_turn, test_manifest,
+};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -> HookConfig {
@@ -24,6 +28,41 @@ fn sh_hook(event: HookEvent, matcher: Option<&str>, script: impl Into<String>) -
         timeout_ms: None,
         on_error: HookErrorPolicy::default(),
     }
+}
+
+async fn compactor_plugin(summary: &'static str) -> Arc<PluginManager> {
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            ScriptedReply::Result(json!({ "summary": summary }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    Arc::new(PluginManager::from_clients(vec![plugin]))
+}
+
+fn high_usage_write_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "c1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": "hi\n" }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 9_000,
+            output_tokens: 500,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }
 
 struct FixedPermissionHandler(PermissionDecision);

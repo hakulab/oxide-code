@@ -362,21 +362,13 @@ impl PluginClient {
         arguments: Value,
         options: ToolCallOptions<'_>,
     ) -> Result<ToolOutput, PluginError> {
-        let mut params = json!({
-            "name": name,
-            "arguments": arguments,
-        });
-        if let Some(obj) = params.as_object_mut() {
-            if let Some(cwd) = options.cwd {
-                obj.insert("cwd".into(), json!(cwd.to_string_lossy()));
-            }
-            if let Some(session_id) = options.session_id {
-                obj.insert("session_id".into(), json!(session_id));
-            }
-            if let Some(agent_id) = options.agent_id {
-                obj.insert("agent_id".into(), json!(agent_id));
-            }
-        }
+        let params = serde_json::to_value(ToolCallParams {
+            name: name.to_owned(),
+            arguments,
+            cwd: options.cwd.map(Path::to_path_buf),
+            session_id: options.session_id.map(str::to_owned),
+            agent_id: options.agent_id.map(str::to_owned),
+        })?;
 
         let result = self
             .request_with_cancel("tool/call", params, options.cancel)
@@ -819,6 +811,10 @@ const fn is_restartable_transport_error(err: &PluginError) -> bool {
     )
 }
 
+fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
+    timeout.unwrap_or(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
+}
+
 /// [`Tool`] adapter backed by a remote tool hosted in a [`PluginClient`].
 pub struct PluginTool {
     client: Arc<PluginClient>,
@@ -1009,10 +1005,6 @@ pub fn is_executable_file(path: &Path) -> bool {
         return false;
     };
     meta.is_file() && meta.permissions().mode() & 0o111 != 0
-}
-
-fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
-    timeout.unwrap_or(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
 }
 
 #[cfg(test)]

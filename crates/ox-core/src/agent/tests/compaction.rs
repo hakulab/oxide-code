@@ -4,7 +4,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use indoc::indoc;
-use serde_json::json;
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -13,20 +12,20 @@ use super::super::{
     AgentConfig, AgentEvent, CancellationToken, CompactionConfirmContext, CompactionConfirmHandler,
     DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS, RunOptions,
 };
-use super::stub_file_tools_registry;
-use crate::client::{ResponseEvent, StopReason, Usage, Wire};
+use super::{compactor_plugin, high_usage_write_turn, sh_hook, stub_file_tools_registry};
+use crate::client::Wire;
 use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary,
 };
 use crate::config::CompactionMode;
-use crate::hooks::{HookConfig, HookEvent, HookRunner};
+use crate::hooks::{HookEvent, HookRunner};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::{ForkPoint, RewindTarget, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
-    TEST_MODEL, events_turn, test_manifest, text_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
+    test_manifest, text_turn,
 };
 
 #[tokio::test]
@@ -41,7 +40,7 @@ async fn manual_compact_persists_refreshes_system_and_dispatches_to_plugin() {
         .title("Compact")
         .messages(history.clone())
         .into_shared_store();
-    let plugins = compactor_plugin_manager("## Goal\nPlugin summary").await;
+    let plugins = compactor_plugin("## Goal\nPlugin summary").await;
 
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.compaction.keep_recent_tokens = 0;
@@ -141,7 +140,7 @@ async fn manual_compact_reports_unavailable_plugin_rpc_and_empty_summary_errors(
     let mut empty_agent = AgentTestBuilder::new(dir.path())
         .config(cfg)
         .build()
-        .with_plugins(compactor_plugin_manager("   \n  ").await);
+        .with_plugins(compactor_plugin("   \n  ").await);
     let mut empty_history = history;
     assert!(matches!(
         empty_agent
@@ -210,7 +209,7 @@ async fn auto_compact_respects_threshold_and_enabled_flag() {
     {
         let dir = tempdir().expect("create tempdir");
         let wire = Arc::new(ScriptedWire::from_turns(turns));
-        let plugins = compactor_plugin_manager(plugin_summary).await;
+        let plugins = compactor_plugin(plugin_summary).await;
         let mut agent = AgentTestBuilder::new(dir.path())
             .wire(Arc::clone(&wire) as Arc<dyn Wire>)
             .tools(stub_file_tools_registry())
@@ -310,7 +309,7 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
             "manual",
         )
         .into_shared_store();
-    let plugins = compactor_plugin_manager("Updated summary").await;
+    let plugins = compactor_plugin("Updated summary").await;
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.compaction.keep_recent_tokens = 0;
 
@@ -423,7 +422,7 @@ async fn auto_compact_re_injects_pinned_skills_and_deduplicates_against_always_a
         high_usage_write_turn("out.txt"),
         text_turn("All done."),
     ]));
-    let plugins = compactor_plugin_manager("## Goal\nCompacted summary").await;
+    let plugins = compactor_plugin("## Goal\nCompacted summary").await;
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())
@@ -534,7 +533,7 @@ async fn auto_compact_manual_mode_skips_auto_compaction() {
         .tools(stub_file_tools_registry())
         .config(cfg)
         .build()
-        .with_plugins(compactor_plugin_manager("## Goal\nUnused").await);
+        .with_plugins(compactor_plugin("## Goal\nUnused").await);
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -587,7 +586,7 @@ async fn auto_compact_confirm_mode_handles_approve_and_decline() {
             .tools(stub_file_tools_registry())
             .config(cfg)
             .build()
-            .with_plugins(compactor_plugin_manager("## Goal\nConfirmed summary").await)
+            .with_plugins(compactor_plugin("## Goal\nConfirmed summary").await)
             .with_compaction_confirm_handler(Arc::new(CountingConfirmHandler {
                 approve,
                 calls: Arc::clone(&calls),
@@ -650,7 +649,7 @@ async fn auto_compact_confirm_mode_handles_no_handler_and_cancel() {
             .tools(stub_file_tools_registry())
             .config(cfg)
             .build()
-            .with_plugins(compactor_plugin_manager("## Goal\nUnused").await);
+            .with_plugins(compactor_plugin("## Goal\nUnused").await);
 
         let events: Vec<AgentEvent> = agent
             .run(
@@ -686,7 +685,7 @@ async fn auto_compact_confirm_mode_handles_no_handler_and_cancel() {
             .tools(stub_file_tools_registry())
             .config(cfg)
             .build()
-            .with_plugins(compactor_plugin_manager("## Goal\nUnused").await)
+            .with_plugins(compactor_plugin("## Goal\nUnused").await)
             .with_compaction_confirm_handler(Arc::new(BlockingConfirmHandler {
                 started: Arc::clone(&started),
             }));
@@ -757,7 +756,7 @@ async fn auto_compact_high_water_loop_guard_prevents_repeated_compaction_across_
         .tools(stub_file_tools_registry())
         .config(auto_compact_config(true, 80))
         .build()
-        .with_plugins(compactor_plugin_manager("## Goal\nCompacted once").await);
+        .with_plugins(compactor_plugin("## Goal\nCompacted once").await);
 
     let events: Vec<AgentEvent> = agent
         .run(
@@ -797,17 +796,11 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
         high_usage_write_turn("startup.txt"),
         text_turn("Finished."),
     ]));
-    let hooks = HookRunner::new(vec![HookConfig {
-        event: HookEvent::SessionStart,
-        matchers: Vec::new(),
-        command: vec![
-            "/bin/sh".into(),
-            "-c".into(),
-            r#"printf '{"systemMessage":"STARTUP_PACKET_MARKER"}'"#.into(),
-        ],
-        timeout_ms: Some(5_000),
-        on_error: crate::hooks::HookErrorPolicy::Allow,
-    }]);
+    let hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::SessionStart,
+        None,
+        r#"printf '{"systemMessage":"STARTUP_PACKET_MARKER"}'"#,
+    )]);
 
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
@@ -815,7 +808,7 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
         .config(auto_compact_config(true, 80))
         .build()
         .with_hooks(hooks)
-        .with_plugins(compactor_plugin_manager("## Goal\nCompacted summary").await)
+        .with_plugins(compactor_plugin("## Goal\nCompacted summary").await)
         .with_system_refresher(Arc::new(|| Some("REFRESHED_BASE_SYSTEM".into())));
 
     let events: Vec<AgentEvent> = agent
@@ -851,41 +844,6 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
             "SessionStart context must stay in system prompt, not messages"
         );
     }
-}
-
-async fn compactor_plugin_manager(summary: &'static str) -> Arc<PluginManager> {
-    let plugin = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            ScriptedReply::Result(json!({ "summary": summary }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor plugin"),
-    );
-    Arc::new(PluginManager::from_clients(vec![plugin]))
-}
-
-fn high_usage_write_turn(path: &str) -> ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: "c1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": path, "content": "hi\n" }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 9_000,
-            output_tokens: 500,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
 }
 
 fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {

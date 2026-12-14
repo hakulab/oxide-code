@@ -248,7 +248,6 @@ mod tests {
 
             drop(conn);
 
-            // Re-opening after loosening permissions tightens both dir and db file.
             fs::set_permissions(&parent, fs::Permissions::from_mode(0o755)).expect("chmod dir");
             fs::set_permissions(&db_path, fs::Permissions::from_mode(0o644)).expect("chmod db");
 

@@ -50,15 +50,16 @@ impl PeerMessage {
     #[must_use]
     pub fn format_for_agent(&self) -> String {
         if let Some(meta) = &self.sender_meta {
-            let repo_part = meta
-                .repo_name()
-                .map(|name| format!("repo: {name}, "))
-                .unwrap_or_default();
+            let mut details = Vec::with_capacity(3);
+            if let Some(name) = meta.repo_name() {
+                details.push(format!("repo: {name}"));
+            }
+            details.push(format!("cwd: {}", meta.cwd.display()));
+            details.push(format!("pid: {}", meta.pid));
             format!(
-                "[Message from {} ({repo_part}cwd: {}, pid: {})]: {}",
+                "[Message from {} ({})]: {}",
                 self.from,
-                meta.cwd.display(),
-                meta.pid,
+                details.join(", "),
                 self.body
             )
         } else {

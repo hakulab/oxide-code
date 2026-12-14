@@ -150,42 +150,6 @@ mod tests {
     use crate::agent::PermissionHandler;
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 
-    struct CountingHandler {
-        decision: PermissionDecision,
-        handles_unspecified: bool,
-        calls: AtomicUsize,
-    }
-
-    #[async_trait]
-    impl PermissionHandler for CountingHandler {
-        fn handles_unspecified(&self) -> bool {
-            self.handles_unspecified
-        }
-
-        async fn check(
-            &self,
-            _tool_name: &str,
-            _arguments: &Value,
-            _reason: Option<&str>,
-        ) -> PermissionDecision {
-            self.calls.fetch_add(1, Ordering::SeqCst);
-            self.decision
-        }
-    }
-
-    fn permission_hook(decision: &str, reason: &str) -> HookRunner {
-        let script = format!(
-            r#"printf '{{"hookSpecificOutput":{{"permissionDecision":"{decision}","permissionDecisionReason":"{reason}"}}}}\n'"#
-        );
-        HookRunner::new(vec![HookConfig {
-            event: HookEvent::PermissionRequest,
-            matchers: vec!["bash".into()],
-            command: vec!["sh".into(), "-c".into(), script],
-            timeout_ms: Some(5_000),
-            on_error: HookErrorPolicy::default(),
-        }])
-    }
-
     #[tokio::test]
     async fn evaluate_tool_permission_follows_three_step_precedence() {
         let dir = TempDir::new().expect("create temp dir");
@@ -257,5 +221,41 @@ mod tests {
                 .await;
         assert_eq!(explicit.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 2);
+    }
+
+    struct CountingHandler {
+        decision: PermissionDecision,
+        handles_unspecified: bool,
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PermissionHandler for CountingHandler {
+        fn handles_unspecified(&self) -> bool {
+            self.handles_unspecified
+        }
+
+        async fn check(
+            &self,
+            _tool_name: &str,
+            _arguments: &Value,
+            _reason: Option<&str>,
+        ) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.decision
+        }
+    }
+
+    fn permission_hook(decision: &str, reason: &str) -> HookRunner {
+        let script = format!(
+            r#"printf '{{"hookSpecificOutput":{{"permissionDecision":"{decision}","permissionDecisionReason":"{reason}"}}}}\n'"#
+        );
+        HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["bash".into()],
+            command: vec!["sh".into(), "-c".into(), script],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }])
     }
 }
