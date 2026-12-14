@@ -205,7 +205,8 @@ fn command_candidates(
         .specs()
         .into_iter()
         .filter_map(|spec| {
-            let rank = command_match_rank(&spec.name, &needle)?;
+            let aliases = ctx.commands.aliases_for(&spec.name);
+            let rank = command_match_rank(&spec.name, &aliases, &needle)?;
             Some((
                 rank,
                 TriggerCandidate {
@@ -222,24 +223,32 @@ fn command_candidates(
     ranked.into_iter().map(|(_, candidate)| candidate).collect()
 }
 
-fn command_match_rank(name: &str, needle: &str) -> Option<u8> {
+fn command_match_rank(name: &str, aliases: &[&str], needle: &str) -> Option<u8> {
     if needle.is_empty() {
         return Some(0);
     }
     let lower = name.to_ascii_lowercase();
-    if lower.starts_with(needle) {
+    if lower == needle
+        || aliases
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(needle))
+    {
         return Some(0);
     }
-    if lower
-        .split_once(':')
-        .is_some_and(|(_, suffix)| suffix.starts_with(needle))
-    {
+    let suffix = lower.split_once(':').map(|(_, s)| s);
+    if suffix == Some(needle) {
         return Some(1);
     }
-    if lower.contains(needle) {
+    if lower.starts_with(needle) {
         return Some(2);
     }
-    is_subsequence(&lower, needle).then_some(3)
+    if suffix.is_some_and(|s| s.starts_with(needle)) {
+        return Some(3);
+    }
+    if lower.contains(needle) {
+        return Some(4);
+    }
+    is_subsequence(&lower, needle).then_some(5)
 }
 
 fn skill_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
@@ -602,6 +611,40 @@ mod tests {
                 .iter()
                 .any(|c| c.label == "ox-metrics:stats")
         );
+    }
+
+    #[tokio::test]
+    async fn slash_completion_ranks_exact_alias_and_exact_suffix_above_prefix_matches() {
+        let alpha = mock_plugin(
+            "alpha",
+            vec![
+                plugin_cmd("stats-all", "All stats"),
+                plugin_cmd("exit", "Plugin exit"),
+            ],
+        )
+        .await;
+        let beta = mock_plugin("beta", vec![plugin_cmd("stats", "Exact stats")]).await;
+        let mut commands = CommandRegistry::with_builtins();
+        _ = commands.register_plugin_commands(&[alpha, beta]);
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: None,
+            cwd: None,
+            cached_files: None,
+        };
+
+        let exit_trigger = router
+            .detect("/exit", "/exit".len(), &ctx)
+            .expect("exit trigger");
+        assert_eq!(exit_trigger.candidates[0].label, "quit");
+        assert_eq!(exit_trigger.candidates[1].label, "alpha:exit");
+
+        let stats_trigger = router
+            .detect("/stats", "/stats".len(), &ctx)
+            .expect("stats trigger");
+        assert_eq!(stats_trigger.candidates[0].label, "beta:stats");
+        assert_eq!(stats_trigger.candidates[1].label, "alpha:stats-all");
     }
 
     fn write_skill(root: &std::path::Path, dir: &str, content: &str) {

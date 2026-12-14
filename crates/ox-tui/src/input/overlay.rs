@@ -519,11 +519,7 @@ fn filter_palette_entries<'a>(entries: &'a [PaletteEntry], query: &str) -> Vec<&
             }
             if !query_bare.is_empty() && (!slash_prefixed || name_lower.starts_with('/')) {
                 let bare_name = name_lower.strip_prefix('/').unwrap_or(&name_lower);
-                if bare_name
-                    .split_once(':')
-                    .is_some_and(|(_, suffix)| suffix.contains(query_bare))
-                    || is_subsequence(bare_name, query_bare)
-                {
+                if is_subsequence(bare_name, query_bare) {
                     return true;
                 }
             }

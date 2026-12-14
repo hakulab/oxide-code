@@ -521,3 +521,33 @@ async fn with_plugins_emits_no_startup_warnings_and_enter_selects_highlighted_co
         ))
     );
 }
+
+#[tokio::test]
+async fn enter_in_slash_popup_prefers_exact_builtin_alias_and_exact_plugin_suffix() {
+    let alpha = mock_plugin(
+        "alpha",
+        vec![
+            plugin_cmd("stats-all", "alpha all stats"),
+            plugin_cmd("exit", "alpha exit"),
+        ],
+    )
+    .await;
+    let beta = mock_plugin("beta", vec![plugin_cmd("stats", "beta stats")]).await;
+
+    let mut app = test_app().with_plugins(vec![alpha, beta]);
+
+    type_text(&mut app, "/stats");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "beta".into(),
+            command: "stats".into(),
+            args: String::new(),
+        })
+    );
+
+    type_text(&mut app, "/exit");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
+}
