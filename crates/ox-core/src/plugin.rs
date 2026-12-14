@@ -6,6 +6,7 @@ mod transport;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fmt;
+use std::io;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -506,8 +507,20 @@ impl PluginClient {
             })
             .await;
         transport.shutdown_child().await;
-        _ = result?;
-        Ok(())
+        match result {
+            Ok(_) | Err(PluginError::Closed) => Ok(()),
+            Err(PluginError::Io(err))
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::BrokenPipe
+                        | io::ErrorKind::ConnectionReset
+                        | io::ErrorKind::UnexpectedEof
+                ) =>
+            {
+                Ok(())
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, PluginError> {

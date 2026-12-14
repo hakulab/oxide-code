@@ -359,6 +359,20 @@ async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
 }
 
 #[tokio::test]
+async fn shutdown_succeeds_when_peer_closes_without_replying() {
+    let client = ScriptedPlugin::new(test_manifest("close-shutdown"))
+        .on_request("shutdown", |_| ScriptedReply::Close)
+        .connect()
+        .await
+        .unwrap();
+
+    client
+        .shutdown()
+        .await
+        .expect("shutdown should treat peer close as already shut down");
+}
+
+#[tokio::test]
 async fn shutdown_times_out_when_plugin_hangs() {
     let client = ScriptedPlugin::new(test_manifest("hang-shutdown"))
         .with_timeout(Duration::from_millis(100))
