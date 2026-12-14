@@ -265,8 +265,19 @@ fn detect_repo_root_handles_git_dir_worktree_file_and_non_git() {
     assert_eq!(detect_repo_root(&wt_nested), Some(wt_dir));
 }
 
+fn assert_unix_mode(path: &std::path::Path, expected: u32) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let mode = std::fs::metadata(path)
+        .expect("path metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, expected, "unexpected mode for {}", path.display());
+}
+
 #[tokio::test]
-async fn cross_process_ipc_discovers_sends_isolates_broadcast_and_cleans_up() {
+async fn cross_process_ipc_sets_private_modes_discovers_and_cleans_up() {
     let dir = tempfile::tempdir().expect("tempdir");
     let registry_dir = dir.path().join("peers");
     let repo_a = dir.path().join("repo-a");
@@ -276,7 +287,98 @@ async fn cross_process_ipc_discovers_sends_isolates_broadcast_and_cleans_up() {
 
     let mailbox_a = Arc::new(AgentMailbox::new());
     let (tx_a, _rx_a) = steering_channel();
+    let (tx_teammate, _rx_teammate) = steering_channel();
     _ = mailbox_a.register(ROOT_PEER_ID, tx_a);
+    _ = mailbox_a.register("teammate", tx_teammate);
+
+    let mailbox_b = Arc::new(AgentMailbox::new());
+    let (tx_b, _rx_b) = steering_channel();
+    _ = mailbox_b.register(ROOT_PEER_ID, tx_b);
+
+    let handle_a = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox_a),
+        ROOT_PEER_ID,
+        "session-a",
+        repo_a,
+        Some("Frontend".to_owned()),
+    )
+    .expect("start handle_a");
+
+    let handle_b = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox_b),
+        ROOT_PEER_ID,
+        "session-b",
+        repo_b.clone(),
+        Some("Backend".to_owned()),
+    )
+    .expect("start handle_b");
+
+    let registry = PeerRegistry::new(registry_dir);
+    assert_unix_mode(registry.dir(), 0o700);
+    assert_unix_mode(&handle_a.record().socket_path, 0o600);
+    assert_unix_mode(&registry.record_path("session-a"), 0o600);
+
+    let ctx = ToolContext::new(".");
+    let listed = ListPeersTool::new(Arc::clone(&mailbox_a))
+        .execute(&ctx, json!({}))
+        .await
+        .expect("list_peers tool");
+    assert!(!listed.is_error);
+    assert!(listed.content.contains("root"));
+    assert!(listed.content.contains("teammate"));
+    assert!(listed.content.contains("session:session-b"));
+    assert!(listed.content.contains("repo: repo-b"));
+    assert!(
+        listed
+            .content
+            .contains(&format!("cwd: {}", repo_b.display()))
+    );
+    assert!(
+        listed
+            .content
+            .contains(&format!("pid: {}", handle_b.record().pid))
+    );
+    assert!(listed.content.contains("title: Backend"));
+
+    let record_b_path = registry.record_path("session-b");
+    let socket_b_path = handle_b.record().socket_path.clone();
+    handle_b.shutdown().await;
+    assert!(!record_b_path.exists());
+    assert!(!socket_b_path.exists());
+
+    let gone_out = SendMessageTool::new(Arc::clone(&mailbox_a), ROOT_PEER_ID)
+        .execute(
+            &ctx,
+            json!({ "to": "session:session-b", "body": "too late" }),
+        )
+        .await
+        .expect("send to gone peer returns tool error output");
+    assert!(gone_out.is_error);
+    assert!(
+        gone_out
+            .content
+            .contains("unknown peer `session:session-b`")
+    );
+
+    handle_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn cross_process_ipc_sends_with_attribution_and_isolates_broadcast() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry_dir = dir.path().join("peers");
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(repo_a.join(".git")).expect("create repo-a .git");
+    std::fs::create_dir_all(repo_b.join(".git")).expect("create repo-b .git");
+
+    let mailbox_a = Arc::new(AgentMailbox::new());
+    let (tx_a, _rx_a) = steering_channel();
+    let (tx_teammate, _rx_teammate) = steering_channel();
+    _ = mailbox_a.register(ROOT_PEER_ID, tx_a);
+    _ = mailbox_a.register("teammate", tx_teammate);
 
     let mailbox_b = Arc::new(AgentMailbox::new());
     let (tx_b, mut rx_b) = steering_channel();
@@ -293,26 +395,28 @@ async fn cross_process_ipc_discovers_sends_isolates_broadcast_and_cleans_up() {
     .expect("start handle_a");
 
     let handle_b = PeerSessionHandle::start(
-        PeerRegistry::new(registry_dir.clone()),
+        PeerRegistry::new(registry_dir),
         Arc::clone(&mailbox_b),
         ROOT_PEER_ID,
         "session-b",
-        repo_b.clone(),
+        repo_b,
         Some("Backend".to_owned()),
     )
     .expect("start handle_b");
 
-    let list_a = mailbox_a.list_all_peers().await;
-    assert_eq!(list_a.local, vec![ROOT_PEER_ID]);
-    assert_eq!(list_a.sessions.len(), 1);
-    assert_eq!(list_a.sessions[0].session_id, "session-b");
-    assert_eq!(list_a.sessions[0].peer_id(), "session:session-b");
+    let ctx = ToolContext::new(".");
+    let send_tool = SendMessageTool::new(Arc::clone(&mailbox_a), ROOT_PEER_ID);
 
-    let broadcast_sent = mailbox_a
-        .send_any(ROOT_PEER_ID, BROADCAST_RECIPIENT, "local only")
+    let broadcast_out = send_tool
+        .execute(
+            &ctx,
+            json!({ "to": BROADCAST_RECIPIENT, "body": "local only" }),
+        )
         .await
-        .expect("broadcast");
-    assert_eq!(broadcast_sent, Vec::<PeerMessage>::new());
+        .expect("broadcast tool");
+    assert!(!broadcast_out.is_error);
+    assert!(broadcast_out.content.contains("teammate"));
+    assert_eq!(mailbox_a.drain_inbox("teammate").len(), 1);
     assert_eq!(
         mailbox_b.drain_inbox(ROOT_PEER_ID),
         Vec::<PeerMessage>::new()
@@ -322,12 +426,15 @@ async fn cross_process_ipc_discovers_sends_isolates_broadcast_and_cleans_up() {
     tokio::pin!(notified);
     notified.as_mut().enable();
 
-    let sent = mailbox_a
-        .send_any(ROOT_PEER_ID, "session:session-b", "please rebase")
+    let send_out = send_tool
+        .execute(
+            &ctx,
+            json!({ "to": "session:session-b", "body": "please rebase" }),
+        )
         .await
-        .expect("cross-process send");
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].to, "session:session-b");
+        .expect("cross-process send tool");
+    assert!(!send_out.is_error);
+    assert!(send_out.content.contains("session:session-b"));
 
     tokio::time::timeout(Duration::from_secs(2), notified)
         .await
@@ -354,13 +461,74 @@ async fn cross_process_ipc_discovers_sends_isolates_broadcast_and_cleans_up() {
         Some(&repo_a)
     );
 
-    let record_b_path = PeerRegistry::new(registry_dir.clone()).record_path("session-b");
-    let socket_b_path = handle_b.record().socket_path.clone();
     handle_b.shutdown().await;
-    assert!(!record_b_path.exists());
-    assert!(!socket_b_path.exists());
-
     handle_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn cross_process_send_reports_unreachable_and_prunes_stale_peer() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry_dir = dir.path().join("peers");
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (tx, _rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx);
+
+    let handle = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "session-sender",
+        dir.path().to_path_buf(),
+        None,
+    )
+    .expect("start sender handle");
+
+    let registry = PeerRegistry::new(registry_dir);
+    let refused_sock = registry.socket_path("stale-target");
+    {
+        let _listener =
+            std::os::unix::net::UnixListener::bind(&refused_sock).expect("bind temp unix socket");
+    }
+    let stale_record = PeerSessionRecord {
+        session_id: "stale-target".to_owned(),
+        pid: std::process::id(),
+        socket_path: refused_sock.clone(),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 1,
+    };
+    let stale_path = registry.record_path("stale-target");
+    std::fs::write(
+        &stale_path,
+        serde_json::to_vec(&stale_record).expect("serialize stale record"),
+    )
+    .expect("write stale record");
+
+    let send_tool = SendMessageTool::new(Arc::clone(&mailbox), ROOT_PEER_ID);
+    let output = send_tool
+        .execute(
+            &ToolContext::new("."),
+            json!({ "to": "session:stale-target", "body": "ping" }),
+        )
+        .await
+        .expect("send_tool should return structured error");
+    assert!(output.is_error);
+    assert!(
+        output
+            .content
+            .contains("unreachable peer `session:stale-target`")
+    );
+    assert!(
+        !stale_path.exists(),
+        "unreachable send should prune stale record"
+    );
+    assert!(
+        !refused_sock.exists(),
+        "unreachable send should prune stale socket"
+    );
+
+    handle.shutdown().await;
 }
 
 #[tokio::test]

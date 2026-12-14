@@ -562,13 +562,15 @@ mod tests {
 
     use async_trait::async_trait;
     use indoc::{formatdoc, indoc};
-    use ox_core::agent::steering_channel;
+    use ox_core::agent::{SteeringMode, steering_channel};
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Wire};
     use ox_core::hooks::{
         HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision,
     };
-    use ox_core::mailbox::AgentMailbox;
+    use ox_core::mailbox::{
+        AgentMailbox, PeerRegistry, PeerSessionHandle, PeerSessionRecord, ROOT_PEER_ID,
+    };
     use ox_core::message::{Message, ToolSpec};
     use ox_core::plugin::{
         CompactionRpcParams, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
@@ -1537,6 +1539,113 @@ mod tests {
         let cleared: HostListPeersResult =
             serde_json::from_value(cleared_val).expect("deserialize cleared peers");
         assert_eq!(cleared.peers, Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_cross_process_list_peers_and_send_message() {
+        let dir = TempDir::new().expect("create temp dir");
+        let registry_dir = dir.path().join("peers");
+        let repo_a = dir.path().join("repo-a");
+        let repo_b = dir.path().join("repo-b");
+        std::fs::create_dir_all(repo_a.join(".git")).expect("create repo-a .git");
+        std::fs::create_dir_all(repo_b.join(".git")).expect("create repo-b .git");
+
+        let mailbox_a = Arc::new(AgentMailbox::new());
+        let (tx_a, _rx_a) = steering_channel();
+        _ = mailbox_a.register(ROOT_PEER_ID, tx_a);
+
+        let mailbox_b = Arc::new(AgentMailbox::new());
+        let (tx_b, mut rx_b) = steering_channel();
+        _ = mailbox_b.register(ROOT_PEER_ID, tx_b);
+
+        let handle_a = PeerSessionHandle::start(
+            PeerRegistry::new(registry_dir.clone()),
+            Arc::clone(&mailbox_a),
+            ROOT_PEER_ID,
+            "session-a",
+            repo_a,
+            Some("Frontend".to_owned()),
+        )
+        .expect("start handle_a");
+
+        let handle_b = PeerSessionHandle::start(
+            PeerRegistry::new(registry_dir.clone()),
+            Arc::clone(&mailbox_b),
+            ROOT_PEER_ID,
+            "session-b",
+            repo_b.clone(),
+            Some("Backend".to_owned()),
+        )
+        .expect("start handle_b");
+
+        let callback = test_callback(dir.path());
+        callback.set_mailbox(Some(Arc::clone(&mailbox_a)));
+
+        let list_val = callback
+            .handle_request(HOST_METHOD_LIST_PEERS, json!({}))
+            .await
+            .expect("cross-process host/list_peers should succeed");
+        let listed: HostListPeersResult =
+            serde_json::from_value(list_val).expect("deserialize list_peers");
+        assert_eq!(listed.peers, vec!["root", "session:session-b"]);
+        assert_eq!(listed.sessions.len(), 1);
+        assert_eq!(listed.sessions[0].peer_id, "session:session-b");
+        assert_eq!(listed.sessions[0].session_id, "session-b");
+        assert_eq!(listed.sessions[0].pid, handle_b.record().pid);
+        assert_eq!(listed.sessions[0].cwd, repo_b);
+        assert_eq!(listed.sessions[0].repo_root, Some(repo_b));
+        assert_eq!(listed.sessions[0].title.as_deref(), Some("Backend"));
+
+        let send_val = callback
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "session:session-b", "body": "sync schema" }),
+            )
+            .await
+            .expect("cross-process host/send_message should succeed");
+        let sent: HostSendMessageResult =
+            serde_json::from_value(send_val).expect("deserialize send_message");
+        assert_eq!(sent.delivered_to, vec!["session:session-b"]);
+
+        let (steering_msg, mode) = rx_b.try_recv().expect("steering message queued");
+        assert_eq!(mode, SteeringMode::Queue);
+        assert!(steering_msg.text.contains("sync schema"));
+        assert_eq!(mailbox_b.drain_inbox(ROOT_PEER_ID).len(), 1);
+
+        // Stale peer with refused socket returns INTERNAL_ERROR.
+        let registry = PeerRegistry::new(registry_dir);
+        let stale_sock = registry.socket_path("stale-peer");
+        {
+            let _listener =
+                std::os::unix::net::UnixListener::bind(&stale_sock).expect("bind temp socket");
+        }
+        let stale_record = PeerSessionRecord {
+            session_id: "stale-peer".to_owned(),
+            pid: std::process::id(),
+            socket_path: stale_sock,
+            cwd: dir.path().to_path_buf(),
+            repo_root: None,
+            title: None,
+            started_at_ms: 1,
+        };
+        std::fs::write(
+            registry.record_path("stale-peer"),
+            serde_json::to_vec(&stale_record).expect("serialize stale record"),
+        )
+        .expect("write stale record");
+
+        let unreachable_err = callback
+            .handle_request(
+                HOST_METHOD_SEND_MESSAGE,
+                json!({ "to": "session:stale-peer", "body": "ping" }),
+            )
+            .await
+            .expect_err("unreachable peer should fail with internal error");
+        assert_eq!(unreachable_err.code, INTERNAL_ERROR);
+        assert!(unreachable_err.message.contains("unreachable peer"));
+
+        handle_b.shutdown().await;
+        handle_a.shutdown().await;
     }
 
     #[tokio::test]
