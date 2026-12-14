@@ -716,7 +716,7 @@ pub struct InitializeParams {
     #[serde(default)]
     pub config: Value,
     /// Optional path to the host's SQLite state database.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub state_db_path: Option<PathBuf>,
 }
 
@@ -755,7 +755,7 @@ pub struct PluginManifest {
     /// Semantic version string reported by the plugin.
     pub version: String,
     /// Protocol version explicitly selected by the plugin, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub protocol_version: Option<u32>,
     /// All protocol versions supported by the plugin, when not pinning a single version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -817,6 +817,8 @@ impl fmt::Display for ProtocolVersionMismatch {
 
 impl std::error::Error for ProtocolVersionMismatch {}
 
+const LEGACY_PROTOCOL_VERSION: u32 = 1;
+
 /// Negotiates a shared protocol version and capability set between the host and a plugin manifest.
 ///
 /// Resolution order:
@@ -850,12 +852,12 @@ pub fn negotiate_protocol(
                 host_versions: host_versions.to_vec(),
                 plugin_versions: manifest.supported_protocol_versions.clone(),
             })?
-    } else if host_versions.contains(&PROTOCOL_VERSION) {
-        PROTOCOL_VERSION
+    } else if host_versions.contains(&LEGACY_PROTOCOL_VERSION) {
+        LEGACY_PROTOCOL_VERSION
     } else {
         return Err(ProtocolVersionMismatch {
             host_versions: host_versions.to_vec(),
-            plugin_versions: vec![PROTOCOL_VERSION],
+            plugin_versions: vec![LEGACY_PROTOCOL_VERSION],
         });
     };
 

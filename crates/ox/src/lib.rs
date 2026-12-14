@@ -672,6 +672,10 @@ mod tests {
             ("acp --fork", &["ox", "acp", "--fork"]),
             ("acp --session", &["ox", "acp", "--session", "abc"]),
             (
+                "plugin test --timeout-ms 0",
+                &["ox", "plugin", "test", "demo", "--timeout-ms", "0"],
+            ),
+            (
                 "run --max-turns 0",
                 &["ox", "run", "-p", "hi", "--max-turns", "0"],
             ),

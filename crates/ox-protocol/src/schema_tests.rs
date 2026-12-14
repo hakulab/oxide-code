@@ -274,6 +274,28 @@ fn current_allows_literal(current: &Value, expected: &Value) -> bool {
     false
 }
 
+fn current_allows_unconstrained_type(current: &Value, ty: &str) -> bool {
+    if is_unconstrained_schema(current) {
+        return true;
+    }
+    if current.get("enum").is_none()
+        && current.get("const").is_none()
+        && schema_types(current).is_some_and(|types| types.contains(ty))
+    {
+        return true;
+    }
+    if let Some(branches) = current
+        .get("oneOf")
+        .or_else(|| current.get("anyOf"))
+        .and_then(Value::as_array)
+    {
+        return branches
+            .iter()
+            .any(|branch| current_allows_unconstrained_type(branch, ty));
+    }
+    false
+}
+
 struct SchemaCompareCtx<'a> {
     g_defs: Option<&'a serde_json::Map<String, Value>>,
     c_defs: Option<&'a serde_json::Map<String, Value>>,
@@ -363,8 +385,10 @@ impl<'a> SchemaCompareCtx<'a> {
         }
 
         if let Some(g_types) = schema_types(golden) {
-            match schema_types(current) {
-                Some(c_types) => {
+            let golden_has_literal_restriction =
+                golden.get("const").is_some() || golden.get("enum").is_some();
+            if golden_has_literal_restriction {
+                if let Some(c_types) = schema_types(current) {
                     for ty in &g_types {
                         if !c_types.contains(ty) {
                             self.push(
@@ -376,16 +400,13 @@ impl<'a> SchemaCompareCtx<'a> {
                         }
                     }
                 }
-                None => {
-                    if current.get("oneOf").is_none()
-                        && current.get("anyOf").is_none()
-                        && current.get("enum").is_none()
-                        && current.get("const").is_none()
-                    {
+            } else {
+                for ty in &g_types {
+                    if !current_allows_unconstrained_type(current, ty) {
                         self.push(
                             path,
                             format!(
-                                "incompatible type: golden allowed {g_types:?}, current has no matching type"
+                                "incompatible or narrowed type: golden allowed unconstrained `{ty}`, current narrows or omits it"
                             ),
                         );
                     }
@@ -677,6 +698,7 @@ fn plugin_wire_types_tolerate_unknown_fields() {
         "PluginCommandOutput",
         json!({ "content": "ok" }),
     );
+    assert_tolerates_unknown::<PluginConfig>("PluginConfig", json!({ "name": "demo" }));
     assert_tolerates_unknown::<SessionContextSnapshot>(
         "SessionContextSnapshot",
         json!({ "model": "test-model" }),
@@ -755,6 +777,21 @@ fn host_display_and_tui_wire_types_tolerate_unknown_fields() {
     assert_tolerates_unknown::<ThemeStyle>("ThemeStyle", json!({}));
     assert_tolerates_unknown::<GlyphsInput>("GlyphsInput", json!({}));
     assert_tolerates_unknown::<PluginThemeInput>("PluginThemeInput", json!({}));
+    assert_tolerates_unknown::<AnsiPalette>(
+        "AnsiPalette",
+        serde_json::to_value(AnsiPalette::from_theme_input(&PluginThemeInput::default()))
+            .expect("serialize AnsiPalette"),
+    );
+    assert_tolerates_unknown::<RenderContextInput>(
+        "RenderContextInput",
+        json!({
+            "width": 80,
+            "height": 24,
+            "glyphs": {},
+            "theme": {},
+            "ansi": AnsiPalette::from_theme_input(&PluginThemeInput::default()),
+        }),
+    );
     assert_tolerates_unknown::<PluginViewPayload>("PluginViewPayload", json!({}));
     assert_tolerates_unknown::<ViewFilter>("ViewFilter", json!({ "id": "a", "label": "A" }));
     assert_tolerates_unknown::<ViewTab>("ViewTab", json!({ "label": "Tab" }));
@@ -842,6 +879,9 @@ fn check_schema_compatibility_allows_additive_and_rejects_breaking_changes() {
     newly_required["Demo"]["required"] = json!(["name", "mode"]);
     let mut bad_type = golden.clone();
     bad_type["Demo"]["properties"]["name"] = json!({ "type": "integer" });
+    let mut narrowed_scalar_to_union = golden.clone();
+    narrowed_scalar_to_union["Demo"]["properties"]["name"] =
+        json!({ "oneOf": [{ "const": "only_this" }, { "type": "integer" }] });
     let mut removed_enum = golden.clone();
     removed_enum["Demo"]["properties"]["mode"] = json!({ "type": "string", "enum": ["a"] });
     let mut removed_const = golden.clone();
@@ -856,6 +896,7 @@ fn check_schema_compatibility_allows_additive_and_rejects_breaking_changes() {
         ("removed_prop", removed_prop),
         ("newly_required", newly_required),
         ("bad_type", bad_type),
+        ("narrowed_scalar_to_union", narrowed_scalar_to_union),
         ("removed_enum", removed_enum),
         ("removed_const", removed_const),
         ("removed_union", removed_union),

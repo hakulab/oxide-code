@@ -213,7 +213,7 @@ fn resolve_effective_plugins_with_ctx(
     effective
 }
 
-fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
+pub(crate) fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
     let mut folded: Vec<PluginConfig> = Vec::with_capacity(configured.len());
     for cfg in configured {
         if let Some(existing) = folded.iter_mut().find(|entry| entry.name == cfg.name) {

@@ -22,7 +22,7 @@ use ox_core::plugin::{
 use serde_json::{Value, json};
 
 use crate::runtime::resolve_default_config_path;
-use crate::workspace::resolve_official_plugin_binary;
+use crate::workspace::{fold_configured_plugins, resolve_official_plugin_binary};
 
 const DEFAULT_CONFORMANCE_TIMEOUT_MS: u64 = 5_000;
 const UNKNOWN_METHOD_PROBE: &str = "__ox_conformance/unknown_method";
@@ -41,7 +41,11 @@ pub(crate) struct PluginTestArgs {
     #[arg(short, long, env = "OX_CONFIG")]
     pub(crate) config: Option<PathBuf>,
     /// Per-request RPC timeout in milliseconds.
-    #[arg(long, default_value_t = DEFAULT_CONFORMANCE_TIMEOUT_MS)]
+    #[arg(
+        long,
+        default_value_t = DEFAULT_CONFORMANCE_TIMEOUT_MS,
+        value_parser = clap::builder::RangedU64ValueParser::<u64>::new().range(1..),
+    )]
     pub(crate) timeout_ms: u64,
     /// Optional JSON value forwarded as `initialize.params.config`.
     #[arg(long, value_name = "JSON")]
@@ -51,9 +55,8 @@ pub(crate) struct PluginTestArgs {
     pub(crate) json: bool,
 }
 
-/// Outcome status of a single conformance check.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CheckStatus {
+enum CheckStatus {
     Pass,
     Skip,
     Fail,
@@ -69,26 +72,24 @@ impl CheckStatus {
     }
 }
 
-/// Result of a single conformance check.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CheckResult {
-    pub(crate) name: String,
-    pub(crate) status: CheckStatus,
-    pub(crate) duration_ms: u64,
-    pub(crate) detail: String,
+struct CheckResult {
+    name: String,
+    status: CheckStatus,
+    duration_ms: u64,
+    detail: String,
 }
 
-/// Aggregated conformance report emitted by `ox plugin test`.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConformanceReport {
-    pub(crate) target: String,
-    pub(crate) plugin_name: Option<String>,
-    pub(crate) plugin_version: Option<String>,
-    pub(crate) protocol_version: Option<u32>,
-    pub(crate) passed: usize,
-    pub(crate) skipped: usize,
-    pub(crate) failed: usize,
-    pub(crate) checks: Vec<CheckResult>,
+struct ConformanceReport {
+    target: String,
+    plugin_name: Option<String>,
+    plugin_version: Option<String>,
+    protocol_version: Option<u32>,
+    passed: usize,
+    skipped: usize,
+    failed: usize,
+    checks: Vec<CheckResult>,
 }
 
 impl ConformanceReport {
@@ -275,28 +276,26 @@ fn resolve_from_config(
     target: &str,
     explicit_config: Option<&Path>,
 ) -> Result<Option<PluginConfig>> {
-    let config_path = if let Some(path) = explicit_config {
-        path.to_path_buf()
+    let loaded = if let Some(path) = explicit_config {
+        Config::load_from_file(path)
+            .with_context(|| format!("failed to load config `{}`", path.display()))?
     } else {
         let Some(default_path) = resolve_default_config_path() else {
             return Ok(None);
         };
-        if !default_path.is_file() {
+        if default_path.is_file() {
+            Config::load_from_file(&default_path)
+                .with_context(|| format!("failed to load config `{}`", default_path.display()))?
+        } else if let Some(parent) = default_path.parent().filter(|dir| dir.is_dir()) {
+            Config::load_from_dir(parent)
+                .with_context(|| format!("failed to load config dir `{}`", parent.display()))?
+        } else {
             return Ok(None);
         }
-        default_path
     };
 
-    let raw = std::fs::read_to_string(&config_path)
-        .with_context(|| format!("failed to read config `{}`", config_path.display()))?;
-    let loaded = Config::from_toml(&raw)
-        .with_context(|| format!("failed to parse config `{}`", config_path.display()))?;
-    let matched = loaded
-        .plugins
-        .into_iter()
-        .rev()
-        .find(|entry| entry.name == target);
-    Ok(matched)
+    let folded = fold_configured_plugins(&loaded.config.plugins);
+    Ok(folded.into_iter().find(|entry| entry.name == target))
 }
 
 async fn run_conformance_suite(
@@ -715,9 +714,10 @@ async fn check_malformed_request(client: &PluginClient, timeout: Duration) -> Ch
     }
 
     let manifest = client.manifest();
+    let negotiated = client.negotiated_protocol();
     let invalid_params_method = if !manifest.tools.is_empty() {
         Some("tool/call")
-    } else if !manifest.commands.is_empty() {
+    } else if !manifest.commands.is_empty() || negotiated.capabilities.dynamic_commands {
         Some("command/invoke")
     } else if !manifest.hooks.is_empty() {
         Some("hook/invoke")
@@ -884,7 +884,7 @@ fn elapsed_ms(start: Instant) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::formatdoc;
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
         HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
@@ -892,6 +892,10 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    fn conformance_fixture_script() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conformance_plugin.sh")
+    }
 
     #[tokio::test]
     async fn conformance_host_callback_stubs_all_seven_host_methods() {
@@ -941,61 +945,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_plugin_test_passes_conforming_script_and_emits_json() {
-        let dir = TempDir::new().expect("temp dir");
-        let script_path = dir.path().join("conforming_plugin.sh");
-        let script = indoc! {r#"
-            #!/bin/sh
-            while IFS= read -r line; do
-              id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-              method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
-              case "$method" in
-                initialize)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"demo","version":"1.0.0","protocol_version":1,"tools":[{"name":"echo","description":"Echo tool","input_schema":{"type":"object"}}],"commands":[{"name":"hello","description":"Say hello"}],"hooks":[{"event":"PreToolUse"}],"prompt_sections":[{"name":"intro","content":"hi"}],"attachment_converters":["application/pdf"],"compaction":true}}\n' "$id"
-                  ;;
-                tool/call)
-                  if printf '%s\n' "$line" | grep -q '"params":"not-an-object"'; then
-                    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32602,"message":"invalid params"}}\n' "$id"
-                  else
-                    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown tool"}}\n' "$id"
-                  fi
-                  ;;
-                command/list)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"commands":[{"name":"hello","description":"Say hello"}]}}\n' "$id"
-                  ;;
-                command/invoke)
-                  printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown command"}}\n' "$id"
-                  ;;
-                hook/invoke)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-                  ;;
-                prompt/sections)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"sections":[{"name":"intro","content":"hi"}]}}\n' "$id"
-                  ;;
-                attachment/convert)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"blocks":[]}}\n' "$id"
-                  ;;
-                compaction/compact)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"summary":"compacted summary"}}\n' "$id"
-                  ;;
-                shutdown)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-                  exit 0
-                  ;;
-                '$/cancelRequest')
-                  ;;
-                *)
-                  if [ -n "$id" ]; then
-                    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id"
-                  fi
-                  ;;
-              esac
-            done
-        "#};
-        std::fs::write(&script_path, script).expect("write script");
+        let script_path = conformance_fixture_script();
 
         let args = PluginTestArgs {
-            target: "sh".into(),
-            args: vec![script_path.to_string_lossy().into_owned()],
+            target: "bash".into(),
+            args: vec![
+                script_path.to_string_lossy().into_owned(),
+                "conforming".into(),
+            ],
             config: None,
             timeout_ms: 3_000,
             plugin_config: Some(r#"{"mode":"test"}"#.into()),
@@ -1043,39 +1000,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_plugin_test_reports_skips_and_post_init_failure_in_text_output() {
-        let dir = TempDir::new().expect("temp dir");
-        let script_path = dir.path().join("non_conforming_plugin.sh");
-        let script = indoc! {r#"
-            #!/bin/sh
-            while IFS= read -r line; do
-              id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-              method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
-              case "$method" in
-                initialize)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"minimal","version":"0.2.0","protocol_version":1}}\n' "$id"
-                  ;;
-                __ox_conformance/unknown_method)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-                  ;;
-                shutdown)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-                  exit 0
-                  ;;
-                '$/cancelRequest')
-                  ;;
-                *)
-                  if [ -n "$id" ]; then
-                    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id"
-                  fi
-                  ;;
-              esac
-            done
-        "#};
-        std::fs::write(&script_path, script).expect("write script");
+        let script_path = conformance_fixture_script();
 
         let args = PluginTestArgs {
-            target: "sh".into(),
-            args: vec![script_path.to_string_lossy().into_owned()],
+            target: "bash".into(),
+            args: vec![
+                script_path.to_string_lossy().into_owned(),
+                "non_conforming".into(),
+            ],
             config: None,
             timeout_ms: 3_000,
             plugin_config: None,
@@ -1095,19 +1027,14 @@ mod tests {
 
     #[tokio::test]
     async fn run_plugin_test_fails_and_still_writes_json_on_incompatible_protocol() {
-        let dir = TempDir::new().expect("temp dir");
-        let script_path = dir.path().join("bad_version_plugin.sh");
-        let script = indoc! {r#"
-            #!/bin/sh
-            while IFS= read -r line; do
-              printf '{"jsonrpc":"2.0","id":1,"result":{"name":"future","version":"2.0.0","protocol_version":99}}\n'
-            done
-        "#};
-        std::fs::write(&script_path, script).expect("write script");
+        let script_path = conformance_fixture_script();
 
         let args = PluginTestArgs {
-            target: "sh".into(),
-            args: vec![script_path.to_string_lossy().into_owned()],
+            target: "bash".into(),
+            args: vec![
+                script_path.to_string_lossy().into_owned(),
+                "bad_version".into(),
+            ],
             config: None,
             timeout_ms: 3_000,
             plugin_config: None,
@@ -1123,5 +1050,58 @@ mod tests {
         assert_eq!(parsed["failed"], 1);
         assert_eq!(parsed["checks"][0]["name"], "initialize");
         assert_eq!(parsed["checks"][0]["status"], "fail");
+    }
+
+    #[tokio::test]
+    async fn resolve_target_plugin_loads_and_folds_configured_plugin_entries() {
+        let dir = TempDir::new().expect("temp dir");
+        let script_path = conformance_fixture_script();
+        let script_str = script_path.to_string_lossy();
+        let config_path = dir.path().join("config.toml");
+        let config_toml = formatdoc! {r#"
+            [[plugins]]
+            name = "demo-cfg"
+            command = ["bash", "{script_str}", "conforming"]
+            env = {{ BASE_KEY = "one" }}
+            config = {{ mode = "initial" }}
+
+            [[plugins]]
+            name = "demo-cfg"
+            env = {{ EXTRA_KEY = "two" }}
+        "#};
+        std::fs::write(&config_path, config_toml).expect("write config.toml");
+
+        let args = PluginTestArgs {
+            target: "demo-cfg".into(),
+            args: Vec::new(),
+            config: Some(config_path),
+            timeout_ms: 4_000,
+            plugin_config: None,
+            json: true,
+        };
+        let resolved = resolve_target_plugin(&args).expect("resolve configured plugin");
+        assert_eq!(resolved.name, "demo-cfg");
+        assert_eq!(
+            resolved.command,
+            vec!["bash", script_str.as_ref(), "conforming"]
+        );
+        assert_eq!(resolved.timeout_ms, Some(4_000));
+        assert_eq!(
+            resolved.env.get("BASE_KEY").map(String::as_str),
+            Some("one")
+        );
+        assert_eq!(
+            resolved.env.get("EXTRA_KEY").map(String::as_str),
+            Some("two")
+        );
+        assert_eq!(resolved.config, json!({ "mode": "initial" }));
+
+        let mut out = Vec::new();
+        run_plugin_test(args, &mut out)
+            .await
+            .expect("config-resolved plugin should pass conformance");
+        let parsed: Value = serde_json::from_slice(&out).expect("parse JSON output");
+        assert_eq!(parsed["passed"], 10);
+        assert_eq!(parsed["failed"], 0);
     }
 }
