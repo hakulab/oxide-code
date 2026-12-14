@@ -1,0 +1,6 @@
+---
+source: crates/ox/src/permissions.rs
+expression: "String::from_utf8(table_out).expect(\"utf8\")"
+---
+1	session:session-1	bash	{"command":"cargo test"}
+2	project:/work/app	read	*

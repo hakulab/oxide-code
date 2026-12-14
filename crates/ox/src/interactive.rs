@@ -1,13 +1,14 @@
 //! Interactive TUI chat and ACP stdio server entrypoints.
 
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
 use ox_acp::AcpSession;
-use ox_core::agent::Agent;
+use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::client::ReasoningEffort;
-use ox_core::hooks::HookEvent;
+use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -23,8 +24,8 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry, discover_skills,
-    resolve_workspace_trust, shutdown_plugins,
+    PermissionWiring, SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
+    discover_skills, resolve_workspace_trust, shutdown_plugins,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -104,6 +105,9 @@ impl AcpSessionFactory {
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
                 profiles: Arc::new(profiles),
+                permission_handler: None,
+                state_store: None,
+                ephemeral_allowlist: None,
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
@@ -150,10 +154,17 @@ async fn build_chat_agent_with_default_config(
         ws.runtime.extensions.user_skills_dir.as_deref(),
         &ws.runtime.extensions.package_skill_dirs,
     );
-    let state_store = open_state_store_gracefully();
-    let state_db_path = state_store
-        .as_ref()
-        .and_then(|store| store.path().map(PathBuf::from));
+    let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
+    let state_db_path = state_store.as_ref().and_then(|store| {
+        store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .path()
+            .map(PathBuf::from)
+    });
+    let ephemeral_allowlist = Arc::new(Mutex::new(HashSet::new()));
+    let (permission_handler, permission_rx) = ox_tui::permission_channel();
+    let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
     let agent_cfg = ws
         .runtime
         .agent_config(chat.workspace.provider.system, chat.workspace.max_turns);
@@ -164,11 +175,23 @@ async fn build_chat_agent_with_default_config(
             Arc::clone(&skills),
             state_db_path.as_deref(),
             Some(hint_tx),
+            PermissionWiring {
+                handler: Some(permission_handler),
+                state_store: state_store.clone(),
+                ephemeral_allowlist: Some(Arc::clone(&ephemeral_allowlist)),
+            },
         )
         .await?;
 
-    let app = match build_chat_app(&mut ws, plugins.clone(), hint_rx, &skills, state_store) {
-        Ok(app) => app,
+    let app = match build_chat_app(
+        &mut ws,
+        plugins.clone(),
+        hint_rx,
+        &skills,
+        state_store,
+        ephemeral_allowlist,
+    ) {
+        Ok(app) => app.with_permission_receiver(permission_rx),
 
         Err(err) => {
             shutdown_plugins(&plugins).await;
@@ -176,7 +199,7 @@ async fn build_chat_agent_with_default_config(
         }
     };
 
-    let (mut app, mut agent) = match attach_chat_session(
+    let (app, agent) = match attach_chat_session(
         app,
         agent,
         chat.session,
@@ -190,12 +213,6 @@ async fn build_chat_agent_with_default_config(
             return Err(err);
         }
     };
-
-    if agent.hooks().has_hooks_for(HookEvent::PermissionRequest) {
-        let (handler, rx) = ox_tui::permission_channel();
-        agent = agent.with_permission_handler(handler);
-        app = app.with_permission_receiver(rx);
-    }
 
     Ok((agent, app, plugins))
 }
@@ -218,7 +235,8 @@ fn build_chat_app(
     plugins: Vec<Arc<PluginClient>>,
     hint_rx: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
     skills: &Arc<SkillRegistry>,
-    state_store: Option<StateStore>,
+    state_store: Option<Arc<Mutex<StateStore>>>,
+    ephemeral_allowlist: EphemeralAllowlist,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
     let model = &ws.runtime.model;
@@ -233,6 +251,7 @@ fn build_chat_app(
             .with_plugins(plugins)
             .with_plugin_hint_receiver(hint_rx)
             .with_skills(skills)
+            .with_ephemeral_allowlist(ephemeral_allowlist)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         state_store,
         model,
@@ -307,11 +326,11 @@ fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {
 
 fn apply_optional_app_metadata(
     mut app: App,
-    state_store: Option<StateStore>,
+    state_store: Option<Arc<Mutex<StateStore>>>,
     model: &ModelRuntime,
 ) -> App {
     if let Some(state_store) = state_store {
-        app = app.with_state_store(Arc::new(Mutex::new(state_store)));
+        app = app.with_state_store(state_store);
     }
     if let Some(name) = model.display_name.clone() {
         app = app.with_model_display_name(name);

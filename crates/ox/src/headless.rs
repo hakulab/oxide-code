@@ -11,13 +11,14 @@ use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
+use ox_core::state::StateStore;
 
 use crate::RunArgs;
 use crate::runtime::resolve_default_config_path;
 use crate::sessions::{
     SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
 };
-use crate::workspace::{WorkspaceRuntime, discover_skills, shutdown_plugins};
+use crate::workspace::{PermissionWiring, WorkspaceRuntime, discover_skills, shutdown_plugins};
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let ws =
@@ -111,8 +112,20 @@ async fn run_agent_with_io(
         content: user_content,
     });
 
+    let state_store = state_db_path
+        .and_then(|path| StateStore::open(path).ok())
+        .map(|store| Arc::new(Mutex::new(store)));
     let (mut agent, plugin_clients) = ws
-        .assemble_agent(agent_cfg, skills, state_db_path, None)
+        .assemble_agent(
+            agent_cfg,
+            skills,
+            state_db_path,
+            None,
+            PermissionWiring {
+                state_store,
+                ..PermissionWiring::default()
+            },
+        )
         .await?;
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());

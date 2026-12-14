@@ -1,21 +1,22 @@
 //! Keyboard, paste, trigger, slash-command, and prompt-history dispatch for [`App`].
 
 use std::path::{Path, PathBuf};
+use std::sync::PoisonError;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
-use ox_core::hooks::PermissionDecision;
 use ox_core::message::ContentBlock;
+use ox_core::permissions::{AllowlistFilter, PermissionScope};
 
 use super::{
     App, AppAction, FullscreenMode, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
 };
 use crate::clipboard::is_remote_session;
-use crate::input::command::{CommandContext, CommandEffect, SideChatCmd};
+use crate::input::command::{CommandContext, CommandEffect, PermissionsCmd, SideChatCmd};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
-use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
+use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget, PermissionChoice};
 use crate::input::paste::{
     PasteResult, parse_missing_local_media_paths, parse_pasted_data_uri, parse_pasted_file_paths,
 };
@@ -356,11 +357,12 @@ impl App {
                     })
             }
             (OverlayKind::PermissionConfirm, outcome) => {
-                let decision = match outcome {
-                    OverlayOutcome::Confirmed(true) => PermissionDecision::Allow,
-                    _ => PermissionDecision::Deny,
+                let choice = match outcome {
+                    OverlayOutcome::Permission(choice) => *choice,
+                    OverlayOutcome::Confirmed(true) => PermissionChoice::AllowOnce,
+                    _ => PermissionChoice::Deny,
                 };
-                self.resolve_active_permission(decision);
+                self.resolve_active_permission_choice(choice);
                 None
             }
             _ => None,
@@ -831,6 +833,11 @@ impl App {
 
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
 
+            CommandEffect::Permissions(cmd) => {
+                self.handle_permissions_cmd(cmd);
+                None
+            }
+
             CommandEffect::Compact(focus) => self.guard_idle(
                 "Cannot compact while the agent is busy.",
                 AppAction::Compact(focus),
@@ -902,6 +909,162 @@ impl App {
         }
         self.transcript.clear();
         self.usage.reset_context();
+    }
+
+    fn handle_permissions_cmd(&mut self, cmd: PermissionsCmd) {
+        match cmd {
+            PermissionsCmd::List => self.list_permission_rules(),
+            PermissionsCmd::ClearSession => self.clear_session_permission_rules(),
+            PermissionsCmd::ClearProject => self.clear_project_permission_rules(),
+            PermissionsCmd::ClearAll => self.clear_all_permission_rules(),
+        }
+    }
+
+    fn list_permission_rules(&mut self) {
+        let mut lines = Vec::new();
+
+        if let Some(store) = self.session.state_store.as_ref() {
+            let result = {
+                let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.list_permission_allowlist(&AllowlistFilter::all())
+            };
+            match result {
+                Ok(entries) => {
+                    for entry in entries {
+                        let scope_label = match &entry.scope {
+                            PermissionScope::Session(id) => format!("session:{id}"),
+                            PermissionScope::Project(path) => {
+                                format!("project:{}", path.display())
+                            }
+                        };
+                        let pattern = if entry.arg_pattern.is_empty() {
+                            "*"
+                        } else {
+                            entry.arg_pattern.as_str()
+                        };
+                        lines.push(format!(
+                            "- `[{scope_label}]` `{}` `{pattern}`",
+                            entry.tool_name
+                        ));
+                    }
+                }
+                Err(err) => {
+                    self.push_system_message(format!("Failed to list permission rules: {err}"));
+                    return;
+                }
+            }
+        }
+
+        {
+            let guard = self
+                .ephemeral_allowlist
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let mut ephemeral: Vec<_> = guard.iter().collect();
+            ephemeral.sort();
+            for (tool, pattern) in ephemeral {
+                let display_pattern = if pattern.is_empty() { "*" } else { pattern };
+                lines.push(format!(
+                    "- `[session:ephemeral]` `{tool}` `{display_pattern}`"
+                ));
+            }
+        }
+
+        if lines.is_empty() {
+            self.push_system_message("No tool permission allowlist rules.");
+        } else {
+            let md = format!("## Permission Allowlist\n\n{}", lines.join("\n"));
+            self.push_markdown_message(md);
+        }
+    }
+
+    fn clear_session_permission_rules(&mut self) {
+        let mut cleared = {
+            let mut guard = self
+                .ephemeral_allowlist
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let count = guard.len();
+            guard.clear();
+            count
+        };
+
+        if let (Some(session_id), Some(store)) = (
+            self.session.session_id.as_deref(),
+            self.session.state_store.as_ref(),
+        ) {
+            let filter =
+                AllowlistFilter::all().with_scope(PermissionScope::Session(session_id.to_owned()));
+            let result = {
+                let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.clear_permission_allowlist(&filter)
+            };
+            match result {
+                Ok(count) => cleared += count,
+                Err(err) => {
+                    self.push_system_message(format!(
+                        "Failed to clear session permission rules: {err}"
+                    ));
+                    return;
+                }
+            }
+        }
+
+        self.push_system_message(format!("Cleared {cleared} session permission rule(s)."));
+    }
+
+    fn clear_project_permission_rules(&mut self) {
+        let Some(cwd) = self.session.cwd.as_deref() else {
+            self.push_system_message("No active project directory.");
+            return;
+        };
+        let Some(store) = self.session.state_store.as_ref() else {
+            self.push_system_message("State store is unavailable.");
+            return;
+        };
+        let filter = AllowlistFilter::all().with_scope(PermissionScope::project(cwd));
+        let result = {
+            let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+            guard.clear_permission_allowlist(&filter)
+        };
+        match result {
+            Ok(cleared) => {
+                self.push_system_message(format!("Cleared {cleared} project permission rule(s)."));
+            }
+            Err(err) => {
+                self.push_system_message(format!(
+                    "Failed to clear project permission rules: {err}"
+                ));
+            }
+        }
+    }
+
+    fn clear_all_permission_rules(&mut self) {
+        let mut cleared = {
+            let mut guard = self
+                .ephemeral_allowlist
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            let count = guard.len();
+            guard.clear();
+            count
+        };
+
+        if let Some(store) = self.session.state_store.as_ref() {
+            let result = {
+                let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+                guard.clear_permission_allowlist(&AllowlistFilter::all())
+            };
+            match result {
+                Ok(count) => cleared += count,
+                Err(err) => {
+                    self.push_system_message(format!("Failed to clear permission rules: {err}"));
+                    return;
+                }
+            }
+        }
+
+        self.push_system_message(format!("Cleared {cleared} permission rule(s)."));
     }
 
     fn guard_idle(&mut self, busy_message: &str, action: AppAction) -> Option<AppAction> {

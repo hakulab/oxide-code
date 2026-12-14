@@ -18,15 +18,17 @@ pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget
 pub use self::team::{TeamHandle, TeammateSnapshot, TeammateState};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
-    DEFAULT_MAX_TURNS, RunOptions,
+    DEFAULT_MAX_TURNS, PermissionHandler, RunOptions,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::AgentProfile;
 use crate::hooks::{HookInput, HookRunner};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::permissions::EphemeralAllowlist;
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
+use crate::state::StateStore;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
@@ -299,6 +301,9 @@ pub struct AgentSpawner {
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
+    permission_handler: Option<Arc<dyn PermissionHandler>>,
+    state_store: Option<Arc<Mutex<StateStore>>>,
+    ephemeral_allowlist: Option<EphemeralAllowlist>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_id: Option<String>,
     model_resolver: Option<Arc<dyn ModelResolver>>,
@@ -327,6 +332,9 @@ impl AgentSpawner {
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
             attachment_resolver: None,
+            permission_handler: None,
+            state_store: None,
+            ephemeral_allowlist: None,
             session_store: None,
             session_id: None,
             model_resolver: None,
@@ -353,6 +361,9 @@ impl AgentSpawner {
         spawner.default_max_output_tokens = config.max_output_tokens;
         spawner.default_reasoning_effort = config.reasoning_effort;
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
+        spawner.permission_handler = agent.permission_handler().cloned();
+        spawner.state_store = agent.state_store().cloned();
+        spawner.ephemeral_allowlist = Some(Arc::clone(agent.ephemeral_allowlist()));
         spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
         spawner.session_id = agent
             .session()
@@ -414,6 +425,27 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_attachment_resolver(mut self, resolver: Arc<AttachmentResolver>) -> Self {
         self.attachment_resolver = Some(resolver);
+        self
+    }
+
+    /// Attaches a fallback [`PermissionHandler`] passed to every spawned [`Agent`].
+    #[must_use]
+    pub fn with_permission_handler(mut self, handler: Arc<dyn PermissionHandler>) -> Self {
+        self.permission_handler = Some(handler);
+        self
+    }
+
+    /// Attaches a shared [`StateStore`] passed to every spawned [`Agent`] for allowlist lookups.
+    #[must_use]
+    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
+        self.state_store = Some(store);
+        self
+    }
+
+    /// Attaches a shared in-memory allowlist passed to every spawned [`Agent`].
+    #[must_use]
+    pub fn with_ephemeral_allowlist(mut self, allowlist: EphemeralAllowlist) -> Self {
+        self.ephemeral_allowlist = Some(allowlist);
         self
     }
 
@@ -602,6 +634,15 @@ impl AgentSpawner {
         }
         if let Some(resolver) = &self.attachment_resolver {
             agent = agent.with_attachment_resolver(Arc::clone(resolver));
+        }
+        if let Some(handler) = &self.permission_handler {
+            agent = agent.with_permission_handler(Arc::clone(handler));
+        }
+        if let Some(store) = &self.state_store {
+            agent = agent.with_state_store(Arc::clone(store));
+        }
+        if let Some(allowlist) = &self.ephemeral_allowlist {
+            agent = agent.with_ephemeral_allowlist(Arc::clone(allowlist));
         }
 
         let mut messages = match spec.context {

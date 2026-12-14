@@ -1,0 +1,9 @@
+---
+source: crates/ox-tui/src/app/tests/overlays.rs
+expression: list_md
+---
+## Permission Allowlist
+
+- `[session:session-1]` `bash` `{"command":"cargo test"}`
+- `[project:/work/app]` `read` `*`
+- `[session:ephemeral]` `write` `{"path":"notes.md"}`

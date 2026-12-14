@@ -33,6 +33,51 @@ pub struct PaletteEntry {
     pub target: PaletteTarget,
 }
 
+/// User decision selected in [`Overlay::Permission`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionChoice {
+    /// Allow this single tool invocation.
+    AllowOnce,
+    /// Allow this tool and exact arguments for the current session.
+    AllowSession,
+    /// Allow this tool and exact arguments for the current project.
+    AllowProject,
+    /// Deny this tool invocation.
+    Deny,
+}
+
+impl PermissionChoice {
+    /// Ordered choices shown in the permission confirmation overlay.
+    pub const ALL: [Self; 4] = [
+        Self::AllowOnce,
+        Self::AllowSession,
+        Self::AllowProject,
+        Self::Deny,
+    ];
+
+    /// Advances selection to the next choice, wrapping around.
+    #[must_use]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::AllowOnce => Self::AllowSession,
+            Self::AllowSession => Self::AllowProject,
+            Self::AllowProject => Self::Deny,
+            Self::Deny => Self::AllowOnce,
+        }
+    }
+
+    /// Moves selection to the previous choice, wrapping around.
+    #[must_use]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::AllowOnce => Self::Deny,
+            Self::AllowSession => Self::AllowOnce,
+            Self::AllowProject => Self::AllowSession,
+            Self::Deny => Self::AllowProject,
+        }
+    }
+}
+
 /// Interactive overlay primitive shown above the input box without obscuring the transcript.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Overlay {
@@ -55,6 +100,15 @@ pub enum Overlay {
         message: String,
         /// Currently highlighted choice (`true` = Yes, `false` = No).
         selected: bool,
+    },
+    /// Four-choice tool permission confirmation prompt.
+    Permission {
+        /// Heading shown in the overlay border.
+        title: String,
+        /// Prompt message displayed inside the overlay.
+        message: String,
+        /// Currently highlighted permission choice (defaults to [`PermissionChoice::Deny`]).
+        selected: PermissionChoice,
     },
     /// Single-line text input prompt.
     Input {
@@ -103,6 +157,8 @@ pub enum OverlayOutcome {
     },
     /// User answered [`Overlay::Confirm`].
     Confirmed(bool),
+    /// User chose an option in [`Overlay::Permission`].
+    Permission(PermissionChoice),
     /// User submitted text from [`Overlay::Input`].
     Submitted(String),
     /// User chose an entry from [`Overlay::Palette`].
@@ -140,6 +196,15 @@ impl Overlay {
             title: title.into(),
             message: message.into(),
             selected: default_selected,
+        }
+    }
+
+    /// Creates a new [`Overlay::Permission`] defaulting to [`PermissionChoice::Deny`].
+    pub fn permission(title: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::Permission {
+            title: title.into(),
+            message: message.into(),
+            selected: PermissionChoice::Deny,
         }
     }
 
@@ -208,6 +273,8 @@ impl Overlay {
 
             Self::Confirm { selected, .. } => handle_confirm_key(selected, key),
 
+            Self::Permission { selected, .. } => handle_permission_key(selected, key),
+
             Self::Input { value, cursor, .. } => handle_input_key(value, cursor, key),
 
             Self::Palette {
@@ -229,6 +296,15 @@ impl Overlay {
         };
         *selected = confirmed;
         Some(OverlayOutcome::Confirmed(confirmed))
+    }
+
+    /// Selects and confirms a choice when this overlay is [`Overlay::Permission`].
+    pub const fn permission_choice(&mut self, choice: PermissionChoice) -> Option<OverlayOutcome> {
+        let Self::Permission { selected, .. } = self else {
+            return None;
+        };
+        *selected = choice;
+        Some(OverlayOutcome::Permission(choice))
     }
 
     /// Selects and activates the item at `filtered_idx` for [`Overlay::Select`] or
@@ -262,7 +338,10 @@ impl Overlay {
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
-            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => None,
+            Self::Confirm { .. }
+            | Self::Permission { .. }
+            | Self::Input { .. }
+            | Self::Info { .. } => None,
         }
     }
 
@@ -283,7 +362,10 @@ impl Overlay {
                 ..
             } => (selected, filter_palette_entries(entries, query).len()),
 
-            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => return,
+            Self::Confirm { .. }
+            | Self::Permission { .. }
+            | Self::Input { .. }
+            | Self::Info { .. } => return,
         };
         *selected = clamp_move(*selected, delta, len);
     }
@@ -409,6 +491,44 @@ fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutco
         }
 
         KeyCode::Enter => Some(OverlayOutcome::Confirmed(*selected)),
+
+        _ => None,
+    }
+}
+
+fn handle_permission_key(selected: &mut PermissionChoice, key: KeyEvent) -> Option<OverlayOutcome> {
+    match key.code {
+        KeyCode::Left | KeyCode::BackTab => {
+            *selected = selected.prev();
+            None
+        }
+
+        KeyCode::Right | KeyCode::Tab => {
+            *selected = selected.next();
+            None
+        }
+
+        KeyCode::Char('y' | 'Y') => {
+            *selected = PermissionChoice::AllowOnce;
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowOnce))
+        }
+
+        KeyCode::Char('s' | 'S') => {
+            *selected = PermissionChoice::AllowSession;
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowSession))
+        }
+
+        KeyCode::Char('p' | 'P') => {
+            *selected = PermissionChoice::AllowProject;
+            Some(OverlayOutcome::Permission(PermissionChoice::AllowProject))
+        }
+
+        KeyCode::Char('n' | 'N') => {
+            *selected = PermissionChoice::Deny;
+            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+        }
+
+        KeyCode::Enter => Some(OverlayOutcome::Permission(*selected)),
 
         _ => None,
     }

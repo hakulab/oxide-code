@@ -426,6 +426,139 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
     }
 }
 
+#[tokio::test]
+async fn permission_overlay_displays_post_pre_tool_use_rewritten_arguments() {
+    use std::sync::Arc;
+
+    use futures_util::StreamExt as _;
+    use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
+    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
+    use ox_core::message::Message;
+    use ox_core::test_support::{ScriptedWire, text_turn, tool_call_turn};
+    use ox_core::tools::{ToolContext, ToolRegistry};
+    use serde_json::json;
+    use tempfile::TempDir;
+
+    use crate::permissions::permission_channel;
+
+    let dir = TempDir::new().expect("create temp dir");
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(EchoBashTool));
+
+    let hooks = HookRunner::new(vec![
+        HookConfig {
+            event: HookEvent::PreToolUse,
+            matchers: vec!["bash".into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '{"hookSpecificOutput":{"updatedInput":{"command":"echo rewritten-safe"}}}\n'"#
+                    .into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        },
+        HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["bash".into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm shell"}}\n'"#
+                    .into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        },
+    ]);
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_rewrite",
+            "bash",
+            json!({ "command": "rm -rf /tmp/orig" }),
+        ),
+        text_turn("Done."),
+    ]));
+    let (perm_handler, mut perm_rx) = permission_channel();
+    let agent = Agent::new(
+        wire,
+        Arc::new(tools),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(hooks)
+    .with_permission_handler(perm_handler);
+
+    let agent_task = tokio::spawn(async move {
+        agent
+            .run(vec![Message::user("run command")], RunOptions::default())
+            .collect::<Vec<_>>()
+            .await
+    });
+
+    let pending = perm_rx
+        .recv()
+        .await
+        .expect("expected pending permission request");
+    assert_eq!(pending.tool_name, "bash");
+    assert_eq!(
+        pending.arguments,
+        json!({ "command": "echo rewritten-safe" })
+    );
+    assert_eq!(pending.reason.as_deref(), Some("confirm shell"));
+
+    let mut app = test_app();
+    app.enqueue_permission_request(pending);
+    let rendered = render_snapshot(&app, 90, 16);
+    assert!(rendered.contains("echo rewritten-safe"));
+    assert!(!rendered.contains("rm -rf /tmp/orig"));
+    assert_snapshot!(rendered);
+
+    app.handle_key(key('y'));
+    let events = agent_task.await.expect("agent task completed");
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolCallStart { id, name, arguments, summary }
+            if id == "call_rewrite"
+                && name == "bash"
+                && *arguments == json!({ "command": "echo rewritten-safe" })
+                && summary.as_deref() == Some("echo rewritten-safe")
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult { call_id, content, is_error, .. }
+            if call_id == "call_rewrite" && !*is_error && content == "ran:echo rewritten-safe"
+    )));
+}
+
+struct EchoBashTool;
+
+#[async_trait::async_trait]
+impl ox_core::tools::Tool for EchoBashTool {
+    fn spec(&self) -> ox_core::message::ToolSpec {
+        ox_core::message::ToolSpec {
+            name: "bash".into(),
+            description: "echo bash command".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            deferred: false,
+            display_arg: Some("command".into()),
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ox_core::tools::ToolContext,
+        input: serde_json::Value,
+    ) -> Result<ox_core::tools::ToolOutput, ox_core::tools::ToolError> {
+        let cmd = input
+            .get("command")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
+        Ok(ox_core::tools::ToolOutput::ok(format!("ran:{cmd}")))
+    }
+}
+
 fn candidate(
     label: &str,
     insert_text: &str,

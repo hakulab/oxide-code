@@ -26,13 +26,14 @@ pub use hints::{
     PLUGIN_HINT_MAX_PRIORITY, STATE_KV_HINTS_KEY, sanitize_plugin_hint_text,
 };
 pub use input::command::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PermissionsCmd,
+    SideChatCmd,
 };
 pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,
     KeymapError, parse_keybindings_table,
 };
-pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice};
 pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,
     expand_inline_skills,

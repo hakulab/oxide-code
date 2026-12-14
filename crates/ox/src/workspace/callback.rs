@@ -1,20 +1,26 @@
 //! Host callback implementation for workspace plugins.
 
 use std::path::PathBuf;
-use std::sync::{Arc, OnceLock, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
+use ox_core::agent::PermissionHandler;
 use ox_core::client::{Request, ResponseEvent, Wire};
-use ox_core::hooks::{HookInput, HookRunner, PermissionDecision};
+use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, BROADCAST_RECIPIENT, MailboxError};
 use ox_core::message::Message;
+use ox_core::permissions::{
+    EphemeralAllowlist, PermissionGateContext, evaluate_permission_request,
+    evaluate_tool_permission, format_permission_denied,
+};
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
     HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
     HostSendMessageResult, PluginHint, RpcError,
 };
+use ox_core::state::StateStore;
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, SpawnError,
 };
@@ -28,6 +34,10 @@ pub(crate) struct WorkspaceHostCallback {
     tools: RwLock<Option<Arc<ToolRegistry>>>,
     base_spawner: RwLock<Option<AgentSpawner>>,
     mailbox: RwLock<Option<Arc<AgentMailbox>>>,
+    permission_handler: RwLock<Option<Arc<dyn PermissionHandler>>>,
+    state_store: RwLock<Option<Arc<Mutex<StateStore>>>>,
+    ephemeral_allowlist: RwLock<Option<EphemeralAllowlist>>,
+    session_id: Arc<RwLock<Option<String>>>,
     wire: Arc<dyn Wire>,
     model: String,
     model_resolver: Option<Arc<dyn ModelResolver>>,
@@ -48,6 +58,10 @@ impl WorkspaceHostCallback {
             tools: RwLock::new(None),
             base_spawner: RwLock::new(None),
             mailbox: RwLock::new(None),
+            permission_handler: RwLock::new(None),
+            state_store: RwLock::new(None),
+            ephemeral_allowlist: RwLock::new(None),
+            session_id: Arc::new(RwLock::new(None)),
             wire,
             model,
             model_resolver,
@@ -96,6 +110,62 @@ impl WorkspaceHostCallback {
         *guard = mailbox;
     }
 
+    pub(crate) fn set_permission_handler(&self, handler: Arc<dyn PermissionHandler>) {
+        let mut guard = self
+            .permission_handler
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(handler);
+    }
+
+    pub(crate) fn set_state_store(&self, store: Arc<Mutex<StateStore>>) {
+        let mut guard = self
+            .state_store
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(store);
+    }
+
+    pub(crate) fn set_ephemeral_allowlist(&self, allowlist: EphemeralAllowlist) {
+        let mut guard = self
+            .ephemeral_allowlist
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(allowlist);
+    }
+
+    pub(crate) fn session_id_handle(&self) -> Arc<RwLock<Option<String>>> {
+        Arc::clone(&self.session_id)
+    }
+
+    fn current_session_id(&self) -> Option<String> {
+        self.session_id
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn permission_handler(&self) -> Option<Arc<dyn PermissionHandler>> {
+        self.permission_handler
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn state_store(&self) -> Option<Arc<Mutex<StateStore>>> {
+        self.state_store
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    fn ephemeral_allowlist(&self) -> Option<EphemeralAllowlist> {
+        self.ephemeral_allowlist
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
     async fn handle_request_for(
         &self,
         plugin_name: &str,
@@ -105,7 +175,9 @@ impl WorkspaceHostCallback {
     ) -> Result<Value, RpcError> {
         match HostRequest::parse(method, params)? {
             Some(HostRequest::Log(log_params)) => Ok(Self::handle_log(&log_params)),
-            Some(HostRequest::AskPermission(perm)) => self.handle_ask_permission(perm).await,
+            Some(HostRequest::AskPermission(perm)) => {
+                self.handle_ask_permission(hook_plugin_name, perm).await
+            }
             Some(HostRequest::InvokeTool(invoke)) => {
                 self.handle_invoke_tool(hook_plugin_name, invoke).await
             }
@@ -124,30 +196,37 @@ impl WorkspaceHostCallback {
 
     async fn handle_ask_permission(
         &self,
+        plugin_name: &str,
         perm: HostAskPermissionParams,
     ) -> Result<Value, RpcError> {
-        let outcome = if let Some(hooks) = self.hooks.get() {
-            let workdir = self.workdir();
-            let input = HookInput::permission_request(
-                &workdir,
-                perm.tool_name,
-                perm.arguments,
-                perm.reason,
-            );
-            hooks.evaluate_permission(&input).await
-        } else {
-            None
+        let workdir = self.workdir();
+        let session_id = self.current_session_id();
+        let hooks = self
+            .hooks
+            .get()
+            .map(|runner| runner.without_plugin(plugin_name))
+            .unwrap_or_default();
+        let state_store = self.state_store();
+        let ephemeral_allowlist = self.ephemeral_allowlist();
+        let handler = self.permission_handler();
+        let gate_ctx = PermissionGateContext {
+            cwd: &workdir,
+            session_id: session_id.as_deref(),
+            hooks: &hooks,
+            state_store: state_store.as_deref(),
+            ephemeral_session_allowlist: ephemeral_allowlist.as_deref(),
+            handler: handler.as_deref(),
         };
-        let result = match outcome {
-            Some(outcome) => HostAskPermissionResult {
-                decision: outcome.decision,
-                reason: outcome.reason,
-            },
-
-            None => HostAskPermissionResult {
-                decision: PermissionDecision::Ask,
-                reason: None,
-            },
+        let outcome = evaluate_permission_request(
+            &gate_ctx,
+            &perm.tool_name,
+            &perm.arguments,
+            perm.reason.as_deref(),
+        )
+        .await;
+        let result = HostAskPermissionResult {
+            decision: outcome.decision,
+            reason: outcome.reason,
         };
         serde_json::to_value(result).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize permission result: {err}"))
@@ -159,7 +238,44 @@ impl WorkspaceHostCallback {
         plugin_name: &str,
         invoke: HostInvokeToolParams,
     ) -> Result<Value, RpcError> {
-        let ctx = ToolContext::new(self.workdir());
+        let workdir = self.workdir();
+        let session_id = self.current_session_id();
+        let hooks = self
+            .hooks
+            .get()
+            .map(|runner| runner.without_plugin(plugin_name))
+            .unwrap_or_default();
+        let state_store = self.state_store();
+        let ephemeral_allowlist = self.ephemeral_allowlist();
+        let handler = self.permission_handler();
+
+        let gate_ctx = PermissionGateContext {
+            cwd: &workdir,
+            session_id: session_id.as_deref(),
+            hooks: &hooks,
+            state_store: state_store.as_deref(),
+            ephemeral_session_allowlist: ephemeral_allowlist.as_deref(),
+            handler: handler.as_deref(),
+        };
+        let perm_outcome =
+            evaluate_tool_permission(&gate_ctx, &invoke.name, &invoke.arguments, None).await;
+        if perm_outcome.decision != PermissionDecision::Allow {
+            let result = HostInvokeToolResult {
+                content: format_permission_denied(
+                    perm_outcome.decision,
+                    perm_outcome.reason.as_deref(),
+                ),
+                is_error: true,
+            };
+            return serde_json::to_value(result).map_err(|err| {
+                RpcError::internal_error(format!("failed to serialize tool result: {err}"))
+            });
+        }
+
+        let mut ctx = ToolContext::new(workdir);
+        if let Some(sid) = session_id {
+            ctx = ctx.with_session_id(sid);
+        }
         let base_spawner = if invoke.name == INVOKE_SUBAGENT_TOOL_NAME {
             self.base_spawner
                 .read()
@@ -169,10 +285,16 @@ impl WorkspaceHostCallback {
             None
         };
         let outcome = if let Some(mut spawner) = base_spawner {
-            if let Some(hooks) = self.hooks.get() {
-                spawner = spawner.with_hooks(hooks.without_plugin(plugin_name));
+            spawner = spawner.with_hooks(hooks).with_max_stop_blocks(0);
+            if let Some(handler) = handler {
+                spawner = spawner.with_permission_handler(handler);
             }
-            spawner = spawner.with_max_stop_blocks(0);
+            if let Some(store) = state_store {
+                spawner = spawner.with_state_store(store);
+            }
+            if let Some(allowlist) = ephemeral_allowlist {
+                spawner = spawner.with_ephemeral_allowlist(allowlist);
+            }
             InvokeSubagentTool::new(spawner)
                 .execute(&ctx, invoke.arguments)
                 .await
@@ -1422,6 +1544,224 @@ mod tests {
             .await
             .expect_err("unknown method should return method not found");
         assert_eq!(unknown_err.code, RPC_METHOD_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_enforces_permission_gate_and_handler() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let deny_calls = Arc::new(AtomicUsize::new(0));
+        let ask_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(CountingTool {
+            name: "deny_tool",
+            calls: Arc::clone(&deny_calls),
+        }));
+        registry.register(Arc::new(CountingTool {
+            name: "ask_tool",
+            calls: Arc::clone(&ask_calls),
+        }));
+
+        let hooks = HookRunner::new(vec![
+            HookConfig {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["deny_tool".into()],
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"blocked by policy"}}\n'"#
+                        .into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: HookErrorPolicy::default(),
+            },
+            HookConfig {
+                event: HookEvent::PermissionRequest,
+                matchers: vec!["ask_tool".into()],
+                command: vec![
+                    "sh".into(),
+                    "-c".into(),
+                    r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm invoke"}}\n'"#
+                        .into(),
+                ],
+                timeout_ms: Some(5_000),
+                on_error: HookErrorPolicy::default(),
+            },
+        ]);
+
+        let callback = test_callback(dir.path());
+        callback.set_tools(Arc::new(registry));
+        callback.set_hooks(hooks);
+
+        let deny_res = invoke_tool_result(&callback, "deny_tool").await;
+        assert!(deny_res.is_error);
+        assert!(deny_res.content.contains("blocked by policy"));
+        assert_eq!(deny_calls.load(Ordering::SeqCst), 0);
+
+        let fail_closed = invoke_tool_result(&callback, "ask_tool").await;
+        assert!(fail_closed.is_error);
+        assert!(fail_closed.content.contains("approval required"));
+        assert_eq!(ask_calls.load(Ordering::SeqCst), 0);
+
+        let deny_handler_calls = Arc::new(AtomicUsize::new(0));
+        callback.set_permission_handler(Arc::new(CountingCallbackHandler {
+            decision: PermissionDecision::Deny,
+            calls: Arc::clone(&deny_handler_calls),
+        }));
+        let handler_deny = invoke_tool_result(&callback, "ask_tool").await;
+        assert!(handler_deny.is_error);
+        assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ask_calls.load(Ordering::SeqCst), 0);
+
+        let allow_handler_calls = Arc::new(AtomicUsize::new(0));
+        callback.set_permission_handler(Arc::new(CountingCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&allow_handler_calls),
+        }));
+        let handler_allow = invoke_tool_result(&callback, "ask_tool").await;
+        assert!(!handler_allow.is_error);
+        assert_eq!(handler_allow.content, "executed");
+        assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(ask_calls.load(Ordering::SeqCst), 1);
+    }
+
+    async fn invoke_tool_result(
+        callback: &WorkspaceHostCallback,
+        name: &str,
+    ) -> HostInvokeToolResult {
+        let val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": name, "arguments": {} }),
+            )
+            .await
+            .expect("invoke_tool returns structured result");
+        serde_json::from_value(val).expect("deserialize invoke_tool result")
+    }
+
+    struct CountingTool {
+        name: &'static str,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl Tool for CountingTool {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec {
+                name: self.name.into(),
+                description: "counting tool".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                display_arg: None,
+            }
+        }
+
+        async fn execute(
+            &self,
+            _ctx: &ToolContext,
+            _input: Value,
+        ) -> Result<ToolOutput, ToolError> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(ToolOutput::ok("executed"))
+        }
+    }
+
+    struct CountingCallbackHandler {
+        decision: PermissionDecision,
+        calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
+        async fn check(
+            &self,
+            _tool_name: &str,
+            _arguments: &Value,
+            _reason: Option<&str>,
+        ) -> PermissionDecision {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.decision
+        }
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_excludes_calling_plugin_from_permission_hooks() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = TempDir::new().expect("create temp dir");
+        let hook_calls = Arc::new(AtomicUsize::new(0));
+        let hook_calls_ref = Arc::clone(&hook_calls);
+
+        let caller_plugin = Arc::new(
+            ScriptedPlugin::new(PluginManifest {
+                name: "ox-plugin-caller".into(),
+                version: "0.1.0".into(),
+                tools: Vec::new(),
+                commands: Vec::new(),
+                hooks: vec![PluginHookSubscription {
+                    event: HookEvent::PermissionRequest,
+                    matchers: Vec::new(),
+                    on_error: HookErrorPolicy::Allow,
+                }],
+                prompt_sections: Vec::new(),
+                attachment_converters: Vec::new(),
+                hints: Vec::new(),
+                compaction: false,
+            })
+            .on_request("hook/invoke", move |_| {
+                hook_calls_ref.fetch_add(1, Ordering::SeqCst);
+                ScriptedReply::Result(json!({
+                    "hookSpecificOutput": {
+                        "permissionDecision": "deny",
+                        "permissionDecisionReason": "denied by caller plugin hook",
+                    },
+                }))
+            })
+            .connect()
+            .await
+            .expect("connect caller plugin"),
+        );
+
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StubTool {
+            name: "ok_tool",
+            fail: false,
+        }));
+
+        let callback = Arc::new(test_callback(dir.path()));
+        callback.set_tools(Arc::new(registry));
+        callback.set_hooks(HookRunner::default().with_plugins(vec![caller_plugin]));
+
+        let self_scoped = ScopedHostCallback::new("caller".into(), Arc::clone(&callback));
+        self_scoped.set_manifest_name("ox-plugin-caller".into());
+        let self_val = self_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "self" } }),
+            )
+            .await
+            .expect("self invoke_tool should skip calling plugin hook");
+        let self_res: HostInvokeToolResult =
+            serde_json::from_value(self_val).expect("deserialize self result");
+        assert!(!self_res.is_error);
+        assert_eq!(self_res.content, "echo:self");
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 0);
+
+        let other_scoped = ScopedHostCallback::new("other".into(), Arc::clone(&callback));
+        other_scoped.set_manifest_name("ox-plugin-other".into());
+        let other_val = other_scoped
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "ok_tool", "arguments": { "text": "other" } }),
+            )
+            .await
+            .expect("other plugin invoke_tool should consult caller plugin hook");
+        let other_res: HostInvokeToolResult =
+            serde_json::from_value(other_val).expect("deserialize other result");
+        assert!(other_res.is_error);
+        assert!(other_res.content.contains("denied by caller plugin hook"));
+        assert_eq!(hook_calls.load(Ordering::SeqCst), 1);
     }
 
     fn test_callback(workdir: &std::path::Path) -> WorkspaceHostCallback {

@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
-use crate::input::overlay::{Overlay, PaletteEntry};
+use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
@@ -44,6 +44,17 @@ pub(super) fn overlay_height(overlay: &Overlay, ctx: RenderCtx<'_>, ascii: bool)
                     .unwrap_or(u16::MAX);
             // Borders (2) + message lines + blank separator (1) + buttons (1)
             message_rows.saturating_add(4)
+        }
+
+        Overlay::Permission { message, .. } => {
+            let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+            let message_rows =
+                u16::try_from(confirm_message_lines(message, content_width, ctx, ascii).len())
+                    .unwrap_or(u16::MAX);
+            let button_rows =
+                u16::try_from(permission_button_rows(content_width).len()).unwrap_or(1);
+            // Borders (2) + message lines + blank separator (1) + button rows
+            message_rows.saturating_add(3).saturating_add(button_rows)
         }
 
         Overlay::Input { .. } => 3,
@@ -125,6 +136,19 @@ pub(super) fn render_overlay(
                 selected: *selected,
             };
             render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
+        }
+
+        Overlay::Permission {
+            title,
+            message,
+            selected,
+        } => {
+            let view = PermissionView {
+                title,
+                message,
+                selected: *selected,
+            };
+            render_permission_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Input { title, value, .. } => {
@@ -291,6 +315,105 @@ fn render_confirm_overlay(
         no_label.width(),
         HitTarget::ConfirmButton(false),
     );
+
+    let widget = Paragraph::new(lines).block(block);
+    frame.render_widget(widget, area);
+}
+
+#[derive(Clone, Copy)]
+struct PermissionView<'a> {
+    title: &'a str,
+    message: &'a str,
+    selected: PermissionChoice,
+}
+
+const PERMISSION_BUTTONS: [(PermissionChoice, &str); 4] = [
+    (PermissionChoice::AllowOnce, " [y] Allow once "),
+    (PermissionChoice::AllowSession, " [s] Session "),
+    (PermissionChoice::AllowProject, " [p] Project "),
+    (PermissionChoice::Deny, " [n] Deny "),
+];
+
+const PERMISSION_BUTTON_GAP: &str = "  ";
+
+fn permission_button_rows(content_width: u16) -> Vec<Vec<(PermissionChoice, &'static str)>> {
+    let max_width = usize::from(content_width);
+    let gap_width = PERMISSION_BUTTON_GAP.width();
+    let mut rows: Vec<Vec<(PermissionChoice, &'static str)>> = Vec::new();
+    let mut current_row: Vec<(PermissionChoice, &'static str)> = Vec::new();
+    let mut current_width = 0usize;
+
+    for &(choice, label) in &PERMISSION_BUTTONS {
+        let label_width = label.width();
+        let added = if current_row.is_empty() {
+            label_width
+        } else {
+            gap_width + label_width
+        };
+        if !current_row.is_empty() && current_width + added > max_width {
+            rows.push(current_row);
+            current_row = vec![(choice, label)];
+            current_width = label_width;
+        } else {
+            current_row.push((choice, label));
+            current_width += added;
+        }
+    }
+    if !current_row.is_empty() {
+        rows.push(current_row);
+    }
+    rows
+}
+
+fn render_permission_overlay(
+    view: PermissionView<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let block_title = format_overlay_title(
+        view.title,
+        "y/s/p/n, Esc cancel",
+        usize::from(area.width.saturating_sub(2)),
+        ascii,
+    );
+    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
+    let inner = block.inner(area);
+
+    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
+    let mut lines = confirm_message_lines(view.message, content_width, ctx, ascii);
+    lines.push(Line::default());
+
+    let gap_width = PERMISSION_BUTTON_GAP.width();
+    for row in permission_button_rows(content_width) {
+        let row_offset = lines.len();
+        let mut spans = Vec::new();
+        let mut col_offset = 0usize;
+        for (idx, (choice, label)) in row.into_iter().enumerate() {
+            if idx > 0 {
+                spans.push(Span::raw(PERMISSION_BUTTON_GAP));
+                col_offset += gap_width;
+            }
+            let style = if view.selected == choice {
+                ctx.theme.overlay.selected
+            } else {
+                ctx.theme.overlay.item
+            };
+            let label_width = label.width();
+            spans.push(Span::styled(label, style));
+            hits.push_row_span(
+                inner,
+                row_offset,
+                col_offset,
+                label_width,
+                HitTarget::PermissionChoice(choice),
+            );
+            col_offset += label_width;
+        }
+        lines.push(Line::from(spans));
+    }
 
     let widget = Paragraph::new(lines).block(block);
     frame.render_widget(widget, area);

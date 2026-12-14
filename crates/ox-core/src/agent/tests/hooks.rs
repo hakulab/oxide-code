@@ -686,6 +686,129 @@ async fn headless_agent_run_never_fires_prompt_wait_hook() {
     );
 }
 
+#[tokio::test]
+async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_or_execution() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempdir().expect("create tempdir");
+    let perm_hook_marker = dir.path().join("perm-hook.ran");
+    let perm_marker_path = perm_hook_marker.display();
+    let tool_calls = Arc::new(AtomicUsize::new(0));
+    let handler_calls = Arc::new(AtomicUsize::new(0));
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CountingWriteTool(Arc::clone(&tool_calls))));
+
+    let hooks = HookRunner::new(vec![
+        sh_hook(
+            HookEvent::PreToolUse,
+            Some("write"),
+            r"printf 'blocked by pre-hook\n' >&2; exit 2",
+        ),
+        sh_hook(
+            HookEvent::PermissionRequest,
+            Some("write"),
+            format!(
+                r#"echo ran > '{perm_marker_path}'; printf '{{"hookSpecificOutput":{{"permissionDecision":"ask"}}}}\n'"#
+            ),
+        ),
+    ]);
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_pre_block",
+            "write",
+            json!({ "path": "secret.txt", "content": "nope" }),
+        ),
+        text_turn("Done."),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(wire)
+        .tools(tools)
+        .build()
+        .with_hooks(hooks)
+        .with_permission_handler(Arc::new(CountingPermissionHandler(Arc::clone(
+            &handler_calls,
+        ))));
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("write secret")], RunOptions::default())
+        .collect()
+        .await;
+
+    let start_idx = events
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev,
+                AgentEvent::ToolCallStart { id, name, summary, .. }
+                    if id == "call_pre_block"
+                        && name == "write"
+                        && summary.as_deref() == Some("secret.txt")
+            )
+        })
+        .expect("expected ToolCallStart event");
+    let result_idx = events
+        .iter()
+        .position(|ev| {
+            matches!(
+                ev,
+                AgentEvent::ToolResult { call_id, is_error, content, .. }
+                    if call_id == "call_pre_block"
+                        && *is_error
+                        && content.contains("blocked by pre-hook")
+            )
+        })
+        .expect("expected error ToolResult event");
+    assert!(start_idx < result_idx);
+    assert_eq!(tool_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+    assert!(
+        !perm_hook_marker.exists(),
+        "PermissionRequest hook must not run after PreToolUse block"
+    );
+}
+
+struct CountingWriteTool(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl crate::tools::Tool for CountingWriteTool {
+    fn spec(&self) -> crate::message::ToolSpec {
+        crate::message::ToolSpec {
+            name: "write".into(),
+            description: "counting write".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            display_arg: Some("path".into()),
+        }
+    }
+
+    async fn execute(
+        &self,
+        _ctx: &ToolContext,
+        _input: serde_json::Value,
+    ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(crate::tools::ToolOutput::ok("ran"))
+    }
+}
+
+struct CountingPermissionHandler(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl super::super::PermissionHandler for CountingPermissionHandler {
+    async fn check(
+        &self,
+        _tool_name: &str,
+        _arguments: &serde_json::Value,
+        _reason: Option<&str>,
+    ) -> PermissionDecision {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        PermissionDecision::Allow
+    }
+}
+
 fn single_read_tool_wire() -> Arc<dyn Wire> {
     Arc::new(ScriptedWire::from_turns([
         tool_call_turn("c1", "read", json!({ "path": "note.txt" })),

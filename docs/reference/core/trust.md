@@ -43,12 +43,14 @@ trusted_roots = [
 - **Atomic writes**: `TrustStore::save` creates missing parent directories, writes the serialized TOML to a sibling temporary file, and atomically renames it into place.
 - **Extension gating**: `TrustStore::gate_project` returns `TrustDecision::Allowed` or `TrustDecision::Untrusted`, and `TrustStore::guard_project` runs a closure only when the project root is trusted.
 - **CLI override**: Passing `--trust` to `ox chat`, `ox acp`, or `ox run` trusts the current workspace for that invocation without modifying `trusted.toml`. See [CLI].
+- **Tool execution permissions**: Workspace trust gates project-local configuration discovery; per-call tool authorization and persisted allowlists are handled separately by the unified permission gate (see [Permissions]).
 
 [CLI]: cli.md
 [Configuration]: configuration.md#profiles
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
+[Permissions]: permissions.md
 [Plugin Methods]: ../extensions/plugin-methods.md
 [Skills]: ../extensions/skills.md
 [Subagents]: ../extensions/subagents.md

@@ -3,7 +3,8 @@
 use std::path::PathBuf;
 
 use super::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PermissionsCmd,
+    SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -75,6 +76,15 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
     });
+    registry.register_with_context(
+        CommandSpec {
+            name: "permissions".into(),
+            description: "List or clear persisted tool permission allowlist rules".into(),
+            usage: Some("[list | clear [session|project|all]]".into()),
+            source: CommandSource::BuiltIn,
+        },
+        handle_permissions_command,
+    );
     registry.register_with_context(
         CommandSpec {
             name: "resume".into(),
@@ -228,5 +238,24 @@ fn handle_side_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
         "list" => CommandEffect::SideChat(SideChatCmd::List),
         "close" => CommandEffect::SideChat(SideChatCmd::Close),
         topic => CommandEffect::SideChat(SideChatCmd::Open(Some(topic.to_owned()))),
+    }
+}
+
+fn handle_permissions_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let mut parts = args.split_whitespace();
+    match (parts.next(), parts.next(), parts.next()) {
+        (None, _, _) | (Some("list"), None, _) => CommandEffect::Permissions(PermissionsCmd::List),
+        (Some("clear"), None | Some("all"), None) => {
+            CommandEffect::Permissions(PermissionsCmd::ClearAll)
+        }
+        (Some("clear"), Some("session"), None) => {
+            CommandEffect::Permissions(PermissionsCmd::ClearSession)
+        }
+        (Some("clear"), Some("project"), None) => {
+            CommandEffect::Permissions(PermissionsCmd::ClearProject)
+        }
+        _ => CommandEffect::SystemMessage(
+            "usage: /permissions [list | clear [session|project|all]]".into(),
+        ),
     }
 }

@@ -4,6 +4,7 @@ mod headless;
 mod interactive;
 mod logging;
 mod mcp;
+mod permissions;
 mod runtime;
 mod sessions;
 #[cfg(test)]
@@ -29,14 +30,16 @@ mod workspace;
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use clap::{Args, Parser, Subcommand};
+use clap::{ArgGroup, Args, Parser, Subcommand};
 use ox_core::client::{ReasoningEffort, Request};
 use ox_core::message::Message;
+use ox_core::permissions::{AllowlistFilter, PermissionScope};
 use ox_core::trust::TrustDecision;
 
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
+use crate::permissions::{open_state_store, run_permissions_clear, run_permissions_list};
 use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
     SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_show,
@@ -213,6 +216,15 @@ enum Command {
         #[arg(long, env = "OX_MCP_SOCK", global = true, value_name = "PATH")]
         socket: Option<PathBuf>,
     },
+    /// Inspect and clear persisted tool permission allowlist rules.
+    Permissions {
+        /// Permission allowlist action.
+        #[command(subcommand)]
+        action: PermissionsCommand,
+        /// Override the SQLite state database path.
+        #[arg(long, global = true)]
+        state_db: Option<PathBuf>,
+    },
     /// Run the multi-turn agent loop and stream output.
     Run(RunArgs),
     /// Manage persisted conversation sessions.
@@ -272,6 +284,41 @@ enum SessionsCommand {
     },
 }
 
+#[derive(Debug, Subcommand)]
+enum PermissionsCommand {
+    /// List persisted tool permission allowlist rules.
+    List {
+        /// Filter to a specific session identifier.
+        #[arg(long, conflicts_with = "project")]
+        session: Option<String>,
+        /// Filter to a specific project directory path.
+        #[arg(long, conflicts_with = "session")]
+        project: Option<PathBuf>,
+        /// Filter to a specific tool name.
+        #[arg(long)]
+        tool: Option<String>,
+        /// Emit raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Clear persisted tool permission allowlist rules.
+    #[command(group(ArgGroup::new("scope").required(true)))]
+    Clear {
+        /// Clear rules for a specific session identifier.
+        #[arg(long, group = "scope")]
+        session: Option<String>,
+        /// Clear rules for a specific project directory path.
+        #[arg(long, group = "scope")]
+        project: Option<PathBuf>,
+        /// Clear all persisted allowlist rules across all scopes.
+        #[arg(long, group = "scope")]
+        all: bool,
+        /// Restrict clearing to a specific tool name.
+        #[arg(long)]
+        tool: Option<String>,
+    },
+}
+
 /// Parses CLI arguments from the process environment and dispatches the selected command.
 pub async fn run() -> Result<()> {
     let cli = Cli::parse();
@@ -281,6 +328,7 @@ pub async fn run() -> Result<()> {
             Command::Acp(_)
             | Command::Complete { .. }
             | Command::Mcp { .. }
+            | Command::Permissions { .. }
             | Command::Run(_)
             | Command::Sessions { .. },
         ) => logging::LogMode::Headless,
@@ -295,6 +343,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Chat(chat)) => run_chat(chat).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
         Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
+        Some(Command::Permissions { action, state_db }) => {
+            run_permissions_command(action, state_db, std::io::stdout())
+        }
         Some(Command::Run(args)) => run_headless(args).await,
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())
@@ -357,6 +408,51 @@ fn run_sessions_command(
         SessionsCommand::List => run_sessions_list(&store, stdout),
         SessionsCommand::Show(args) => run_sessions_show(&store, &args, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
+    }
+}
+
+fn run_permissions_command(
+    action: PermissionsCommand,
+    state_db: Option<PathBuf>,
+    stdout: impl std::io::Write,
+) -> Result<()> {
+    let store = open_state_store(state_db)?;
+    match action {
+        PermissionsCommand::List {
+            session,
+            project,
+            tool,
+            json,
+        } => {
+            let filter = build_allowlist_filter(session, project, tool);
+            run_permissions_list(&store, &filter, json, stdout)
+        }
+
+        PermissionsCommand::Clear {
+            session,
+            project,
+            all: _,
+            tool,
+        } => {
+            let filter = build_allowlist_filter(session, project, tool);
+            run_permissions_clear(&store, &filter, stdout)
+        }
+    }
+}
+
+fn build_allowlist_filter(
+    session: Option<String>,
+    project: Option<PathBuf>,
+    tool: Option<String>,
+) -> AllowlistFilter {
+    let scope = if let Some(id) = session {
+        Some(PermissionScope::Session(id))
+    } else {
+        project.map(PermissionScope::project)
+    };
+    AllowlistFilter {
+        scope,
+        tool_name: tool,
     }
 }
 

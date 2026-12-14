@@ -1436,3 +1436,114 @@ async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
         }
     }
 }
+
+#[tokio::test]
+async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use crate::hooks::PermissionDecision;
+
+    let dir = tempdir().expect("create tempdir");
+    let ask_hooks = HookRunner::new(vec![HookConfig {
+        event: HookEvent::PermissionRequest,
+        matchers: vec!["probe".into()],
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm probe"}}\n'"#
+                .into(),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: HookErrorPolicy::default(),
+    }]);
+
+    let deny_tool_calls = Arc::new(AtomicUsize::new(0));
+    let deny_handler_calls = Arc::new(AtomicUsize::new(0));
+    let mut deny_tools = ToolRegistry::new();
+    deny_tools.register(Arc::new(CountingProbeTool(Arc::clone(&deny_tool_calls))));
+    let deny_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("sub_deny", "probe", json!({ "k": 1 })),
+        text_turn_with_usage("denied", 1, 1),
+    ]));
+    let parent_agent = Agent::new(
+        deny_wire,
+        Arc::new(deny_tools),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(ask_hooks.clone())
+    .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
+        decision: PermissionDecision::Deny,
+        calls: Arc::clone(&deny_handler_calls),
+    }));
+
+    let spawner = AgentSpawner::from_agent(&parent_agent);
+    let deny_res = spawner
+        .spawn(SpawnSpec::new("run probe", dir.path()))
+        .await
+        .expect("subagent deny run");
+    assert_eq!(deny_res.text, "denied");
+    assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(deny_tool_calls.load(Ordering::SeqCst), 0);
+
+    let allow_tool_calls = Arc::new(AtomicUsize::new(0));
+    let allow_handler_calls = Arc::new(AtomicUsize::new(0));
+    let mut allow_tools = ToolRegistry::new();
+    allow_tools.register(Arc::new(CountingProbeTool(Arc::clone(&allow_tool_calls))));
+    let allow_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("sub_allow", "probe", json!({ "k": 2 })),
+        text_turn_with_usage("allowed", 1, 1),
+    ]));
+    let allow_spawner = AgentSpawner::new(allow_wire, Arc::new(allow_tools), TEST_MODEL)
+        .with_hooks(ask_hooks)
+        .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&allow_handler_calls),
+        }));
+
+    let allow_res = allow_spawner
+        .spawn(SpawnSpec::new("run probe", dir.path()))
+        .await
+        .expect("subagent allow run");
+    assert_eq!(allow_res.text, "allowed");
+    assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(allow_tool_calls.load(Ordering::SeqCst), 1);
+}
+
+struct CountingProbeTool(Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait]
+impl Tool for CountingProbeTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "probe".into(),
+            description: "counting probe".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            display_arg: None,
+        }
+    }
+
+    async fn execute(&self, _ctx: &ToolContext, _input: Value) -> Result<ToolOutput, ToolError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(ToolOutput::ok("probe-ok"))
+    }
+}
+
+struct CountingSubagentPermissionHandler {
+    decision: crate::hooks::PermissionDecision,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl PermissionHandler for CountingSubagentPermissionHandler {
+    async fn check(
+        &self,
+        _tool_name: &str,
+        _arguments: &Value,
+        _reason: Option<&str>,
+    ) -> crate::hooks::PermissionDecision {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.decision
+    }
+}

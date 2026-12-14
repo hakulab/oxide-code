@@ -171,3 +171,244 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
     assert!(submitted.contains("Check edge cases carefully."));
     assert!(submitted.ends_with("please $review $HOME"));
 }
+
+#[tokio::test]
+async fn permission_overlay_session_and_project_approvals_persist_and_auto_allow_without_touching_config()
+ {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+
+    use ox_core::agent::PermissionHandler;
+    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
+    use ox_core::permissions::{AllowlistFilter, evaluate_tool_permission};
+    use ox_core::state::StateStore;
+    use serde_json::json;
+
+    use crate::permissions::permission_channel;
+
+    let temp = TempDir::new().expect("create temp dir");
+    let project_dir = temp.path().join("project");
+    std::fs::create_dir_all(&project_dir).expect("create project dir");
+    let config_path = temp.path().join("config.toml");
+    let sentinel_config = "# sentinel config\n";
+    std::fs::write(&config_path, sentinel_config).expect("write sentinel config");
+
+    let store = Arc::new(Mutex::new(
+        StateStore::open(temp.path().join("state.db")).expect("open disk state store"),
+    ));
+    let ephemeral = Arc::new(Mutex::new(HashSet::new()));
+    let (handler, mut perm_rx) = permission_channel();
+    let handler_ref: Arc<dyn PermissionHandler> = handler;
+
+    let hooks = HookRunner::new(vec![HookConfig {
+        event: HookEvent::PermissionRequest,
+        matchers: vec!["bash".into()],
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm shell"}}\n'"#
+                .into(),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: HookErrorPolicy::default(),
+    }]);
+
+    let mut app = test_app()
+        .with_state_store(Arc::clone(&store))
+        .with_session_id("session-1")
+        .with_cwd(project_dir.to_string_lossy().into_owned())
+        .with_ephemeral_allowlist(Arc::clone(&ephemeral));
+
+    let gate = PermissionGateFixture {
+        cwd: project_dir,
+        hooks,
+        store: Arc::clone(&store),
+        ephemeral,
+        handler: handler_ref,
+    };
+
+    let first_task = gate.spawn_check(
+        "session-1",
+        json!({ "command": "cargo test", "timeout": 30 }),
+    );
+    app.enqueue_permission_request(perm_rx.recv().await.expect("first permission prompt"));
+    app.handle_key(key('s'));
+    assert_eq!(
+        first_task.await.expect("first check"),
+        PermissionDecision::Allow
+    );
+
+    let reordered_ctx = gate.context("session-1");
+    let second = evaluate_tool_permission(
+        &reordered_ctx,
+        "bash",
+        &json!({ "timeout": 30, "command": "cargo test" }),
+        None,
+    )
+    .await;
+    assert_eq!(second.decision, PermissionDecision::Allow);
+    assert!(perm_rx.try_recv().is_err());
+
+    let project_task = gate.spawn_check("session-2", json!({ "command": "cargo check" }));
+    app.enqueue_permission_request(perm_rx.recv().await.expect("project permission prompt"));
+    app.handle_key(key('p'));
+    assert_eq!(
+        project_task.await.expect("project check"),
+        PermissionDecision::Allow
+    );
+
+    let other_ctx = gate.context("session-3");
+    let auto_project = evaluate_tool_permission(
+        &other_ctx,
+        "bash",
+        &json!({ "command": "cargo check" }),
+        None,
+    )
+    .await;
+    assert_eq!(auto_project.decision, PermissionDecision::Allow);
+    assert!(perm_rx.try_recv().is_err());
+
+    let injected_task =
+        gate.spawn_check("session-3", json!({ "command": "cargo check && rm -rf /" }));
+    app.enqueue_permission_request(perm_rx.recv().await.expect("suffixed command must prompt"));
+    app.handle_key(key('n'));
+    assert_eq!(
+        injected_task.await.expect("injected check"),
+        PermissionDecision::Deny
+    );
+
+    let persisted = store
+        .lock()
+        .expect("lock store")
+        .list_permission_allowlist(&AllowlistFilter::all())
+        .expect("list persisted rules");
+    assert_eq!(persisted.len(), 2);
+    assert_eq!(
+        std::fs::read_to_string(&config_path).expect("read config.toml"),
+        sentinel_config
+    );
+}
+
+struct PermissionGateFixture {
+    cwd: std::path::PathBuf,
+    hooks: ox_core::hooks::HookRunner,
+    store: Arc<std::sync::Mutex<ox_core::state::StateStore>>,
+    ephemeral: ox_core::permissions::EphemeralAllowlist,
+    handler: Arc<dyn ox_core::agent::PermissionHandler>,
+}
+
+impl PermissionGateFixture {
+    fn context<'a>(
+        &'a self,
+        session_id: &'a str,
+    ) -> ox_core::permissions::PermissionGateContext<'a> {
+        ox_core::permissions::PermissionGateContext {
+            cwd: &self.cwd,
+            session_id: Some(session_id),
+            hooks: &self.hooks,
+            state_store: Some(&self.store),
+            ephemeral_session_allowlist: Some(&self.ephemeral),
+            handler: Some(self.handler.as_ref()),
+        }
+    }
+
+    fn spawn_check(
+        &self,
+        session_id: &'static str,
+        args: serde_json::Value,
+    ) -> tokio::task::JoinHandle<ox_core::hooks::PermissionDecision> {
+        let cwd = self.cwd.clone();
+        let hooks = self.hooks.clone();
+        let store = Arc::clone(&self.store);
+        let ephemeral = Arc::clone(&self.ephemeral);
+        let handler = Arc::clone(&self.handler);
+        tokio::spawn(async move {
+            let ctx = ox_core::permissions::PermissionGateContext {
+                cwd: &cwd,
+                session_id: Some(session_id),
+                hooks: &hooks,
+                state_store: Some(&store),
+                ephemeral_session_allowlist: Some(&ephemeral),
+                handler: Some(handler.as_ref()),
+            };
+            ox_core::permissions::evaluate_tool_permission(&ctx, "bash", &args, None)
+                .await
+                .decision
+        })
+    }
+}
+
+#[test]
+fn permissions_slash_command_lists_and_clears_scoped_rules() {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use insta::assert_snapshot;
+    use ox_core::permissions::PermissionScope;
+    use ox_core::state::StateStore;
+
+    let store = Arc::new(Mutex::new(
+        StateStore::open_in_memory().expect("open in-memory state store"),
+    ));
+    let project_path = PathBuf::from("/work/app");
+    {
+        let guard = store.lock().expect("lock store");
+        guard
+            .add_permission_allowlist(
+                &PermissionScope::Session("session-1".into()),
+                "bash",
+                r#"{"command":"cargo test"}"#,
+            )
+            .expect("seed session rule");
+        guard
+            .add_permission_allowlist(&PermissionScope::Project(project_path.clone()), "read", "")
+            .expect("seed project rule");
+    }
+    let ephemeral = Arc::new(Mutex::new(HashSet::from([(
+        "write".to_owned(),
+        r#"{"path":"notes.md"}"#.to_owned(),
+    )])));
+
+    let mut app = test_app()
+        .with_state_store(Arc::clone(&store))
+        .with_session_id("session-1")
+        .with_cwd(project_path.to_string_lossy().into_owned())
+        .with_ephemeral_allowlist(Arc::clone(&ephemeral));
+
+    type_text(&mut app, "/permissions");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(TranscriptEntry::Markdown(list_md)) = app.entries().last() else {
+        panic!("expected markdown allowlist output");
+    };
+    assert_snapshot!(list_md);
+
+    type_text(&mut app, "/permissions clear session");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Cleared 2 session permission rule(s)."
+    ));
+
+    type_text(&mut app, "/permissions clear project");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Cleared 1 project permission rule(s)."
+    ));
+
+    type_text(&mut app, "/permissions list");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "No tool permission allowlist rules."
+    ));
+
+    type_text(&mut app, "/permissions bogus");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg))
+            if msg == "usage: /permissions [list | clear [session|project|all]]"
+    ));
+}

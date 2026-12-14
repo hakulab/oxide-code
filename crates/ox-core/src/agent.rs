@@ -8,7 +8,7 @@ mod turn;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -33,10 +33,12 @@ use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
 use crate::hooks::{HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
+use crate::permissions::EphemeralAllowlist;
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
+use crate::state::StateStore;
 use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
@@ -234,8 +236,11 @@ pub(super) struct AgentRuntime {
     pub(super) plugins: Option<Arc<PluginManager>>,
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
+    pub(super) state_store: Option<Arc<Mutex<StateStore>>>,
+    pub(super) ephemeral_allowlist: EphemeralAllowlist,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
+    pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
 }
 
 /// Multi-turn streaming agent that coordinates a [`Wire`] and a [`ToolRegistry`].
@@ -265,8 +270,11 @@ impl Agent {
                 plugins: None,
                 system_refresher: None,
                 permission_handler: None,
+                state_store: None,
+                ephemeral_allowlist: Arc::new(Mutex::new(HashSet::new())),
                 attachment_resolver: None,
                 session: None,
+                shared_session_id: None,
             },
             config,
         }
@@ -307,6 +315,29 @@ impl Agent {
         self
     }
 
+    /// Attaches a shared [`StateStore`] for persisted permission allowlist lookups.
+    #[must_use]
+    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
+        self.runtime.state_store = Some(store);
+        self
+    }
+
+    /// Attaches a shared in-memory `(tool_name, arg_pattern)` allowlist for ephemeral sessions.
+    #[must_use]
+    pub fn with_ephemeral_allowlist(mut self, allowlist: EphemeralAllowlist) -> Self {
+        self.runtime.ephemeral_allowlist = allowlist;
+        self
+    }
+
+    /// Attaches a shared session-id handle kept in sync whenever the active session changes.
+    #[must_use]
+    pub fn with_shared_session_id(mut self, handle: Arc<RwLock<Option<String>>>) -> Self {
+        let current = self.runtime.tool_ctx.session_id.clone();
+        *handle.write().unwrap_or_else(PoisonError::into_inner) = current;
+        self.runtime.shared_session_id = Some(handle);
+        self
+    }
+
     /// Attaches an [`AttachmentResolver`] to resolve message attachments before sending requests to
     /// the provider wire.
     #[must_use]
@@ -325,6 +356,9 @@ impl Agent {
     ) -> Self {
         let id = session_id.into();
         self.runtime.tool_ctx.session_id = Some(id.clone());
+        if let Some(shared) = &self.runtime.shared_session_id {
+            *shared.write().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
+        }
         self.runtime.session = Some((store, id));
         self
     }
@@ -368,11 +402,26 @@ impl Agent {
         self.runtime.attachment_resolver.as_ref()
     }
 
+    pub(crate) fn permission_handler(&self) -> Option<&Arc<dyn PermissionHandler>> {
+        self.runtime.permission_handler.as_ref()
+    }
+
+    pub(crate) fn state_store(&self) -> Option<&Arc<Mutex<StateStore>>> {
+        self.runtime.state_store.as_ref()
+    }
+
+    pub(crate) const fn ephemeral_allowlist(&self) -> &EphemeralAllowlist {
+        &self.runtime.ephemeral_allowlist
+    }
+
     /// Updates the active session identifier on the tool context and, when attached, the
     /// [`SessionStore`] binding.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         let id = session_id.into();
         self.runtime.tool_ctx.session_id = Some(id.clone());
+        if let Some(shared) = &self.runtime.shared_session_id {
+            *shared.write().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
+        }
         if let Some((_, active_id)) = &mut self.runtime.session {
             *active_id = id;
         }

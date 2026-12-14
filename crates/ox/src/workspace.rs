@@ -6,16 +6,18 @@ mod prompt;
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use ox_core::agent::{Agent, AgentConfig};
+use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
+use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
+use ox_core::state::StateStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
@@ -30,6 +32,13 @@ pub(crate) use self::prompt::discover_skills;
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 use crate::WorkspaceArgs;
 use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
+
+#[derive(Clone, Default)]
+pub(crate) struct PermissionWiring {
+    pub(crate) handler: Option<Arc<dyn PermissionHandler>>,
+    pub(crate) state_store: Option<Arc<Mutex<StateStore>>>,
+    pub(crate) ephemeral_allowlist: Option<EphemeralAllowlist>,
+}
 
 pub(crate) struct WorkspacePlugins {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
@@ -114,8 +123,23 @@ impl WorkspaceRuntime {
         skills: Arc<SkillRegistry>,
         state_db_path: Option<&Path>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+        permissions: PermissionWiring,
     ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
         let plugins = self.start_plugins(state_db_path, hint_tx).await?;
+        if let Some(handler) = &permissions.handler {
+            plugins
+                .host_callback
+                .set_permission_handler(Arc::clone(handler));
+        }
+        if let Some(store) = &permissions.state_store {
+            plugins.host_callback.set_state_store(Arc::clone(store));
+        }
+        if let Some(allowlist) = &permissions.ephemeral_allowlist {
+            plugins
+                .host_callback
+                .set_ephemeral_allowlist(Arc::clone(allowlist));
+        }
+
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
             .runtime
@@ -132,12 +156,15 @@ impl WorkspaceRuntime {
                 hooks: &plugins.hook_runner,
                 model_resolver,
                 profiles,
+                permission_handler: permissions.handler.clone(),
+                state_store: permissions.state_store.clone(),
+                ephemeral_allowlist: permissions.ephemeral_allowlist.clone(),
             },
         );
         plugins.host_callback.set_tools(Arc::clone(&tools));
         plugins.host_callback.set_base_spawner(spawner);
 
-        let agent = self.build_agent(
+        let mut agent = self.build_agent(
             self.workdir.clone(),
             self.trust,
             agent_cfg,
@@ -145,6 +172,16 @@ impl WorkspaceRuntime {
             skills,
             &plugins,
         );
+        agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
+        if let Some(handler) = permissions.handler {
+            agent = agent.with_permission_handler(handler);
+        }
+        if let Some(store) = permissions.state_store {
+            agent = agent.with_state_store(store);
+        }
+        if let Some(allowlist) = permissions.ephemeral_allowlist {
+            agent = agent.with_ephemeral_allowlist(allowlist);
+        }
 
         Ok((agent, plugins.clients))
     }
