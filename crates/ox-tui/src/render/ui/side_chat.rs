@@ -54,7 +54,8 @@ pub(super) fn render_side_chat(
     hits.push(area, HitTarget::SideChatPane);
 
     let ascii = config.glyphs.is_ascii();
-    let border_style = if side.focused {
+    let focused = side.focused && app.overlay().is_none();
+    let border_style = if focused {
         ctx.theme.chrome.border_focused
     } else {
         ctx.theme.chrome.border
@@ -159,7 +160,8 @@ fn render_side_header(
     }
 
     let ascii = config.glyphs.is_ascii();
-    let title_style = if side.focused {
+    let focused = side.focused && app.overlay().is_none();
+    let title_style = if focused {
         ctx.theme.overlay.title
     } else {
         ctx.theme.chrome.muted
@@ -206,6 +208,7 @@ fn render_side_transcript(
     render_entries(
         EntriesView {
             entries: &side.entries,
+            hidden_turns: 0,
             scroll: side.scroll,
             viewport_height: &side.viewport_height,
             markdown_caches: side.markdown_caches(),

@@ -308,6 +308,8 @@ impl App {
 
             CommandId::Submit => self.submit_side_chat_input(),
 
+            CommandId::PasteClipboard => Some(AppAction::PasteClipboard),
+
             CommandId::ToggleExpand => {
                 self.transcript.expanded = !self.transcript.expanded;
                 None
@@ -400,7 +402,21 @@ mod tests {
     use serde_json::json;
 
     use crate::app::{AppAction, ToolCallStatus, TranscriptEntry};
-    use crate::test_support::{ctrl, key, shift, test_app, type_text};
+    use crate::test_support::{alt, ctrl, key, shift, test_app, type_text};
+
+    #[test]
+    fn side_chat_paste_clipboard_command_and_handle_paste_insert_into_side_input() {
+        let mut app = test_app();
+        app.open_side_chat(None, "Paste test".into(), vec![Message::user("m1")], 1);
+
+        assert_eq!(app.handle_key(ctrl('v')), Some(AppAction::PasteClipboard));
+        assert_eq!(app.handle_key(alt('v')), Some(AppAction::PasteClipboard));
+
+        app.handle_paste("clipboard text".into());
+
+        assert_eq!(app.side_chat().expect("side").input(), "clipboard text");
+        assert_eq!(app.input(), "");
+    }
 
     #[test]
     fn side_chat_editing_paste_scroll_and_submit_guards() {

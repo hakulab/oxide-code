@@ -65,6 +65,60 @@ fn wide_terminal_renders_horizontal_split_with_focus_border_and_cursor() {
 }
 
 #[test]
+fn wide_terminal_drops_side_chat_focus_border_and_title_while_overlay_is_open() {
+    let mut app = test_app().with_messages(vec![Message::user("main hello")]);
+    app.open_side_chat(None, "Overlay focus".into(), app.messages().to_vec(), 1);
+    let theme = app.theme().clone();
+
+    let focused_buf = render_buffer(&app, 120, 24);
+    let split_x = (0..120)
+        .find(|&x| focused_buf[(x, 0)].symbol() == "╭")
+        .expect("side pane top-left border");
+    let title_x = (split_x..120)
+        .find(|&x| focused_buf[(x, 1)].symbol() == "S" && focused_buf[(x + 1, 1)].symbol() == "i")
+        .expect("side pane title cell");
+
+    assert_eq!(
+        focused_buf[(split_x, 0)].style().fg,
+        theme.chrome.border_focused.fg,
+        "focused side chat border must use focused style when no overlay is open"
+    );
+    assert_eq!(
+        focused_buf[(title_x, 1)].style().fg,
+        theme.overlay.title.fg,
+        "focused side chat title must use title style when no overlay is open"
+    );
+    assert_eq!(
+        focused_buf[(title_x, 1)].style().add_modifier,
+        theme.overlay.title.add_modifier,
+        "focused side chat title modifiers must match overlay.title when no overlay is open"
+    );
+
+    app.open_overlay(Overlay::confirm(
+        "Permission Required",
+        "Allow tool `bash` to run?",
+    ));
+    assert!(app.is_side_chat_focused());
+    let overlay_buf = render_buffer(&app, 120, 24);
+
+    assert_eq!(
+        overlay_buf[(split_x, 0)].style().fg,
+        theme.chrome.border.fg,
+        "side chat border must drop focused style while an overlay is open"
+    );
+    assert_eq!(
+        overlay_buf[(title_x, 1)].style().fg,
+        theme.chrome.muted.fg,
+        "side chat title must drop focused style while an overlay is open"
+    );
+    assert_eq!(
+        overlay_buf[(title_x, 1)].style().add_modifier,
+        theme.chrome.muted.add_modifier,
+        "side chat title modifiers must match chrome.muted while an overlay is open"
+    );
+}
+
+#[test]
 fn narrow_terminal_shows_vertical_drawer_when_focused_and_header_badge_when_unfocused() {
     let mut cfg = TuiConfig::default();
     cfg.layout.slots = vec![
