@@ -658,3 +658,305 @@ async fn peer_session_handle_cleanup_preserves_newer_same_id_record() {
     assert_eq!(on_disk.started_at_ms, newer.started_at_ms);
     assert_eq!(on_disk.title.as_deref(), Some("Newer"));
 }
+
+#[tokio::test]
+async fn peer_ipc_wire_handles_bad_json_oversized_invalid_utf8_crlf_and_eof() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::UnixStream;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (tx, _rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx);
+
+    let handle = PeerSessionHandle::start(
+        registry,
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "wire-server",
+        dir.path().to_path_buf(),
+        None,
+    )
+    .expect("start wire server");
+    let sock = handle.record().socket_path.clone();
+
+    let send_raw = |payload: Vec<u8>| {
+        let sock = sock.clone();
+        async move {
+            let mut stream = UnixStream::connect(&sock).await.expect("connect");
+            stream.write_all(&payload).await.expect("write payload");
+            stream.flush().await.expect("flush payload");
+            let mut reader = BufReader::new(stream);
+            let mut line = String::new();
+            let n = reader.read_line(&mut line).await.expect("read reply");
+            assert!(n > 0, "expected wire response");
+            serde_json::from_str::<serde_json::Value>(&line).expect("valid JSON response")
+        }
+    };
+
+    let bad_json = send_raw(b"{not-json\n".to_vec()).await;
+    assert_eq!(bad_json["status"], "error");
+    assert_eq!(bad_json["code"], "bad_request");
+
+    let mut oversized = vec![b'a'; 256 * 1024 + 16];
+    oversized.push(b'\n');
+    let oversized_reply = send_raw(oversized).await;
+    assert_eq!(oversized_reply["status"], "error");
+    assert_eq!(oversized_reply["code"], "bad_request");
+    assert!(
+        oversized_reply["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("exceeds")
+    );
+
+    let invalid_utf8 = send_raw(vec![0xff, 0xfe, b'\n']).await;
+    assert_eq!(invalid_utf8["status"], "error");
+    assert_eq!(invalid_utf8["code"], "bad_request");
+
+    let crlf_ping = send_raw(b"{\"op\":\"ping\"}\r\n".to_vec()).await;
+    assert_eq!(crlf_ping["status"], "ok");
+
+    let eof_stream = UnixStream::connect(&sock).await.expect("connect eof");
+    drop(eof_stream);
+
+    mailbox.unregister(ROOT_PEER_ID);
+    let sender = PeerSenderMeta {
+        session_id: "caller".to_owned(),
+        pid: std::process::id(),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+    };
+    let send_err = PeerRegistry::new(dir.path().join("peers"))
+        .send_message("wire-server", sender, "hello".to_owned())
+        .await
+        .expect_err("unregistered target peer must return delivery_failed");
+    assert!(matches!(
+        send_err,
+        MailboxError::UnreachablePeer { ref reason, .. } if reason.contains("delivery_failed")
+    ));
+
+    let record_path = PeerRegistry::new(dir.path().join("peers")).record_path("wire-server");
+    drop(handle);
+    assert!(!record_path.exists());
+    assert!(!sock.exists());
+}
+
+#[tokio::test]
+async fn peer_registry_discover_handles_corrupt_missing_socket_and_unresponsive_peers() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+    use tokio::net::UnixListener;
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+    std::fs::create_dir_all(registry.dir()).expect("create registry dir");
+
+    let corrupt_path = registry.record_path("corrupt");
+    std::fs::write(&corrupt_path, b"not json").expect("write corrupt record");
+
+    let missing_sock_record = PeerSessionRecord {
+        session_id: "missing-sock".to_owned(),
+        pid: std::process::id(),
+        socket_path: registry.dir().join("missing-sock.sock"),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 1,
+    };
+    let missing_sock_path = registry.record_path("missing-sock");
+    std::fs::write(
+        &missing_sock_path,
+        serde_json::to_vec(&missing_sock_record).expect("serialize missing-sock"),
+    )
+    .expect("write missing-sock record");
+
+    let eof_sock = registry.socket_path("eof-peer");
+    let eof_listener = UnixListener::bind(&eof_sock).expect("bind eof listener");
+    let eof_task = tokio::spawn(async move {
+        if let Ok((stream, _)) = eof_listener.accept().await {
+            drop(stream);
+        }
+    });
+    let eof_record = PeerSessionRecord {
+        session_id: "eof-peer".to_owned(),
+        pid: std::process::id(),
+        socket_path: eof_sock,
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 2,
+    };
+    std::fs::write(
+        registry.record_path("eof-peer"),
+        serde_json::to_vec(&eof_record).expect("serialize eof record"),
+    )
+    .expect("write eof record");
+
+    let err_sock = registry.socket_path("err-peer");
+    let err_listener = UnixListener::bind(&err_sock).expect("bind err listener");
+    let err_task = tokio::spawn(async move {
+        if let Ok((mut stream, _)) = err_listener.accept().await {
+            let mut reader = BufReader::new(&mut stream);
+            let mut line = String::new();
+            _ = reader.read_line(&mut line).await;
+            _ = stream
+                .write_all(b"{\"status\":\"error\",\"code\":\"denied\",\"message\":\"nope\"}\n")
+                .await;
+        }
+    });
+    let err_record = PeerSessionRecord {
+        session_id: "err-peer".to_owned(),
+        pid: std::process::id(),
+        socket_path: err_sock,
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 3,
+    };
+    std::fs::write(
+        registry.record_path("err-peer"),
+        serde_json::to_vec(&err_record).expect("serialize err record"),
+    )
+    .expect("write err record");
+
+    let live = registry.discover_live().await.expect("discover_live");
+    assert_eq!(live, Vec::<PeerSessionRecord>::new());
+    assert!(!missing_sock_path.exists());
+    assert!(corrupt_path.exists());
+    eof_task.await.expect("eof task");
+    err_task.await.expect("err task");
+}
+
+#[tokio::test]
+async fn peer_registry_validates_unsafe_ids_and_send_error_paths() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+    std::fs::create_dir_all(registry.dir()).expect("create registry dir");
+
+    let mailbox = Arc::new(AgentMailbox::new());
+    let bad_start = PeerSessionHandle::start(
+        registry.clone(),
+        mailbox,
+        ROOT_PEER_ID,
+        "../escape",
+        dir.path().to_path_buf(),
+        None,
+    );
+    assert!(matches!(
+        bad_start,
+        Err(ref err) if err.kind() == std::io::ErrorKind::InvalidInput
+    ));
+
+    assert!(
+        registry
+            .read_record("../escape")
+            .expect("unsafe id")
+            .is_none()
+    );
+
+    let corrupt_path = registry.record_path("corrupt");
+    std::fs::write(&corrupt_path, b"not json").expect("write corrupt record");
+    assert!(registry.read_record("corrupt").is_err());
+
+    let sender = PeerSenderMeta {
+        session_id: "sender".to_owned(),
+        pid: std::process::id(),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+    };
+    assert_eq!(
+        registry
+            .send_message("corrupt", sender.clone(), "   ".to_owned())
+            .await,
+        Err(MailboxError::EmptyBody)
+    );
+    assert_eq!(
+        registry
+            .send_message("../bad", sender.clone(), "hi".to_owned())
+            .await,
+        Err(MailboxError::UnknownPeer("session:../bad".to_owned()))
+    );
+    assert!(matches!(
+        registry
+            .send_message("corrupt", sender.clone(), "hi".to_owned())
+            .await,
+        Err(MailboxError::UnreachablePeer { .. })
+    ));
+
+    let dead_record = PeerSessionRecord {
+        session_id: "dead-send".to_owned(),
+        pid: 0,
+        socket_path: registry.socket_path("dead-send"),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 4,
+    };
+    let dead_path = registry.record_path("dead-send");
+    std::fs::write(
+        &dead_path,
+        serde_json::to_vec(&dead_record).expect("serialize dead record"),
+    )
+    .expect("write dead record");
+    assert!(matches!(
+        registry
+            .send_message("dead-send", sender, "hi".to_owned())
+            .await,
+        Err(MailboxError::UnreachablePeer { .. })
+    ));
+    assert!(!dead_path.exists());
+
+    registry.prune_stale("corrupt", None);
+    assert!(!corrupt_path.exists());
+}
+
+#[test]
+fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
+    let meta_no_repo = PeerSenderMeta {
+        session_id: "s1".to_owned(),
+        pid: 42,
+        cwd: std::path::PathBuf::from("/workspace/plain"),
+        repo_root: None,
+        title: None,
+    };
+    let msg = PeerMessage {
+        id: 1,
+        from: "session:s1".to_owned(),
+        to: ROOT_PEER_ID.to_owned(),
+        body: "ping".to_owned(),
+        timestamp_ms: 1,
+        sender_meta: Some(meta_no_repo),
+    };
+    assert_eq!(
+        msg.format_for_agent(),
+        "[Message from session:s1 (cwd: /workspace/plain, pid: 42)]: ping"
+    );
+
+    let record = PeerSessionRecord {
+        session_id: "s2".to_owned(),
+        pid: 99,
+        socket_path: std::path::PathBuf::from("/tmp/s2.sock"),
+        cwd: std::path::PathBuf::from("/workspace/app"),
+        repo_root: Some(std::path::PathBuf::from("/workspace/app")),
+        title: Some("API".to_owned()),
+        started_at_ms: 10,
+    };
+    let info = record.to_peer_session_info();
+    assert_eq!(info.peer_id, "session:s2");
+    assert_eq!(info.repo_root, record.repo_root);
+    assert_eq!(record.repo_name(), Some("app"));
+
+    let list = PeerList {
+        local: vec!["worker".to_owned(), "root".to_owned()],
+        sessions: vec![record],
+    };
+    assert_eq!(list.all_peer_ids(), vec!["root", "session:s2", "worker"]);
+
+    if std::env::var_os("HOME").is_some() || std::env::var_os("XDG_RUNTIME_DIR").is_some() {
+        let default = PeerRegistry::default_registry().expect("default registry");
+        assert!(default.dir().ends_with("ox/peers"));
+    }
+}

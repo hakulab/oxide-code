@@ -778,6 +778,42 @@ mod tests {
         assert_eq!(stdout, "hi\n");
     }
 
+    #[tokio::test]
+    async fn render_agent_stream_reports_injected_steering_to_stderr() {
+        let injected = Message {
+            role: ox_core::message::Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "[Message from session:peer-1]: rebase now".into(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: ox_core::message::AttachmentSource::Base64 {
+                        data: "AAAA".into(),
+                    },
+                },
+            ],
+        };
+        let (result, stdout, stderr) = render_events(vec![
+            AgentEvent::TextDelta("partial".into()),
+            AgentEvent::SteeringInjected {
+                mode: ox_core::agent::SteeringMode::Queue,
+                message: injected,
+            },
+            AgentEvent::TextDelta("done".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                messages: Vec::new(),
+            },
+        ])
+        .await;
+        result.expect("render should succeed");
+        assert_eq!(stdout, "partial\ndone\n");
+        assert_eq!(stderr, "[peer] [Message from session:peer-1]: rebase now\n");
+    }
+
     async fn run_text_turn(
         wire: &Arc<ScriptedWire>,
         workdir: &Path,
