@@ -1163,6 +1163,41 @@
     "type": "object"
   },
   "HostListPeersResult": {
+    "$defs": {
+      "PeerSessionInfo": {
+        "description": "Live external `ox` session peer metadata returned by `host/list_peers`.",
+        "properties": {
+          "cwd": {
+            "description": "Working directory of the running session.",
+            "type": "string"
+          },
+          "peer_id": {
+            "description": "Addressable peer identifier (for example `session:<id>`).",
+            "type": "string"
+          },
+          "pid": {
+            "description": "OS process identifier of the running `ox` session.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repo_root": {
+            "description": "Git repository root enclosing `cwd`, when detected.",
+            "type": ["string", "null"]
+          },
+          "session_id": {
+            "description": "Unique session identifier of the running `ox` process.",
+            "type": "string"
+          },
+          "title": {
+            "description": "Optional human-readable session title.",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["peer_id", "session_id", "pid", "cwd"],
+        "type": "object"
+      }
+    },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Result returned by the host for a `host/list_peers` callback request.",
     "properties": {
@@ -1170,6 +1205,13 @@
         "description": "Registered peer identifiers in deterministic sorted order.",
         "items": {
           "type": "string"
+        },
+        "type": "array"
+      },
+      "sessions": {
+        "description": "Live cross-process `ox` sessions discovered via the local peer registry.",
+        "items": {
+          "$ref": "#/$defs/PeerSessionInfo"
         },
         "type": "array"
       }
@@ -1402,6 +1444,41 @@
     },
     "required": ["id"],
     "title": "ModelInput",
+    "type": "object"
+  },
+  "PeerSessionInfo": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Live external `ox` session peer metadata returned by `host/list_peers`.",
+    "properties": {
+      "cwd": {
+        "description": "Working directory of the running session.",
+        "type": "string"
+      },
+      "peer_id": {
+        "description": "Addressable peer identifier (for example `session:<id>`).",
+        "type": "string"
+      },
+      "pid": {
+        "description": "OS process identifier of the running `ox` session.",
+        "format": "uint32",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "repo_root": {
+        "description": "Git repository root enclosing `cwd`, when detected.",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Unique session identifier of the running `ox` process.",
+        "type": "string"
+      },
+      "title": {
+        "description": "Optional human-readable session title.",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["peer_id", "session_id", "pid", "cwd"],
+    "title": "PeerSessionInfo",
     "type": "object"
   },
   "PermissionDecision": {

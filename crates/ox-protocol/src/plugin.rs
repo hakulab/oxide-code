@@ -1001,6 +1001,7 @@ pub struct HostListPeersParams {}
 
 /// Live external `ox` session peer metadata returned by `host/list_peers`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PeerSessionInfo {
     /// Addressable peer identifier (for example `session:<id>`).
     pub peer_id: String,
