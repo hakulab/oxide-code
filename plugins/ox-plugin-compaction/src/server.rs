@@ -92,6 +92,7 @@ where
         model,
         compact.prompt_file.as_deref(),
         compact.prompt_override.as_deref(),
+        compact.prompt_append.as_deref(),
         is_incremental,
     )?;
     let prompt = format_transcript(
@@ -124,7 +125,12 @@ where
     }
 
     let files = extract_files(&compact.messages, compact.previous_summary.as_deref());
-    let summary = wrap_summary(trimmed, &files, compact.active_skills.as_deref());
+    let summary = wrap_summary(
+        trimmed,
+        &files,
+        compact.active_skills.as_deref(),
+        compact.subagent_outputs.as_deref(),
+    );
 
     Ok(json!({ "summary": summary }))
 }

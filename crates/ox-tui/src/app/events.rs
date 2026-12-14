@@ -125,6 +125,7 @@ impl App {
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
         self.cancel_pending_permissions();
+        self.cancel_pending_compaction_confirms();
         cancel_running_tool_calls(&mut self.transcript.entries);
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();

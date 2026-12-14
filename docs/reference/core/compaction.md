@@ -7,12 +7,12 @@ Conversation compaction shrinks older turns into a structured `<compaction-summa
 
 Each compaction pass runs through these steps:
 
-1. Trigger automatically when context usage crosses the threshold, or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold (subject to `[compaction].mode` and cooldown/loop guards), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
-4. Rebuild active on-demand skills (`<active-skills>`).
+4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`).
 5. Dispatch `compaction/compact` to the active compaction plugin.
-6. Persist the new `compactions` epoch and refresh the system prompt.
+6. Persist the new `compactions` epoch and refresh the system prompt (re-applying pinned skills and `SessionStart` context).
 
 ## Triggers
 
@@ -23,6 +23,17 @@ Compaction runs either automatically or on demand:
   ```text
   min(window * auto_compact_pct / 100, window - reserve_tokens)
   ```
+
+  Automatic behavior is governed by `[compaction].mode`:
+
+  - `auto` (default): Compacts automatically when usage reaches the threshold.
+  - `confirm`: Verifies a valid cut point and available compaction plugin, then prompts for confirmation before compacting. In interactive TUI sessions, this opens a confirmation overlay defaulting to `No`; declining skips automatic compaction for the remainder of the current run. When no confirmation handler is attached (for example headless runs), automatic compaction logs a warning and skips for the run.
+  - `manual`: Disables automatic compaction; compaction runs only when requested explicitly (such as `/compact`). Setting `enabled = false` is equivalent to `mode = "manual"`.
+
+  To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run loop guard:
+
+  - **Cooldown**: Automatic compaction waits at least `3` turns (`DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS`) between attempts.
+  - **High-water lock**: If the turn immediately following automatic compaction still reports usage at or above the threshold, further automatic compaction attempts pause until usage drops below the threshold.
 
 - **Manual**: Run `/compact [focus]` in the TUI at any time. Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
 
@@ -42,14 +53,20 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 Critical session state is reconstructed deterministically alongside the model-generated summary:
 
-- **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, and `always` skills current.
+- **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, `always` skills, pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
 
 - **Active on-demand skills (`<active-skills>`)**: Rebuilt and passed to the compaction plugin via `active_skills`:
 
-  1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills).
+  1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills and pinned skills already injected into the system prompt).
   2. Formats the reloaded bodies within a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`) using fair water-filling allocation.
   3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills whose allocated budget falls below `64` characters as `load_skill("<name>")` pointers.
   4. Resets `loaded_skills` after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
+
+- **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt and passed to the compaction plugin via `subagent_outputs`:
+
+  1. Collects prior `<subagent ...>` entries from any earlier summary together with successful, non-empty `invoke_subagent` tool results in the compacted prefix.
+  2. Retains at most the `3` most recent outputs (`MAX_PRESERVED_SUBAGENT_OUTPUTS`) within an `8,000`-character budget (`MAX_PRESERVED_SUBAGENT_CHARS`) using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
+  3. Formats each entry as `<subagent [profile="..."] task="...">...</subagent>` with XML-escaped attributes.
 
 ## Plugin Dispatch and Customization
 
@@ -57,11 +74,11 @@ Critical session state is reconstructed deterministically alongside the model-ge
 
 - The compacted message prefix and any prior summary.
 - The workspace `cwd`.
-- Configured prompt overrides (`[compaction].prompt_file` and `[compaction].prompt`).
+- Configured prompt overrides (`[compaction].prompt_file`, `[compaction].prompt`, and `[compaction].compact_prompt_append`).
 - Optional user focus and `PreCompact` hook guidance.
-- The formatted `<active-skills>` block.
+- The formatted `<active-skills>` and `<subagent-outputs>` blocks.
 
-Before persisting or inserting the returned summary into active history, `ox-core` ensures the `<compaction-summary>` framing is present.
+Before persisting or inserting the returned summary into active history, `ox-core` ensures the `<compaction-summary>` framing is present and deterministically inserts any missing `<active-skills>` or `<subagent-outputs>` block before `</compaction-summary>`.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 

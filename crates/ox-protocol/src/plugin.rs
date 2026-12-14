@@ -531,9 +531,17 @@ pub struct CompactionRpcParams<M = Value> {
     /// Optional inline compaction prompt override from `[compaction].prompt`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_override: Option<String>,
+    /// Optional instructions appended after the resolved compaction prompt from
+    /// `[compaction].compact_prompt_append`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_append: Option<String>,
     /// Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_skills: Option<String>,
+    /// Pre-formatted `<subagent-outputs>` block preserving recent subagent results across
+    /// compaction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagent_outputs: Option<String>,
 }
 
 /// Result returned by a compaction plugin in response to `compaction/compact`.

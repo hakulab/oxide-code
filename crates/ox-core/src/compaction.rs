@@ -1,6 +1,6 @@
 //! Conversation history compaction boundaries, skill preservation, and plugin dispatch.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use indoc::formatdoc;
@@ -13,6 +13,7 @@ use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillActivation, SkillRegistry, format_skill_block};
+use crate::subagent::INVOKE_SUBAGENT_TOOL_NAME;
 use crate::tools::ToolRegistry;
 
 /// Opening sentinel tag wrapping a persisted compaction summary message.
@@ -24,14 +25,24 @@ pub const SUMMARY_CLOSE_TAG: &str = "</compaction-summary>";
 /// Maximum total characters of active on-demand skill bodies preserved across compaction.
 pub const MAX_PRESERVED_SKILLS_CHARS: usize = 16_000;
 
+/// Maximum number of recent subagent outputs preserved across compaction.
+pub const MAX_PRESERVED_SUBAGENT_OUTPUTS: usize = 3;
+
+/// Maximum total characters of subagent outputs preserved across compaction.
+pub const MAX_PRESERVED_SUBAGENT_CHARS: usize = 8_000;
+
 /// Maximum total characters of active deferred tool schemas preserved across compaction.
 pub const MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS: usize = 8_000;
 
 const ACTIVE_SKILLS_OPEN_TAG: &str = "<active-skills>";
 const ACTIVE_SKILLS_CLOSE_TAG: &str = "</active-skills>";
+const SUBAGENT_OUTPUTS_OPEN_TAG: &str = "<subagent-outputs>";
+const SUBAGENT_OUTPUTS_CLOSE_TAG: &str = "</subagent-outputs>";
 const ARCHIVED_TRANSCRIPT_PREFIX: &str = "<archived-transcript";
 
 const MIN_PRESERVED_SKILL_CHARS: usize = 64;
+const MIN_PRESERVED_SUBAGENT_CHARS: usize = 64;
+const MAX_SUBAGENT_TASK_ATTR_CHARS: usize = 160;
 const TRUNCATION_MARKER: &str = "\n[truncated]";
 
 const ATTACHMENT_TOKEN_ESTIMATE: u64 = 256;
@@ -285,7 +296,19 @@ pub fn extract_active_skills_block(
     prior_summary: Option<&str>,
     skills: &SkillRegistry,
 ) -> Option<String> {
-    let names = collect_active_skill_names(prefix, prior_summary);
+    extract_active_skills_block_excluding(prefix, prior_summary, skills, &[])
+}
+
+pub(crate) fn extract_active_skills_block_excluding(
+    prefix: &[Message],
+    prior_summary: Option<&str>,
+    skills: &SkillRegistry,
+    pinned_skills: &[String],
+) -> Option<String> {
+    let mut names = collect_active_skill_names(prefix, prior_summary);
+    for pinned in pinned_skills {
+        names.remove(pinned);
+    }
     format_active_skills_block(&names, skills)
 }
 
@@ -386,6 +409,199 @@ fn format_active_skills_block_with_budget(
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubagentOutputEntry {
+    profile: Option<String>,
+    task: String,
+    output: String,
+}
+
+/// Collects recent non-error subagent outputs from `prior_summary` and `prefix`, retaining at most
+/// [`MAX_PRESERVED_SUBAGENT_OUTPUTS`] entries budgeted fairly within
+/// [`MAX_PRESERVED_SUBAGENT_CHARS`], and formats a `<subagent-outputs>` block.
+pub fn extract_subagent_outputs_block(
+    prefix: &[Message],
+    prior_summary: Option<&str>,
+) -> Option<String> {
+    let mut entries = Vec::new();
+    if let Some(prior) = prior_summary {
+        collect_prior_subagent_outputs(prior, &mut entries);
+    }
+    collect_prefix_subagent_outputs(prefix, &mut entries);
+
+    if entries.len() > MAX_PRESERVED_SUBAGENT_OUTPUTS {
+        let drop_count = entries.len() - MAX_PRESERVED_SUBAGENT_OUTPUTS;
+        entries.drain(..drop_count);
+    }
+
+    format_subagent_outputs_block_with_budget(&entries, MAX_PRESERVED_SUBAGENT_CHARS)
+}
+
+fn collect_prior_subagent_outputs(prior_summary: &str, out: &mut Vec<SubagentOutputEntry>) {
+    let Some(section) = extract_tag_inner(
+        prior_summary,
+        SUBAGENT_OUTPUTS_OPEN_TAG,
+        SUBAGENT_OUTPUTS_CLOSE_TAG,
+    ) else {
+        return;
+    };
+
+    let mut rest = section;
+    while let Some(open_start) = rest.find("<subagent") {
+        let after_open = &rest[open_start..];
+        let Some(open_end) = after_open.find('>') else {
+            break;
+        };
+        let open_tag = &after_open[..=open_end];
+        let after_tag = &after_open[open_end + 1..];
+        let Some(close_pos) = after_tag.find("</subagent>") else {
+            break;
+        };
+        let body = after_tag[..close_pos].trim();
+        if !body.is_empty() {
+            out.push(SubagentOutputEntry {
+                profile: extract_xml_attr(open_tag, "profile"),
+                task: extract_xml_attr(open_tag, "task").unwrap_or_default(),
+                output: body.to_owned(),
+            });
+        }
+        rest = &after_tag[close_pos + "</subagent>".len()..];
+    }
+}
+
+fn collect_prefix_subagent_outputs(prefix: &[Message], out: &mut Vec<SubagentOutputEntry>) {
+    let mut pending: HashMap<&str, (Option<String>, String)> = HashMap::new();
+
+    for msg in prefix {
+        for block in &msg.content {
+            match block {
+                ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    ..
+                } if name == INVOKE_SUBAGENT_TOOL_NAME => {
+                    let profile = arguments
+                        .get("profile")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToOwned::to_owned);
+                    let task = arguments
+                        .get("prompt")
+                        .and_then(Value::as_str)
+                        .map(normalize_subagent_task)
+                        .unwrap_or_default();
+                    pending.insert(id.as_str(), (profile, task));
+                }
+
+                ContentBlock::ToolResult {
+                    call_id,
+                    content,
+                    is_error,
+                } => {
+                    let Some((profile, task)) = pending.remove(call_id.as_str()) else {
+                        continue;
+                    };
+                    if *is_error {
+                        continue;
+                    }
+                    let trimmed = content.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    out.push(SubagentOutputEntry {
+                        profile,
+                        task,
+                        output: trimmed.to_owned(),
+                    });
+                }
+
+                _ => {}
+            }
+        }
+    }
+}
+
+fn normalize_subagent_task(prompt: &str) -> String {
+    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_SUBAGENT_TASK_ATTR_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{prefix}...")
+    } else {
+        prefix
+    }
+}
+
+fn format_subagent_outputs_block_with_budget(
+    entries: &[SubagentOutputEntry],
+    max_chars: usize,
+) -> Option<String> {
+    if entries.is_empty() {
+        return None;
+    }
+
+    let wrapper_overhead: usize = entries
+        .iter()
+        .map(|entry| {
+            format_subagent_entry(entry.profile.as_deref(), &entry.task, "")
+                .chars()
+                .count()
+                + 1
+        })
+        .sum();
+    let body_budget = max_chars.saturating_sub(wrapper_overhead);
+    let body_lengths: Vec<usize> = entries
+        .iter()
+        .map(|entry| entry.output.chars().count())
+        .collect();
+    let allocations = allocate_fair_budgets(&body_lengths, body_budget);
+
+    let mut rendered = String::new();
+    for ((entry, body_len), alloc) in entries.iter().zip(body_lengths).zip(allocations) {
+        let body = if body_len <= alloc {
+            entry.output.clone()
+        } else if alloc < MIN_PRESERVED_SUBAGENT_CHARS {
+            continue;
+        } else {
+            truncate_chars_with_marker(&entry.output, alloc, TRUNCATION_MARKER)
+        };
+
+        if !rendered.is_empty() {
+            rendered.push('\n');
+        }
+        rendered.push_str(&format_subagent_entry(
+            entry.profile.as_deref(),
+            &entry.task,
+            &body,
+        ));
+    }
+
+    if rendered.is_empty() {
+        return None;
+    }
+
+    Some(formatdoc! {"
+        {SUBAGENT_OUTPUTS_OPEN_TAG}
+        {rendered}
+        {SUBAGENT_OUTPUTS_CLOSE_TAG}"
+    })
+}
+
+fn format_subagent_entry(profile: Option<&str>, task: &str, body: &str) -> String {
+    let escaped_task = escape_xml_attr(task);
+    match profile {
+        Some(profile) => {
+            let escaped_profile = escape_xml_attr(profile);
+            format!(
+                "<subagent profile=\"{escaped_profile}\" task=\"{escaped_task}\">\n{body}\n</subagent>"
+            )
+        }
+        None => format!("<subagent task=\"{escaped_task}\">\n{body}\n</subagent>"),
+    }
+}
+
 /// Prunes active deferred tools after compaction using greedy selection over their serialized
 /// [`ToolSpec`](crate::message::ToolSpec) character lengths.
 ///
@@ -435,6 +651,7 @@ pub(crate) struct CompactRequest<'a> {
     pub(crate) cwd: &'a Path,
     pub(crate) config: &'a CompactionConfig,
     pub(crate) skills: &'a SkillRegistry,
+    pub(crate) pinned_skills: &'a [String],
     pub(crate) plugins: Option<&'a PluginManager>,
     pub(crate) trigger: CompactionTrigger,
     pub(crate) focus: Option<&'a str>,
@@ -456,7 +673,16 @@ pub(crate) async fn compact_messages(
     let prefix = &messages[..cut];
     let kept = &messages[cut..];
     let prior_summary = extract_prior_summary(prefix);
-    let active_skills = extract_active_skills_block(prefix, prior_summary, req.skills);
+    let active_skills =
+        extract_active_skills_block_excluding(prefix, prior_summary, req.skills, req.pinned_skills);
+    let subagent_outputs = extract_subagent_outputs_block(prefix, prior_summary);
+    let prompt_append = req
+        .config
+        .compact_prompt_append
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
 
     let params = CompactionRpcParams {
         messages: prefix.to_vec(),
@@ -468,7 +694,9 @@ pub(crate) async fn compact_messages(
         cwd: Some(req.cwd.to_path_buf()),
         prompt_file: req.config.prompt_file.clone(),
         prompt_override: req.config.prompt.clone(),
-        active_skills,
+        prompt_append,
+        active_skills: active_skills.clone(),
+        subagent_outputs: subagent_outputs.clone(),
     };
 
     let result = compactor.compact(&params).await?;
@@ -478,6 +706,11 @@ pub(crate) async fn compact_messages(
     }
 
     let wrapped = ensure_summary_wrapped(trimmed);
+    let wrapped = ensure_preserved_blocks(
+        &wrapped,
+        active_skills.as_deref(),
+        subagent_outputs.as_deref(),
+    );
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
     next_messages.push(Message::user(wrapped.clone()));
@@ -503,6 +736,45 @@ fn ensure_summary_wrapped(trimmed: &str) -> String {
             {trimmed}
             {SUMMARY_CLOSE_TAG}"
         }
+    }
+}
+
+fn ensure_preserved_blocks(
+    summary: &str,
+    active_skills: Option<&str>,
+    subagent_outputs: Option<&str>,
+) -> String {
+    let mut missing = Vec::new();
+    if let Some(skills) = active_skills
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !summary.contains(ACTIVE_SKILLS_OPEN_TAG))
+    {
+        missing.push(skills);
+    }
+    if let Some(outputs) = subagent_outputs
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !summary.contains(SUBAGENT_OUTPUTS_OPEN_TAG))
+    {
+        missing.push(outputs);
+    }
+    if missing.is_empty() {
+        return summary.to_owned();
+    }
+
+    let joined = missing.join("\n\n");
+    let Some(prefix) = summary.trim_end().strip_suffix(SUMMARY_CLOSE_TAG) else {
+        return formatdoc! {"
+            {summary}
+
+            {joined}"
+        };
+    };
+    let prefix = prefix.trim_end();
+    formatdoc! {"
+        {prefix}
+
+        {joined}
+        {SUMMARY_CLOSE_TAG}"
     }
 }
 

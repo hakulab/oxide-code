@@ -4,15 +4,24 @@ use super::{AgentConfig, AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome};
 use crate::message::{ContentBlock, Message, Role};
 
+pub(super) struct SessionStartOutcome {
+    pub(super) proceed: bool,
+    pub(super) session_start_context: Option<String>,
+}
+
 pub(super) async fn run_session_start_hooks(
     ctx: &RunContext,
     config: &mut AgentConfig,
     messages: &mut [Message],
-) -> bool {
+) -> SessionStartOutcome {
     if ctx.runtime.hooks.is_empty() {
-        return true;
+        return SessionStartOutcome {
+            proceed: true,
+            session_start_context: None,
+        };
     }
 
+    let mut session_start_context = None;
     if let HookOutcome::Allow {
         system_message: Some(msg),
         ..
@@ -23,6 +32,7 @@ pub(super) async fn run_session_start_hooks(
         .await
     {
         append_system_context(&mut config.system, &msg);
+        session_start_context = Some(msg);
     }
 
     if let Some(prompt) = last_role_text(messages, Role::User) {
@@ -40,7 +50,10 @@ pub(super) async fn run_session_start_hooks(
                 _ = ctx
                     .tx
                     .send(AgentEvent::Error(format!("Blocked by hook: {reason}")));
-                return false;
+                return SessionStartOutcome {
+                    proceed: false,
+                    session_start_context,
+                };
             }
 
             HookOutcome::Allow {
@@ -60,7 +73,10 @@ pub(super) async fn run_session_start_hooks(
         }
     }
 
-    true
+    SessionStartOutcome {
+        proceed: true,
+        session_start_context,
+    }
 }
 
 pub(super) async fn run_turn_end_hook(ctx: &RunContext, turn: usize) {

@@ -8,10 +8,11 @@ use tempfile::tempdir;
 
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
-    CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
-    attach_archive_pointer, compact_messages, estimate_message_tokens, estimate_text_tokens,
-    extract_active_skills_block, find_cut_point, format_active_skills_block_with_budget,
-    parse_compaction_summary, prune_deferred_tools,
+    CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, MAX_PRESERVED_SUBAGENT_OUTPUTS,
+    SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG, attach_archive_pointer, compact_messages,
+    estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
+    extract_active_skills_block_excluding, extract_subagent_outputs_block, find_cut_point,
+    format_active_skills_block_with_budget, parse_compaction_summary, prune_deferred_tools,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -372,6 +373,7 @@ async fn compact_messages_wraps_bare_plugin_summary() {
         cwd: dir.path(),
         config: &cfg,
         skills: &skills,
+        pinned_skills: &[],
         plugins: Some(&plugins),
         trigger: CompactionTrigger::Manual,
         focus: None,
@@ -432,6 +434,7 @@ async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
         cwd: dir.path(),
         config: &cfg,
         skills: &skills,
+        pinned_skills: &[],
         plugins: Some(&plugins),
         trigger: CompactionTrigger::Auto,
         focus: Some("keep errors"),
@@ -510,6 +513,7 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
         cwd: dir.path(),
         config: &cfg,
         skills: &skills,
+        pinned_skills: &[],
         plugins: None,
         trigger: CompactionTrigger::Manual,
         focus: None,
@@ -562,6 +566,212 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
     let err = compact_messages(&err_req, &two_turns).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
+}
+
+#[test]
+fn extract_active_skills_excludes_pinned_skills() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_dir = dir.path().join("skills");
+    write_skill(&skills_dir, "pinned", "Pinned skill", "", "Pinned body.");
+    write_skill(&skills_dir, "other", "Other skill", "", "Other body.");
+
+    let registry = SkillRegistry::discover(&[skills_dir]);
+    let prefix = vec![Message {
+        role: Role::Assistant,
+        content: vec![
+            ContentBlock::ToolCall {
+                id: "s1".into(),
+                name: "load_skill".into(),
+                arguments: json!({ "name": "pinned" }),
+                thought_signature: None,
+            },
+            ContentBlock::ToolCall {
+                id: "s2".into(),
+                name: "load_skill".into(),
+                arguments: json!({ "name": "other" }),
+                thought_signature: None,
+            },
+        ],
+    }];
+
+    let pinned = vec!["pinned".to_owned()];
+    let block = extract_active_skills_block_excluding(&prefix, None, &registry, &pinned)
+        .expect("non-pinned skill preserved");
+    assert!(block.contains(r#"<skill name="other">"#));
+    assert!(!block.contains(r#"<skill name="pinned">"#));
+}
+
+#[test]
+fn extract_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_attrs() {
+    let prior = indoc! {r#"
+        ## Goal
+        Prior work.
+
+        <subagent-outputs>
+        <subagent profile="old" task="Initial &quot;scan&quot;">
+        Prior finding 1
+        </subagent>
+        <subagent task="Second check">
+        Prior finding 2
+        </subagent>
+        </subagent-outputs>
+    "#};
+
+    let prefix = vec![
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: "sub-err".into(),
+                    name: "invoke_subagent".into(),
+                    arguments: json!({ "prompt": "Failing task" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "sub-empty".into(),
+                    name: "invoke_subagent".into(),
+                    arguments: json!({ "prompt": "Empty task" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "sub-1".into(),
+                    name: "invoke_subagent".into(),
+                    arguments: json!({
+                        "profile": "rev<1>",
+                        "prompt": "Check \"auth\" & <tls>"
+                    }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "sub-2".into(),
+                    name: "invoke_subagent".into(),
+                    arguments: json!({ "prompt": "Long output task" }),
+                    thought_signature: None,
+                },
+            ],
+        },
+        Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::ToolResult {
+                    call_id: "sub-err".into(),
+                    content: "failed".into(),
+                    is_error: true,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "sub-empty".into(),
+                    content: "   \n ".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "sub-1".into(),
+                    content: "Auth findings".into(),
+                    is_error: false,
+                },
+                ContentBlock::ToolResult {
+                    call_id: "sub-2".into(),
+                    content: "x".repeat(9_000),
+                    is_error: false,
+                },
+            ],
+        },
+    ];
+
+    let block = extract_subagent_outputs_block(&prefix, Some(prior)).expect("subagent outputs");
+    assert_eq!(
+        block.matches("<subagent ").count(),
+        MAX_PRESERVED_SUBAGENT_OUTPUTS
+    );
+    assert!(
+        !block.contains("Prior finding 1"),
+        "oldest entry should be evicted"
+    );
+    assert!(block.contains("Prior finding 2"));
+    assert!(block.contains(r#"profile="rev&lt;1&gt;""#));
+    assert!(block.contains(r#"task="Check &quot;auth&quot; &amp; &lt;tls&gt;""#));
+    assert!(block.contains("Auth findings"));
+    assert!(block.contains("[truncated]"));
+    assert!(!block.contains("Failing task"));
+    assert!(!block.contains("Empty task"));
+}
+
+#[tokio::test]
+async fn compact_messages_forwards_prompt_append_and_deterministically_inserts_missing_blocks() {
+    let dir = tempdir().expect("create tempdir");
+    let skills_dir = dir.path().join("skills");
+    write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
+    let skills = SkillRegistry::discover(&[skills_dir]);
+
+    // Plugin omits both `<active-skills>` and `<subagent-outputs>` from its returned summary.
+    let (plugins, captured) = capturing_compactor_plugin("## Goal\nMinimal summary").await;
+    let cfg = CompactionConfig {
+        keep_recent_tokens: 0,
+        compact_prompt_append: Some("  Keep architectural invariants.  ".into()),
+        ..CompactionConfig::default()
+    };
+    let req = CompactRequest {
+        model: "mock-model",
+        cwd: dir.path(),
+        config: &cfg,
+        skills: &skills,
+        pinned_skills: &[],
+        plugins: Some(&plugins),
+        trigger: CompactionTrigger::Manual,
+        focus: None,
+        hook_guidance: None,
+    };
+
+    let messages = vec![
+        Message::user("start"),
+        Message {
+            role: Role::Assistant,
+            content: vec![
+                ContentBlock::ToolCall {
+                    id: "sk1".into(),
+                    name: "load_skill".into(),
+                    arguments: json!({ "name": "rust" }),
+                    thought_signature: None,
+                },
+                ContentBlock::ToolCall {
+                    id: "sa1".into(),
+                    name: "invoke_subagent".into(),
+                    arguments: json!({ "profile": "reviewer", "prompt": "Audit diff" }),
+                    thought_signature: None,
+                },
+            ],
+        },
+        Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                call_id: "sa1".into(),
+                content: "All checks passed.".into(),
+                is_error: false,
+            }],
+        },
+        Message::user("next turn"),
+    ];
+
+    let (_, outcome) = compact_messages(&req, &messages)
+        .await
+        .expect("compaction with fallback preservation");
+    assert!(outcome.summary.contains("<active-skills>"));
+    assert!(outcome.summary.contains("Use indoc."));
+    assert!(outcome.summary.contains("<subagent-outputs>"));
+    assert!(outcome.summary.contains("All checks passed."));
+    assert!(outcome.summary.ends_with(SUMMARY_CLOSE_TAG));
+
+    let sent = captured
+        .lock()
+        .expect("lock captured params")
+        .clone()
+        .expect("captured params");
+    assert_eq!(sent["prompt_append"], "Keep architectural invariants.");
+    assert!(
+        sent["subagent_outputs"]
+            .as_str()
+            .expect("subagent_outputs string")
+            .contains("All checks passed.")
+    );
 }
 
 fn write_skill(

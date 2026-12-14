@@ -167,72 +167,95 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
         cwd: None,
         prompt_file: None,
         prompt_override: None,
+        prompt_append: None,
         active_skills: None,
+        subagent_outputs: None,
+    }
+}
+
+fn initial_compaction_case() -> CompactionServeCase {
+    CompactionServeCase {
+        name: "initial",
+        max_tokens: Some(2048),
+        req_id: 2,
+        params: CompactionRpcParams {
+            focus: Some("Keep file paths".to_owned()),
+            prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
+            active_skills: Some(
+                indoc! {r#"
+                    <active-skills>
+                    <skill name="rust">
+                    Use indoc.
+                    </skill>
+                    </active-skills>"#
+                }
+                .to_owned(),
+            ),
+            subagent_outputs: Some(
+                indoc! {r#"
+                    <subagent-outputs>
+                    <subagent profile="reviewer" task="Check stats">
+                    Looks good.
+                    </subagent>
+                    </subagent-outputs>"#
+                }
+                .to_owned(),
+            ),
+            ..sample_compaction_params(
+                vec![
+                    Message::user("Implement stats plugin"),
+                    Message {
+                        role: Role::Assistant,
+                        content: vec![
+                            ContentBlock::Text {
+                                text: "Created ox-plugin-stats.".to_owned(),
+                            },
+                            ContentBlock::ToolCall {
+                                id: "c1".to_owned(),
+                                name: "write".to_owned(),
+                                arguments: json!({
+                                    "path": "plugins/ox-plugin-stats/src/lib.rs"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
+                    },
+                ],
+                "manual",
+            )
+        },
+        sys_needle: "Preserve subagent findings for test-model.",
+        prompt_needles: &["Implement stats plugin", "Keep file paths"],
+        model_reply: "## Goal\nImplement stats plugin.",
+        expected_summary: indoc! {r#"
+            <compaction-summary>
+            ## Goal
+            Implement stats plugin.
+
+            <modified-files>
+            plugins/ox-plugin-stats/src/lib.rs
+            </modified-files>
+
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>
+
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Check stats">
+            Looks good.
+            </subagent>
+            </subagent-outputs>
+            </compaction-summary>"#
+        },
     }
 }
 
 #[tokio::test]
 async fn serve_handles_initial_incremental_and_empty_compaction() {
     let cases = [
-        CompactionServeCase {
-            name: "initial",
-            max_tokens: Some(2048),
-            req_id: 2,
-            params: CompactionRpcParams {
-                focus: Some("Keep file paths".to_owned()),
-                active_skills: Some(
-                    indoc! {r#"
-                        <active-skills>
-                        <skill name="rust">
-                        Use indoc.
-                        </skill>
-                        </active-skills>"#
-                    }
-                    .to_owned(),
-                ),
-                ..sample_compaction_params(
-                    vec![
-                        Message::user("Implement stats plugin"),
-                        Message {
-                            role: Role::Assistant,
-                            content: vec![
-                                ContentBlock::Text {
-                                    text: "Created ox-plugin-stats.".to_owned(),
-                                },
-                                ContentBlock::ToolCall {
-                                    id: "c1".to_owned(),
-                                    name: "write".to_owned(),
-                                    arguments: json!({
-                                        "path": "plugins/ox-plugin-stats/src/lib.rs"
-                                    }),
-                                    thought_signature: None,
-                                },
-                            ],
-                        },
-                    ],
-                    "manual",
-                )
-            },
-            sys_needle: "compacting an ongoing coding agent conversation",
-            prompt_needles: &["Implement stats plugin", "Keep file paths"],
-            model_reply: "## Goal\nImplement stats plugin.",
-            expected_summary: indoc! {r#"
-                <compaction-summary>
-                ## Goal
-                Implement stats plugin.
-
-                <modified-files>
-                plugins/ox-plugin-stats/src/lib.rs
-                </modified-files>
-
-                <active-skills>
-                <skill name="rust">
-                Use indoc.
-                </skill>
-                </active-skills>
-                </compaction-summary>"#
-            },
-        },
+        initial_compaction_case(),
         CompactionServeCase {
             name: "incremental",
             max_tokens: None,

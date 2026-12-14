@@ -412,3 +412,72 @@ fn permissions_slash_command_lists_and_clears_scoped_rules() {
             if msg == "usage: /permissions [list | clear [session|project|all]]"
     ));
 }
+
+#[tokio::test]
+async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
+    use ox_core::agent::{CompactionConfirmContext, CompactionConfirmHandler as _};
+
+    use crate::compaction::compaction_confirm_channel;
+
+    let (handler, mut rx) = compaction_confirm_channel();
+    let ctx = CompactionConfirmContext {
+        context_tokens: 85_000,
+        context_window: 100_000,
+        threshold_tokens: 80_000,
+        messages_to_compact: 12,
+        total_messages: 16,
+    };
+
+    let mut app = test_app();
+
+    // 1. Default selection is `No`, pressing `y` approves.
+    let h1 = Arc::clone(&handler);
+    let c1 = ctx.clone();
+    let ask1 = tokio::spawn(async move { h1.confirm(&c1).await });
+    let req1 = rx.recv().await.expect("receive confirm 1");
+    app.enqueue_compaction_request(req1);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Confirm {
+            title,
+            selected: false,
+            ..
+        }) if title == "Compact Context?"
+    ));
+
+    // Queue a second request while the first overlay is open.
+    let h2 = Arc::clone(&handler);
+    let c2 = ctx.clone();
+    let ask2 = tokio::spawn(async move { h2.confirm(&c2).await });
+    let req2 = rx.recv().await.expect("receive confirm 2");
+    app.enqueue_compaction_request(req2);
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('y'))), None);
+    assert!(ask1.await.expect("join ask1"));
+
+    // Second request is promoted automatically; pressing Enter accepts default `No` and pushes notice.
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Confirm {
+            title,
+            selected: false,
+            ..
+        }) if title == "Compact Context?"
+    ));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(!ask2.await.expect("join ask2"));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Skipped automatic compaction."
+    ));
+
+    // 3. Cancel pending compaction confirms declines and closes the overlay.
+    let h3 = Arc::clone(&handler);
+    let ask3 = tokio::spawn(async move { h3.confirm(&ctx).await });
+    let req3 = rx.recv().await.expect("receive confirm 3");
+    app.enqueue_compaction_request(req3);
+    assert!(app.overlay().is_some());
+    app.cancel_pending_compaction_confirms();
+    assert!(app.overlay().is_none());
+    assert!(!ask3.await.expect("join ask3"));
+}

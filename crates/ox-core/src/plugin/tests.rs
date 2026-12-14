@@ -692,7 +692,9 @@ async fn compaction_rpc_and_find_compactor() {
             cwd: Some(PathBuf::from("/workspace")),
             prompt_file: None,
             prompt_override: None,
+            prompt_append: None,
             active_skills: Some("<active-skills>\n</active-skills>".into()),
+            subagent_outputs: None,
         })
         .await
         .unwrap();

@@ -180,6 +180,7 @@ async fn build_chat_agent_with_default_config(
     let ephemeral_allowlist = Arc::new(Mutex::new(HashSet::new()));
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
+    let (compaction_confirm_handler, compaction_confirm_rx) = ox_tui::compaction_confirm_channel();
     let agent_cfg = ws
         .runtime
         .agent_config(chat.workspace.provider.system, chat.workspace.max_turns);
@@ -197,6 +198,7 @@ async fn build_chat_agent_with_default_config(
             },
         )
         .await?;
+    let agent = agent.with_compaction_confirm_handler(compaction_confirm_handler);
 
     let app = match build_chat_app(
         &mut ws,
@@ -206,7 +208,9 @@ async fn build_chat_agent_with_default_config(
         state_store,
         ephemeral_allowlist,
     ) {
-        Ok(app) => app.with_permission_receiver(permission_rx),
+        Ok(app) => app
+            .with_permission_receiver(permission_rx)
+            .with_compaction_confirm_receiver(compaction_confirm_rx),
 
         Err(err) => {
             shutdown_plugins(&plugins).await;

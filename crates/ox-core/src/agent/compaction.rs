@@ -4,16 +4,73 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use tokio_util::sync::CancellationToken;
+
 use super::tools::{inject_pinned_skills, preloaded_skills};
-use super::{Agent, AgentConfig, AgentEvent, AgentRuntime, RunContext, SystemPromptRefresher};
+use super::{
+    Agent, AgentConfig, AgentEvent, AgentRuntime, CompactionConfirmContext, RunContext,
+    SystemPromptRefresher, append_system_context,
+};
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
-    prune_deferred_tools,
+    find_cut_point, prune_deferred_tools,
 };
+use crate::config::CompactionMode;
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
+use crate::plugin::PluginManager;
 use crate::session::{SessionError, SessionStore};
+
+/// Minimum number of model turns required between automatic compaction attempts.
+pub const DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS: usize = 3;
+
+/// Per-run loop guard preventing repeated automatic compaction attempts when cooldown has not
+/// elapsed, usage remains above threshold after compaction, or the user declined confirmation.
+#[derive(Debug, Default)]
+pub(super) struct AutoCompactionGuard {
+    last_attempt_turn: Option<usize>,
+    awaiting_post_compaction_usage: bool,
+    high_water_locked: bool,
+    declined_in_run: bool,
+}
+
+impl AutoCompactionGuard {
+    pub(super) fn can_attempt(&self, current_turn: usize) -> bool {
+        if self.declined_in_run || self.high_water_locked {
+            return false;
+        }
+        if let Some(last_turn) = self.last_attempt_turn
+            && current_turn.saturating_sub(last_turn) < DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS
+        {
+            return false;
+        }
+        true
+    }
+
+    pub(super) const fn record_compacted(&mut self, current_turn: usize) {
+        self.last_attempt_turn = Some(current_turn);
+        self.awaiting_post_compaction_usage = true;
+    }
+
+    pub(super) const fn record_failed(&mut self, current_turn: usize) {
+        self.last_attempt_turn = Some(current_turn);
+    }
+
+    pub(super) const fn record_declined(&mut self) {
+        self.declined_in_run = true;
+    }
+
+    pub(super) const fn observe_turn_usage(&mut self, context_fill: u64, threshold: u64) {
+        if context_fill < threshold {
+            self.awaiting_post_compaction_usage = false;
+            self.high_water_locked = false;
+        } else if self.awaiting_post_compaction_usage {
+            self.awaiting_post_compaction_usage = false;
+            self.high_water_locked = true;
+        }
+    }
+}
 
 impl Agent {
     /// Fires [`HookEvent::PreCompact`](crate::hooks::HookEvent::PreCompact) hooks and returns any
@@ -63,6 +120,10 @@ impl Agent {
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "auto-compaction coordinates agent run state, loop guard, session-start context, and cancellation"
+)]
 pub(super) async fn maybe_auto_compact(
     ctx: &RunContext,
     config: &mut AgentConfig,
@@ -70,9 +131,49 @@ pub(super) async fn maybe_auto_compact(
     loaded_skills: &mut HashSet<String>,
     active_deferred_tools: &mut BTreeMap<String, usize>,
     last_context_fill: &mut u64,
+    current_turn: usize,
+    session_start_context: Option<&str>,
+    guard: &mut AutoCompactionGuard,
+    cancel: Option<&CancellationToken>,
 ) {
-    if !should_auto_compact(config, *last_context_fill) {
+    if !config.compaction.auto_compaction_enabled() {
         return;
+    }
+    let Some(context_window) = config.context_window else {
+        return;
+    };
+    let threshold_tokens = config.compaction.effective_threshold(context_window);
+    if *last_context_fill < threshold_tokens {
+        return;
+    }
+    if !guard.can_attempt(current_turn) {
+        return;
+    }
+
+    let Some(cut) = find_cut_point(messages, config.compaction.keep_recent_tokens) else {
+        return;
+    };
+    if ctx
+        .runtime
+        .plugins
+        .as_deref()
+        .and_then(PluginManager::find_compactor)
+        .is_none()
+    {
+        return;
+    }
+
+    if config.compaction.effective_mode() == CompactionMode::Confirm {
+        let confirm_ctx = CompactionConfirmContext {
+            context_tokens: *last_context_fill,
+            context_window,
+            threshold_tokens,
+            messages_to_compact: cut,
+            total_messages: messages.len(),
+        };
+        if !confirm_auto_compaction(ctx, &confirm_ctx, guard, cancel).await {
+            return;
+        }
     }
 
     match run_compaction(
@@ -105,7 +206,11 @@ pub(super) async fn maybe_auto_compact(
                 &mut config.system,
                 loaded_skills,
             );
+            if let Some(session_ctx) = session_start_context {
+                append_system_context(&mut config.system, session_ctx);
+            }
             *last_context_fill = 0;
+            guard.record_compacted(current_turn);
             _ = ctx.tx.send(AgentEvent::Compacted {
                 before_messages: outcome.before_messages,
                 after_messages: outcome.after_messages,
@@ -117,9 +222,36 @@ pub(super) async fn maybe_auto_compact(
         Err(CompactionError::NothingToCompact) => {}
 
         Err(err) => {
+            guard.record_failed(current_turn);
             tracing::warn!(error = %err, "auto-compaction failed, continuing without compacting");
         }
     }
+}
+
+async fn confirm_auto_compaction(
+    ctx: &RunContext,
+    confirm_ctx: &CompactionConfirmContext,
+    guard: &mut AutoCompactionGuard,
+    cancel: Option<&CancellationToken>,
+) -> bool {
+    let Some(handler) = &ctx.runtime.compaction_confirm_handler else {
+        tracing::warn!(
+            "auto-compaction confirmation required but no handler is attached; skipping"
+        );
+        guard.record_declined();
+        return false;
+    };
+    let confirmed = match cancel {
+        Some(token) => tokio::select! {
+            () = token.cancelled() => return false,
+            approved = handler.confirm(confirm_ctx) => approved,
+        },
+        None => handler.confirm(confirm_ctx).await,
+    };
+    if !confirmed {
+        guard.record_declined();
+    }
+    confirmed
 }
 
 async fn run_compaction(
@@ -142,19 +274,13 @@ async fn run_compaction(
         cwd: &runtime.tool_ctx.cwd,
         config: &config.compaction,
         skills: &runtime.skills,
+        pinned_skills: &config.pinned_skills,
         plugins: runtime.plugins.as_deref(),
         trigger,
         focus,
         hook_guidance: hook_guidance.as_deref(),
     };
     compact_messages(&req, messages).await
-}
-
-fn should_auto_compact(config: &AgentConfig, last_context_fill: u64) -> bool {
-    config.compaction.enabled
-        && config
-            .context_window
-            .is_some_and(|w| last_context_fill >= config.compaction.effective_threshold(w))
 }
 
 fn refresh_system_prompt(refresher: Option<&SystemPromptRefresher>, config: &mut AgentConfig) {

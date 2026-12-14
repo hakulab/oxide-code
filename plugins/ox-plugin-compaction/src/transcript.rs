@@ -222,6 +222,7 @@ pub(crate) fn wrap_summary(
     body: &str,
     files: &ExtractedFiles,
     active_skills: Option<&str>,
+    subagent_outputs: Option<&str>,
 ) -> String {
     let mut out =
         String::with_capacity(SUMMARY_OPEN_TAG.len() + body.len() + SUMMARY_CLOSE_TAG.len() + 64);
@@ -237,6 +238,14 @@ pub(crate) fn wrap_summary(
     {
         out.push_str("\n\n");
         out.push_str(skills);
+    }
+
+    if let Some(outputs) = subagent_outputs
+        .map(str::trim)
+        .filter(|outputs| !outputs.is_empty())
+    {
+        out.push_str("\n\n");
+        out.push_str(outputs);
     }
 
     out.push('\n');
@@ -420,7 +429,15 @@ mod tests {
             </active-skills>"#
         };
 
-        let wrapped = wrap_summary("## Goal\nShip it.", &files, Some(skills));
+        let subagents = indoc! {r#"
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Audit parser">
+            No issues found.
+            </subagent>
+            </subagent-outputs>"#
+        };
+
+        let wrapped = wrap_summary("## Goal\nShip it.", &files, Some(skills), Some(subagents));
         assert_eq!(
             wrapped,
             formatdoc! {r#"
@@ -441,6 +458,12 @@ mod tests {
                 Keep it clean.
                 </skill>
                 </active-skills>
+
+                <subagent-outputs>
+                <subagent profile="reviewer" task="Audit parser">
+                No issues found.
+                </subagent>
+                </subagent-outputs>
                 {SUMMARY_CLOSE_TAG}"#
             }
         );

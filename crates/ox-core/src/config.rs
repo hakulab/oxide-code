@@ -15,7 +15,8 @@ use crate::hooks::HookConfig;
 use crate::plugin::PluginConfig;
 
 pub use compaction::{
-    CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_RESERVE_TOKENS,
+    CompactionConfig, CompactionMode, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS,
+    DEFAULT_RESERVE_TOKENS,
 };
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
 pub use profile::{
@@ -276,6 +277,9 @@ impl Config {
         if overlay.compaction.enabled != default_compaction.enabled {
             self.compaction.enabled = overlay.compaction.enabled;
         }
+        if overlay.compaction.mode != CompactionMode::default() {
+            self.compaction.mode = overlay.compaction.mode;
+        }
         if overlay.compaction.auto_compact_pct != default_compaction.auto_compact_pct {
             self.compaction.auto_compact_pct = overlay.compaction.auto_compact_pct;
         }
@@ -290,6 +294,9 @@ impl Config {
         }
         if overlay.compaction.prompt_file.is_some() {
             self.compaction.prompt_file = overlay.compaction.prompt_file;
+        }
+        if overlay.compaction.compact_prompt_append.is_some() {
+            self.compaction.compact_prompt_append = overlay.compaction.compact_prompt_append;
         }
     }
 

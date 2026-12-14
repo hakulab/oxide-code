@@ -311,12 +311,14 @@ Request:
     "cwd": "/workspace",
     "prompt_file": "/workspace/prompts/compact.md",
     "prompt_override": "Optional inline compaction prompt override",
-    "active_skills": "<active-skills>\n<skill name=\"rust\">\n...\n</skill>\n</active-skills>"
+    "prompt_append": "Optional instructions appended after the resolved prompt",
+    "active_skills": "<active-skills>\n<skill name=\"rust\">\n...\n</skill>\n</active-skills>",
+    "subagent_outputs": "<subagent-outputs>\n<subagent profile=\"reviewer\" task=\"Audit parser\">\n...\n</subagent>\n</subagent-outputs>"
   }
 }
 ```
 
-`previous_summary`, `focus`, `hook_guidance`, `cwd`, `prompt_file`, `prompt_override`, and `active_skills` are optional and omitted when unset.
+`previous_summary`, `focus`, `hook_guidance`, `cwd`, `prompt_file`, `prompt_override`, `prompt_append`, `active_skills`, and `subagent_outputs` are optional and omitted when unset.
 
 Response:
 
@@ -330,7 +332,7 @@ Response:
 }
 ```
 
-If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it.
+If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it, and deterministically inserts any missing `<active-skills>` or `<subagent-outputs>` block before `</compaction-summary>`.
 
 ## Host Callbacks
 
