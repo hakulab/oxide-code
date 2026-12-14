@@ -25,7 +25,7 @@ use crate::session::{SessionError, SessionStore};
 pub const DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS: usize = 3;
 
 /// Per-run loop guard preventing repeated automatic compaction attempts when cooldown has not
-/// elapsed, usage remains above threshold after compaction, or the user declined confirmation.
+/// elapsed, usage remains above threshold after compaction, or compaction is locked for the run.
 #[derive(Debug, Default)]
 pub(super) struct AutoCompactionGuard {
     last_attempt_turn: Option<usize>,
