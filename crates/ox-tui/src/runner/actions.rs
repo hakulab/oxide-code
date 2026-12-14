@@ -607,9 +607,14 @@ pub(super) fn spawn_clipboard_paste_with<F>(
 }
 
 pub(super) fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPasteOutcome) {
+    let side_focused = app.is_side_chat_focused();
     match outcome {
         Ok(ClipboardContent::Image { media_type, bytes }) => {
-            app.attach_bytes(&bytes, media_type, None);
+            if side_focused {
+                app.push_side_system_message("Side chat does not support image attachments.");
+            } else {
+                app.attach_bytes(&bytes, media_type, None);
+            }
         }
 
         Ok(ClipboardContent::Text(text)) => {
@@ -617,7 +622,12 @@ pub(super) fn apply_clipboard_paste_outcome(app: &mut App, outcome: ClipboardPas
         }
 
         Err(err) => {
-            app.push_system_message(format!("clipboard paste failed: {err}"));
+            let msg = format!("clipboard paste failed: {err}");
+            if side_focused {
+                app.push_side_system_message(msg);
+            } else {
+                app.push_system_message(msg);
+            }
         }
     }
 }

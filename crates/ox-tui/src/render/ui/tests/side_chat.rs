@@ -83,11 +83,13 @@ fn wide_terminal_drops_side_chat_focus_border_and_title_while_overlay_is_open() 
         theme.chrome.border_focused.fg,
         "focused side chat border must use focused style when no overlay is open"
     );
+
     assert_eq!(
         focused_buf[(title_x, 1)].style().fg,
         theme.overlay.title.fg,
         "focused side chat title must use title style when no overlay is open"
     );
+
     assert_eq!(
         focused_buf[(title_x, 1)].style().add_modifier,
         theme.overlay.title.add_modifier,
@@ -106,11 +108,13 @@ fn wide_terminal_drops_side_chat_focus_border_and_title_while_overlay_is_open() 
         theme.chrome.border.fg,
         "side chat border must drop focused style while an overlay is open"
     );
+
     assert_eq!(
         overlay_buf[(title_x, 1)].style().fg,
         theme.chrome.muted.fg,
         "side chat title must drop focused style while an overlay is open"
     );
+
     assert_eq!(
         overlay_buf[(title_x, 1)].style().add_modifier,
         theme.chrome.muted.add_modifier,

@@ -45,11 +45,6 @@ pub(super) fn render_side_chat(
         width: area.width,
         ..view.render
     };
-    let hint = if view.wide {
-        SIDE_HEADER_HINT_WIDE
-    } else {
-        SIDE_HEADER_HINT_NARROW
-    };
 
     hits.push(area, HitTarget::SideChatPane);
 
@@ -91,11 +86,11 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(app, side, ctx, config, hint, frame, header_area);
+        render_side_header(view, ctx, focused, frame, header_area);
         render_divider(frame, top_div, border_style, ascii, None);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
         render_divider(frame, bottom_div, border_style, ascii, None);
-        render_side_composer(app, side, ctx, config, frame, composer_area);
+        render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else if inner.height >= 3 {
         let [header_area, transcript_area, composer_area] = Layout::vertical([
             Constraint::Length(1),
@@ -104,16 +99,16 @@ pub(super) fn render_side_chat(
         ])
         .areas(inner);
 
-        render_side_header(app, side, ctx, config, hint, frame, header_area);
+        render_side_header(view, ctx, focused, frame, header_area);
         render_side_transcript(app, side, ctx, config, frame, transcript_area, hits);
-        render_side_composer(app, side, ctx, config, frame, composer_area);
+        render_side_composer(side, ctx, config, focused, frame, composer_area);
     } else {
         let [header_area, composer_area] =
             Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
 
-        render_side_header(app, side, ctx, config, hint, frame, header_area);
+        render_side_header(view, ctx, focused, frame, header_area);
         if composer_area.height > 0 {
-            render_side_composer(app, side, ctx, config, frame, composer_area);
+            render_side_composer(side, ctx, config, focused, frame, composer_area);
         }
     }
 }
@@ -146,11 +141,9 @@ fn compute_side_composer_height(
 }
 
 fn render_side_header(
-    app: &App,
-    side: &SideChatState,
+    view: SideChatRenderCtx<'_>,
     ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    hint: &str,
+    focused: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -159,8 +152,15 @@ fn render_side_header(
         return;
     }
 
+    let app = view.app;
+    let side = view.side;
+    let config = view.config;
+    let hint = if view.wide {
+        SIDE_HEADER_HINT_WIDE
+    } else {
+        SIDE_HEADER_HINT_NARROW
+    };
     let ascii = config.glyphs.is_ascii();
-    let focused = side.focused && app.overlay().is_none();
     let title_style = if focused {
         ctx.theme.overlay.title
     } else {
@@ -224,15 +224,14 @@ fn render_side_transcript(
 }
 
 fn render_side_composer(
-    app: &App,
     side: &SideChatState,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
+    focused: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
     let prompt = &config.input.prompt;
-    let focused = side.focused && app.overlay().is_none();
     let prompt_style = if focused {
         ctx.theme.message.user_prefix
     } else {
