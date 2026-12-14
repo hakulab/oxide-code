@@ -2,7 +2,7 @@
 
 mod builtins;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -176,6 +176,15 @@ impl fmt::Debug for RegisteredCommand {
     }
 }
 
+/// Summary returned by [`CommandRegistry::register_plugin_commands`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PluginCommandRegistration {
+    /// Number of newly registered canonical plugin commands.
+    pub registered: usize,
+    /// Warnings emitted for invalid command names or collisions.
+    pub warnings: Vec<String>,
+}
+
 /// Registry of slash commands (`/help`, `/clear`, `/quit`, and future plugin commands).
 #[derive(Debug, Clone, Default)]
 pub struct CommandRegistry {
@@ -229,47 +238,112 @@ impl CommandRegistry {
         self.aliases.insert(alias.into(), target.into());
     }
 
-    /// Registers slash commands advertised by active plugins.
+    /// Registers slash commands advertised by active plugins under `/<plugin>:<name>`.
     ///
-    /// Protected core built-ins and aliases cannot be shadowed. Skill commands can be overridden
-    /// by a plugin, and the first plugin advertising a given command name wins. Returns the number
-    /// of newly registered plugin commands.
-    pub fn register_plugin_commands(&mut self, plugins: &[Arc<PluginClient>]) -> usize {
+    /// Uncontested bare `/<name>` aliases are registered when they do not collide with built-in
+    /// commands, built-in aliases, or another plugin's command (overriding any skill of the same
+    /// name). Collisions and invalid names are recorded in the returned
+    /// [`PluginCommandRegistration::warnings`].
+    pub fn register_plugin_commands(
+        &mut self,
+        plugins: &[Arc<PluginClient>],
+    ) -> PluginCommandRegistration {
+        let mut warnings = Vec::new();
+        let mut bare_claims: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+        let registered =
+            self.register_qualified_plugin_commands(plugins, &mut bare_claims, &mut warnings);
+        self.register_plugin_bare_aliases(bare_claims, &mut warnings);
+
+        PluginCommandRegistration {
+            registered,
+            warnings,
+        }
+    }
+
+    fn register_qualified_plugin_commands(
+        &mut self,
+        plugins: &[Arc<PluginClient>],
+        bare_claims: &mut BTreeMap<String, Vec<(String, String)>>,
+        warnings: &mut Vec<String>,
+    ) -> usize {
         let mut registered = 0;
+
         for client in plugins {
             let manifest = client.manifest();
+            if manifest.commands.is_empty() {
+                continue;
+            }
             let plugin_name = manifest.name.clone();
+            let plugin_ns = normalize_plugin_namespace(&plugin_name);
+            if plugin_ns.is_empty() {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    "skipping plugin commands with empty namespace"
+                );
+                warnings.push(format!(
+                    "Plugin `{plugin_name}` has an empty namespace; skipping its slash commands."
+                ));
+                continue;
+            }
+
+            let mut seen_in_plugin = HashSet::new();
             for cmd in &manifest.commands {
-                if PROTECTED_BUILTINS.contains(&cmd.name.as_str())
-                    || self.aliases.contains_key(&cmd.name)
-                {
-                    continue;
-                }
-                if self.commands.get(&cmd.name).is_some_and(|existing| {
-                    matches!(existing.spec.source, CommandSource::Plugin(_))
-                }) {
+                let norm_cmd = normalize_command_name(&cmd.name);
+                if norm_cmd.is_empty() {
+                    tracing::warn!(
+                        plugin = %plugin_name,
+                        command = %cmd.name,
+                        "skipping plugin command with empty name"
+                    );
+                    warnings.push(format!(
+                        "Plugin `{plugin_name}` declared a command with an empty name; skipping."
+                    ));
                     continue;
                 }
 
-                let usage = (!cmd.arguments.is_empty()).then(|| {
-                    cmd.arguments
-                        .iter()
-                        .map(|arg| {
-                            if arg.required {
-                                format!("<{}>", arg.name)
-                            } else {
-                                format!("[{}]", arg.name)
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                });
+                let (qualified, bare_candidate) = if norm_cmd.contains(':') {
+                    (norm_cmd, None)
+                } else {
+                    (format!("{plugin_ns}:{norm_cmd}"), Some(norm_cmd))
+                };
+
+                if !seen_in_plugin.insert(qualified.clone()) {
+                    tracing::warn!(
+                        plugin = %plugin_name,
+                        command = %qualified,
+                        "skipping duplicate command declaration in plugin manifest"
+                    );
+                    warnings.push(format!(
+                        "Plugin `{plugin_name}` declared duplicate command `/{qualified}`; keeping first declaration."
+                    ));
+                    continue;
+                }
+
+                if self.commands.contains_key(&qualified) || self.aliases.contains_key(&qualified) {
+                    tracing::warn!(
+                        plugin = %plugin_name,
+                        command = %qualified,
+                        "skipping duplicate qualified plugin command"
+                    );
+                    warnings.push(format!(
+                        "Plugin `{plugin_name}` command `/{qualified}` collides with an existing command; keeping first registration."
+                    ));
+                    if let Some(bare) = bare_candidate {
+                        bare_claims
+                            .entry(bare)
+                            .or_default()
+                            .push((plugin_name.clone(), qualified));
+                    }
+                    continue;
+                }
+
+                let usage = format_command_usage(&cmd.arguments);
 
                 let plugin = plugin_name.clone();
                 let command = cmd.name.clone();
                 self.register_with_context(
                     CommandSpec {
-                        name: cmd.name.clone(),
+                        name: qualified.clone(),
                         description: cmd.description.clone(),
                         usage,
                         source: CommandSource::Plugin(plugin_name.clone()),
@@ -281,9 +355,107 @@ impl CommandRegistry {
                     },
                 );
                 registered += 1;
+
+                if let Some(bare) = bare_candidate {
+                    bare_claims
+                        .entry(bare)
+                        .or_default()
+                        .push((plugin_name.clone(), qualified));
+                }
             }
         }
+
         registered
+    }
+
+    fn register_plugin_bare_aliases(
+        &mut self,
+        bare_claims: BTreeMap<String, Vec<(String, String)>>,
+        warnings: &mut Vec<String>,
+    ) {
+        for (bare, claimants) in bare_claims {
+            let collides_with_builtin = PROTECTED_BUILTINS.contains(&bare.as_str())
+                || self
+                    .commands
+                    .get(&bare)
+                    .is_some_and(|existing| matches!(existing.spec.source, CommandSource::BuiltIn));
+            if collides_with_builtin {
+                for (plugin, qualified) in &claimants {
+                    tracing::warn!(
+                        plugin = %plugin,
+                        command = %bare,
+                        qualified = %qualified,
+                        "plugin command collides with built-in command"
+                    );
+                    warnings.push(format!(
+                        "Plugin `{plugin}` command `/{bare}` collides with built-in command `/{bare}`; use `/{qualified}` instead."
+                    ));
+                }
+                continue;
+            }
+
+            let mut all_claimants = Vec::new();
+            if let Some(target) = self.aliases.get(&bare).cloned() {
+                let existing_plugin =
+                    self.commands
+                        .get(&target)
+                        .and_then(|cmd| match &cmd.spec.source {
+                            CommandSource::Plugin(plugin) => Some(plugin.clone()),
+                            CommandSource::BuiltIn | CommandSource::Skill => None,
+                        });
+                if let Some(existing_plugin) = existing_plugin {
+                    self.aliases.remove(&bare);
+                    all_claimants.push((existing_plugin, target));
+                } else {
+                    for (plugin, qualified) in &claimants {
+                        tracing::warn!(
+                            plugin = %plugin,
+                            command = %bare,
+                            qualified = %qualified,
+                            "plugin command collides with built-in alias"
+                        );
+                        warnings.push(format!(
+                            "Plugin `{plugin}` command `/{bare}` collides with built-in alias `/{bare}`; use `/{qualified}` instead."
+                        ));
+                    }
+                    continue;
+                }
+            }
+            all_claimants.extend(claimants);
+
+            if all_claimants.len() > 1 {
+                let plugins_csv = all_claimants
+                    .iter()
+                    .map(|(plugin, _)| format!("`{plugin}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let qualified_csv = all_claimants
+                    .iter()
+                    .map(|(_, qualified)| format!("`/{qualified}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                tracing::warn!(
+                    command = %bare,
+                    plugins = %plugins_csv,
+                    "plugin command collision; bare alias disabled"
+                );
+                warnings.push(format!(
+                    "Plugin command collision on `/{bare}` between {plugins_csv}; bare `/{bare}` disabled (use {qualified_csv})."
+                ));
+                continue;
+            }
+
+            if let Some((_, qualified)) = all_claimants.into_iter().next() {
+                if self
+                    .commands
+                    .get(&bare)
+                    .is_some_and(|existing| matches!(existing.spec.source, CommandSource::Skill))
+                {
+                    self.commands.remove(&bare);
+                }
+                self.register_alias(bare, qualified);
+            }
+        }
     }
 
     /// Registers all `user_invocable` skills from `skills` as `/<name>` slash commands.
@@ -329,6 +501,18 @@ impl CommandRegistry {
         self.aliases
             .iter()
             .filter_map(|(alias, canonical)| (canonical == target).then_some(alias.as_str()))
+            .collect()
+    }
+
+    /// Returns all aliases targeting plugin commands paired with their canonical [`CommandSpec`],
+    /// in alphabetical order by alias name.
+    pub fn plugin_aliases(&self) -> Vec<(&str, &CommandSpec)> {
+        self.aliases
+            .iter()
+            .filter_map(|(alias, target)| {
+                let spec = &self.commands.get(target)?.spec;
+                matches!(spec.source, CommandSource::Plugin(_)).then_some((alias.as_str(), spec))
+            })
             .collect()
     }
 
@@ -441,6 +625,34 @@ impl CommandRegistry {
 
         lines.join("\n")
     }
+}
+
+fn normalize_plugin_namespace(raw: &str) -> String {
+    raw.split_whitespace().collect::<Vec<_>>().join("-")
+}
+
+fn normalize_command_name(raw: &str) -> String {
+    raw.trim()
+        .trim_start_matches('/')
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join("-")
+}
+
+fn format_command_usage(arguments: &[ox_core::plugin::PluginCommandArg]) -> Option<String> {
+    (!arguments.is_empty()).then(|| {
+        arguments
+            .iter()
+            .map(|arg| {
+                if arg.required {
+                    format!("<{}>", arg.name)
+                } else {
+                    format!("[{}]", arg.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    })
 }
 
 #[cfg(test)]

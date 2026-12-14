@@ -123,6 +123,8 @@ Each entry in `tools` accepts these optional fields:
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
+The TUI registers each manifest `commands` entry canonically as `/<plugin>:<name>` (collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name). Entries whose normalized command name already contains `:` are registered as declared without adding a second prefix. When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also registers `/<name>` as a convenience alias. Collisions disable the bare alias and emit a startup warning directing users to `/<plugin>:<name>`. Regardless of whether the user invokes the qualified name or the bare alias, `command/invoke` receives the raw `name` declared in the manifest.
+
 ### `shutdown`
 
 Requests graceful plugin termination.

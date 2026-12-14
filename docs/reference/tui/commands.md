@@ -25,7 +25,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/rewind [--no-prefill]`                               | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)             |
 | `/side [topic \| list \| close]`                       | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                             |
 
-Active plugins can register additional slash commands (core built-ins cannot be shadowed). Usage statistics (`/stats [24h|7d|30d|all] [--plain]`, default `30d`) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
+Active plugins register slash commands canonically as `/<plugin>:<name>` (collapsing whitespace to `-` and stripping any leading `/` from the command name, while keeping pre-qualified names containing `:` as declared). When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also exposes `/<name>` as a convenience alias (overriding any skill of the same name) in both dispatch and `/` completion. Collisions with built-ins or between plugins disable the bare alias and display a startup warning directing users to `/<plugin>:<name>`. Usage statistics (`/ox-plugin-stats:stats` and its uncontested `/stats [24h|7d|30d|all] [--plain]` alias, default `30d`) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
 
 ### Command Palette
 

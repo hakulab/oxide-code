@@ -1,13 +1,11 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use indoc::indoc;
-use ox_core::plugin::{NoopHostCallback, PluginClient, PluginCommand, PluginManifest};
+use ox_core::plugin::{PluginClient, PluginCommand, PluginManifest};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-use ox_core::test_support::TEST_MODEL;
+use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
 use tempfile::TempDir;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 
 use super::{CommandContext, CommandEffect, CommandRegistry, CommandSource, SideChatCmd};
 use crate::app::TranscriptEntry;
@@ -414,10 +412,279 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
     assert_eq!(path, PathBuf::from("/tmp/chat.md"));
 }
 
+#[tokio::test]
+async fn register_plugin_commands_namespaces_commands_and_protects_builtins() {
+    let stats_plugin = mock_plugin(
+        "ox-stats",
+        vec![
+            plugin_cmd("stats", "Custom stats report"),
+            plugin_cmd("help", "Attempted help shadow"),
+            plugin_cmd("export", "Attempted export shadow"),
+            plugin_cmd("context", "Attempted context shadow"),
+            plugin_cmd("exit", "Attempted exit alias shadow"),
+        ],
+    )
+    .await;
+
+    let mut registry = CommandRegistry::with_builtins();
+    let result = registry.register_plugin_commands(&[stats_plugin]);
+
+    assert_eq!(result.registered, 5);
+    assert_eq!(
+        result.warnings,
+        vec![
+            "Plugin `ox-stats` command `/context` collides with built-in command `/context`; use `/ox-stats:context` instead.",
+            "Plugin `ox-stats` command `/exit` collides with built-in alias `/exit`; use `/ox-stats:exit` instead.",
+            "Plugin `ox-stats` command `/export` collides with built-in command `/export`; use `/ox-stats:export` instead.",
+            "Plugin `ox-stats` command `/help` collides with built-in command `/help`; use `/ox-stats:help` instead.",
+        ]
+    );
+
+    let expected_stats = Some(CommandEffect::InvokePluginCommand {
+        plugin: "ox-stats".into(),
+        command: "stats".into(),
+        args: "week".into(),
+    });
+    assert_eq!(
+        registry.dispatch_stateless("/ox-stats:stats week"),
+        expected_stats
+    );
+    assert_eq!(registry.dispatch_stateless("/stats week"), expected_stats);
+    assert_eq!(
+        registry.dispatch_stateless("/ox-stats:help"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "help".into(),
+            args: String::new(),
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/ox-stats:exit"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "ox-stats".into(),
+            command: "exit".into(),
+            args: String::new(),
+        })
+    );
+
+    assert!(matches!(
+        registry.dispatch_stateless("/help"),
+        Some(CommandEffect::MarkdownMessage(_))
+    ));
+    assert_eq!(
+        registry.dispatch_stateless("/context"),
+        Some(CommandEffect::OpenContext)
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/exit"),
+        Some(CommandEffect::Quit)
+    );
+
+    assert_eq!(
+        registry
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "ox-stats:stats")
+            .map(|spec| &spec.source),
+        Some(&CommandSource::Plugin("ox-stats".into()))
+    );
+    assert_eq!(
+        registry
+            .plugin_aliases()
+            .into_iter()
+            .map(|(alias, spec)| (alias, spec.name.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("stats", "ox-stats:stats")]
+    );
+
+    let help = registry.format_help_markdown(&Keymap::default());
+    assert!(help.contains("| `/ox-stats:stats` (`/stats`) | Custom stats report |"));
+    assert!(help.contains("| `/ox-stats:help` | Attempted help shadow |"));
+}
+
+#[tokio::test]
+async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision() {
+    let alpha = mock_plugin(
+        "alpha",
+        vec![
+            plugin_cmd("deploy", "Alpha deploy"),
+            plugin_cmd("status", "Alpha status"),
+        ],
+    )
+    .await;
+    let beta = mock_plugin("beta", vec![plugin_cmd("deploy", "Beta deploy")]).await;
+
+    let mut registry = CommandRegistry::with_builtins();
+    let first = registry.register_plugin_commands(&[alpha, beta]);
+
+    assert_eq!(first.registered, 3);
+    assert_eq!(
+        first.warnings,
+        vec![
+            "Plugin command collision on `/deploy` between `alpha`, `beta`; bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).",
+        ]
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/alpha:deploy prod"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "alpha".into(),
+            command: "deploy".into(),
+            args: "prod".into(),
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/beta:deploy staging"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "beta".into(),
+            command: "deploy".into(),
+            args: "staging".into(),
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/deploy"),
+        Some(CommandEffect::SystemMessage(
+            "unknown command: /deploy (try /help)".into()
+        ))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/status"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "alpha".into(),
+            command: "status".into(),
+            args: String::new(),
+        })
+    );
+
+    let gamma = mock_plugin("gamma", vec![plugin_cmd("status", "Gamma status")]).await;
+    let second = registry.register_plugin_commands(&[gamma]);
+
+    assert_eq!(second.registered, 1);
+    assert_eq!(
+        second.warnings,
+        vec![
+            "Plugin command collision on `/status` between `alpha`, `gamma`; bare `/status` disabled (use `/alpha:status`, `/gamma:status`).",
+        ]
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/status"),
+        Some(CommandEffect::SystemMessage(
+            "unknown command: /status (try /help)".into()
+        ))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/gamma:status"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "gamma".into(),
+            command: "status".into(),
+            args: String::new(),
+        })
+    );
+}
+
+#[tokio::test]
+async fn register_plugin_commands_normalizes_names_keeps_prequalified_and_overrides_skills() {
+    let temp = TempDir::new().expect("tempdir");
+    write_sample_skills(temp.path());
+    let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
+
+    let messy = mock_plugin(
+        "  My  Plugin ",
+        vec![
+            plugin_cmd("/  My  Cmd ", "Normalized command"),
+            plugin_cmd("My Cmd", "Duplicate after normalization"),
+            plugin_cmd("custom:already", "Pre-qualified command"),
+            plugin_cmd(" /  ", "Empty command"),
+            plugin_cmd("review", "Overrides review skill"),
+        ],
+    )
+    .await;
+    let empty_ns = mock_plugin("   ", vec![plugin_cmd("ignored", "Ignored")]).await;
+    let duplicate_qualified =
+        mock_plugin("My-Plugin", vec![plugin_cmd("My-Cmd", "Second plugin")]).await;
+
+    let mut registry = CommandRegistry::with_builtins();
+    assert_eq!(registry.register_skills(&skills), 1);
+
+    let result = registry.register_plugin_commands(&[messy, empty_ns, duplicate_qualified]);
+
+    assert_eq!(result.registered, 3);
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("declared duplicate command `/My-Plugin:My-Cmd`"))
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("declared a command with an empty name"))
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("has an empty namespace"))
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("`/My-Plugin:My-Cmd` collides with an existing command"))
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("Plugin command collision on `/My-Cmd`"))
+    );
+
+    assert_eq!(
+        registry.dispatch_stateless("/My-Plugin:My-Cmd arg"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "  My  Plugin ".into(),
+            command: "/  My  Cmd ".into(),
+            args: "arg".into(),
+        })
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/My-Cmd"),
+        Some(CommandEffect::SystemMessage(
+            "unknown command: /My-Cmd (try /help)".into()
+        ))
+    );
+    assert_eq!(
+        registry.dispatch_stateless("/custom:already"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "  My  Plugin ".into(),
+            command: "custom:already".into(),
+            args: String::new(),
+        })
+    );
+    assert_eq!(registry.aliases_for("custom:already"), [] as [&str; 0]);
+
+    let expected_review = Some(CommandEffect::InvokePluginCommand {
+        plugin: "  My  Plugin ".into(),
+        command: "review".into(),
+        args: "src".into(),
+    });
+    assert_eq!(registry.dispatch_stateless("/review src"), expected_review);
+    assert_eq!(
+        registry.dispatch_stateless("/My-Plugin:review src"),
+        expected_review
+    );
+}
+
+fn plugin_cmd(name: &str, description: &str) -> PluginCommand {
+    PluginCommand {
+        name: name.into(),
+        description: description.into(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    }
+}
+
 async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClient> {
-    let (client_io, server_io) = tokio::io::duplex(4096);
-    let (client_read, client_write) = tokio::io::split(client_io);
-    let (server_read, mut server_write) = tokio::io::split(server_io);
     let manifest = PluginManifest {
         name: name.into(),
         version: "0.1.0".into(),
@@ -429,108 +696,10 @@ async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClie
         hints: Vec::new(),
         compaction: false,
     };
-    tokio::spawn(async move {
-        let mut reader = BufReader::new(server_read);
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.unwrap_or(0) > 0 {
-            let resp = serde_json::json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "result": manifest,
-            });
-            let mut raw = serde_json::to_string(&resp).expect("serialize");
-            raw.push('\n');
-            _ = server_write.write_all(raw.as_bytes()).await;
-            _ = server_write.flush().await;
-        }
-    });
     Arc::new(
-        PluginClient::from_io(
-            client_read,
-            client_write,
-            serde_json::Value::Null,
-            Duration::from_secs(2),
-            Arc::new(NoopHostCallback),
-        )
-        .await
-        .expect("connect mock plugin"),
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect mock plugin"),
     )
-}
-
-#[tokio::test]
-async fn register_plugin_commands_registers_stats_and_protects_core_builtins() {
-    let stats_plugin = mock_plugin(
-        "ox-stats",
-        vec![
-            PluginCommand {
-                name: "stats".into(),
-                description: "Custom stats report".into(),
-                default_keybinding: None,
-                arguments: Vec::new(),
-            },
-            PluginCommand {
-                name: "help".into(),
-                description: "Attempted help shadow".into(),
-                default_keybinding: None,
-                arguments: Vec::new(),
-            },
-            PluginCommand {
-                name: "export".into(),
-                description: "Attempted export shadow".into(),
-                default_keybinding: None,
-                arguments: Vec::new(),
-            },
-            PluginCommand {
-                name: "context".into(),
-                description: "Attempted context shadow".into(),
-                default_keybinding: None,
-                arguments: Vec::new(),
-            },
-        ],
-    )
-    .await;
-
-    let mut registry = CommandRegistry::with_builtins();
-    assert_eq!(registry.register_plugin_commands(&[stats_plugin]), 1);
-
-    assert_eq!(
-        registry.dispatch_stateless("/stats week"),
-        Some(CommandEffect::InvokePluginCommand {
-            plugin: "ox-stats".into(),
-            command: "stats".into(),
-            args: "week".into(),
-        })
-    );
-    assert!(matches!(
-        registry.dispatch_stateless("/help"),
-        Some(CommandEffect::MarkdownMessage(_))
-    ));
-    assert_eq!(
-        registry.dispatch_stateless("/context"),
-        Some(CommandEffect::OpenContext)
-    );
-    assert_eq!(
-        registry
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "stats")
-            .map(|spec| &spec.source),
-        Some(&CommandSource::Plugin("ox-stats".into()))
-    );
-    assert_eq!(
-        registry
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "export")
-            .map(|spec| &spec.source),
-        Some(&CommandSource::BuiltIn)
-    );
-    assert_eq!(
-        registry
-            .specs()
-            .into_iter()
-            .find(|spec| spec.name == "context")
-            .map(|spec| &spec.source),
-        Some(&CommandSource::BuiltIn)
-    );
 }
