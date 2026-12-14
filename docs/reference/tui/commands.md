@@ -59,7 +59,7 @@ Trigger prefixes are configurable under `[tui.input.triggers]` in `config.toml` 
 | `@path` | Inline     | Workspace file completion (skips `.git`, `target`, and `node_modules`)                                                       |
 | `$name` | Inline     | Skill completion and submit-time expansion for known `user-invocable` skills (unknown tokens like `$HOME` stay untouched)    |
 
-When `skill` and `command` share the same prefix, line-start completion merges command and skill candidates into one popup (commands win exact name collisions) and displays `[cmd]` / `[skill]` source tags only when candidates come from multiple sources; mid-prompt completion shows only skill candidates without source tags.
+When `skill` and `command` share the same prefix, line-start completion merges command and skill candidates into one popup (commands win exact name collisions) and displays `[cmd]` / `[skill]` source tags only when candidates come from multiple sources, while mid-prompt completion shows only skill candidates without source tags.
 
 See [Overlays and Completion] for completion popup navigation keys.
 

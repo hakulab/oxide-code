@@ -1545,12 +1545,7 @@ fn build_context_table_spec(
     segments: &[(u64, Style)],
     ctx: DrawCtx,
 ) -> TableSpec {
-    let share_denom = if totals.total > 0 {
-        totals.total
-    } else {
-        totals.used
-    };
-    let share = |t: u64| format_pct(ratio_pct(t, share_denom));
+    let share = |t: u64| format_pct(ratio_pct(t, totals.total));
     let tool_defs = if snapshot.deferred_tools_loaded > 0 {
         format!(
             "{} tools ({} deferred loaded)",
