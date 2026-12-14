@@ -11,10 +11,10 @@ mod state;
 mod types;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::mem;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
@@ -23,6 +23,7 @@ use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract_prior_summary};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message, Role};
+use ox_core::permissions::{EphemeralAllowlist, PermissionScope, canonicalize_json};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
@@ -51,7 +52,9 @@ pub use self::types::{
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
-use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
+use crate::input::overlay::{
+    Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
+};
 use crate::input::trigger::ActiveTrigger;
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
@@ -87,6 +90,7 @@ pub struct App {
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
     next_permission_id: u64,
+    ephemeral_allowlist: EphemeralAllowlist,
     hit_map: RefCell<HitMap>,
     last_click: Option<LastClick>,
     should_quit: bool,
@@ -122,6 +126,7 @@ impl App {
             active_permission: None,
             queued_permissions: VecDeque::new(),
             next_permission_id: 1,
+            ephemeral_allowlist: Arc::new(Mutex::new(HashSet::new())),
             hit_map: RefCell::new(HitMap::default()),
             last_click: None,
             should_quit: false,
@@ -208,6 +213,14 @@ impl App {
     #[must_use]
     pub fn with_permission_receiver(mut self, rx: PermissionRequestReceiver) -> Self {
         self.permission_rx = Some(rx);
+        self
+    }
+
+    /// Attaches a shared in-memory allowlist used for session approvals when no persisted
+    /// session id is active.
+    #[must_use]
+    pub fn with_ephemeral_allowlist(mut self, allowlist: EphemeralAllowlist) -> Self {
+        self.ephemeral_allowlist = allowlist;
         self
     }
 
@@ -1012,8 +1025,63 @@ impl App {
         }
     }
 
-    pub(super) fn resolve_active_permission(&mut self, decision: PermissionDecision) {
+    pub(super) fn resolve_active_permission_choice(&mut self, choice: PermissionChoice) {
         if let Some((_, active)) = self.active_permission.take() {
+            let decision = match choice {
+                PermissionChoice::AllowOnce => PermissionDecision::Allow,
+
+                PermissionChoice::AllowSession => {
+                    let canonical_args = canonicalize_json(&active.arguments);
+                    if let (Some(session_id), Some(store)) = (
+                        self.session.session_id.as_deref(),
+                        self.session.state_store.as_ref(),
+                    ) {
+                        let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Err(err) = guard.add_permission_allowlist(
+                            &PermissionScope::Session(session_id.to_owned()),
+                            &active.tool_name,
+                            &canonical_args,
+                        ) {
+                            tracing::warn!(
+                                tool = %active.tool_name,
+                                error = %err,
+                                "failed to persist session permission allowlist rule"
+                            );
+                        }
+                    } else {
+                        let mut guard = self
+                            .ephemeral_allowlist
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner);
+                        guard.insert((active.tool_name.clone(), canonical_args));
+                    }
+                    PermissionDecision::Allow
+                }
+
+                PermissionChoice::AllowProject => {
+                    let canonical_args = canonicalize_json(&active.arguments);
+                    if let (Some(cwd), Some(store)) = (
+                        self.session.cwd.as_deref(),
+                        self.session.state_store.as_ref(),
+                    ) {
+                        let guard = store.lock().unwrap_or_else(PoisonError::into_inner);
+                        if let Err(err) = guard.add_permission_allowlist(
+                            &PermissionScope::project(cwd),
+                            &active.tool_name,
+                            &canonical_args,
+                        ) {
+                            tracing::warn!(
+                                tool = %active.tool_name,
+                                error = %err,
+                                "failed to persist project permission allowlist rule"
+                            );
+                        }
+                    }
+                    PermissionDecision::Allow
+                }
+
+                PermissionChoice::Deny => PermissionDecision::Deny,
+            };
             active.respond(decision);
         }
         self.promote_next_permission();
@@ -1034,7 +1102,7 @@ impl App {
         let message = format_permission_prompt(&request);
         self.active_permission = Some((id, request));
         self.open_overlay_with_kind(
-            Overlay::confirm_with_default("Permission Required", message, false),
+            Overlay::permission("Permission Required", message),
             OverlayKind::PermissionConfirm,
         );
     }

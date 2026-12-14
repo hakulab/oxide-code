@@ -125,7 +125,7 @@ Event-specific optional fields are omitted when absent:
   ```
 
   - `updatedInput` replaces the tool input JSON on `PreToolUse` and chains into subsequent matching hooks.
-  - `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the host's default permission handler.
+  - `permissionDecision` (`"allow"`, `"deny"`, or `"ask"`) and optional `permissionDecisionReason` are honored on `PermissionRequest`. When a hook returns no `permissionDecision`, the request falls through to the next matching hook and then to the unified permission gate (see [Permissions]).
   - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
   - Plain text or empty stdout on exit `0` is ignored.
 
@@ -141,3 +141,4 @@ When `matchers` is omitted, empty, or contains `"*"`, the hook matches every inv
 
 [Lifecycle Events]: #lifecycle-events
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
+[Permissions]: ../core/permissions.md

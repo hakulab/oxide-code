@@ -9,6 +9,9 @@ use tokio_util::sync::CancellationToken;
 use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
+use crate::permissions::{
+    PermissionGateContext, evaluate_tool_permission, format_permission_denied,
+};
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
     LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas, load_tool_schemas_spec,
@@ -35,6 +38,14 @@ pub(super) async fn execute_tools(
             continue;
         }
 
+        let (pre_blocked, pre_context) = tokio::select! {
+            biased;
+            () = cancelled_or_pending(cancel) => {
+                (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
+            }
+            outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
+        };
+
         let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
             load_tool_schemas_spec().display_arg
         } else {
@@ -58,19 +69,24 @@ pub(super) async fn execute_tools(
             return None;
         }
 
-        let output = tokio::select! {
-            biased;
-            () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
-            output = run_single_tool(
-                ctx,
-                loaded_skills,
-                active_deferred_tools,
-                current_turn,
-                &name,
-                &mut arguments,
-                last_assistant_message,
-                cancel,
-            ) => output,
+        let output = if let Some(out) = pre_blocked {
+            out
+        } else {
+            tokio::select! {
+                biased;
+                () = cancelled_or_pending(cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
+                output = run_single_tool(
+                    ctx,
+                    loaded_skills,
+                    active_deferred_tools,
+                    current_turn,
+                    &name,
+                    &arguments,
+                    pre_context,
+                    last_assistant_message,
+                    cancel,
+                ) => output,
+            }
         };
 
         if !emit_tool_result(ctx, &mut tool_results, id, name, output) {
@@ -120,14 +136,11 @@ async fn run_single_tool(
     active_deferred_tools: &mut BTreeMap<String, usize>,
     current_turn: usize,
     name: &str,
-    arguments: &mut Value,
+    arguments: &Value,
+    pre_context: Option<String>,
     last_assistant_message: Option<&str>,
     cancel: Option<&CancellationToken>,
 ) -> ToolOutput {
-    let (blocked, pre_context) = run_pre_tool_hooks(ctx, name, arguments).await;
-    if let Some(out) = blocked {
-        return out;
-    }
     if let Some(out) = check_tool_permission(ctx, name, arguments).await {
         return out;
     }
@@ -231,54 +244,22 @@ async fn check_tool_permission(
     tool_name: &str,
     arguments: &Value,
 ) -> Option<ToolOutput> {
-    let hook_decision = if ctx.runtime.hooks.is_empty() {
-        None
-    } else {
-        let perm_input = HookInput::permission_request(
-            &ctx.runtime.tool_ctx.cwd,
-            tool_name,
-            arguments.clone(),
-            None,
-        )
-        .with_session_id(ctx.session_id());
-        ctx.runtime.hooks.evaluate_permission(&perm_input).await
+    let session_id = ctx.session_id();
+    let gate_ctx = PermissionGateContext {
+        cwd: &ctx.runtime.tool_ctx.cwd,
+        session_id: session_id.as_deref(),
+        hooks: &ctx.runtime.hooks,
+        state_store: ctx.runtime.state_store.as_deref(),
+        ephemeral_session_allowlist: Some(&ctx.runtime.ephemeral_allowlist),
+        handler: ctx.runtime.permission_handler.as_deref(),
     };
-
-    let (decision, reason) = match hook_decision {
-        Some(outcome) => (Some(outcome.decision), outcome.reason),
-        None => (None, None),
-    };
-
-    match decision {
-        Some(PermissionDecision::Allow) => return None,
-        Some(PermissionDecision::Deny) => return Some(denied_output(reason.as_deref(), false)),
-        Some(PermissionDecision::Ask) | None => {}
-    }
-
-    let Some(handler) = &ctx.runtime.permission_handler else {
-        return (decision == Some(PermissionDecision::Ask))
-            .then(|| denied_output(reason.as_deref(), true));
-    };
-
-    if decision.is_none() && !handler.handles_unspecified() {
-        return None;
-    }
-
-    match handler.check(tool_name, arguments, reason.as_deref()).await {
+    let outcome = evaluate_tool_permission(&gate_ctx, tool_name, arguments, None).await;
+    match outcome.decision {
         PermissionDecision::Allow => None,
-        PermissionDecision::Deny => Some(denied_output(None, false)),
-        PermissionDecision::Ask => Some(denied_output(None, true)),
+        decision @ (PermissionDecision::Deny | PermissionDecision::Ask) => Some(ToolOutput::error(
+            format_permission_denied(decision, outcome.reason.as_deref()),
+        )),
     }
-}
-
-fn denied_output(reason: Option<&str>, approval_required: bool) -> ToolOutput {
-    let msg = match (approval_required, reason) {
-        (false, Some(r)) => format!("Permission denied: {r}"),
-        (false, None) => "Permission denied".to_owned(),
-        (true, Some(r)) => format!("Permission denied: approval required ({r})"),
-        (true, None) => "Permission denied: approval required".to_owned(),
-    };
-    ToolOutput::error(msg)
 }
 
 pub(super) fn preloaded_skills(skills: &SkillRegistry) -> HashSet<String> {

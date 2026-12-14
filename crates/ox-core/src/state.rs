@@ -4,11 +4,17 @@ use std::path::{Path, PathBuf};
 
 use indoc::indoc;
 use ox_sys::xdg;
-use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
+use rusqlite::{
+    Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter,
+    types::Value as SqlValue,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+use crate::permissions::{
+    AllowlistEntry, AllowlistFilter, PermissionScope, canonicalize_project_path,
+};
 use crate::sqlite;
 
 pub use crate::sqlite::now_millis;
@@ -214,6 +220,139 @@ impl StateStore {
         Ok(next)
     }
 
+    /// Inserts or refreshes a scoped tool permission allowlist entry and returns its row id.
+    pub fn add_permission_allowlist(
+        &self,
+        scope: &PermissionScope,
+        tool_name: &str,
+        arg_pattern: &str,
+    ) -> Result<i64, StateError> {
+        let canonical_scope = scope.canonicalized();
+        let scope_type = canonical_scope.scope_type();
+        let scope_key = canonical_scope.scope_key();
+        let created_at = now_millis();
+
+        let id = self.conn.query_row(
+            indoc! {"
+                INSERT INTO permission_allowlist (
+                    scope_type, scope_key, tool_name, arg_pattern, created_at
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5)
+                ON CONFLICT(scope_type, scope_key, tool_name, arg_pattern) DO UPDATE SET
+                    created_at = excluded.created_at
+                RETURNING id
+            "},
+            params![scope_type, scope_key, tool_name, arg_pattern, created_at],
+            |row| row.get(0),
+        )?;
+        Ok(id)
+    }
+
+    /// Returns `true` when `tool_name` with `canonical_args` is permitted by an exact or
+    /// tool-wide (`""`) allowlist entry in either the active session or canonicalized project
+    /// scope.
+    pub fn is_tool_allowed(
+        &self,
+        session_id: Option<&str>,
+        cwd: &Path,
+        tool_name: &str,
+        canonical_args: &str,
+    ) -> Result<bool, StateError> {
+        let project_key = canonicalize_project_path(cwd)
+            .to_string_lossy()
+            .into_owned();
+        let found: Option<i64> = if let Some(sid) = session_id {
+            self.conn
+                .query_row(
+                    indoc! {"
+                        SELECT 1 FROM permission_allowlist
+                        WHERE tool_name = ?1
+                          AND (arg_pattern = ?2 OR arg_pattern = '')
+                          AND (
+                              (scope_type = 'project' AND scope_key = ?3)
+                              OR (scope_type = 'session' AND scope_key = ?4)
+                          )
+                        LIMIT 1
+                    "},
+                    params![tool_name, canonical_args, project_key, sid],
+                    |row| row.get(0),
+                )
+                .optional()?
+        } else {
+            self.conn
+                .query_row(
+                    indoc! {"
+                        SELECT 1 FROM permission_allowlist
+                        WHERE tool_name = ?1
+                          AND (arg_pattern = ?2 OR arg_pattern = '')
+                          AND scope_type = 'project'
+                          AND scope_key = ?3
+                        LIMIT 1
+                    "},
+                    params![tool_name, canonical_args, project_key],
+                    |row| row.get(0),
+                )
+                .optional()?
+        };
+        Ok(found.is_some())
+    }
+
+    /// Lists persisted permission allowlist entries matching `filter`, ordered by row id.
+    pub fn list_permission_allowlist(
+        &self,
+        filter: &AllowlistFilter,
+    ) -> Result<Vec<AllowlistEntry>, StateError> {
+        let (where_clause, bind_values) = build_allowlist_where(filter);
+        let sql = format!(
+            "SELECT id, scope_type, scope_key, tool_name, arg_pattern, created_at \
+             FROM permission_allowlist{where_clause} ORDER BY id ASC"
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(bind_values), |row| {
+            let id: i64 = row.get(0)?;
+            let scope_type: String = row.get(1)?;
+            let scope_key: String = row.get(2)?;
+            let tool_name: String = row.get(3)?;
+            let arg_pattern: String = row.get(4)?;
+            let created_at: i64 = row.get(5)?;
+            Ok((
+                id,
+                scope_type,
+                scope_key,
+                tool_name,
+                arg_pattern,
+                created_at,
+            ))
+        })?;
+
+        let mut entries = Vec::new();
+        for row in rows {
+            let (id, scope_type, scope_key, tool_name, arg_pattern, created_at) = row?;
+            if let Some(scope) = PermissionScope::from_parts(&scope_type, &scope_key) {
+                entries.push(AllowlistEntry {
+                    id,
+                    scope,
+                    tool_name,
+                    arg_pattern,
+                    created_at,
+                });
+            }
+        }
+        Ok(entries)
+    }
+
+    /// Deletes persisted permission allowlist entries matching `filter`, returning the deleted
+    /// row count.
+    pub fn clear_permission_allowlist(
+        &self,
+        filter: &AllowlistFilter,
+    ) -> Result<usize, StateError> {
+        let (where_clause, bind_values) = build_allowlist_where(filter);
+        let sql = format!("DELETE FROM permission_allowlist{where_clause}");
+        let deleted = self.conn.execute(&sql, params_from_iter(bind_values))?;
+        Ok(deleted)
+    }
+
     fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, StateError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version =
@@ -268,6 +407,20 @@ impl StateStore {
             "})?;
         }
 
+        tx.execute_batch(indoc! {"
+            CREATE TABLE IF NOT EXISTS permission_allowlist (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                scope_type TEXT NOT NULL,
+                scope_key TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                arg_pattern TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                UNIQUE(scope_type, scope_key, tool_name, arg_pattern)
+            );
+            CREATE INDEX IF NOT EXISTS idx_permission_allowlist_scope
+                ON permission_allowlist (scope_type, scope_key, tool_name);
+        "})?;
+
         tx.commit()?;
         Ok(Self { conn, path })
     }
@@ -308,12 +461,42 @@ fn set_kv_with<T: Serialize>(conn: &Connection, key: &str, value: &T) -> Result<
     Ok(())
 }
 
+fn build_allowlist_where(filter: &AllowlistFilter) -> (String, Vec<SqlValue>) {
+    let mut clauses = Vec::new();
+    let mut values = Vec::new();
+
+    if let Some(scope) = &filter.scope {
+        let canonical = scope.canonicalized();
+        values.push(SqlValue::Text(canonical.scope_type().to_owned()));
+        let type_idx = values.len();
+        values.push(SqlValue::Text(canonical.scope_key()));
+        let key_idx = values.len();
+        clauses.push(format!(
+            "(scope_type = ?{type_idx} AND scope_key = ?{key_idx})"
+        ));
+    }
+
+    if let Some(tool_name) = &filter.tool_name {
+        values.push(SqlValue::Text(tool_name.clone()));
+        let idx = values.len();
+        clauses.push(format!("tool_name = ?{idx}"));
+    }
+
+    if clauses.is_empty() {
+        (String::new(), values)
+    } else {
+        (format!(" WHERE {}", clauses.join(" AND ")), values)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::{Deserialize, Serialize};
+    use serde_json::json;
     use tempfile::TempDir;
 
     use super::{StateError, StateStore, ToolEvent, UsageEvent};
+    use crate::permissions::{AllowlistFilter, PermissionScope, canonicalize_json};
     use crate::test_support::{
         TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, read_tool_events, read_usage_events,
     };
@@ -474,5 +657,113 @@ mod tests {
                 max_supported: 1
             }
         ));
+    }
+
+    #[test]
+    fn permission_allowlist_round_trip_scoping_canonical_args_and_filters() {
+        let dir = TempDir::new().expect("create temp dir");
+        let project_a = dir.path().join("project-a");
+        let project_b = dir.path().join("project-b");
+        std::fs::create_dir_all(&project_a).expect("create project_a");
+        std::fs::create_dir_all(&project_b).expect("create project_b");
+
+        let store = StateStore::open_in_memory().expect("open in-memory state store");
+        let session_scope = PermissionScope::Session("session-1".into());
+        let project_scope = PermissionScope::project(&project_a);
+
+        // Canonical JSON key-order invariance + exact-match safety.
+        let canonical_cmd = canonicalize_json(&json!({ "timeout": 30, "command": "cargo test" }));
+        let reordered_cmd = canonicalize_json(&json!({ "command": "cargo test", "timeout": 30 }));
+        assert_eq!(canonical_cmd, reordered_cmd);
+
+        let id1 = store
+            .add_permission_allowlist(&session_scope, "bash", &canonical_cmd)
+            .expect("add session rule");
+        let id1_dup = store
+            .add_permission_allowlist(&session_scope, "bash", &reordered_cmd)
+            .expect("upsert duplicate rule");
+        assert_eq!(id1, id1_dup);
+
+        let id2 = store
+            .add_permission_allowlist(&project_scope, "read", "")
+            .expect("add project wildcard rule");
+        assert!(id2 > id1);
+
+        // Session rule matches exact args in session-1 only, never other sessions or suffix injections.
+        assert!(
+            store
+                .is_tool_allowed(Some("session-1"), &project_b, "bash", &reordered_cmd)
+                .expect("query matching session rule")
+        );
+        assert!(
+            !store
+                .is_tool_allowed(Some("session-2"), &project_b, "bash", &reordered_cmd)
+                .expect("query different session")
+        );
+        let injected_cmd =
+            canonicalize_json(&json!({ "command": "cargo test && rm -rf /", "timeout": 30 }));
+        assert!(
+            !store
+                .is_tool_allowed(Some("session-1"), &project_b, "bash", &injected_cmd)
+                .expect("exact-match safety rejects suffixed command")
+        );
+
+        // Project wildcard matches any args in project_a (even with no session_id), never project_b.
+        let any_read = canonicalize_json(&json!({ "path": "src/main.rs" }));
+        assert!(
+            store
+                .is_tool_allowed(None, &project_a, "read", &any_read)
+                .expect("query matching project rule")
+        );
+        assert!(
+            !store
+                .is_tool_allowed(None, &project_b, "read", &any_read)
+                .expect("query different project")
+        );
+
+        // Filtered list queries.
+        let all = store
+            .list_permission_allowlist(&AllowlistFilter::all())
+            .expect("list all rules");
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].scope, session_scope);
+        assert_eq!(all[0].tool_name, "bash");
+        assert_eq!(all[0].arg_pattern, canonical_cmd);
+        assert_eq!(all[1].scope, project_scope);
+        assert_eq!(all[1].tool_name, "read");
+        assert_eq!(all[1].arg_pattern, "");
+
+        let only_bash = store
+            .list_permission_allowlist(&AllowlistFilter::all().with_tool_name("bash"))
+            .expect("list bash rules");
+        assert_eq!(only_bash.len(), 1);
+        assert_eq!(only_bash[0].id, id1);
+
+        // Scoped clear removes only matching rows.
+        let cleared_session = store
+            .clear_permission_allowlist(&AllowlistFilter::all().with_scope(session_scope))
+            .expect("clear session scope");
+        assert_eq!(cleared_session, 1);
+        assert!(
+            !store
+                .is_tool_allowed(Some("session-1"), &project_b, "bash", &canonical_cmd)
+                .expect("cleared session rule no longer matches")
+        );
+        assert!(
+            store
+                .is_tool_allowed(None, &project_a, "read", &any_read)
+                .expect("project rule remains after session clear")
+        );
+
+        let cleared_rest = store
+            .clear_permission_allowlist(&AllowlistFilter::all())
+            .expect("clear remaining rules");
+        assert_eq!(cleared_rest, 1);
+        assert_eq!(
+            store
+                .list_permission_allowlist(&AllowlistFilter::all())
+                .expect("list after full clear"),
+            Vec::new()
+        );
     }
 }

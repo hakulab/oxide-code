@@ -367,7 +367,7 @@ Response:
 
 ### `host/ask_permission`
 
-Prompts the host permission gate before executing a sensitive operation. `reason` is optional in both request and response.
+Prompts the unified host permission gate (hooks, `state.db` allowlists, and any attached interactive handler) before executing a sensitive operation (see [Permissions]). `reason` is optional in both request and response.
 
 Request:
 
@@ -401,7 +401,7 @@ Response:
 
 ### `host/invoke_tool`
 
-Invokes another tool registered in the host tool registry. `is_error` defaults to `false` when omitted. When a plugin invokes `invoke_subagent` via `host/invoke_tool`, the host excludes the calling plugin from the child's hook runner and sets `max_stop_blocks = 0` to prevent re-entrant deadlocks and recursive `Stop` loops.
+Invokes another tool registered in the host tool registry after passing through the unified permission gate (see [Permissions]). `is_error` defaults to `false` when omitted, and denied or unapproved calls return `is_error: true`. The host excludes the calling plugin from the permission hook runner (and from spawned child hook runners on `invoke_subagent`, with `max_stop_blocks = 0`) to prevent re-entrant deadlocks and recursive `Stop` loops.
 
 Request:
 
@@ -556,6 +556,7 @@ Response:
 
 [Compaction]: ../core/compaction.md
 [Hooks]: hooks.md#stdin-payload
+[Permissions]: ../core/permissions.md
 [Plugin Protocol]: plugin-protocol.md
 [Plugin-to-Host Callbacks]: plugin-protocol.md#plugin-to-host-callbacks
 [plugin-ui-render-context]: plugin-ui.md#shared-rendercontext

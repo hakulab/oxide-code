@@ -15,6 +15,7 @@ pub mod frontmatter;
 pub mod hooks;
 pub mod mailbox;
 pub mod message;
+pub mod permissions;
 pub mod plugin;
 pub mod prompt;
 pub mod session;

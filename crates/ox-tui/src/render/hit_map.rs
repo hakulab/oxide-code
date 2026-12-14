@@ -2,6 +2,8 @@
 
 use ratatui::layout::{Position, Rect};
 
+use crate::input::overlay::PermissionChoice;
+
 /// Clickable footer actions in the fullscreen `/resume` session picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeFooterAction {
@@ -37,6 +39,7 @@ pub(crate) enum PluginViewFooterAction {
 pub(crate) enum HitTarget {
     OverlaySurface,
     ConfirmButton(bool),
+    PermissionChoice(PermissionChoice),
     SelectRow(usize),
     PaletteRow(usize),
     CompletionPopup,

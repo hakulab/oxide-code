@@ -3,21 +3,23 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
-use ox_core::agent::Agent;
+use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
 use ox_core::config::{AgentProfile, AttachmentsConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
+use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginManager, PromptSectionsParams,
     register_plugin_tools, resolve_plugin_binary_in,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
+use ox_core::state::StateStore;
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver,
     filter_tool_registry,
@@ -339,6 +341,9 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) profiles: Arc<BTreeMap<String, AgentProfile>>,
+    pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
+    pub(crate) state_store: Option<Arc<Mutex<StateStore>>>,
+    pub(crate) ephemeral_allowlist: Option<EphemeralAllowlist>,
 }
 
 pub(crate) fn build_tool_registry(
@@ -364,7 +369,7 @@ pub(crate) fn build_tool_registry(
     };
 
     let base_tools = Arc::new(base_registry);
-    let spawner = AgentSpawner::new(
+    let mut spawner = AgentSpawner::new(
         Arc::clone(subagent.wire),
         Arc::clone(&base_tools),
         subagent.wire_model,
@@ -375,6 +380,15 @@ pub(crate) fn build_tool_registry(
     .with_skills(Arc::clone(skills))
     .with_model_resolver(subagent.model_resolver)
     .with_profiles(subagent.profiles);
+    if let Some(handler) = subagent.permission_handler {
+        spawner = spawner.with_permission_handler(handler);
+    }
+    if let Some(store) = subagent.state_store {
+        spawner = spawner.with_state_store(store);
+    }
+    if let Some(allowlist) = subagent.ephemeral_allowlist {
+        spawner = spawner.with_ephemeral_allowlist(allowlist);
+    }
 
     let mut root_registry = (*base_tools).clone();
     let allow_invoke = active_profile
@@ -945,6 +959,9 @@ mod tests {
                     hooks: &hooks,
                     model_resolver: resolver,
                     profiles: Arc::new(BTreeMap::new()),
+                    permission_handler: None,
+                    state_store: None,
+                    ephemeral_allowlist: None,
                 },
             );
 
@@ -1015,6 +1032,9 @@ mod tests {
                 hooks: &hooks,
                 model_resolver: make_resolver(),
                 profiles: Arc::new(BTreeMap::new()),
+                permission_handler: None,
+                state_store: None,
+                ephemeral_allowlist: None,
             },
         );
         assert!(tools.get("load_skill").is_some());
@@ -1037,6 +1057,9 @@ mod tests {
                 hooks: &hooks,
                 model_resolver: make_resolver(),
                 profiles: Arc::new(BTreeMap::new()),
+                permission_handler: None,
+                state_store: None,
+                ephemeral_allowlist: None,
             },
         );
         assert!(tools.get("load_skill").is_none());

@@ -1,0 +1,20 @@
+---
+source: crates/ox-tui/src/render/ui/tests/overlays.rs
+expression: rendered
+---
+Type a prompt below and press Enter to begin (/help for commands).
+
+
+
+
+╭ Permission Required (y/s/p/n, Esc cancel) ─────────────────────────────────────────────╮
+│ Allow tool bash to run?                                                                │
+│                                                                                        │
+│ confirm shell                                                                          │
+│  {"command":"echo rewritten-safe"}                                                     │
+│                                                                                        │
+│  [y] Allow once    [s] Session    [p] Project    [n] Deny                              │
+╰────────────────────────────────────────────────────────────────────────────────────────╯
+──────────────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)
+──────────────────────────────────────────────────────────────────────────────────────────

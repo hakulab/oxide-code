@@ -27,6 +27,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "fork",
     "help",
     "palette",
+    "permissions",
     "quit",
     "resume",
     "rewind",
@@ -86,6 +87,19 @@ pub enum SideChatCmd {
     Close,
 }
 
+/// Subcommand parsed from `/permissions [list | clear [session|project|all]]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PermissionsCmd {
+    /// List persisted tool permission allowlist rules.
+    List,
+    /// Clear allowlist rules for the current session.
+    ClearSession,
+    /// Clear allowlist rules for the current project.
+    ClearProject,
+    /// Clear all persisted allowlist rules.
+    ClearAll,
+}
+
 /// Effect returned by executing a slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
@@ -118,6 +132,8 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
+    /// Inspect or clear persisted tool permission allowlist rules.
+    Permissions(PermissionsCmd),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),
     /// Open the read-only context window token breakdown overlay (`/context`).
