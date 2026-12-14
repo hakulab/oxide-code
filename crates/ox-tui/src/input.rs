@@ -24,6 +24,12 @@ pub(crate) fn plain_char(key: KeyEvent) -> Option<char> {
     }
 }
 
+/// Returns `true` when every character of `needle` appears in `haystack` in order.
+pub(crate) fn is_subsequence(haystack: &str, needle: &str) -> bool {
+    let mut chars = haystack.chars();
+    needle.chars().all(|target| chars.any(|ch| ch == target))
+}
+
 #[cfg(test)]
 mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};

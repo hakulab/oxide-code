@@ -345,7 +345,7 @@ fn export_slash_command_handles_empty_default_and_explicit_paths() {
 }
 
 #[tokio::test]
-async fn register_plugin_commands_namespaces_commands_and_protects_builtins() {
+async fn register_plugin_commands_registers_canonical_names_and_protects_builtins() {
     let stats_plugin = mock_plugin(
         "ox-stats",
         vec![
@@ -359,18 +359,7 @@ async fn register_plugin_commands_namespaces_commands_and_protects_builtins() {
     .await;
 
     let mut registry = CommandRegistry::with_builtins();
-    let result = registry.register_plugin_commands(&[stats_plugin]);
-
-    assert_eq!(result.registered, 5);
-    assert_eq!(
-        result.warnings,
-        vec![
-            "Plugin `ox-stats` command `/context` collides with built-in command `/context`. Use `/ox-stats:context` instead.",
-            "Plugin `ox-stats` command `/exit` collides with built-in alias `/exit`. Use `/ox-stats:exit` instead.",
-            "Plugin `ox-stats` command `/export` collides with built-in command `/export`. Use `/ox-stats:export` instead.",
-            "Plugin `ox-stats` command `/help` collides with built-in command `/help`. Use `/ox-stats:help` instead.",
-        ]
-    );
+    assert_eq!(registry.register_plugin_commands(&[stats_plugin]), 5);
 
     let expected_stats = Some(CommandEffect::InvokePluginCommand {
         plugin: "ox-stats".into(),
@@ -420,22 +409,15 @@ async fn register_plugin_commands_namespaces_commands_and_protects_builtins() {
             .map(|spec| &spec.source),
         Some(&CommandSource::Plugin("ox-stats".into()))
     );
-    assert_eq!(
-        registry
-            .plugin_aliases()
-            .into_iter()
-            .map(|(alias, spec)| (alias, spec.name.as_str()))
-            .collect::<Vec<_>>(),
-        vec![("stats", "ox-stats:stats")]
-    );
+    assert_eq!(registry.aliases_for("ox-stats:stats"), [] as [&str; 0]);
 
     let help = registry.format_help_markdown(&Keymap::default());
-    assert!(help.contains("| `/ox-stats:stats` (`/stats`) | Custom stats report |"));
+    assert!(help.contains("| `/ox-stats:stats` | Custom stats report |"));
     assert!(help.contains("| `/ox-stats:help` | Attempted help shadow |"));
 }
 
 #[tokio::test]
-async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision() {
+async fn dispatch_resolves_unique_plugin_suffix_and_reports_ambiguous_suffix() {
     let alpha = mock_plugin(
         "alpha",
         vec![
@@ -447,15 +429,8 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
     let beta = mock_plugin("beta", vec![plugin_cmd("deploy", "Beta deploy")]).await;
 
     let mut registry = CommandRegistry::with_builtins();
-    let first = registry.register_plugin_commands(&[alpha, beta]);
+    assert_eq!(registry.register_plugin_commands(&[alpha, beta]), 3);
 
-    assert_eq!(first.registered, 3);
-    assert_eq!(
-        first.warnings,
-        vec![
-            "Plugin command collision on `/deploy` between `alpha`, `beta`. Bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).",
-        ]
-    );
     assert_eq!(
         registry.dispatch_stateless("/alpha:deploy prod"),
         Some(CommandEffect::InvokePluginCommand {
@@ -473,9 +448,9 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
         })
     );
     assert_eq!(
-        registry.dispatch_stateless("/deploy"),
+        registry.dispatch_stateless("/deploy prod"),
         Some(CommandEffect::SystemMessage(
-            "unknown command: /deploy (try /help)".into()
+            "Ambiguous command `/deploy`, matches: /alpha:deploy, /beta:deploy.".into()
         ))
     );
     assert_eq!(
@@ -488,44 +463,21 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
     );
 
     let gamma = mock_plugin("gamma", vec![plugin_cmd("status", "Gamma status")]).await;
-    let second = registry.register_plugin_commands(&[gamma]);
-
-    assert_eq!(second.registered, 1);
-    assert_eq!(
-        second.warnings,
-        vec![
-            "Plugin command collision on `/status` between `alpha`, `gamma`. Bare `/status` disabled (use `/alpha:status`, `/gamma:status`).",
-        ]
-    );
+    assert_eq!(registry.register_plugin_commands(&[gamma]), 1);
     assert_eq!(
         registry.dispatch_stateless("/status"),
         Some(CommandEffect::SystemMessage(
-            "unknown command: /status (try /help)".into()
+            "Ambiguous command `/status`, matches: /alpha:status, /gamma:status.".into()
         ))
-    );
-    assert_eq!(
-        registry.dispatch_stateless("/gamma:status"),
-        Some(CommandEffect::InvokePluginCommand {
-            plugin: "gamma".into(),
-            command: "status".into(),
-            args: String::new(),
-        })
     );
 
     let delta = mock_plugin("delta", vec![plugin_cmd("deploy", "Delta deploy")]).await;
-    let third = registry.register_plugin_commands(&[delta]);
-
-    assert_eq!(third.registered, 1);
-    assert_eq!(
-        third.warnings,
-        vec![
-            "Plugin command collision on `/deploy` between `alpha`, `beta`, `delta`. Bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`, `/delta:deploy`).",
-        ]
-    );
+    assert_eq!(registry.register_plugin_commands(&[delta]), 1);
     assert_eq!(
         registry.dispatch_stateless("/deploy"),
         Some(CommandEffect::SystemMessage(
-            "unknown command: /deploy (try /help)".into()
+            "Ambiguous command `/deploy`, matches: /alpha:deploy, /beta:deploy, /delta:deploy."
+                .into()
         ))
     );
     assert_eq!(
@@ -539,7 +491,7 @@ async fn register_plugin_commands_disables_bare_alias_on_cross_plugin_collision(
 }
 
 #[tokio::test]
-async fn register_plugin_commands_normalizes_names_and_overrides_skills() {
+async fn register_plugin_commands_normalizes_names_and_preserves_exact_skills() {
     let temp = TempDir::new().expect("tempdir");
     write_sample_skills(temp.path());
     let skills = Arc::new(SkillRegistry::discover(&[temp.path().to_path_buf()]));
@@ -550,7 +502,7 @@ async fn register_plugin_commands_normalizes_names_and_overrides_skills() {
             plugin_cmd("/  My  Cmd ", "Normalized command"),
             plugin_cmd("My Cmd", "Duplicate after normalization"),
             plugin_cmd(" /  ", "Empty command"),
-            plugin_cmd("review", "Overrides review skill"),
+            plugin_cmd("review", "Plugin review command"),
         ],
     )
     .await;
@@ -561,67 +513,38 @@ async fn register_plugin_commands_normalizes_names_and_overrides_skills() {
     let mut registry = CommandRegistry::with_builtins();
     assert_eq!(registry.register_skills(&skills), 1);
 
-    let result = registry.register_plugin_commands(&[messy, empty_ns, duplicate_qualified]);
+    assert_eq!(
+        registry.register_plugin_commands(&[messy, empty_ns, duplicate_qualified]),
+        2
+    );
 
-    assert_eq!(result.registered, 2);
-    assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w.contains("declared duplicate command `/My-Plugin:My-Cmd`"))
-    );
-    assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w.contains("declared a command with an empty name"))
-    );
-    assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w.contains("has an empty namespace"))
-    );
-    assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w.contains("`/My-Plugin:My-Cmd` collides with an existing command"))
-    );
-    assert!(result.warnings.contains(
-        &"Plugin command collision on `/My-Cmd` between `  My  Plugin `, `My-Plugin`. Bare `/My-Cmd` disabled (use `/My-Plugin:My-Cmd`)."
-            .to_owned()
-    ));
-
+    let expected_my_cmd = Some(CommandEffect::InvokePluginCommand {
+        plugin: "  My  Plugin ".into(),
+        command: "/  My  Cmd ".into(),
+        args: "arg".into(),
+    });
     assert_eq!(
         registry.dispatch_stateless("/My-Plugin:My-Cmd arg"),
-        Some(CommandEffect::InvokePluginCommand {
-            plugin: "  My  Plugin ".into(),
-            command: "/  My  Cmd ".into(),
-            args: "arg".into(),
-        })
+        expected_my_cmd
     );
-    assert_eq!(
-        registry.dispatch_stateless("/My-Cmd"),
-        Some(CommandEffect::SystemMessage(
-            "unknown command: /My-Cmd (try /help)".into()
-        ))
-    );
+    assert_eq!(registry.dispatch_stateless("/My-Cmd arg"), expected_my_cmd);
 
-    let expected_review = Some(CommandEffect::InvokePluginCommand {
-        plugin: "  My  Plugin ".into(),
-        command: "review".into(),
-        args: "src".into(),
-    });
-    assert_eq!(registry.dispatch_stateless("/review src"), expected_review);
+    assert!(matches!(
+        registry.dispatch_stateless("/review src"),
+        Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains(r#"<skill name="review">"#)
+    ));
     assert_eq!(
         registry.dispatch_stateless("/My-Plugin:review src"),
-        expected_review
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "  My  Plugin ".into(),
+            command: "review".into(),
+            args: "src".into(),
+        })
     );
 }
 
 #[tokio::test]
-async fn register_plugin_commands_validates_prequalified_and_does_not_alias_skipped() {
+async fn register_plugin_commands_validates_prequalified_and_resolves_unique_suffix() {
     let prequalified = mock_plugin(
         "provider",
         vec![
@@ -639,48 +562,30 @@ async fn register_plugin_commands_validates_prequalified_and_does_not_alias_skip
     .await;
 
     let mut registry = CommandRegistry::with_builtins();
-    let result = registry.register_plugin_commands(&[prequalified, colliding]);
+    assert_eq!(
+        registry.register_plugin_commands(&[prequalified, colliding]),
+        1
+    );
 
-    assert_eq!(result.registered, 1);
     for invalid in [":", ":cmd", "ns:"] {
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|w| w.contains(&format!("invalid qualified name `{invalid}`"))),
-            "missing warning for invalid qualified name `{invalid}`"
-        );
         assert!(
             !registry.specs().iter().any(|spec| spec.name == invalid),
             "invalid qualified name `{invalid}` must not be registered"
         );
     }
-    assert!(
-        result
-            .warnings
-            .iter()
-            .any(|w| w.contains("`/custom:already` collides with an existing command"))
-    );
 
-    assert_eq!(
-        registry.dispatch_stateless("/custom:already"),
-        Some(CommandEffect::InvokePluginCommand {
-            plugin: "provider".into(),
-            command: "custom:already".into(),
-            args: String::new(),
-        })
-    );
+    let expected = Some(CommandEffect::InvokePluginCommand {
+        plugin: "provider".into(),
+        command: "custom:already".into(),
+        args: String::new(),
+    });
+    assert_eq!(registry.dispatch_stateless("/custom:already"), expected);
     assert_eq!(registry.aliases_for("custom:already"), [] as [&str; 0]);
-    assert_eq!(
-        registry.dispatch_stateless("/already"),
-        Some(CommandEffect::SystemMessage(
-            "unknown command: /already (try /help)".into()
-        ))
-    );
+    assert_eq!(registry.dispatch_stateless("/already"), expected);
 }
 
 #[tokio::test]
-async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
+async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
     let mut registry = CommandRegistry::with_builtins();
     assert_eq!(
         registry.dispatch_stateless("/plugin reload"),
@@ -711,18 +616,18 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
     assert_eq!(registry.register_skills(&skills), 1);
 
     let alpha = mock_plugin("alpha", vec![plugin_cmd("review", "Alpha review")]).await;
-    let first = registry.register_plugin_commands(&[alpha]);
-    assert_eq!(first.registered, 1);
-    assert_eq!(first.warnings, Vec::<String>::new());
-
-    let beta = mock_plugin("beta", vec![plugin_cmd("review", "Beta review")]).await;
-    let contested = registry.register_plugin_commands(&[beta]);
-    assert_eq!(contested.registered, 1);
-    assert!(
-        contested
-            .warnings
-            .iter()
-            .any(|w| w.contains("Bare `/review` disabled"))
+    assert_eq!(registry.register_plugin_commands(&[alpha]), 1);
+    assert!(matches!(
+        registry.dispatch_stateless("/review"),
+        Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains("Review carefully.")
+    ));
+    assert_eq!(
+        registry.dispatch_stateless("/alpha:review"),
+        Some(CommandEffect::InvokePluginCommand {
+            plugin: "alpha".into(),
+            command: "review".into(),
+            args: String::new(),
+        })
     );
 
     registry.clear_plugin_commands();
@@ -732,23 +637,18 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
             .iter()
             .any(|spec| matches!(spec.source, CommandSource::Plugin(_)))
     );
-    assert_eq!(registry.plugin_aliases(), vec![]);
-
-    assert_eq!(registry.register_skills(&skills), 1);
     assert!(matches!(
         registry.dispatch_stateless("/review"),
         Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains("Review carefully.")
     ));
 
-    let gamma = mock_plugin("gamma", vec![plugin_cmd("review", "Gamma review")]).await;
-    let fresh = registry.register_plugin_commands(&[gamma]);
-    assert_eq!(fresh.registered, 1);
-    assert_eq!(fresh.warnings, Vec::<String>::new());
+    let gamma = mock_plugin("gamma", vec![plugin_cmd("stats", "Gamma stats")]).await;
+    assert_eq!(registry.register_plugin_commands(&[gamma]), 1);
     assert_eq!(
-        registry.dispatch_stateless("/review"),
+        registry.dispatch_stateless("/stats"),
         Some(CommandEffect::InvokePluginCommand {
             plugin: "gamma".into(),
-            command: "review".into(),
+            command: "stats".into(),
             args: String::new(),
         })
     );

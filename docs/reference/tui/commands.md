@@ -30,11 +30,11 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 
 Active plugins expose their manifest `commands` entries as TUI slash commands according to these rules:
 
-- **Canonical form**: Each command registers as `/<plugin>:<name>`, collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name. Entries whose normalized name already contains `:` register as declared without adding a second prefix.
-- **Bare alias**: When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also exposes `/<name>` as a convenience alias in both dispatch and `/` completion (overriding any skill of the same name).
-- **Collisions**: Collisions with built-in commands, built-in aliases, or another plugin's command disable the bare alias and display a startup warning directing users to `/<plugin>:<name>`.
+- **Canonical form**: Each command registers as `/<plugin>:<name>`, collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name. Entries whose normalized name already contains `:` register as declared.
+- **Completion and palette**: `/` completion and `/palette` match plugin commands against both the full `/<plugin>:<name>` and the `<name>` segment after `:` using prefix, substring, and fuzzy matching. Pressing `Enter` while the `/` completion popup is open executes the highlighted command, while `Tab` inserts it into the composer for adding arguments.
+- **Dispatch**: Exact matches against built-in commands, built-in aliases, registered skills, and canonical `/<plugin>:<name>` commands resolve first. Otherwise, a bare `/<name>` with no `:` dispatches directly when exactly one plugin command ends in `:<name>`, and reports the sorted matching `/<plugin>:<name>` names when multiple plugins match.
 
-Usage statistics (`/ox-plugin-stats:stats` and its uncontested `/stats` alias) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
+Usage statistics (`/ox-plugin-stats:stats`, or `/stats` when unambiguous) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
 
 ### Command Palette
 
