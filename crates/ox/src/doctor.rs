@@ -1007,6 +1007,32 @@ mod tests {
     };
     use crate::test_support::mock_plugin_script;
 
+    const DISABLE_OFFICIAL_PLUGINS_TOML: &str = indoc! {r#"
+        [[plugins]]
+        name = "compaction"
+        enabled = false
+
+        [[plugins]]
+        name = "memory"
+        enabled = false
+
+        [[plugins]]
+        name = "stats"
+        enabled = false
+
+        [[plugins]]
+        name = "tools"
+        enabled = false
+
+        [[plugins]]
+        name = "guard"
+        enabled = false
+
+        [[plugins]]
+        name = "mcp"
+        enabled = false
+    "#};
+
     #[test]
     fn redact_proxy_url_masks_credentials_and_preserves_plain_urls() {
         assert_eq!(
@@ -1187,6 +1213,8 @@ mod tests {
                 [[plugins]]
                 name = "demo"
                 command = ["sh", "{plugin_script}", "echo_shutdown", "{shutdown_marker}"]
+
+                {DISABLE_OFFICIAL_PLUGINS_TOML}
             "#,
                 key_file = key_file.display(),
                 plugin_script = plugin_script.display(),
@@ -1270,18 +1298,22 @@ mod tests {
                 [models.fast]
                 provider = "openai"
                 model = "{TEST_MODEL}"
+
+                {DISABLE_OFFICIAL_PLUGINS_TOML}
             "#,
                 bad_ca = bad_ca.display(),
             },
         )
         .expect("write config");
 
+        let session_db = dir.path().join("sessions.db");
+        let state_db = dir.path().join("state.db");
         let report = collect_report(&DoctorArgs {
             config: Some(config_path.clone()),
             cwd: Some(workdir.clone()),
             trust: false,
-            session_db: Some(dir.path().join("sessions.db")),
-            state_db: Some(dir.path().join("state.db")),
+            session_db: Some(session_db.clone()),
+            state_db: Some(state_db.clone()),
             json: false,
             trace_limit: 5,
         })
@@ -1294,6 +1326,14 @@ mod tests {
             .find(|c| c.name == "tls_proxy")
             .expect("tls_proxy check");
         assert_eq!(tls_check.status, CheckStatus::Fail);
+        assert!(
+            !session_db.exists(),
+            "doctor must not create missing sessions.db"
+        );
+        assert!(
+            !state_db.exists(),
+            "doctor must not create missing state.db"
+        );
 
         let mut out = Vec::new();
         let err = run_doctor(
@@ -1301,8 +1341,8 @@ mod tests {
                 config: Some(config_path),
                 cwd: Some(workdir),
                 trust: false,
-                session_db: Some(dir.path().join("sessions.db")),
-                state_db: Some(dir.path().join("state.db")),
+                session_db: Some(session_db),
+                state_db: Some(state_db),
                 json: false,
                 trace_limit: 5,
             },
@@ -1310,6 +1350,92 @@ mod tests {
         )
         .await
         .expect_err("doctor should fail when a check fails");
+        assert!(err.to_string().contains("failure(s)"));
+    }
+
+    #[tokio::test]
+    async fn run_doctor_fails_on_broken_plugin_and_malformed_models_catalog() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("create workdir");
+
+        std::fs::write(dir.path().join("models.toml"), "not = [valid toml")
+            .expect("write malformed models.toml");
+        let config_path = dir.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            formatdoc! {r#"
+                default_model = "fast"
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                [[plugins]]
+                name = "broken"
+                command = ["sh", "-c", "exit 1"]
+
+                {DISABLE_OFFICIAL_PLUGINS_TOML}
+            "#},
+        )
+        .expect("write config");
+
+        let session_db = dir.path().join("missing-sessions.db");
+        let state_db = dir.path().join("missing-state.db");
+        let report = collect_report(&DoctorArgs {
+            config: Some(config_path.clone()),
+            cwd: Some(workdir.clone()),
+            trust: false,
+            session_db: Some(session_db.clone()),
+            state_db: Some(state_db.clone()),
+            json: false,
+            trace_limit: 5,
+        })
+        .await
+        .expect("collect report");
+
+        let models_check = report
+            .checks
+            .iter()
+            .find(|c| c.name == "models_catalog")
+            .expect("models_catalog check");
+        assert_eq!(models_check.status, CheckStatus::Fail);
+
+        let plugin_check = report
+            .checks
+            .iter()
+            .find(|c| c.name == "plugin:broken")
+            .expect("plugin:broken check");
+        assert_eq!(plugin_check.status, CheckStatus::Fail);
+        assert!(report.summary.fail >= 2);
+        assert!(
+            !session_db.exists(),
+            "doctor must not create missing sessions.db"
+        );
+        assert!(
+            !state_db.exists(),
+            "doctor must not create missing state.db"
+        );
+
+        let mut out = Vec::new();
+        let err = run_doctor(
+            DoctorArgs {
+                config: Some(config_path),
+                cwd: Some(workdir),
+                trust: false,
+                session_db: Some(session_db),
+                state_db: Some(state_db),
+                json: false,
+                trace_limit: 5,
+            },
+            &mut out,
+        )
+        .await
+        .expect_err("doctor should fail on broken plugin and malformed models.toml");
         assert!(err.to_string().contains("failure(s)"));
     }
 }

@@ -989,6 +989,95 @@ async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_wi
     assert_eq!(traces[2].exit_code, None);
 }
 
+#[tokio::test]
+async fn runner_records_block_error_policy_and_timeout_hook_traces() {
+    use std::sync::Mutex;
+
+    use crate::state::StateStore;
+
+    let dir = tempdir().expect("create tempdir");
+    let store = Arc::new(Mutex::new(
+        StateStore::open_in_memory().expect("open in-memory state store"),
+    ));
+    let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }))
+        .with_session_id(Some("s-err".into()));
+
+    let mut err_allow = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo boom >&2; exit 1");
+    err_allow.on_error = HookErrorPolicy::Allow;
+    let mut err_block = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo fail >&2; exit 1");
+    err_block.on_error = HookErrorPolicy::Block;
+    let mut timed_out = sh_hook(HookEvent::PreToolUse, Some("bash"), "sleep 5");
+    timed_out.timeout_ms = Some(50);
+    timed_out.on_error = HookErrorPolicy::Allow;
+    let explicit_block = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo nope >&2; exit 2");
+
+    let runner_err_allow = HookRunner::new(vec![err_allow]).with_state_store(Arc::clone(&store));
+    assert!(matches!(
+        runner_err_allow.run(&input).await,
+        HookOutcome::Error { .. }
+    ));
+
+    let runner_timeout = HookRunner::new(vec![timed_out]).with_state_store(Arc::clone(&store));
+    assert!(matches!(
+        runner_timeout.run(&input).await,
+        HookOutcome::Error { .. }
+    ));
+
+    let runner_err_block = HookRunner::new(vec![err_block]).with_state_store(Arc::clone(&store));
+    assert!(matches!(
+        runner_err_block.run(&input).await,
+        HookOutcome::Block { .. }
+    ));
+
+    let runner_explicit_block =
+        HookRunner::new(vec![explicit_block]).with_state_store(Arc::clone(&store));
+    assert!(matches!(
+        runner_explicit_block.run(&input).await,
+        HookOutcome::Block { .. }
+    ));
+
+    let traces = store
+        .lock()
+        .expect("lock store")
+        .list_hook_traces(10)
+        .expect("list traces");
+    assert_eq!(traces.len(), 4);
+
+    assert_eq!(traces[0].exit_code, Some(2));
+    assert_eq!(traces[0].decision, "block");
+    assert!(traces[0].error.is_none());
+
+    assert_eq!(traces[1].exit_code, Some(1));
+    assert_eq!(traces[1].on_error, "block");
+    assert_eq!(traces[1].decision, "block");
+    assert!(
+        traces[1]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("fail"))
+    );
+
+    assert_eq!(traces[2].exit_code, None);
+    assert_eq!(traces[2].on_error, "allow");
+    assert_eq!(traces[2].decision, "error");
+    assert!(
+        traces[2]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("timed out"))
+    );
+
+    assert_eq!(traces[3].exit_code, Some(1));
+    assert_eq!(traces[3].on_error, "allow");
+    assert_eq!(traces[3].decision, "error");
+    assert!(
+        traces[3]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("boom"))
+    );
+}
+
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
     HookConfig {
         event,
