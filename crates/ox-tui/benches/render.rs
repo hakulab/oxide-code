@@ -16,7 +16,7 @@ use ratatui::Terminal;
 use ratatui::backend::TestBackend;
 use serde_json::json;
 
-const SAMPLE_MARKDOWN: &str = indoc! {r"
+const SAMPLE_MARKDOWN: &str = indoc! {"
     # Streaming Renderer Architecture
 
     The TUI renders assistant responses incrementally using **pulldown-cmark** and `syntect`,
