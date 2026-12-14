@@ -30,7 +30,7 @@ use tokio::sync::mpsc;
 
 pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
-    hooks: OnceLock<HookRunner>,
+    hooks: RwLock<Option<HookRunner>>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
     base_spawner: RwLock<Option<AgentSpawner>>,
     mailbox: RwLock<Option<Arc<AgentMailbox>>>,
@@ -54,7 +54,7 @@ impl WorkspaceHostCallback {
     ) -> Self {
         Self {
             workdir: RwLock::new(workdir),
-            hooks: OnceLock::new(),
+            hooks: RwLock::new(None),
             tools: RwLock::new(None),
             base_spawner: RwLock::new(None),
             mailbox: RwLock::new(None),
@@ -82,7 +82,8 @@ impl WorkspaceHostCallback {
     }
 
     pub(super) fn set_hooks(&self, hooks: HookRunner) {
-        _ = self.hooks.set(hooks);
+        let mut guard = self.hooks.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = Some(hooks);
     }
 
     pub(crate) fn set_tools(&self, tools: Arc<ToolRegistry>) {
@@ -196,7 +197,9 @@ impl WorkspaceHostCallback {
         let session_id = self.current_session_id();
         let hooks = self
             .hooks
-            .get()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
             .map(|runner| runner.without_plugin(plugin_name))
             .unwrap_or_default();
         let state_store = self.state_store();
@@ -235,7 +238,9 @@ impl WorkspaceHostCallback {
         let session_id = self.current_session_id();
         let hooks = self
             .hooks
-            .get()
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
             .map(|runner| runner.without_plugin(plugin_name))
             .unwrap_or_default();
         let state_store = self.state_store();

@@ -126,7 +126,7 @@ async fn run_agent_with_io(
     let mailbox = Arc::new(AgentMailbox::new());
     let (steering_tx, steering_rx) = steering_channel();
     _ = mailbox.register(ROOT_PEER_ID, steering_tx);
-    let (mut agent, plugin_clients) = ws
+    let assembled = ws
         .assemble_agent(
             agent_cfg,
             skills,
@@ -139,6 +139,8 @@ async fn run_agent_with_io(
             Some(Arc::clone(&mailbox)),
         )
         .await?;
+    let mut agent = assembled.agent;
+    let plugin_clients = assembled.plugins;
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }

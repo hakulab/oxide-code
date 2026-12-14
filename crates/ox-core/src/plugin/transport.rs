@@ -164,6 +164,10 @@ impl PluginTransport {
         }
     }
 
+    pub(super) fn is_closed(&self) -> bool {
+        crate::lock_unpoisoned(&self.pending).closed
+    }
+
     pub(super) async fn send_request(&self, call: RpcCall<'_>) -> Result<Value, PluginError> {
         if call.cancel.is_some_and(CancellationToken::is_cancelled) {
             return Err(PluginError::Cancelled);

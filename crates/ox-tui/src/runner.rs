@@ -14,6 +14,7 @@ use std::task::Poll;
 use std::time::Duration;
 
 use anyhow::Result;
+use async_trait::async_trait;
 use crossterm::event::{Event, EventStream};
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, Stream, StreamExt as _};
@@ -29,7 +30,7 @@ use ox_core::compaction::{
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
-use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
+use ox_core::plugin::{PluginClient, PluginCommandOutput, PluginError, PluginHint};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
@@ -44,8 +45,8 @@ use tokio::time::Instant;
 
 #[cfg(test)]
 use self::actions::{
-    MAX_SHELL_OUTPUT_BYTES, apply_compact_result, copy_and_report_to, format_shell_output,
-    handle_fork_session, handle_switch_session, run_local_shell_command,
+    MAX_SHELL_OUTPUT_BYTES, apply_compact_result, apply_plugin_reload_outcome, copy_and_report_to,
+    format_shell_output, handle_fork_session, handle_switch_session, run_local_shell_command,
     run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
     write_file_and_report,
 };
@@ -108,8 +109,26 @@ where
     Ok(())
 }
 
+/// Result of reloading configured plugins via `/plugin reload`.
+#[derive(Debug, Default)]
+pub struct PluginReloadOutcome {
+    /// Active plugin clients after reload.
+    pub plugins: Vec<Arc<PluginClient>>,
+    /// Plugins that failed to reload, paired with their error messages.
+    pub failed: Vec<(String, String)>,
+}
+
+/// Host-provided callback that restarts and rewires all configured plugins for an [`Agent`].
+#[async_trait]
+pub trait PluginReloader: Send + Sync {
+    /// Restarts configured plugins, rewires `agent` (tools, hooks, prompts, attachments), and
+    /// returns the new active clients together with any per-plugin failures.
+    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome;
+}
+
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
+type ReloadPluginsFuture<'a> = Pin<Box<dyn Future<Output = PluginReloadOutcome> + 'a>>;
 
 /// Host callbacks decoupling the async TUI event loop from [`Agent`] and terminal hooks.
 trait RunnerHost<B: Backend> {
@@ -156,6 +175,8 @@ trait RunnerHost<B: Backend> {
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
 
+    fn on_reload_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) -> ReloadPluginsFuture<'_>;
+
     fn sync_context_metadata(&self, _app: &mut App) {}
 
     fn on_auto_compacted(&mut self, _app: &mut App) {}
@@ -169,6 +190,7 @@ trait RunnerHost<B: Backend> {
 
 struct AgentHost {
     agent: Agent,
+    plugin_reloader: Option<Arc<dyn PluginReloader>>,
     cwd: PathBuf,
     mouse_capture: bool,
     keyboard_enhancement: bool,
@@ -279,6 +301,15 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         })
     }
 
+    fn on_reload_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) -> ReloadPluginsFuture<'_> {
+        Box::pin(async move {
+            if let Some(reloader) = self.plugin_reloader.clone() {
+                return reloader.reload(&mut self.agent).await;
+            }
+            reload_plugins_in_place(plugins).await
+        })
+    }
+
     fn sync_context_metadata(&self, app: &mut App) {
         sync_agent_context_metadata(&self.agent, app);
     }
@@ -298,6 +329,21 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn on_prompt_wait(&mut self, input: HookInput) {
         spawn_prompt_wait_hooks(self.agent.hooks(), input);
+    }
+}
+
+async fn reload_plugins_in_place(plugins: Vec<Arc<PluginClient>>) -> PluginReloadOutcome {
+    let mut retained = Vec::with_capacity(plugins.len());
+    let mut failed = Vec::new();
+    for client in plugins {
+        if let Err(err) = client.reload().await {
+            failed.push((client.manifest().name.clone(), err.to_string()));
+        }
+        retained.push(client);
+    }
+    PluginReloadOutcome {
+        plugins: retained,
+        failed,
     }
 }
 
@@ -329,8 +375,10 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
     let mut signals = unix_signal_stream()?;
+    let plugin_reloader = app.take_plugin_reloader();
     let host = AgentHost {
         agent,
+        plugin_reloader,
         cwd: prompt_wait_cwd(&app),
         mouse_capture,
         keyboard_enhancement,

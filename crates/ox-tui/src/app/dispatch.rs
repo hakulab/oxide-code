@@ -14,7 +14,9 @@ use super::{
     App, AppAction, FullscreenMode, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
 };
 use crate::clipboard::is_remote_session;
-use crate::input::command::{CommandContext, CommandEffect, PermissionsCmd, SideChatCmd};
+use crate::input::command::{
+    CommandContext, CommandEffect, PermissionsCmd, PluginCmd, SideChatCmd,
+};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget, PermissionChoice};
 use crate::input::paste::{
@@ -847,6 +849,11 @@ impl App {
                 self.handle_permissions_cmd(cmd);
                 None
             }
+
+            CommandEffect::Plugin(PluginCmd::Reload) => self.guard_idle(
+                "Cannot reload plugins while the agent is busy.",
+                AppAction::ReloadPlugins,
+            ),
 
             CommandEffect::Compact(focus) => self.guard_idle(
                 "Cannot compact while the agent is busy.",

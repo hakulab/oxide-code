@@ -12,6 +12,7 @@ mod types;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
 use std::mem;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -62,8 +63,17 @@ use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::{StatusLineConfig, StatusLineInput};
+use crate::runner::PluginReloader;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
+
+struct DebugPluginReloader(Arc<dyn PluginReloader>);
+
+impl fmt::Debug for DebugPluginReloader {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PluginReloader")
+    }
+}
 
 /// State of the interactive terminal UI.
 #[derive(Debug)]
@@ -89,6 +99,7 @@ pub struct App {
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    plugin_reloader: Option<DebugPluginReloader>,
     permission_rx: Option<PermissionRequestReceiver>,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
@@ -131,6 +142,7 @@ impl App {
             subagents: Vec::new(),
             hint_engine,
             plugin_hint_rx: None,
+            plugin_reloader: None,
             permission_rx: None,
             mailbox: None,
             mailbox_notify: None,
@@ -195,10 +207,40 @@ impl App {
     /// Attaches active [`PluginClient`]s and registers their advertised slash commands and hints.
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
-        let registration = self.commands.register_plugin_commands(&plugins);
-        for warning in registration.warnings {
+        let warnings = self.replace_plugins(plugins);
+        for warning in warnings {
             self.startup_warnings.push(warning.clone());
             self.push_system_message(warning);
+        }
+        self
+    }
+
+    /// Attaches a [`PluginReloader`] invoked by `/plugin reload`.
+    #[must_use]
+    pub fn with_plugin_reloader(mut self, reloader: Arc<dyn PluginReloader>) -> Self {
+        self.plugin_reloader = Some(DebugPluginReloader(reloader));
+        self
+    }
+
+    /// Takes the attached [`PluginReloader`], if any.
+    pub fn take_plugin_reloader(&mut self) -> Option<Arc<dyn PluginReloader>> {
+        self.plugin_reloader.take().map(|slot| slot.0)
+    }
+
+    /// Returns the active [`PluginClient`] instances attached to this app.
+    pub fn plugins(&self) -> &[Arc<PluginClient>] {
+        &self.session.plugins
+    }
+
+    /// Replaces the active [`PluginClient`] set, clearing and re-registering plugin slash commands,
+    /// restoring any previously shadowed skills, and registering manifest hints.
+    ///
+    /// Returns any slash-command registration or collision warnings.
+    pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) -> Vec<String> {
+        self.commands.clear_plugin_commands();
+        let registration = self.commands.register_plugin_commands(&plugins);
+        if let Some(skills) = &self.session.skills {
+            _ = self.commands.register_skills(skills);
         }
         for client in &plugins {
             let manifest = client.manifest();
@@ -214,7 +256,7 @@ impl App {
             }
         }
         self.session.plugins = plugins;
-        self
+        registration.warnings
     }
 
     /// Attaches a receiver for dynamic `host/emit_hint` plugin callbacks.

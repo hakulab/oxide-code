@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PermissionsCmd,
-    SideChatCmd,
+    PluginCmd, SideChatCmd,
 };
 use crate::app::TranscriptEntry;
 use crate::transcript::{
@@ -14,13 +14,11 @@ use crate::transcript::{
 
 /// Registers all built-in slash commands and default aliases on `registry`.
 pub(super) fn register_builtins(registry: &mut CommandRegistry) {
-    registry.register_with_context(
-        CommandSpec {
-            name: "btw".into(),
-            description: "Ask an ephemeral read-only side question without changing history".into(),
-            usage: Some("<question>".into()),
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "btw",
+        "Ask an ephemeral read-only side question without changing history",
+        Some("<question>"),
         handle_btw_command,
     );
     registry.register("clear", "Clear transcript and conversation history", |_| {
@@ -41,22 +39,18 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
         "Show current context window token breakdown",
         |_| CommandEffect::OpenContext,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "copy".into(),
-            description: "Copy last assistant message or a code block to clipboard".into(),
-            usage: Some("[code [n]]".into()),
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "copy",
+        "Copy last assistant message or a code block to clipboard",
+        Some("[code [n]]"),
         handle_copy_command,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "export".into(),
-            description: "Export conversation transcript to a Markdown file".into(),
-            usage: Some("[path]".into()),
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "export",
+        "Export conversation transcript to a Markdown file",
+        Some("[path]"),
         handle_export_command,
     );
     registry.register(
@@ -64,43 +58,40 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
         "Fork the active session (optionally up to a user turn index)",
         handle_fork_command,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "help".into(),
-            description: "Show available slash commands and keybindings".into(),
-            usage: None,
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "help",
+        "Show available slash commands and keybindings",
+        None,
         |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
     );
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
     });
-    register_session_builtins(registry);
-}
-
-fn register_session_builtins(registry: &mut CommandRegistry) {
     registry.register(
         "peers",
         "List active in-process peers and other running ox sessions",
         |_| CommandEffect::ListPeers,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "permissions".into(),
-            description: "List or clear persisted tool permission allowlist rules".into(),
-            usage: Some("[list | clear [session|project|all]]".into()),
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "permissions",
+        "List or clear persisted tool permission allowlist rules",
+        Some("[list | clear [session|project|all]]"),
         handle_permissions_command,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "resume".into(),
-            description: "Resume another session (or open searchable session picker)".into(),
-            usage: Some("[id]".into()),
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "plugin",
+        "Manage active plugins (reload)",
+        Some("reload"),
+        handle_plugin_command,
+    );
+    register_spec(
+        registry,
+        "resume",
+        "Resume another session (or open searchable session picker)",
+        Some("[id]"),
         handle_resume_command,
     );
     registry.register(
@@ -108,18 +99,36 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "Rewind conversation to an earlier user turn",
         handle_rewind_command,
     );
-    registry.register_with_context(
-        CommandSpec {
-            name: "side".into(),
-            description: "Open, list, or close the concurrent side-chat pane".into(),
-            usage: Some("[topic | list | close]".into()),
-            source: CommandSource::BuiltIn,
-        },
+    register_spec(
+        registry,
+        "side",
+        "Open, list, or close the concurrent side-chat pane",
+        Some("[topic | list | close]"),
         handle_side_command,
     );
     registry.register("quit", "Exit the TUI", |_| CommandEffect::Quit);
     registry.register_alias("exit", "quit");
     registry.register_alias("q", "quit");
+}
+
+fn register_spec<F>(
+    registry: &mut CommandRegistry,
+    name: &str,
+    description: &str,
+    usage: Option<&str>,
+    handler: F,
+) where
+    F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
+{
+    registry.register_with_context(
+        CommandSpec {
+            name: name.into(),
+            description: description.into(),
+            usage: usage.map(str::to_owned),
+            source: CommandSource::BuiltIn,
+        },
+        handler,
+    );
 }
 
 fn handle_btw_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
@@ -266,5 +275,13 @@ fn handle_permissions_command(args: &str, _ctx: &CommandContext<'_>) -> CommandE
         _ => CommandEffect::SystemMessage(
             "usage: /permissions [list | clear [session|project|all]]".into(),
         ),
+    }
+}
+
+fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let mut parts = args.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
+        _ => CommandEffect::SystemMessage("usage: /plugin reload".into()),
     }
 }

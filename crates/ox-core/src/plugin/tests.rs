@@ -2,6 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
+use indoc::formatdoc;
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
@@ -1663,4 +1664,479 @@ async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
         *seen_notifications.lock().unwrap(),
         vec![(CANCEL_REQUEST_METHOD.to_owned(), json!({ "id": 42 }))]
     );
+}
+
+#[tokio::test]
+async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_crash_once_script(
+        dir.path(),
+        "crash_once.sh",
+        "crash-once",
+        &count_file,
+        "recovered-on-spawn",
+        true,
+    );
+
+    let cfg = script_plugin_config("crash-once", &script);
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        .await
+        .expect("initial spawn")
+        .with_restart_backoffs([
+            Duration::from_millis(5),
+            Duration::from_millis(10),
+            Duration::from_millis(20),
+        ]);
+
+    let out = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("call should recover after crash");
+    assert_eq!(out, ToolOutput::ok("recovered-on-spawn-2"));
+    assert!(!client.is_unavailable());
+    assert_eq!(client.unavailable_reason(), None);
+    assert_eq!(read_spawn_count(&count_file), "2");
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_flaky_restart_script(dir.path(), &count_file);
+
+    let cfg = script_plugin_config("flaky", &script);
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("initial spawn")
+            .with_restart_backoffs([
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+                Duration::from_millis(5),
+            ]),
+    );
+
+    let err = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("should fail after 3 restart attempts");
+    assert!(
+        matches!(
+            err,
+            PluginError::Unavailable {
+                ref plugin,
+                attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+                ..
+            } if plugin == "flaky"
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(err.to_string().contains("3 failed restart attempts"));
+    assert!(err.to_string().contains("/plugin reload"));
+    assert!(client.is_unavailable());
+    assert!(client.unavailable_reason().is_some());
+    assert_eq!(read_spawn_count(&count_file), "4");
+
+    let singular = PluginError::Unavailable {
+        plugin: "flaky".into(),
+        attempts: 1,
+        last_error: "boom".into(),
+    };
+    assert!(
+        singular.to_string().contains("1 failed restart attempt ("),
+        "got: {singular}"
+    );
+
+    let fast_fail = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("unavailable plugin should fast-fail");
+    assert!(matches!(fast_fail, PluginError::Unavailable { .. }));
+    assert_eq!(read_spawn_count(&count_file), "4");
+
+    let tool = PluginTool::new(Arc::clone(&client), client.manifest().tools[0].clone());
+    let tool_err = tool
+        .execute(&ToolContext::new(dir.path()), json!({}))
+        .await
+        .expect_err("PluginTool should surface unavailable error");
+    assert!(
+        matches!(tool_err, ToolError::PreconditionFailed(ref msg) if msg.contains("/plugin reload")),
+        "unexpected tool error: {tool_err:?}"
+    );
+
+    let cmd_err = client
+        .invoke_command("ping", "", &PluginCommandContext::default())
+        .await
+        .expect_err("unavailable plugin command should fast-fail");
+    assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
+    assert!(cmd_err.to_string().contains("/plugin reload"));
+    assert_eq!(read_spawn_count(&count_file), "4");
+
+    client
+        .reload()
+        .await
+        .expect_err("failing manual reload should return error");
+    assert!(client.is_unavailable());
+    assert!(client.unavailable_reason().is_some());
+    assert_eq!(read_spawn_count(&count_file), "5");
+
+    client.reload().await.expect("manual reload should recover");
+    assert!(!client.is_unavailable());
+    assert_eq!(client.unavailable_reason(), None);
+    assert_eq!(read_spawn_count(&count_file), "6");
+
+    let out = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("call after reload should succeed");
+    assert_eq!(out, ToolOutput::ok("reloaded-ok-6"));
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn concurrent_callers_share_single_restart_attempt() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_crash_once_script(
+        dir.path(),
+        "concurrent_crash.sh",
+        "concurrent",
+        &count_file,
+        "ok",
+        false,
+    );
+
+    let cfg = script_plugin_config("concurrent", &script);
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("initial spawn")
+            .with_restart_backoffs([
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+                Duration::from_millis(20),
+            ]),
+    );
+
+    let (first, second) = tokio::join!(
+        client.call_tool("a", json!({}), ToolCallOptions::default()),
+        client.call_tool("b", json!({}), ToolCallOptions::default()),
+    );
+    assert_eq!(first.expect("first call"), ToolOutput::ok("ok-2"));
+    assert_eq!(second.expect("second call"), ToolOutput::ok("ok-2"));
+    assert_eq!(read_spawn_count(&count_file), "2");
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_crash_once_script(
+        dir.path(),
+        "cancel_backoff.sh",
+        "cancel-backoff",
+        &count_file,
+        "ok",
+        false,
+    );
+
+    let cfg = script_plugin_config("cancel-backoff", &script);
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        .await
+        .expect("initial spawn")
+        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        trigger.cancel();
+    });
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.call_tool(
+            "ping",
+            json!({}),
+            ToolCallOptions {
+                cancel: Some(&cancel),
+                ..ToolCallOptions::default()
+            },
+        ),
+    )
+    .await
+    .expect("cancelled backoff should abort promptly")
+    .expect_err("cancelled backoff should return Cancelled");
+    assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
+    assert!(!client.is_unavailable());
+    assert_eq!(read_spawn_count(&count_file), "1");
+
+    let pre_cancelled = client
+        .call_tool(
+            "ping",
+            json!({}),
+            ToolCallOptions {
+                cancel: Some(&cancel),
+                ..ToolCallOptions::default()
+            },
+        )
+        .await
+        .expect_err("pre-cancelled call on closed transport should abort");
+    assert!(
+        matches!(pre_cancelled, PluginError::Cancelled),
+        "got {pre_cancelled:?}"
+    );
+    assert_eq!(read_spawn_count(&count_file), "1");
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_crash_once_script(
+        dir.path(),
+        "shutdown_during_backoff.sh",
+        "shutdown-backoff",
+        &count_file,
+        "ok",
+        false,
+    );
+
+    let cfg = script_plugin_config("shutdown-backoff", &script);
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("initial spawn")
+            .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS]),
+    );
+
+    let caller_client = Arc::clone(&client);
+    let call_task = tokio::spawn(async move {
+        caller_client
+            .call_tool("ping", json!({}), ToolCallOptions::default())
+            .await
+    });
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(2), client.shutdown())
+        .await
+        .expect("shutdown should not wait behind restart backoff")
+        .expect("shutdown should succeed");
+
+    let call_err = tokio::time::timeout(Duration::from_secs(2), call_task)
+        .await
+        .expect("in-flight call should abort promptly on shutdown")
+        .expect("call task should join")
+        .expect_err("call aborted by shutdown should return Closed");
+    assert!(matches!(call_err, PluginError::Closed), "got {call_err:?}");
+    assert_eq!(read_spawn_count(&count_file), "1");
+}
+
+#[tokio::test]
+async fn stream_backed_from_io_plugin_does_not_respawn_and_rejects_reload() {
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, mut server_write) = tokio::io::split(server_io);
+    let manifest = test_manifest("stream-only");
+
+    let server = tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(server_read);
+        if let Ok(Some(line)) = ox_jsonrpc::read_line(&mut reader).await {
+            let req = ox_jsonrpc::parse_request(&line).expect("parse init");
+            let resp = ox_jsonrpc::Response::ok(
+                req.id.expect("init id"),
+                serde_json::to_value(&manifest).expect("manifest json"),
+            );
+            ox_jsonrpc::write_message(&mut server_write, &resp)
+                .await
+                .expect("write init");
+        }
+    });
+
+    let client = PluginClient::from_io(
+        client_read,
+        client_write,
+        Value::Null,
+        Duration::from_secs(2),
+        Arc::new(NoopHostCallback),
+    )
+    .await
+    .expect("from_io init");
+    server.await.expect("server exit");
+
+    let err = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("closed stream should fail");
+    assert!(matches!(err, PluginError::Closed), "got {err:?}");
+    assert!(!client.is_unavailable());
+
+    let reload_err = client
+        .reload()
+        .await
+        .expect_err("from_io reload should fail");
+    assert!(
+        matches!(reload_err, PluginError::Protocol(_)),
+        "got {reload_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn shutdown_prevents_subsequent_restart() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_crash_once_script(
+        dir.path(),
+        "shutdown_once.sh",
+        "shutdown-once",
+        &count_file,
+        "ok",
+        false,
+    );
+
+    let cfg = script_plugin_config("shutdown-once", &script);
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        .await
+        .expect("initial spawn")
+        .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    client.shutdown().await.expect("shutdown");
+
+    let err = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect_err("request after shutdown must fail");
+    assert!(matches!(err, PluginError::Closed), "got {err:?}");
+
+    let reload_err = client
+        .reload()
+        .await
+        .expect_err("reload after shutdown must fail");
+    assert!(
+        matches!(reload_err, PluginError::Closed),
+        "got {reload_err:?}"
+    );
+    assert_eq!(read_spawn_count(&count_file), "1");
+}
+
+fn write_crash_once_script(
+    dir: &Path,
+    filename: &str,
+    plugin_name: &str,
+    count_file: &Path,
+    content_prefix: &str,
+    include_ping_tool: bool,
+) -> PathBuf {
+    let count_path = count_file.display();
+    let tools_json = if include_ping_tool {
+        r#","tools":[{"name":"ping","description":"Ping","input_schema":{"type":"object"}}]"#
+    } else {
+        ""
+    };
+    write_restart_script(
+        dir,
+        filename,
+        &formatdoc! {r#"
+            #!/bin/sh
+            count=0
+            if [ -f "{count_path}" ]; then
+                count=$(cat "{count_path}")
+            fi
+            count=$((count + 1))
+            printf '%s' "$count" > "{count_path}"
+
+            while IFS= read -r line; do
+                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"{plugin_name}","version":"0.1.0"{tools_json}}}}}\n' "$id"
+                        ;;
+                    *'"method":"tool/call"'*)
+                        if [ "$count" -eq 1 ]; then
+                            exit 1
+                        fi
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":"{content_prefix}-%s"}}}}\n' "$id" "$count"
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+                        exit 0
+                        ;;
+                esac
+            done
+        "#},
+    )
+}
+
+fn script_plugin_config(name: &str, script: &Path) -> PluginConfig {
+    PluginConfig {
+        name: name.to_owned(),
+        command: vec!["sh".to_owned(), script.to_string_lossy().into_owned()],
+        enabled: None,
+        timeout_ms: Some(5_000),
+        env: BTreeMap::new(),
+        config: Value::Null,
+    }
+}
+
+fn read_spawn_count(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("read count")
+}
+
+fn write_flaky_restart_script(dir: &Path, count_file: &Path) -> PathBuf {
+    let count_path = count_file.display();
+    write_restart_script(
+        dir,
+        "fail_three_times.sh",
+        &formatdoc! {r#"
+            #!/bin/sh
+            count=0
+            if [ -f "{count_path}" ]; then
+                count=$(cat "{count_path}")
+            fi
+            count=$((count + 1))
+            printf '%s' "$count" > "{count_path}"
+
+            if [ "$count" -ge 2 ] && [ "$count" -le 5 ]; then
+                exit 1
+            fi
+
+            while IFS= read -r line; do
+                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"flaky","version":"0.1.0","tools":[{{"name":"ping","description":"Ping","input_schema":{{"type":"object"}}}}]}}}}\n' "$id"
+                        ;;
+                    *'"method":"tool/call"'*)
+                        if [ "$count" -eq 1 ]; then
+                            exit 1
+                        fi
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":"reloaded-ok-%s"}}}}\n' "$id" "$count"
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+                        exit 0
+                        ;;
+                esac
+            done
+        "#},
+    )
+}
+
+fn write_restart_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("write restart test script");
+    let mut perms = std::fs::metadata(&path)
+        .expect("script metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).expect("chmod script");
+    path
 }

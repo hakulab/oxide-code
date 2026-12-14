@@ -29,6 +29,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "palette",
     "peers",
     "permissions",
+    "plugin",
     "quit",
     "resume",
     "rewind",
@@ -101,6 +102,13 @@ pub enum PermissionsCmd {
     ClearAll,
 }
 
+/// Subcommand parsed from `/plugin <reload>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PluginCmd {
+    /// Restart and reload all configured plugins.
+    Reload,
+}
+
 /// Effect returned by executing a slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
@@ -137,6 +145,8 @@ pub enum CommandEffect {
     SideChat(SideChatCmd),
     /// Inspect or clear persisted tool permission allowlist rules.
     Permissions(PermissionsCmd),
+    /// Manage active plugins (`/plugin reload`).
+    Plugin(PluginCmd),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),
     /// Open the read-only context window token breakdown overlay (`/context`).
@@ -269,6 +279,19 @@ impl CommandRegistry {
             registered,
             warnings,
         }
+    }
+
+    /// Removes all registered plugin commands, their bare aliases, and contested-alias records.
+    pub fn clear_plugin_commands(&mut self) {
+        self.aliases.retain(|_, target| {
+            !self
+                .commands
+                .get(target)
+                .is_some_and(|cmd| matches!(cmd.spec.source, CommandSource::Plugin(_)))
+        });
+        self.commands
+            .retain(|_, cmd| !matches!(cmd.spec.source, CommandSource::Plugin(_)));
+        self.contested_plugin_aliases.clear();
     }
 
     fn register_qualified_plugin_commands(

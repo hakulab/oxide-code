@@ -220,6 +220,8 @@ pub enum AppAction {
         /// Raw argument string passed after the command name.
         args: String,
     },
+    /// Restart and reload all configured plugins (`/plugin reload`).
+    ReloadPlugins,
     /// Interrupt the currently running agent turn without exiting the TUI.
     InterruptTurn,
     /// Suspend the TUI to the background (`SIGTSTP`).

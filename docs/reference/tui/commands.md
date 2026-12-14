@@ -21,6 +21,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/palette`                                             | Open searchable command palette                                                                                                                   |
 | `/peers`                                               | List active in-process peers and other running `ox` sessions                                                                                      |
 | `/permissions [list \| clear [session\|project\|all]]` | List or clear persisted tool permission allowlist rules (see [Permissions])                                                                       |
+| `/plugin reload`                                       | Restart and reload all configured plugins without waiting for crash backoff delays (rebuilds tools, hooks, prompt sections, and slash commands)   |
 | `/quit`                                                | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                             |
 | `/resume [id]`                                         | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |
 | `/rewind [--no-prefill]`                               | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)             |
