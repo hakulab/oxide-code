@@ -6,6 +6,7 @@ mod interactive;
 mod logging;
 mod mcp;
 mod permissions;
+mod plugin_test;
 mod runtime;
 mod sessions;
 #[cfg(test)]
@@ -42,6 +43,7 @@ use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::permissions::{open_state_store, run_permissions_clear, run_permissions_list};
+use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
     SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_show,
@@ -229,6 +231,12 @@ enum Command {
         #[arg(long, global = true)]
         state_db: Option<PathBuf>,
     },
+    /// Inspect and validate out-of-process plugins.
+    Plugin {
+        /// Plugin subcommand action.
+        #[command(subcommand)]
+        action: PluginCommand,
+    },
     /// Run the multi-turn agent loop and stream output.
     Run(RunArgs),
     /// Manage persisted conversation sessions.
@@ -289,6 +297,12 @@ enum SessionsCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum PluginCommand {
+    /// Run protocol conformance checks against a plugin executable or configured plugin name.
+    Test(PluginTestArgs),
+}
+
+#[derive(Debug, Subcommand)]
 enum PermissionsCommand {
     /// List persisted tool permission allowlist rules.
     List {
@@ -334,6 +348,7 @@ pub async fn run() -> Result<()> {
             | Command::Doctor(_)
             | Command::Mcp { .. }
             | Command::Permissions { .. }
+            | Command::Plugin { .. }
             | Command::Run(_)
             | Command::Sessions { .. },
         ) => logging::LogMode::Headless,
@@ -352,6 +367,9 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Permissions { action, state_db }) => {
             run_permissions_command(action, state_db, std::io::stdout())
         }
+        Some(Command::Plugin { action }) => match action {
+            PluginCommand::Test(args) => run_plugin_test(args, std::io::stdout()).await,
+        },
         Some(Command::Run(args)) => run_headless(args).await,
         Some(Command::Sessions { action, session_db }) => {
             run_sessions_command(action, session_db, std::io::stdout())
@@ -473,8 +491,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, McpCommand, PermissionsCommand, RunArgs, SessionArgs, SessionShowArgs,
-        SessionsCommand, run_sessions_command,
+        Cli, Command, McpCommand, PermissionsCommand, PluginCommand, RunArgs, SessionArgs,
+        SessionShowArgs, SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -653,6 +671,10 @@ mod tests {
         let cases: &[(&str, &[&str])] = &[
             ("acp --fork", &["ox", "acp", "--fork"]),
             ("acp --session", &["ox", "acp", "--session", "abc"]),
+            (
+                "plugin test --timeout-ms 0",
+                &["ox", "plugin", "test", "demo", "--timeout-ms", "0"],
+            ),
             (
                 "run --max-turns 0",
                 &["ox", "run", "-p", "hi", "--max-turns", "0"],
@@ -948,5 +970,57 @@ mod tests {
         assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
         assert!(full.json);
         assert_eq!(full.trace_limit, 5);
+    }
+
+    #[test]
+    fn cli_parses_plugin_test_flags_and_trailing_args() {
+        let default = Cli::try_parse_from(["ox", "plugin", "test", "demo"])
+            .expect("parse default plugin test");
+        assert!(matches!(
+            default.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Test(ref args),
+            }) if args.target == "demo"
+                && args.args.is_empty()
+                && args.config.is_none()
+                && args.timeout_ms == 5_000
+                && args.plugin_config.is_none()
+                && !args.json
+        ));
+
+        let full = Cli::try_parse_from([
+            "ox",
+            "plugin",
+            "test",
+            "/usr/local/bin/demo-plugin",
+            "--config",
+            "/tmp/ox.toml",
+            "--timeout-ms",
+            "1500",
+            "--plugin-config",
+            r#"{"mode":"strict"}"#,
+            "--json",
+            "--",
+            "--serve",
+            "--port",
+            "8080",
+        ])
+        .expect("parse full plugin test");
+        assert!(matches!(
+            full.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Test(ref args),
+            }) if args.target == "/usr/local/bin/demo-plugin"
+                && args.args == vec!["--serve", "--port", "8080"]
+                && args.config == Some(PathBuf::from("/tmp/ox.toml"))
+                && args.timeout_ms == 1_500
+                && args.plugin_config.as_deref() == Some(r#"{"mode":"strict"}"#)
+                && args.json
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "plugin", "test"]).is_err(),
+            "missing plugin test target must fail"
+        );
     }
 }

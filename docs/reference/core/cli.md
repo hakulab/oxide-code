@@ -114,6 +114,12 @@ Inspects and clears persisted tool permission allowlist rules stored in `$XDG_ST
 - `ox permissions list [--session <id> | --project <path>] [--tool <name>] [--json]`: List persisted allowlist rules as tab-separated `<id>\t<scope>\t<tool>\t<pattern>` lines, or as formatted JSON with `--json`.
 - `ox permissions clear <--session <id> | --project <path> | --all> [--tool <name>]`: Delete persisted allowlist rules matching the requested scope and optional tool filter.
 
+### `ox plugin`
+
+Inspects and validates out-of-process stdio JSON-RPC plugins.
+
+- `ox plugin test <target> [-- <args>...] [--config <path>] [--timeout-ms <ms>] [--plugin-config <json>] [--json]`: Run offline protocol conformance checks against a plugin executable, configured `[[plugins]]` name, or official plugin name (see [Plugin Protocol conformance harness](../extensions/plugin-protocol.md#conformance-test-harness-ox-plugin-test)).
+
 ## Session Database Path
 
 By default, `ox chat`, `ox run`, and `ox sessions` resolve the SQLite database path in this order:

@@ -210,6 +210,16 @@ impl PluginTransport {
         }
     }
 
+    pub(super) fn send_notification(&self, method: &str, params: Value) -> Result<(), PluginError> {
+        let notification = ox_jsonrpc::Notification::new(method, params);
+        let bytes = frame_message(&notification)?;
+        if enqueue_bytes(&self.writer_tx, bytes) {
+            Ok(())
+        } else {
+            Err(PluginError::Closed)
+        }
+    }
+
     pub(super) async fn shutdown_child(&self) {
         fail_all_pending(&self.pending, PluginError::Closed);
         *crate::lock_unpoisoned(&self.writer_tx) = None;

@@ -50,7 +50,7 @@ config = { mode = "strict", retries = 3 }
 
 ### `initialize`
 
-Sent immediately after spawning the plugin. The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted), and `state_db_path` is included when the host uses a file-backed SQLite state database. The plugin responds with its `PluginManifest`.
+Sent immediately after spawning the plugin. The host advertises its preferred `protocol_version`, all `supported_protocol_versions`, and `capabilities` (`cancellation` and the standardized `host_callbacks` methods it handles). The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted), and `state_db_path` is included when the host uses a file-backed SQLite state database. The plugin responds with its `PluginManifest`.
 
 Request:
 
@@ -61,6 +61,19 @@ Request:
   "method": "initialize",
   "params": {
     "protocol_version": 1,
+    "supported_protocol_versions": [1],
+    "capabilities": {
+      "cancellation": true,
+      "host_callbacks": [
+        "host/ask_permission",
+        "host/complete",
+        "host/emit_hint",
+        "host/invoke_tool",
+        "host/list_peers",
+        "host/log",
+        "host/send_message"
+      ]
+    },
     "config": { "mode": "strict" },
     "state_db_path": "/home/user/.local/state/ox/state.db"
   }
@@ -76,6 +89,12 @@ Response:
   "result": {
     "name": "example",
     "version": "0.1.0",
+    "protocol_version": 1,
+    "capabilities": {
+      "cancellation": true,
+      "dynamic_commands": true,
+      "dynamic_prompt_sections": false
+    },
     "tools": [
       {
         "name": "example_tool",
@@ -124,6 +143,16 @@ Each entry in `tools` accepts these optional fields:
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
 The TUI registers each manifest `commands` entry canonically as `/<plugin>:<name>` (collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name). Entries whose normalized command name already contains `:` are registered as declared without adding a second prefix. When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also registers `/<name>` as a convenience alias. Collisions disable the bare alias and emit a startup warning directing users to `/<plugin>:<name>`. Regardless of whether the user invokes the qualified name or the bare alias, `command/invoke` receives the raw `name` declared in the manifest.
+
+#### Protocol Version and Capability Negotiation
+
+During `initialize`, the host resolves a shared protocol version from the plugin's `PluginManifest`:
+
+1. If `protocol_version` is present, the host accepts it when listed in `SUPPORTED_PROTOCOL_VERSIONS` and rejects startup otherwise.
+2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
+3. Otherwise, the manifest is treated as a legacy v1 plugin (`[1]`) and accepted whenever the host supports v1.
+
+On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, and `capabilities.dynamic_prompt_sections`) default to `false` when omitted.
 
 ### `shutdown`
 
@@ -199,6 +228,36 @@ When a caller cancels an in-flight request (on user interrupt, dropped future, o
 ```
 
 Plugins should abort any in-flight work associated with `id` when practical. A plugin that honors cancellation may reply with JSON-RPC error code `-32800` (`RequestCancelled`) or omit a response for that `id`. The host keeps the connection open after cancellation or timeout and discards any late response matching the cancelled `id`.
+
+## Wire Compatibility and Schema Diff Gate
+
+Within protocol v1, all wire DTOs in `ox-protocol` follow strict additive-evolution rules:
+
+- Unknown fields are ignored during deserialization (`deny_unknown_fields` is prohibited on wire DTOs).
+- Additive changes (new optional fields with defaults, new enum or tagged-union variants, and widening a field to nullable) are permitted within v1.
+- Breaking changes (removing a DTO, property, enum value, or discriminator, making an optional property required, narrowing a property type, or introducing `additionalProperties: false`) are rejected by the golden schema test in `ox-protocol` (`crates/ox-protocol/schemas/v1/wire-schema.json`).
+
+Run `cargo test -p ox-protocol` to check compatibility against the committed v1 golden schema. After an additive wire DTO change, refresh the golden file with:
+
+```bash
+UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
+```
+
+## Conformance Test Harness (`ox plugin test`)
+
+Validate any out-of-process plugin executable or configured plugin name offline with:
+
+```bash
+ox plugin test <TARGET> [-- <ARGS>...] [--config <PATH>] [--timeout-ms <MS>] [--plugin-config <JSON>] [--json]
+```
+
+Target resolution checks, in order:
+
+1. Direct invocation when trailing `-- <ARGS>...` are passed or `<TARGET>` contains `/` (or is an absolute path).
+2. A matching `[[plugins]]` entry in `--config` (or the default `config.toml`), falling back to the official plugin binary when `command` is omitted.
+3. Official plugin names (such as `tools`, `compaction`, `guard`, `mcp`, `stats`, `memory`) and executables on `PATH` or adjacent to `ox`.
+
+The harness stubs all seven `host/*` callbacks deterministically (no live network or LLM calls) and runs ten checks in order: `initialize`, `capability:tools`, `capability:commands`, `capability:hooks`, `capability:prompt_sections`, `capability:attachment_converter`, `capability:compaction`, `malformed_request` (`-32601`, `-32602`, and liveness), `cancellation` (`$/cancelRequest` tolerance and follow-up ping), and `shutdown`. Exit status is `0` when zero checks fail and non-zero otherwise. Pass `--json` to emit a structured JSON report to stdout.
 
 [attachment-convert]: plugin-methods.md#attachmentconvert
 [command-invoke]: plugin-methods.md#commandinvoke

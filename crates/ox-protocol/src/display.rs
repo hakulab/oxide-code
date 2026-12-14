@@ -16,6 +16,7 @@ pub const MAX_SUMMARY_CHARS: usize = 120;
 
 /// Structured presentation metadata returned alongside a tool's model-facing text output.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ToolDisplay {
     /// Optional single-line header summary identifying the target of the tool call.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -78,6 +79,7 @@ impl ToolDisplay {
 
 /// Key-value pair rendered inside [`DisplayBlock::Fields`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct DisplayField {
     /// Field label.
     pub key: String,
@@ -87,6 +89,7 @@ pub struct DisplayField {
 
 /// Semantic content block inside [`ToolDisplay`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum DisplayBlock {
     /// Syntax-highlighted source or structured text snippet.

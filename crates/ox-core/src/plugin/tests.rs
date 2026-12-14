@@ -1529,3 +1529,138 @@ impl HostCallback for ReentrantCallback {
         }
     }
 }
+
+#[tokio::test]
+async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
+    let captured = Arc::new(StdMutex::new(None));
+    let captured_ref = Arc::clone(&captured);
+
+    let mut manifest = test_manifest("caps");
+    manifest.protocol_version = Some(PROTOCOL_VERSION);
+    manifest.capabilities = PluginCapabilities {
+        cancellation: true,
+        dynamic_commands: true,
+        dynamic_prompt_sections: false,
+    };
+    let reply_manifest = manifest.clone();
+
+    let client = ScriptedPlugin::new(manifest)
+        .on_request("initialize", move |params| {
+            *captured_ref.lock().unwrap() = Some(params);
+            ScriptedReply::Result(serde_json::to_value(&reply_manifest).unwrap())
+        })
+        .connect()
+        .await
+        .unwrap();
+
+    let init_params: InitializeParams =
+        serde_json::from_value(captured.lock().unwrap().clone().unwrap()).unwrap();
+    assert_eq!(init_params.protocol_version, PROTOCOL_VERSION);
+    assert_eq!(
+        init_params.supported_protocol_versions,
+        SUPPORTED_PROTOCOL_VERSIONS
+    );
+    assert_eq!(init_params.capabilities, HostCapabilities::v1_default());
+    assert_eq!(
+        client.negotiated_protocol(),
+        &NegotiatedProtocol {
+            version: PROTOCOL_VERSION,
+            capabilities: PluginCapabilities {
+                cancellation: true,
+                dynamic_commands: true,
+                dynamic_prompt_sections: false,
+            },
+        }
+    );
+
+    let mut incompatible = test_manifest("future");
+    incompatible.protocol_version = Some(99);
+    let err = ScriptedPlugin::new(incompatible)
+        .connect()
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            PluginError::IncompatibleProtocol(ProtocolVersionMismatch {
+                ref host_versions,
+                ref plugin_versions,
+            }) if host_versions == SUPPORTED_PROTOCOL_VERSIONS && plugin_versions == &[99]
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+#[tokio::test]
+async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (server_read, mut server_write) = tokio::io::split(server_io);
+    let seen_notifications = Arc::new(StdMutex::new(Vec::new()));
+    let seen_notifications_ref = Arc::clone(&seen_notifications);
+
+    let manifest = test_manifest("raw");
+    tokio::spawn(async move {
+        let mut reader = tokio::io::BufReader::new(server_read);
+        while let Ok(Some(line)) = ox_jsonrpc::read_line(&mut reader).await {
+            let req = ox_jsonrpc::parse_request(&line).expect("parse request");
+            let params = req.params.unwrap_or(Value::Null);
+            match (req.id, req.method.as_str()) {
+                (Some(id), "initialize") => {
+                    let resp = ox_jsonrpc::Response::ok(
+                        id,
+                        serde_json::to_value(&manifest).expect("serialize manifest"),
+                    );
+                    ox_jsonrpc::write_message(&mut server_write, &resp)
+                        .await
+                        .expect("write init response");
+                }
+                (Some(id), "custom/echo") => {
+                    let resp = ox_jsonrpc::Response::ok(id, params);
+                    ox_jsonrpc::write_message(&mut server_write, &resp)
+                        .await
+                        .expect("write echo response");
+                }
+                (None, method) => {
+                    seen_notifications_ref
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), params));
+                }
+                (Some(id), method) => {
+                    let resp = ox_jsonrpc::Response::err(id, RpcError::method_not_found(method));
+                    ox_jsonrpc::write_message(&mut server_write, &resp)
+                        .await
+                        .expect("write error response");
+                }
+            }
+        }
+    });
+
+    let client = PluginClient::from_io(
+        client_read,
+        client_write,
+        Value::Null,
+        Duration::from_secs(2),
+        Arc::new(NoopHostCallback),
+    )
+    .await
+    .unwrap();
+
+    client
+        .notify(CANCEL_REQUEST_METHOD, json!({ "id": 42 }))
+        .unwrap();
+    let echoed = client
+        .call_raw(
+            "custom/echo",
+            json!({ "ok": true }),
+            Some(Duration::from_secs(2)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(echoed, json!({ "ok": true }));
+    assert_eq!(
+        *seen_notifications.lock().unwrap(),
+        vec![(CANCEL_REQUEST_METHOD.to_owned(), json!({ "id": 42 }))]
+    );
+}

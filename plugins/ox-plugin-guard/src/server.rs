@@ -143,6 +143,9 @@ fn handle_initialize(
     let manifest = PluginManifest {
         name: PLUGIN_NAME.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
+        supported_protocol_versions: Vec::new(),
+        capabilities: ox_protocol::plugin::PluginCapabilities::default(),
         tools: Vec::new(),
         commands: Vec::new(),
         hooks: active_config.subscriptions(),

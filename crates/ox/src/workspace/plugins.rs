@@ -93,6 +93,13 @@ struct PluginDiscoveryContext<'a> {
     xdg_config_home: Option<&'a Path>,
 }
 
+pub(crate) fn resolve_official_plugin_binary(name: &str) -> Option<PathBuf> {
+    let spec = OFFICIAL_PLUGINS
+        .iter()
+        .find(|spec| spec.name == name || spec.binary == name)?;
+    ox_core::plugin::resolve_plugin_binary(spec.binary)
+}
+
 pub(crate) fn resolve_effective_plugins(
     configured: &[PluginConfig],
     workdir: &Path,
@@ -206,7 +213,7 @@ fn resolve_effective_plugins_with_ctx(
     effective
 }
 
-fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
+pub(crate) fn fold_configured_plugins(configured: &[PluginConfig]) -> Vec<PluginConfig> {
     let mut folded: Vec<PluginConfig> = Vec::with_capacity(configured.len());
     for cfg in configured {
         if let Some(existing) = folded.iter_mut().find(|entry| entry.name == cfg.name) {
@@ -1136,6 +1143,9 @@ mod tests {
             ScriptedPlugin::new(PluginManifest {
                 name: "dyn".into(),
                 version: "0.1.0".into(),
+                protocol_version: None,
+                supported_protocol_versions: Vec::new(),
+                capabilities: ox_core::plugin::PluginCapabilities::default(),
                 tools: Vec::new(),
                 commands: Vec::new(),
                 hooks: Vec::new(),
@@ -1168,6 +1178,9 @@ mod tests {
             ScriptedPlugin::new(PluginManifest {
                 name: "static".into(),
                 version: "0.1.0".into(),
+                protocol_version: None,
+                supported_protocol_versions: Vec::new(),
+                capabilities: ox_core::plugin::PluginCapabilities::default(),
                 tools: Vec::new(),
                 commands: Vec::new(),
                 hooks: Vec::new(),

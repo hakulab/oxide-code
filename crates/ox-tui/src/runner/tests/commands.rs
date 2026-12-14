@@ -958,6 +958,9 @@ async fn mock_command_plugin(
     let manifest = PluginManifest {
         name: name.into(),
         version: "0.1.0".into(),
+        protocol_version: None,
+        supported_protocol_versions: Vec::new(),
+        capabilities: ox_core::plugin::PluginCapabilities::default(),
         tools: Vec::new(),
         commands: vec![PluginCommand {
             name: command.into(),

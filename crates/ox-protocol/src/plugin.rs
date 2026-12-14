@@ -14,6 +14,9 @@ use serde_json::Value;
 /// Plugin protocol version negotiated during `initialize`.
 pub const PROTOCOL_VERSION: u32 = 1;
 
+/// All plugin protocol versions supported by this host build.
+pub const SUPPORTED_PROTOCOL_VERSIONS: &[u32] = &[PROTOCOL_VERSION];
+
 /// Environment variable injected into plugin subprocesses with the active SQLite state DB path.
 pub const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
 
@@ -43,6 +46,7 @@ pub const HOST_METHOD_LIST_PEERS: &str = "host/list_peers";
 
 /// Wire-neutral reasoning effort level requested from a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
     /// Disable reasoning / thinking.
@@ -93,6 +97,7 @@ impl FromStr for ReasoningEffort {
 
 /// Input media modality accepted by a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum InputModality {
     /// Plain text input.
@@ -109,6 +114,7 @@ pub enum InputModality {
 
 /// Lifecycle event at which a command or plugin hook executes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub enum HookEvent {
     /// Fired when an agent session starts.
     SessionStart,
@@ -136,6 +142,7 @@ pub enum HookEvent {
 
 /// Kind of interactive input wait reported on [`HookEvent::PromptWait`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PromptWaitKind {
     /// Agent finished a turn and the composer is idle awaiting the next user prompt.
@@ -146,6 +153,7 @@ pub enum PromptWaitKind {
 
 /// Decision returned by a permission hook or fallback permission handler.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionDecision {
     /// Allow the tool call to proceed without prompting.
@@ -161,6 +169,7 @@ pub enum PermissionDecision {
 /// Honored on [`HookEvent::UserPromptSubmit`], [`HookEvent::PreToolUse`],
 /// [`HookEvent::PermissionRequest`], and [`HookEvent::Stop`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HookErrorPolicy {
     /// Fail open and allow the operation to proceed (default).
@@ -172,6 +181,7 @@ pub enum HookErrorPolicy {
 
 /// Optional structured output parsed from a hook's stdout JSON or `hook/invoke` response.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct HookSpecificOutput {
     /// Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`]).
@@ -186,6 +196,7 @@ pub struct HookSpecificOutput {
 
 /// A single named section within a system prompt.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PromptSection {
     /// Stable section identifier (for example `identity`, `tools`, `skills`, `instructions`).
     pub name: String,
@@ -205,6 +216,7 @@ impl PromptSection {
 
 /// Wire-neutral declaration of a tool advertised by a plugin or exposed to the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ToolDefinition {
     /// Unique tool name.
     pub name: String,
@@ -222,6 +234,7 @@ pub struct ToolDefinition {
 
 /// Configuration for a single long-lived stdio JSON-RPC plugin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginConfig {
     /// Human-readable plugin name.
     pub name: String,
@@ -261,6 +274,7 @@ impl PluginConfig {
 
 /// Argument declaration for a plugin-provided slash command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginCommandArg {
     /// Argument name.
     pub name: String,
@@ -274,6 +288,7 @@ pub struct PluginCommandArg {
 
 /// Slash command advertised by a plugin in its [`PluginManifest`] or via `command/list`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginCommand {
     /// Command name (without leading slash).
     pub name: String,
@@ -287,8 +302,32 @@ pub struct PluginCommand {
     pub arguments: Vec<PluginCommandArg>,
 }
 
+/// Result returned by a plugin in response to `command/list`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct CommandListResult {
+    /// Slash commands currently provided by the plugin.
+    #[serde(default)]
+    pub commands: Vec<PluginCommand>,
+}
+
+/// Parameters sent to a plugin when invoking a slash command via `command/invoke`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct CommandInvokeParams {
+    /// Command name (without leading slash).
+    pub name: String,
+    /// Raw argument string supplied after the command name.
+    #[serde(default)]
+    pub args: String,
+    /// Runtime session and frontend render context.
+    #[serde(default)]
+    pub context: PluginCommandContext,
+}
+
 /// How the host should present or handle output returned by `command/invoke`.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum PluginCommandOutputMode {
     /// Render the output as a Markdown message in the transcript.
@@ -302,6 +341,7 @@ pub enum PluginCommandOutputMode {
 
 /// Snapshot of the active session's context window utilization and message breakdown.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct SessionContextSnapshot {
     /// Active wire model identifier.
     pub model: String,
@@ -388,6 +428,7 @@ pub struct SessionContextSnapshot {
 
 /// Runtime context passed to a plugin when invoking a slash command via `command/invoke`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginCommandContext {
     /// Path to the host's SQLite state database, when backed by a file on disk.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -414,6 +455,7 @@ pub struct PluginCommandContext {
 
 /// Rendered output returned by a plugin in response to `command/invoke`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginCommandOutput {
     /// Rendered prompt or text returned by the command.
     pub content: String,
@@ -430,6 +472,7 @@ pub struct PluginCommandOutput {
 
 /// Lifecycle hook subscription advertised by a plugin in its [`PluginManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginHookSubscription {
     /// Lifecycle event that triggers this hook.
     pub event: HookEvent,
@@ -444,6 +487,7 @@ pub struct PluginHookSubscription {
 
 /// Result returned by a plugin in response to `hook/invoke`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct PluginHookResult {
     /// When `true`, blocks the operation with [`Self::reason`].
@@ -462,6 +506,7 @@ pub struct PluginHookResult {
 
 /// Parameters sent to a plugin when querying dynamic system prompt sections via `prompt/sections`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PromptSectionsParams {
     /// Optional working directory for the current session.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -471,8 +516,18 @@ pub struct PromptSectionsParams {
     pub trusted: Option<bool>,
 }
 
+/// Result returned by a plugin in response to `prompt/sections`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PromptSectionsResult {
+    /// Dynamic system prompt sections returned by the plugin.
+    #[serde(default)]
+    pub sections: Vec<PromptSection>,
+}
+
 /// Parameters sent to a plugin when converting an attachment via `attachment/convert`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct AttachmentConvertParams {
     /// MIME media type of the input attachment (for example `application/pdf`).
     pub media_type: String,
@@ -490,8 +545,25 @@ pub struct AttachmentConvertParams {
     pub target_modalities: Vec<InputModality>,
 }
 
+/// Result returned by a plugin in response to `attachment/convert`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(bound(deserialize = "B: Deserialize<'de>"))]
+pub struct AttachmentConvertResult<B = Value> {
+    /// Wire-neutral content blocks replacing the unsupported attachment.
+    #[serde(default)]
+    pub blocks: Vec<B>,
+}
+
+impl<B> Default for AttachmentConvertResult<B> {
+    fn default() -> Self {
+        Self { blocks: Vec::new() }
+    }
+}
+
 /// Contextual TUI hint advertised by a plugin in its [`PluginManifest`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginHint {
     /// Stable identifier used for rate limiting and dismissal persistence.
     pub id: String,
@@ -504,6 +576,7 @@ pub struct PluginHint {
 
 /// Parameters sent to a compaction plugin via `compaction/compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct CompactionRpcParams<M = Value> {
     /// Older conversation messages selected for summarization.
     pub messages: Vec<M>,
@@ -546,6 +619,7 @@ pub struct CompactionRpcParams<M = Value> {
 
 /// Result returned by a compaction plugin in response to `compaction/compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct CompactionRpcResult {
     /// Summarized conversation body replacing the compacted prefix.
     pub summary: String,
@@ -553,6 +627,7 @@ pub struct CompactionRpcResult {
 
 /// Parameters for the `tool/call` host request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ToolCallParams {
     /// Tool name.
     pub name: String,
@@ -577,6 +652,7 @@ fn default_tool_arguments() -> Value {
 
 /// Result payload for the `tool/call` host request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ToolCallResult {
     /// Text output returned to the model.
     pub content: String,
@@ -588,13 +664,105 @@ pub struct ToolCallResult {
     pub display: Option<Value>,
 }
 
+/// Host-side capabilities advertised to a plugin during `initialize`.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct HostCapabilities {
+    /// Whether the host sends `$/cancelRequest` notifications for cancelled in-flight RPCs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellation: bool,
+    /// Standardized `host/*` callback methods handled by the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_callbacks: Vec<String>,
+}
+
+impl HostCapabilities {
+    /// Returns the default v1 host capabilities supported by `ox-core`.
+    pub fn v1_default() -> Self {
+        Self {
+            cancellation: true,
+            host_callbacks: vec![
+                HOST_METHOD_ASK_PERMISSION.to_owned(),
+                HOST_METHOD_COMPLETE.to_owned(),
+                HOST_METHOD_EMIT_HINT.to_owned(),
+                HOST_METHOD_INVOKE_TOOL.to_owned(),
+                HOST_METHOD_LIST_PEERS.to_owned(),
+                HOST_METHOD_LOG.to_owned(),
+                HOST_METHOD_SEND_MESSAGE.to_owned(),
+            ],
+        }
+    }
+
+    /// Returns `true` when no capabilities are advertised.
+    pub fn is_empty(&self) -> bool {
+        !self.cancellation && self.host_callbacks.is_empty()
+    }
+}
+
+/// Parameters sent by the host in the `initialize` handshake request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct InitializeParams {
+    /// Preferred plugin protocol version proposed by the host (defaults to `1`).
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: u32,
+    /// All plugin protocol versions supported by the host.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_protocol_versions: Vec<u32>,
+    /// Host capabilities advertised to the plugin during handshake.
+    #[serde(default, skip_serializing_if = "HostCapabilities::is_empty")]
+    pub capabilities: HostCapabilities,
+    /// Opaque plugin configuration forwarded verbatim from `[[plugins]].config`.
+    #[serde(default)]
+    pub config: Value,
+    /// Optional path to the host's SQLite state database.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_db_path: Option<PathBuf>,
+}
+
+const fn default_protocol_version() -> u32 {
+    PROTOCOL_VERSION
+}
+
+/// Optional plugin-side protocol capabilities advertised in [`PluginManifest`].
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PluginCapabilities {
+    /// Whether the plugin honors `$/cancelRequest` notifications.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancellation: bool,
+    /// Whether the plugin implements dynamic `command/list` queries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_commands: bool,
+    /// Whether the plugin implements dynamic `prompt/sections` queries.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_prompt_sections: bool,
+}
+
+impl PluginCapabilities {
+    /// Returns `true` when no optional capabilities are advertised.
+    pub const fn is_empty(&self) -> bool {
+        !self.cancellation && !self.dynamic_commands && !self.dynamic_prompt_sections
+    }
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginManifest {
     /// Plugin identifier.
     pub name: String,
     /// Semantic version string reported by the plugin.
     pub version: String,
+    /// Protocol version explicitly selected by the plugin, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<u32>,
+    /// All protocol versions supported by the plugin, when not pinning a single version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub supported_protocol_versions: Vec<u32>,
+    /// Optional protocol capabilities advertised by the plugin.
+    #[serde(default, skip_serializing_if = "PluginCapabilities::is_empty")]
+    pub capabilities: PluginCapabilities,
     /// Tools provided by the plugin.
     #[serde(default)]
     pub tools: Vec<ToolDefinition>,
@@ -619,8 +787,89 @@ pub struct PluginManifest {
     pub compaction: bool,
 }
 
+/// Protocol version and capability set agreed upon during `initialize`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NegotiatedProtocol {
+    /// Negotiated protocol version.
+    pub version: u32,
+    /// Plugin capabilities advertised in the manifest.
+    pub capabilities: PluginCapabilities,
+}
+
+/// Error returned when the host and plugin share no compatible protocol version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProtocolVersionMismatch {
+    /// Protocol versions supported by the host.
+    pub host_versions: Vec<u32>,
+    /// Protocol versions advertised by the plugin.
+    pub plugin_versions: Vec<u32>,
+}
+
+impl fmt::Display for ProtocolVersionMismatch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "incompatible plugin protocol version: host supports {:?}, plugin supports {:?}",
+            self.host_versions, self.plugin_versions
+        )
+    }
+}
+
+impl std::error::Error for ProtocolVersionMismatch {}
+
+const LEGACY_PROTOCOL_VERSION: u32 = 1;
+
+/// Negotiates a shared protocol version and capability set between the host and a plugin manifest.
+///
+/// Resolution order:
+/// 1. If [`PluginManifest::protocol_version`] is `Some(v)`, accepts `v` when present in
+///    `host_versions` and rejects otherwise.
+/// 2. Else if [`PluginManifest::supported_protocol_versions`] is non-empty, picks the highest
+///    version common to both lists and rejects if disjoint.
+/// 3. Else treats the manifest as a legacy v1 plugin (`[1]`), accepting `1` when supported by
+///    `host_versions`.
+pub fn negotiate_protocol(
+    host_versions: &[u32],
+    manifest: &PluginManifest,
+) -> Result<NegotiatedProtocol, ProtocolVersionMismatch> {
+    let version = if let Some(v) = manifest.protocol_version {
+        if host_versions.contains(&v) {
+            v
+        } else {
+            return Err(ProtocolVersionMismatch {
+                host_versions: host_versions.to_vec(),
+                plugin_versions: vec![v],
+            });
+        }
+    } else if !manifest.supported_protocol_versions.is_empty() {
+        manifest
+            .supported_protocol_versions
+            .iter()
+            .copied()
+            .filter(|v| host_versions.contains(v))
+            .max()
+            .ok_or_else(|| ProtocolVersionMismatch {
+                host_versions: host_versions.to_vec(),
+                plugin_versions: manifest.supported_protocol_versions.clone(),
+            })?
+    } else if host_versions.contains(&LEGACY_PROTOCOL_VERSION) {
+        LEGACY_PROTOCOL_VERSION
+    } else {
+        return Err(ProtocolVersionMismatch {
+            host_versions: host_versions.to_vec(),
+            plugin_versions: vec![LEGACY_PROTOCOL_VERSION],
+        });
+    };
+
+    Ok(NegotiatedProtocol {
+        version,
+        capabilities: manifest.capabilities.clone(),
+    })
+}
+
 /// Log severity for standardized `host/log` callbacks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum HostLogLevel {
     /// Very fine-grained diagnostic trace output.
@@ -637,6 +886,7 @@ pub enum HostLogLevel {
 
 /// Parameters for the standardized `host/log` callback request or notification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostLogParams {
     /// Severity level of the log entry.
     pub level: HostLogLevel,
@@ -649,6 +899,7 @@ pub struct HostLogParams {
 
 /// Parameters for the standardized `host/ask_permission` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostAskPermissionParams {
     /// Name of the tool requesting permission.
     pub tool_name: String,
@@ -661,6 +912,7 @@ pub struct HostAskPermissionParams {
 
 /// Result returned by the host for a `host/ask_permission` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostAskPermissionResult {
     /// Permission decision rendered by the host.
     pub decision: PermissionDecision,
@@ -671,6 +923,7 @@ pub struct HostAskPermissionResult {
 
 /// Parameters for the standardized `host/invoke_tool` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostInvokeToolParams {
     /// Name of the registered host tool to invoke.
     pub name: String,
@@ -680,6 +933,7 @@ pub struct HostInvokeToolParams {
 
 /// Result returned by the host for a `host/invoke_tool` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostInvokeToolResult {
     /// Text output returned by the tool.
     pub content: String,
@@ -690,6 +944,7 @@ pub struct HostInvokeToolResult {
 
 /// Parameters for the standardized `host/complete` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostCompleteParams {
     /// User prompt sent to the model.
     pub prompt: String,
@@ -712,6 +967,7 @@ pub struct HostCompleteParams {
 
 /// Result returned by the host for a `host/complete` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostCompleteResult {
     /// Text generated by the model.
     pub content: String,
@@ -719,6 +975,7 @@ pub struct HostCompleteResult {
 
 /// Parameters for the standardized `host/send_message` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostSendMessageParams {
     /// Target peer identifier, or `"*"` to broadcast to all peers other than the sender.
     pub to: String,
@@ -731,6 +988,7 @@ pub struct HostSendMessageParams {
 
 /// Result returned by the host for a `host/send_message` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostSendMessageResult {
     /// Peer identifiers that received the message.
     pub delivered_to: Vec<String>,
@@ -738,10 +996,12 @@ pub struct HostSendMessageResult {
 
 /// Parameters for the standardized `host/list_peers` callback request.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostListPeersParams {}
 
 /// Result returned by the host for a `host/list_peers` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostListPeersResult {
     /// Registered peer identifiers in deterministic sorted order.
     pub peers: Vec<String>,

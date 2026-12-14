@@ -16,23 +16,25 @@ use async_trait::async_trait;
 pub use ox_jsonrpc::{
     INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
 };
-use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
 pub use self::protocol::{
-    AttachmentConvertParams, CANCEL_REQUEST_METHOD, CancelRequestParams, CompactionRpcParams,
-    CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
-    HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS,
-    HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult,
+    AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
+    CommandInvokeParams, CommandListResult, CompactionRpcParams, CompactionRpcResult,
+    DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
+    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
+    HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult, HostCapabilities,
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
     HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
-    HostSendMessageParams, HostSendMessageResult, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, ReasoningEffort,
-    SessionContextSnapshot, ToolCallParams, ToolCallResult, ToolDefinition,
+    HostSendMessageParams, HostSendMessageResult, InitializeParams, NegotiatedProtocol,
+    OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginError,
+    PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
+    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, ToolCallParams, ToolCallResult,
+    ToolDefinition, negotiate_protocol,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -116,6 +118,7 @@ struct PluginInitOptions<'a> {
 /// Long-lived bidirectional NDJSON JSON-RPC 2.0 client for a single plugin subprocess.
 pub struct PluginClient {
     manifest: PluginManifest,
+    negotiated: NegotiatedProtocol,
     timeout: Option<Duration>,
     next_id: AtomicU64,
     transport: PluginTransport,
@@ -125,6 +128,7 @@ impl fmt::Debug for PluginClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PluginClient")
             .field("manifest", &self.manifest)
+            .field("negotiated", &self.negotiated)
             .field("timeout", &self.timeout)
             .finish_non_exhaustive()
     }
@@ -186,15 +190,13 @@ impl PluginClient {
             options.plugin_config
         };
 
-        let mut init_params = json!({
-            "protocol_version": PROTOCOL_VERSION,
-            "config": plugin_config,
-        });
-        if let Some(path) = options.state_db_path
-            && let Some(obj) = init_params.as_object_mut()
-        {
-            obj.insert("state_db_path".into(), json!(path));
-        }
+        let init_params = serde_json::to_value(InitializeParams {
+            protocol_version: PROTOCOL_VERSION,
+            supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
+            capabilities: HostCapabilities::v1_default(),
+            config: plugin_config,
+            state_db_path: options.state_db_path.map(Path::to_path_buf),
+        })?;
 
         let init_result = transport
             .send_request(RpcCall {
@@ -206,9 +208,17 @@ impl PluginClient {
             })
             .await?;
         let manifest: PluginManifest = serde_json::from_value(init_result)?;
+        let negotiated = match negotiate_protocol(SUPPORTED_PROTOCOL_VERSIONS, &manifest) {
+            Ok(negotiated) => negotiated,
+            Err(err) => {
+                transport.shutdown_child().await;
+                return Err(PluginError::IncompatibleProtocol(err));
+            }
+        };
 
         Ok(Self {
             manifest,
+            negotiated,
             timeout: options.timeout,
             next_id: AtomicU64::new(2),
             transport,
@@ -218,6 +228,36 @@ impl PluginClient {
     /// Returns the [`PluginManifest`] advertised by the plugin during `initialize`.
     pub fn manifest(&self) -> &PluginManifest {
         &self.manifest
+    }
+
+    /// Returns the protocol version and capabilities negotiated during `initialize`.
+    pub fn negotiated_protocol(&self) -> &NegotiatedProtocol {
+        &self.negotiated
+    }
+
+    /// Sends an arbitrary JSON-RPC request to the plugin with an optional per-call timeout
+    /// override.
+    pub async fn call_raw(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Option<Duration>,
+    ) -> Result<Value, PluginError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.transport
+            .send_request(RpcCall {
+                id,
+                method,
+                params,
+                timeout: timeout.or(self.timeout),
+                cancel: None,
+            })
+            .await
+    }
+
+    /// Sends an arbitrary JSON-RPC notification (no `id`, no reply expected) to the plugin.
+    pub fn notify(&self, method: &str, params: Value) -> Result<(), PluginError> {
+        self.transport.send_notification(method, params)
     }
 
     /// Invokes a plugin tool via `tool/call` with optional working directory, caller metadata, and
@@ -333,7 +373,7 @@ impl PluginClient {
     ) -> Result<Vec<ContentBlock>, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self.request("attachment/convert", raw_params).await?;
-        let parsed: AttachmentConvertResult = serde_json::from_value(result)?;
+        let parsed: AttachmentConvertResult<ContentBlock> = serde_json::from_value(result)?;
         Ok(parsed.blocks)
     }
 
@@ -583,24 +623,6 @@ pub fn is_executable_file(path: &Path) -> bool {
 
 fn lifecycle_timeout(timeout: Option<Duration>) -> Duration {
     timeout.unwrap_or(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
-}
-
-#[derive(Debug, Deserialize)]
-struct CommandListResult {
-    #[serde(default)]
-    commands: Vec<PluginCommand>,
-}
-
-#[derive(Debug, Deserialize)]
-struct PromptSectionsResult {
-    #[serde(default)]
-    sections: Vec<PromptSection>,
-}
-
-#[derive(Debug, Deserialize)]
-struct AttachmentConvertResult {
-    #[serde(default)]
-    blocks: Vec<ContentBlock>,
 }
 
 #[cfg(test)]
