@@ -19,13 +19,8 @@ use tokio::sync::mpsc;
 
 use super::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
-<<<<<<< HEAD
-    LoopContext, LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
-    prune_injected_peer_mail,
-=======
     LoopContext, LoopControl, PluginCommandOutcome, PluginReloadOutcome, RunnerHost,
-    ShellCommandOutcome,
->>>>>>> 60440ad0 (feat(core,tui,cli): auto-restart crashed plugins with backoff and add /plugin reload)
+    ShellCommandOutcome, prune_injected_peer_mail,
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -907,7 +902,7 @@ pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOu
         app.push_system_message(warning);
     }
 
-    let reloaded = app.plugins().len();
+    let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
     let failed = outcome.failed;
     if reloaded == 0 && failed.is_empty() {
         app.push_system_message("No plugins configured to reload.");

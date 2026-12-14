@@ -67,7 +67,8 @@ pub enum PluginError {
     Closed,
     /// Plugin remained unavailable after repeated restart attempts.
     #[error(
-        "plugin `{plugin}` is unavailable after {attempts} failed restart attempts (run `/plugin reload` to retry): {last_error}"
+        "plugin `{plugin}` is unavailable after {attempts} failed restart {} (run `/plugin reload` to retry): {last_error}",
+        if *attempts == 1 { "attempt" } else { "attempts" }
     )]
     Unavailable {
         /// Plugin name.

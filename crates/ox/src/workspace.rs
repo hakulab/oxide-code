@@ -58,6 +58,16 @@ pub(crate) struct AssembledAgent {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
 }
 
+pub(crate) struct PluginReloadInputs<'a> {
+    pub(crate) old_clients: &'a [Arc<PluginClient>],
+    pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
+    pub(crate) skills: &'a Arc<SkillRegistry>,
+    pub(crate) state_db_path: Option<&'a Path>,
+    pub(crate) explicit_system: Option<&'a str>,
+    pub(crate) permissions: &'a PermissionWiring,
+    pub(crate) mailbox: Option<Arc<AgentMailbox>>,
+}
+
 pub(crate) struct WorkspaceRuntime {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
@@ -207,36 +217,26 @@ impl WorkspaceRuntime {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "reload rewires agent, callback, skills, state DB, system prompt, and permissions in one atomic step"
-    )]
     pub(crate) async fn reload_plugins(
         &self,
         agent: &mut Agent,
-        old_clients: &[Arc<PluginClient>],
-        host_callback: &Arc<WorkspaceHostCallback>,
-        skills: &Arc<SkillRegistry>,
-        state_db_path: Option<&Path>,
-        explicit_system: Option<&str>,
-        permissions: &PermissionWiring,
-        mailbox: Option<Arc<AgentMailbox>>,
+        inputs: PluginReloadInputs<'_>,
     ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
-        shutdown_plugins(old_clients).await;
+        shutdown_plugins(inputs.old_clients).await;
 
         let (clients, failed) = spawn_plugins_best_effort(
             &self.runtime.extensions.plugins,
-            Arc::clone(host_callback),
-            state_db_path,
+            Arc::clone(inputs.host_callback),
+            inputs.state_db_path,
         )
         .await;
 
         let mut hook_runner =
             HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
-        if let Some(store) = permissions.state_store.clone() {
+        if let Some(store) = inputs.permissions.state_store.clone() {
             hook_runner = hook_runner.with_state_store(store);
         }
-        host_callback.set_hooks(hook_runner.clone());
+        inputs.host_callback.set_hooks(hook_runner.clone());
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
@@ -244,7 +244,7 @@ impl WorkspaceRuntime {
             .build_model_resolver(Arc::clone(&self.wire), agent.config().reasoning_effort);
         let (tools, spawner) = build_tool_registry(
             &clients,
-            skills,
+            inputs.skills,
             self.runtime.active_profile.as_ref(),
             SubagentWiring {
                 wire: &self.wire,
@@ -254,14 +254,14 @@ impl WorkspaceRuntime {
                 hooks: &hook_runner,
                 model_resolver,
                 profiles,
-                permission_handler: permissions.handler.clone(),
-                state_store: permissions.state_store.clone(),
-                ephemeral_allowlist: permissions.ephemeral_allowlist.clone(),
-                mailbox,
+                permission_handler: inputs.permissions.handler.clone(),
+                state_store: inputs.permissions.state_store.clone(),
+                ephemeral_allowlist: inputs.permissions.ephemeral_allowlist.clone(),
+                mailbox: inputs.mailbox,
             },
         );
-        host_callback.set_tools(Arc::clone(&tools));
-        host_callback.set_base_spawner(spawner);
+        inputs.host_callback.set_tools(Arc::clone(&tools));
+        inputs.host_callback.set_base_spawner(spawner);
 
         let prompt_sections =
             collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
@@ -271,8 +271,8 @@ impl WorkspaceRuntime {
                 trust: self.trust,
                 model: Some(agent.config().model.clone()),
                 instruction_files: self.runtime.extensions.instruction_files.clone(),
-                explicit_system: explicit_system.map(str::to_owned),
-                skills: Arc::clone(skills),
+                explicit_system: inputs.explicit_system.map(str::to_owned),
+                skills: Arc::clone(inputs.skills),
                 plugin_sections: prompt_sections,
                 prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             });

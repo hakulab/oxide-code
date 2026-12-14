@@ -155,6 +155,7 @@ pub struct PluginClient {
     restart_backoffs: [Duration; MAX_PLUGIN_RESTART_ATTEMPTS],
     slot: StdMutex<TransportSlot>,
     restart_lock: TokioMutex<()>,
+    shutdown: CancellationToken,
 }
 
 impl fmt::Debug for PluginClient {
@@ -224,7 +225,7 @@ impl PluginClient {
         spawn_source: Option<SpawnSource>,
         options: PluginInitOptions<'_>,
     ) -> Result<Self, PluginError> {
-        let (manifest, negotiated) = initialize_transport(&transport, &options).await?;
+        let (manifest, negotiated) = initialize_transport(&transport, &options, None).await?;
 
         Ok(Self {
             manifest,
@@ -239,6 +240,7 @@ impl PluginClient {
                 health: HealthState::Healthy,
             }),
             restart_lock: TokioMutex::new(()),
+            shutdown: CancellationToken::new(),
         })
     }
 
@@ -287,7 +289,11 @@ impl PluginClient {
             ));
         };
 
-        let _restart_guard = self.restart_lock.lock().await;
+        let _restart_guard = tokio::select! {
+            biased;
+            () = self.shutdown.cancelled() => return Err(PluginError::Closed),
+            guard = self.restart_lock.lock() => guard,
+        };
         let old_transport = {
             let slot = crate::lock_unpoisoned(&self.slot);
             if matches!(slot.health, HealthState::ShutDown) {
@@ -297,7 +303,7 @@ impl PluginClient {
         };
         old_transport.shutdown_child().await;
 
-        match self.spawn_and_init(source).await {
+        match self.spawn_and_init(source, Some(&self.shutdown)).await {
             Ok(new_transport) => {
                 _ = self.install_restarted_transport(new_transport).await?;
                 Ok(())
@@ -477,12 +483,14 @@ impl PluginClient {
     /// Sends a graceful `shutdown` request to the plugin, closes stdin, and escalates to
     /// process-group termination if the child does not exit within the grace period.
     pub async fn shutdown(&self) -> Result<(), PluginError> {
-        let _restart_guard = self.restart_lock.lock().await;
-        let transport = {
+        {
             let mut slot = crate::lock_unpoisoned(&self.slot);
             slot.health = HealthState::ShutDown;
-            Arc::clone(&slot.transport)
-        };
+        }
+        self.shutdown.cancel();
+
+        let _restart_guard = self.restart_lock.lock().await;
+        let transport = Arc::clone(&crate::lock_unpoisoned(&self.slot).transport);
         if transport.is_closed() {
             transport.shutdown_child().await;
             return Ok(());
@@ -586,6 +594,7 @@ impl PluginClient {
     ) -> Result<Arc<PluginTransport>, PluginError> {
         let _restart_guard = tokio::select! {
             biased;
+            () = self.shutdown.cancelled() => return Err(PluginError::Closed),
             () = crate::cancelled_or_pending(cancel) => return Err(PluginError::Cancelled),
             guard = self.restart_lock.lock() => guard,
         };
@@ -633,14 +642,17 @@ impl PluginClient {
             if !delay.is_zero() {
                 tokio::select! {
                     biased;
+                    () = self.shutdown.cancelled() => return Err(PluginError::Closed),
                     () = crate::cancelled_or_pending(cancel) => return Err(PluginError::Cancelled),
                     () = tokio::time::sleep(delay) => {}
                 }
+            } else if self.shutdown.is_cancelled() {
+                return Err(PluginError::Closed);
             } else if cancel.is_some_and(CancellationToken::is_cancelled) {
                 return Err(PluginError::Cancelled);
             }
 
-            match self.spawn_and_init(source).await {
+            match self.spawn_and_init(source, Some(&self.shutdown)).await {
                 Ok(new_transport) => {
                     let installed = self.install_restarted_transport(new_transport).await?;
                     tracing::info!(
@@ -649,6 +661,10 @@ impl PluginClient {
                         "plugin restarted successfully"
                     );
                     return Ok(installed);
+                }
+
+                Err(PluginError::Closed) if self.shutdown.is_cancelled() => {
+                    return Err(PluginError::Closed);
                 }
 
                 Err(err) => {
@@ -705,7 +721,11 @@ impl PluginClient {
         Ok(new_transport)
     }
 
-    async fn spawn_and_init(&self, source: &SpawnSource) -> Result<PluginTransport, PluginError> {
+    async fn spawn_and_init(
+        &self,
+        source: &SpawnSource,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<PluginTransport, PluginError> {
         let transport = PluginTransport::spawn(
             &source.config,
             source.state_db_path.as_deref(),
@@ -716,14 +736,18 @@ impl PluginClient {
             state_db_path: source.state_db_path.as_deref(),
             timeout: self.timeout,
         };
-        _ = initialize_transport(&transport, &options).await?;
-        Ok(transport)
+        match initialize_transport(&transport, &options, cancel).await {
+            Ok(_) => Ok(transport),
+            Err(PluginError::Cancelled) if self.shutdown.is_cancelled() => Err(PluginError::Closed),
+            Err(err) => Err(err),
+        }
     }
 }
 
 async fn initialize_transport(
     transport: &PluginTransport,
     options: &PluginInitOptions<'_>,
+    cancel: Option<&CancellationToken>,
 ) -> Result<(PluginManifest, NegotiatedProtocol), PluginError> {
     let plugin_config = if options.plugin_config.is_null() {
         json!({})
@@ -745,7 +769,7 @@ async fn initialize_transport(
             method: "initialize",
             params: init_params,
             timeout: Some(lifecycle_timeout(options.timeout)),
-            cancel: None,
+            cancel,
         })
         .await
     {

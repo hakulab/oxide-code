@@ -306,18 +306,7 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
             if let Some(reloader) = self.plugin_reloader.clone() {
                 return reloader.reload(&mut self.agent).await;
             }
-            let mut reloaded = Vec::with_capacity(plugins.len());
-            let mut failed = Vec::new();
-            for client in plugins {
-                match client.reload().await {
-                    Ok(()) => reloaded.push(client),
-                    Err(err) => failed.push((client.manifest().name.clone(), err.to_string())),
-                }
-            }
-            PluginReloadOutcome {
-                plugins: reloaded,
-                failed,
-            }
+            reload_plugins_in_place(plugins).await
         })
     }
 
@@ -340,6 +329,21 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
 
     fn on_prompt_wait(&mut self, input: HookInput) {
         spawn_prompt_wait_hooks(self.agent.hooks(), input);
+    }
+}
+
+async fn reload_plugins_in_place(plugins: Vec<Arc<PluginClient>>) -> PluginReloadOutcome {
+    let mut retained = Vec::with_capacity(plugins.len());
+    let mut failed = Vec::new();
+    for client in plugins {
+        if let Err(err) = client.reload().await {
+            failed.push((client.manifest().name.clone(), err.to_string()));
+        }
+        retained.push(client);
+    }
+    PluginReloadOutcome {
+        plugins: retained,
+        failed,
     }
 }
 

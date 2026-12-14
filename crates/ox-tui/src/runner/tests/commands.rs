@@ -1,15 +1,17 @@
+use std::collections::BTreeMap;
 use std::io;
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use indoc::indoc;
+use indoc::{formatdoc, indoc};
 use ox_core::agent::{AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
 use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
-    PluginError, PluginManifest,
+    PluginConfig, PluginError, PluginManifest,
 };
 use ox_core::state::StateStore;
 use ox_core::test_support::{
@@ -24,8 +26,9 @@ use super::super::{
     ActiveTurn, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
     apply_plugin_reload_outcome, copy_and_report_to, format_shell_output, handle_agent_event,
-    record_turn_usage, run_local_shell_command, run_local_shell_command_with_cancel,
-    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
+    record_turn_usage, reload_plugins_in_place, run_local_shell_command,
+    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
+    write_file_and_report,
 };
 use super::TestHost;
 use crate::app::{App, AppAction, TranscriptEntry};
@@ -1064,14 +1067,12 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
         ))
     );
 
-    // Idle `/plugin reload` dispatches `AppAction::ReloadPlugins`.
     app.set_input("/plugin reload".into());
     let idle_action = app.handle_key(crossterm::event::KeyEvent::from(
         crossterm::event::KeyCode::Enter,
     ));
     assert_eq!(idle_action, Some(AppAction::ReloadPlugins));
 
-    // `/plugin reload` is blocked while the agent is busy.
     app.submit_user_message("working".into(), Vec::new());
     app.set_input("/plugin reload".into());
     let action = app.handle_key(crossterm::event::KeyEvent::from(
@@ -1084,4 +1085,87 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
             "Cannot reload plugins while the agent is busy.".into()
         ))
     );
+}
+
+#[tokio::test]
+async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let count_path = count_file.display();
+    let script_path = dir.path().join("fail_second_spawn.sh");
+    std::fs::write(
+        &script_path,
+        formatdoc! {r#"
+            #!/bin/sh
+            count=0
+            if [ -f "{count_path}" ]; then
+                count=$(cat "{count_path}")
+            fi
+            count=$((count + 1))
+            printf '%s' "$count" > "{count_path}"
+
+            if [ "$count" -eq 2 ]; then
+                exit 1
+            fi
+
+            while IFS= read -r line; do
+                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"retryable","version":"0.1.0"}}}}\n' "$id"
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+                        exit 0
+                        ;;
+                esac
+            done
+        "#},
+    )
+    .expect("write retryable plugin script");
+    let mut perms = std::fs::metadata(&script_path)
+        .expect("script metadata")
+        .permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&script_path, perms).expect("chmod script");
+
+    let cfg = PluginConfig {
+        name: "retryable".into(),
+        command: vec!["sh".into(), script_path.to_string_lossy().into_owned()],
+        enabled: None,
+        timeout_ms: Some(5_000),
+        env: BTreeMap::new(),
+        config: serde_json::Value::Null,
+    };
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("initial spawn"),
+    );
+
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![Arc::clone(&client)]);
+
+    let first = reload_plugins_in_place(app.plugins().to_vec()).await;
+    assert_eq!(first.plugins.len(), 1);
+    assert_eq!(first.failed.len(), 1);
+    assert!(client.is_unavailable());
+    apply_plugin_reload_outcome(&mut app, first);
+    assert_eq!(app.plugins().len(), 1);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.starts_with("Reloaded 0 plugins; 1 failed (retryable:")
+    ));
+
+    let second = reload_plugins_in_place(app.plugins().to_vec()).await;
+    assert_eq!(second.plugins.len(), 1);
+    assert_eq!(second.failed, Vec::<(String, String)>::new());
+    assert!(!client.is_unavailable());
+    apply_plugin_reload_outcome(&mut app, second);
+    assert_eq!(app.plugins().len(), 1);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System("Reloaded 1 plugin.".into()))
+    );
+
+    client.shutdown().await.expect("shutdown");
 }

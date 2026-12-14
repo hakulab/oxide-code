@@ -806,14 +806,12 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
     );
     assert_eq!(registry.plugin_aliases(), vec![]);
 
-    // Restoring skills re-registers `/review` as a skill command.
     assert_eq!(registry.register_skills(&skills), 1);
     assert!(matches!(
         registry.dispatch_stateless("/review"),
         Some(CommandEffect::SubmitPrompt(prompt)) if prompt.contains("Review carefully.")
     ));
 
-    // Contested alias state was cleared, so a single plugin can reclaim `/review` cleanly.
     let gamma = mock_plugin("gamma", vec![plugin_cmd("review", "Gamma review")]).await;
     let fresh = registry.register_plugin_commands(&[gamma]);
     assert_eq!(fresh.registered, 1);

@@ -27,22 +27,16 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    PermissionWiring, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime,
-    build_tool_registry, discover_skills, resolve_workspace_trust, shutdown_plugins,
-    start_peer_session_handle,
+    PermissionWiring, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
+    WorkspaceRuntime, build_tool_registry, discover_skills, resolve_workspace_trust,
+    shutdown_plugins, start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
     let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
-    let state_db_path = state_store.as_ref().and_then(|store| {
-        store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .path()
-            .map(PathBuf::from)
-    });
+    let state_db_path = state_store_db_path(state_store.as_ref());
     let plugins = ws
         .start_plugins(state_db_path.as_deref(), state_store.clone(), None)
         .await?;
@@ -179,13 +173,15 @@ impl PluginReloader for WorkspacePluginReloader {
             .ws
             .reload_plugins(
                 agent,
-                &old_plugins,
-                &self.host_callback,
-                &self.skills,
-                self.state_db_path.as_deref(),
-                self.explicit_system.as_deref(),
-                &self.permissions,
-                self.mailbox.clone(),
+                PluginReloadInputs {
+                    old_clients: &old_plugins,
+                    host_callback: &self.host_callback,
+                    skills: &self.skills,
+                    state_db_path: self.state_db_path.as_deref(),
+                    explicit_system: self.explicit_system.as_deref(),
+                    permissions: &self.permissions,
+                    mailbox: self.mailbox.clone(),
+                },
             )
             .await;
         {
@@ -235,13 +231,7 @@ async fn build_chat_agent_with_default_config(
         &ws.runtime.extensions.package_skill_dirs,
     );
     let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
-    let state_db_path = state_store.as_ref().and_then(|store| {
-        store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .path()
-            .map(PathBuf::from)
-    });
+    let state_db_path = state_store_db_path(state_store.as_ref());
     let ephemeral_allowlist = Arc::new(Mutex::new(HashSet::new()));
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
@@ -333,6 +323,16 @@ async fn build_chat_agent_with_default_config(
     let app = app.with_plugin_reloader(reloader);
 
     Ok((agent, app, active_plugins, peer_handle))
+}
+
+fn state_store_db_path(store: Option<&Arc<Mutex<StateStore>>>) -> Option<PathBuf> {
+    store.and_then(|store| {
+        store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .path()
+            .map(PathBuf::from)
+    })
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
