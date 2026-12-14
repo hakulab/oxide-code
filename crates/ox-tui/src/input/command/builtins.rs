@@ -228,6 +228,14 @@ fn handle_fork_command(args: &str) -> CommandEffect {
     }
 }
 
+fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let mut parts = args.split_whitespace();
+    match (parts.next(), parts.next()) {
+        (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
+        _ => CommandEffect::SystemMessage("usage: /plugin reload".into()),
+    }
+}
+
 fn handle_resume_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     let id = (!args.is_empty()).then(|| args.to_owned());
     CommandEffect::OpenResume(id)
@@ -249,13 +257,5 @@ fn handle_side_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
         "list" => CommandEffect::SideChat(SideChatCmd::List),
         "close" => CommandEffect::SideChat(SideChatCmd::Close),
         topic => CommandEffect::SideChat(SideChatCmd::Open(Some(topic.to_owned()))),
-    }
-}
-
-fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
-    let mut parts = args.split_whitespace();
-    match (parts.next(), parts.next()) {
-        (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
-        _ => CommandEffect::SystemMessage("usage: /plugin reload".into()),
     }
 }

@@ -18,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use indoc::formatdoc;
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
@@ -1337,20 +1338,20 @@ fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
 
 fn format_compaction_confirm_prompt(request: &PendingCompactionRequest) -> String {
     let ctx = &request.context;
-    let pct = ctx
-        .context_tokens
+    let used = ctx.context_tokens;
+    let window = ctx.context_window;
+    let threshold = ctx.threshold_tokens;
+    let compact = ctx.messages_to_compact;
+    let total = ctx.total_messages;
+    let pct = used
         .saturating_mul(100)
-        .checked_div(ctx.context_window)
+        .checked_div(window)
         .unwrap_or(0)
         .min(100);
-    format!(
-        "Context usage reached {}/{} tokens ({pct}%, threshold {}).\nSummarize {} of {} messages now?",
-        ctx.context_tokens,
-        ctx.context_window,
-        ctx.threshold_tokens,
-        ctx.messages_to_compact,
-        ctx.total_messages
-    )
+    formatdoc! {"
+        Context usage reached {used} / {window} tokens ({pct}%, threshold {threshold}).
+        Summarize {compact} of {total} messages now?"
+    }
 }
 
 #[cfg(test)]

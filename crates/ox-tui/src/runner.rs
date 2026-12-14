@@ -57,8 +57,6 @@ use self::actions::{
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
 use crate::app::{App, FullscreenMode};
-use crate::compaction::{CompactionRequestReceiver, PendingCompactionRequest};
-use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::render;
 
@@ -743,12 +741,12 @@ where
                 redraw.needs_redraw = true;
             }
 
-            maybe_hint = next_plugin_hint(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
+            maybe_hint = next_from_rx(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
                 handle_plugin_hint_event(maybe_hint, app, &mut plugin_hint_rx);
                 redraw.needs_redraw = true;
             }
 
-            maybe_permission = next_permission_request(&mut permission_rx), if permission_rx.is_some() => {
+            maybe_permission = next_from_rx(&mut permission_rx), if permission_rx.is_some() => {
                 match maybe_permission {
                     Some(request) => {
                         app.enqueue_permission_request(request);
@@ -760,7 +758,7 @@ where
                 }
             }
 
-            maybe_compaction = next_compaction_request(&mut compaction_confirm_rx), if compaction_confirm_rx.is_some() => {
+            maybe_compaction = next_from_rx(&mut compaction_confirm_rx), if compaction_confirm_rx.is_some() => {
                 match maybe_compaction {
                     Some(request) => {
                         app.enqueue_compaction_request(request);
@@ -1431,9 +1429,7 @@ fn record_tool_event(
     }
 }
 
-async fn next_plugin_hint(
-    rx: &mut Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
-) -> Option<(String, PluginHint)> {
+async fn next_from_rx<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {
     match rx.as_mut() {
         Some(receiver) => receiver.recv().await,
         None => None,
@@ -1462,24 +1458,6 @@ fn handle_plugin_hint_event(
         None => {
             *plugin_hint_rx = None;
         }
-    }
-}
-
-async fn next_permission_request(
-    rx: &mut Option<PermissionRequestReceiver>,
-) -> Option<PendingPermissionRequest> {
-    match rx.as_mut() {
-        Some(receiver) => receiver.recv().await,
-        None => None,
-    }
-}
-
-async fn next_compaction_request(
-    rx: &mut Option<CompactionRequestReceiver>,
-) -> Option<PendingCompactionRequest> {
-    match rx.as_mut() {
-        Some(receiver) => receiver.recv().await,
-        None => None,
     }
 }
 
