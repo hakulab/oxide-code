@@ -252,53 +252,6 @@ async fn build_chat_agent(
     Ok((agent, app, active_plugins, peer_handle))
 }
 
-struct WorkspacePluginReloader {
-    ws: Arc<WorkspaceRuntime>,
-    host_callback: Arc<WorkspaceHostCallback>,
-    skills: Arc<SkillRegistry>,
-    state_db_path: Option<PathBuf>,
-    explicit_system: Option<String>,
-    runtime_wiring: RuntimeWiring,
-    mailbox: Option<Arc<AgentMailbox>>,
-    active_plugins: ActivePlugins,
-}
-
-#[async_trait]
-impl PluginReloader for WorkspacePluginReloader {
-    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome {
-        let old_plugins = {
-            let mut guard = self
-                .active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        let (plugins, failed) = self
-            .ws
-            .reload_plugins(
-                agent,
-                PluginReloadInputs {
-                    old_clients: &old_plugins,
-                    host_callback: &self.host_callback,
-                    skills: &self.skills,
-                    state_db_path: self.state_db_path.as_deref(),
-                    explicit_system: self.explicit_system.as_deref(),
-                    runtime_wiring: &self.runtime_wiring,
-                    mailbox: self.mailbox.clone(),
-                },
-            )
-            .await;
-        {
-            let mut guard = self
-                .active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.clone_from(&plugins);
-        }
-        PluginReloadOutcome { plugins, failed }
-    }
-}
-
 fn open_state_store_gracefully() -> Option<StateStore> {
     match StateStore::open_default() {
         Ok(store) => Some(store),
@@ -460,6 +413,53 @@ fn attach_chat_session(
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
     Ok((app, agent, Some(active.title)))
+}
+
+struct WorkspacePluginReloader {
+    ws: Arc<WorkspaceRuntime>,
+    host_callback: Arc<WorkspaceHostCallback>,
+    skills: Arc<SkillRegistry>,
+    state_db_path: Option<PathBuf>,
+    explicit_system: Option<String>,
+    runtime_wiring: RuntimeWiring,
+    mailbox: Option<Arc<AgentMailbox>>,
+    active_plugins: ActivePlugins,
+}
+
+#[async_trait]
+impl PluginReloader for WorkspacePluginReloader {
+    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome {
+        let old_plugins = {
+            let mut guard = self
+                .active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            std::mem::take(&mut *guard)
+        };
+        let (plugins, failed) = self
+            .ws
+            .reload_plugins(
+                agent,
+                PluginReloadInputs {
+                    old_clients: &old_plugins,
+                    host_callback: &self.host_callback,
+                    skills: &self.skills,
+                    state_db_path: self.state_db_path.as_deref(),
+                    explicit_system: self.explicit_system.as_deref(),
+                    runtime_wiring: &self.runtime_wiring,
+                    mailbox: self.mailbox.clone(),
+                },
+            )
+            .await;
+        {
+            let mut guard = self
+                .active_plugins
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone_from(&plugins);
+        }
+        PluginReloadOutcome { plugins, failed }
+    }
 }
 
 #[cfg(test)]
