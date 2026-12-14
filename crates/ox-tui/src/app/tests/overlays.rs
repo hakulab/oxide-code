@@ -481,3 +481,90 @@ async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
     assert!(app.overlay().is_none());
     assert!(!ask3.await.expect("join ask3"));
 }
+
+#[tokio::test]
+async fn compaction_confirm_queues_behind_permission_and_handles_esc_and_interrupt() {
+    use ox_core::agent::{
+        CompactionConfirmContext, CompactionConfirmHandler as _, PermissionHandler as _,
+    };
+    use ox_core::hooks::PermissionDecision;
+    use serde_json::json;
+
+    use crate::compaction::compaction_confirm_channel;
+    use crate::permissions::permission_channel;
+
+    let (perm_handler, mut perm_rx) = permission_channel();
+    let (compact_handler, mut compact_rx) = compaction_confirm_channel();
+    let ctx = CompactionConfirmContext {
+        context_tokens: 85_000,
+        context_window: 100_000,
+        threshold_tokens: 80_000,
+        messages_to_compact: 10,
+        total_messages: 14,
+    };
+
+    let mut app = test_app();
+    app.submit_user_message("keep this".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: vec![Message::user("keep this")],
+    });
+    let initial_messages = app.messages().to_vec();
+
+    let perm_task = tokio::spawn(async move {
+        perm_handler
+            .check("bash", &json!({ "command": "ls" }), None)
+            .await
+    });
+    let perm_req = perm_rx.recv().await.expect("receive permission prompt");
+    app.enqueue_permission_request(perm_req);
+
+    let h1 = Arc::clone(&compact_handler);
+    let c1 = ctx.clone();
+    let ask1 = tokio::spawn(async move { h1.confirm(&c1).await });
+    let req1 = compact_rx.recv().await.expect("receive compaction confirm");
+    app.enqueue_compaction_request(req1);
+
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Permission { title, .. }) if title == "Permission Required"
+    ));
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('y'))), None);
+    assert_eq!(
+        perm_task.await.expect("join permission"),
+        PermissionDecision::Allow
+    );
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Confirm { title, .. }) if title == "Compact Context?"
+    ));
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(!ask1.await.expect("join ask1"));
+    assert!(app.overlay().is_none());
+    assert_eq!(app.messages(), initial_messages.as_slice());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Skipped automatic compaction."
+    ));
+
+    let h2 = Arc::clone(&compact_handler);
+    let ask2 = tokio::spawn(async move { h2.confirm(&ctx).await });
+    let req2 = compact_rx
+        .recv()
+        .await
+        .expect("receive second compaction confirm");
+    app.enqueue_compaction_request(req2);
+    assert!(app.overlay().is_some());
+
+    app.interrupt_active_turn();
+    assert!(app.overlay().is_none());
+    assert!(!ask2.await.expect("join ask2"));
+    assert_eq!(app.messages(), initial_messages.as_slice());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Interrupted."
+    ));
+}

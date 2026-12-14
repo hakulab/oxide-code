@@ -617,6 +617,20 @@ async fn auto_compact_confirm_mode_handles_approve_and_decline() {
             expect_compacted,
             "approve={approve}"
         );
+        if !approve {
+            let requests = wire.recorded_requests();
+            assert_eq!(requests.len(), 3, "declined run should finish all turns");
+            let last_messages = &requests[2].messages;
+            assert!(
+                last_messages.iter().all(|msg| {
+                    !serde_json::to_string(msg)
+                        .expect("serialize message")
+                        .contains(SUMMARY_OPEN_TAG)
+                }),
+                "declined compaction must not inject a compaction summary"
+            );
+            assert_eq!(last_messages[0], Message::user("earlier"));
+        }
     }
 }
 
@@ -730,6 +744,56 @@ fn auto_compaction_guard_enforces_cooldown_and_high_water_lock() {
     // Decline locks for the remainder of the run.
     guard.record_declined();
     assert!(!guard.can_attempt(100));
+}
+
+#[tokio::test]
+async fn auto_compact_high_water_loop_guard_prevents_repeated_compaction_across_turns() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("f1.txt"),
+        high_usage_write_turn("f2.txt"),
+        high_usage_write_turn("f3.txt"),
+        high_usage_write_turn("f4.txt"),
+        high_usage_write_turn("f5.txt"),
+        text_turn("Done."),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(auto_compact_config(true, 80))
+        .build()
+        .with_plugins(compactor_plugin_manager("## Goal\nCompacted once").await);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user("earlier"),
+                Message::assistant("reply"),
+                Message::user("run several turns"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    let compact_count = events
+        .iter()
+        .filter(|ev| {
+            matches!(
+                ev,
+                AgentEvent::Compacted {
+                    trigger: CompactionTrigger::Auto,
+                    ..
+                }
+            )
+        })
+        .count();
+    assert_eq!(
+        compact_count, 1,
+        "high-water lock should prevent repeated auto-compaction when usage stays above threshold"
+    );
+    assert_eq!(wire.recorded_requests().len(), 6);
 }
 
 #[tokio::test]
