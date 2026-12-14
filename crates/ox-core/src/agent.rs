@@ -17,8 +17,8 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 pub use tokio_util::sync::CancellationToken;
 
+use self::compaction::AutoCompactionGuard;
 pub use self::compaction::DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS;
-use self::compaction::{AutoCompactionGuard, maybe_auto_compact};
 use self::hooks::{
     last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
@@ -603,19 +603,7 @@ impl LoopState {
             .map(SteeringReceiver::active_token)
             .or_else(|| self.external_cancel.clone());
 
-        maybe_auto_compact(
-            &self.ctx,
-            &mut self.config,
-            &mut self.messages,
-            &mut self.loaded_skills,
-            &mut self.active_deferred_tools,
-            &mut self.last_context_fill,
-            self.turns,
-            self.session_start_context.as_deref(),
-            &mut self.auto_compaction_guard,
-            cancel.as_ref(),
-        )
-        .await;
+        self.maybe_auto_compact(cancel.as_ref()).await;
 
         if is_cancelled(self.external_cancel.as_ref()) {
             return StepOutcome::Aborted;

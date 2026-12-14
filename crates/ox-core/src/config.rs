@@ -277,7 +277,7 @@ impl Config {
         if overlay.compaction.enabled != default_compaction.enabled {
             self.compaction.enabled = overlay.compaction.enabled;
         }
-        if overlay.compaction.mode != CompactionMode::default() {
+        if overlay.compaction.mode != default_compaction.mode {
             self.compaction.mode = overlay.compaction.mode;
         }
         if overlay.compaction.auto_compact_pct != default_compaction.auto_compact_pct {

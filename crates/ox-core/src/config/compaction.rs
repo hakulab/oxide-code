@@ -38,7 +38,7 @@ pub enum CompactionMode {
     Auto,
     /// Ask for user confirmation before running automatic compaction.
     Confirm,
-    /// Disable automatic compaction; compact only when explicitly requested.
+    /// Disable automatic compaction and compact only when explicitly requested.
     Manual,
 }
 

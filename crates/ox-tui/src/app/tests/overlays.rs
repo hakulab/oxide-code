@@ -455,7 +455,7 @@ async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
     assert_eq!(app.handle_key(key(KeyCode::Char('y'))), None);
     assert!(ask1.await.expect("join ask1"));
 
-    // Second request is promoted automatically; pressing Enter accepts default `No` and pushes notice.
+    // Second request is promoted automatically. Pressing Enter accepts default `No` and pushes notice.
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Confirm {

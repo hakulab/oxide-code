@@ -7,7 +7,7 @@ Conversation compaction shrinks older turns into a structured `<compaction-summa
 
 Each compaction pass runs through these steps:
 
-1. Trigger automatically when context usage crosses the threshold (subject to `[compaction].mode` and cooldown/loop guards), or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold (subject to `[compaction].mode` and cooldown and loop guards), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`).
@@ -27,8 +27,8 @@ Compaction runs either automatically or on demand:
   Automatic behavior is governed by `[compaction].mode`:
 
   - `auto` (default): Compacts automatically when usage reaches the threshold.
-  - `confirm`: Verifies a valid cut point and available compaction plugin, then prompts for confirmation before compacting. In interactive TUI sessions, this opens a confirmation overlay defaulting to `No`; declining skips automatic compaction for the remainder of the current run. When no confirmation handler is attached (for example headless runs), automatic compaction logs a warning and skips for the run.
-  - `manual`: Disables automatic compaction; compaction runs only when requested explicitly (such as `/compact`). Setting `enabled = false` is equivalent to `mode = "manual"`.
+  - `confirm`: Verifies a valid cut point and available compaction plugin, then prompts for confirmation before compacting. In interactive TUI sessions, this opens a confirmation overlay defaulting to `No`. Declining skips automatic compaction for the remainder of the current run. When no confirmation handler is attached (for example headless runs), automatic compaction logs a warning and skips for the run.
+  - `manual`: Disables automatic compaction so compaction runs only when requested explicitly (such as `/compact`). Setting `enabled = false` is equivalent to `mode = "manual"`.
 
   To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run loop guard:
 

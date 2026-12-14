@@ -1,6 +1,5 @@
 //! Manual and automatic conversation compaction for [`Agent`].
 
-use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -8,7 +7,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::tools::{inject_pinned_skills, preloaded_skills};
 use super::{
-    Agent, AgentConfig, AgentEvent, AgentRuntime, CompactionConfirmContext, RunContext,
+    Agent, AgentConfig, AgentEvent, AgentRuntime, CompactionConfirmContext, LoopState, RunContext,
     SystemPromptRefresher, append_system_context,
 };
 use crate::compaction::{
@@ -58,6 +57,10 @@ impl AutoCompactionGuard {
     }
 
     pub(super) const fn record_declined(&mut self) {
+        self.declined_in_run = true;
+    }
+
+    pub(super) const fn lock_for_run(&mut self) {
         self.declined_in_run = true;
     }
 
@@ -120,111 +123,118 @@ impl Agent {
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "auto-compaction coordinates agent run state, loop guard, session-start context, and cancellation"
-)]
-pub(super) async fn maybe_auto_compact(
-    ctx: &RunContext,
-    config: &mut AgentConfig,
-    messages: &mut Vec<Message>,
-    loaded_skills: &mut HashSet<String>,
-    active_deferred_tools: &mut BTreeMap<String, usize>,
-    last_context_fill: &mut u64,
-    current_turn: usize,
-    session_start_context: Option<&str>,
-    guard: &mut AutoCompactionGuard,
-    cancel: Option<&CancellationToken>,
-) {
-    if !config.compaction.auto_compaction_enabled() {
-        return;
-    }
-    let Some(context_window) = config.context_window else {
-        return;
-    };
-    let threshold_tokens = config.compaction.effective_threshold(context_window);
-    if *last_context_fill < threshold_tokens {
-        return;
-    }
-    if !guard.can_attempt(current_turn) {
-        return;
-    }
-
-    let Some(cut) = find_cut_point(messages, config.compaction.keep_recent_tokens) else {
-        return;
-    };
-    if ctx
-        .runtime
-        .plugins
-        .as_deref()
-        .and_then(PluginManager::find_compactor)
-        .is_none()
-    {
-        return;
-    }
-
-    if config.compaction.effective_mode() == CompactionMode::Confirm {
-        let confirm_ctx = CompactionConfirmContext {
-            context_tokens: *last_context_fill,
-            context_window,
-            threshold_tokens,
-            messages_to_compact: cut,
-            total_messages: messages.len(),
-        };
-        if !confirm_auto_compaction(ctx, &confirm_ctx, guard, cancel).await {
+impl LoopState {
+    pub(super) async fn maybe_auto_compact(&mut self, cancel: Option<&CancellationToken>) {
+        if !self.config.compaction.auto_compaction_enabled() {
             return;
         }
+        let Some(context_window) = self.config.context_window else {
+            return;
+        };
+        let threshold_tokens = self.config.compaction.effective_threshold(context_window);
+        if self.last_context_fill < threshold_tokens {
+            return;
+        }
+        if !self.auto_compaction_guard.can_attempt(self.turns) {
+            return;
+        }
+
+        let Some(cut) = find_cut_point(&self.messages, self.config.compaction.keep_recent_tokens)
+        else {
+            return;
+        };
+        if self
+            .ctx
+            .runtime
+            .plugins
+            .as_deref()
+            .and_then(PluginManager::find_compactor)
+            .is_none()
+        {
+            tracing::warn!("automatic compaction skipped: no compaction plugin available");
+            self.auto_compaction_guard.lock_for_run();
+            return;
+        }
+
+        if self.config.compaction.effective_mode() == CompactionMode::Confirm {
+            let confirm_ctx = CompactionConfirmContext {
+                context_tokens: self.last_context_fill,
+                context_window,
+                threshold_tokens,
+                messages_to_compact: cut,
+                total_messages: self.messages.len(),
+            };
+            if !confirm_auto_compaction(
+                &self.ctx,
+                &confirm_ctx,
+                &mut self.auto_compaction_guard,
+                cancel,
+            )
+            .await
+            {
+                return;
+            }
+        }
+
+        match run_compaction(
+            &self.ctx.runtime,
+            &self.config,
+            &self.messages,
+            CompactionTrigger::Auto,
+            None,
+        )
+        .await
+        {
+            Ok((next_messages, outcome)) => self.apply_auto_compaction(next_messages, outcome),
+
+            Err(CompactionError::NothingToCompact) => {}
+
+            Err(err) => {
+                self.auto_compaction_guard.record_failed(self.turns);
+                tracing::warn!(
+                    error = %err,
+                    "auto-compaction failed, continuing without compacting"
+                );
+            }
+        }
     }
 
-    match run_compaction(
-        &ctx.runtime,
-        config,
-        messages,
-        CompactionTrigger::Auto,
-        None,
-    )
-    .await
-    {
-        Ok((mut next_messages, mut outcome)) => {
-            if let Some((store, session_id)) = &ctx.runtime.session
-                && let Err(err) =
-                    persist_compaction(store, session_id, &mut outcome, &mut next_messages)
-            {
-                tracing::warn!(error = %err, "failed to persist auto-compaction record");
-            }
-            *messages = next_messages;
-            *loaded_skills = preloaded_skills(&ctx.runtime.skills);
-            *active_deferred_tools = prune_deferred_tools(
-                active_deferred_tools,
-                &ctx.runtime.tools,
-                MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
-            );
-            refresh_system_prompt(ctx.runtime.system_refresher.as_ref(), config);
-            inject_pinned_skills(
-                &ctx.runtime.skills,
-                &config.pinned_skills,
-                &mut config.system,
-                loaded_skills,
-            );
-            if let Some(session_ctx) = session_start_context {
-                append_system_context(&mut config.system, session_ctx);
-            }
-            *last_context_fill = 0;
-            guard.record_compacted(current_turn);
-            _ = ctx.tx.send(AgentEvent::Compacted {
-                before_messages: outcome.before_messages,
-                after_messages: outcome.after_messages,
-                summary_chars: outcome.summary.chars().count(),
-                trigger: CompactionTrigger::Auto,
-            });
+    fn apply_auto_compaction(
+        &mut self,
+        mut next_messages: Vec<Message>,
+        mut outcome: CompactionOutcome,
+    ) {
+        if let Some((store, session_id)) = &self.ctx.runtime.session
+            && let Err(err) =
+                persist_compaction(store, session_id, &mut outcome, &mut next_messages)
+        {
+            tracing::warn!(error = %err, "failed to persist auto-compaction record");
         }
-
-        Err(CompactionError::NothingToCompact) => {}
-
-        Err(err) => {
-            guard.record_failed(current_turn);
-            tracing::warn!(error = %err, "auto-compaction failed, continuing without compacting");
+        self.messages = next_messages;
+        self.loaded_skills = preloaded_skills(&self.ctx.runtime.skills);
+        self.active_deferred_tools = prune_deferred_tools(
+            &self.active_deferred_tools,
+            &self.ctx.runtime.tools,
+            MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
+        );
+        refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config);
+        inject_pinned_skills(
+            &self.ctx.runtime.skills,
+            &self.config.pinned_skills,
+            &mut self.config.system,
+            &mut self.loaded_skills,
+        );
+        if let Some(session_ctx) = self.session_start_context.as_deref() {
+            append_system_context(&mut self.config.system, session_ctx);
         }
+        self.last_context_fill = 0;
+        self.auto_compaction_guard.record_compacted(self.turns);
+        _ = self.ctx.tx.send(AgentEvent::Compacted {
+            before_messages: outcome.before_messages,
+            after_messages: outcome.after_messages,
+            summary_chars: outcome.summary.chars().count(),
+            trigger: CompactionTrigger::Auto,
+        });
     }
 }
 
