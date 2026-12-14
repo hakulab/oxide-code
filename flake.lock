@@ -13,11 +13,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1797111993,
-        "narHash": "sha256-nxL1zya6Q5zWSj68jHH3K6xgEs+jvqs2025wKiJf2g8=",
+        "lastModified": 1797221132,
+        "narHash": "sha256-lQhwJZUnDY/LaXWOC9xkzF1MyZ8d3akFxV3VkExmzeQ=",
         "owner": "hakulab",
         "repo": "agent-memory",
-        "rev": "0dbbcdae39dab69e46263aae1acc579883a10021",
+        "rev": "463b57f746921abde2411c78ab875478e0f436da",
         "type": "github"
       },
       "original": {

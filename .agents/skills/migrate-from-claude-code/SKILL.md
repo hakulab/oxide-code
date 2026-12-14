@@ -64,7 +64,7 @@ Check both user-global and project-local paths (in the user's target workspace, 
   - Map `.mcp.json` (`mcpServers`) to `.ox/mcp.json` or `$XDG_CONFIG_HOME/ox/mcp.json`.
   - Map statusline scripts to `[statusline]`.
 
-- **Memory**: Migrate `~/.claude/projects/<encoded-path>/memory/` into `ox-plugin-memory` (`hakulab/agent-memory`) via `agent-memory migrate-claude`.
+- **Memory**: If `agent-memory` (`hakulab/agent-memory`) is installed, migrate `~/.claude/projects/<encoded-path>/memory/` using its bundled `memory-migrate` skill, or import the memory files directly via the `agent-memory` CLI / MCP tools. Skip cleanly if `agent-memory` is not installed.
 
 - **Sessions**:
 
