@@ -8,13 +8,26 @@ use std::io::{self, ErrorKind};
 use std::process::{ExitStatus, Output};
 use std::time::Duration;
 
-use rustix::process::{Pid, Signal, kill_process_group};
+use rustix::io::Errno;
+use rustix::process::{Pid, Signal, kill_process_group, test_kill_process};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio_util::sync::CancellationToken;
 
 /// Grace period between `SIGTERM` and `SIGKILL` when terminating a process group.
 pub const TERM_GRACE_PERIOD: Duration = Duration::from_millis(200);
+
+/// Returns whether a process with raw Unix identifier `pid` currently exists.
+///
+/// Returns `true` when `kill(pid, 0)` succeeds or fails with [`Errno::PERM`] (owned by another
+/// user), and `false` for invalid PIDs (`0` or `> i32::MAX`) or [`Errno::SRCH`].
+#[must_use]
+pub fn is_pid_alive(pid: u32) -> bool {
+    let Some(pid) = i32::try_from(pid).ok().and_then(Pid::from_raw) else {
+        return false;
+    };
+    matches!(test_kill_process(pid), Ok(()) | Err(Errno::PERM))
+}
 
 /// Outcome of awaiting a [`ProcessGroupChild`] with optional timeout and cancellation.
 #[derive(Debug)]
@@ -251,7 +264,9 @@ mod tests {
     use tokio::process::Command;
     use tokio_util::sync::CancellationToken;
 
-    use super::{ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD};
+    use super::{
+        ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD, is_pid_alive,
+    };
 
     fn fixture_script(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -540,5 +555,24 @@ mod tests {
         trigger.await.expect("trigger task");
         assert!(matches!(outcome, ProcessOutput::Cancelled));
         assert_process_exits(cancel_grandchild, "cancellation should kill grandchild").await;
+    }
+
+    #[tokio::test]
+    async fn is_pid_alive_tracks_current_invalid_and_exited_processes() {
+        assert!(is_pid_alive(std::process::id()));
+        assert!(!is_pid_alive(0));
+        assert!(!is_pid_alive(u32::MAX));
+
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c")
+            .arg("exit 0")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let mut child = ProcessGroupChild::spawn(&mut cmd).expect("spawn child");
+        let child_pid = child.id().expect("child pid");
+        let status = child.wait().await.expect("wait child");
+        assert!(status.success());
+        assert!(!is_pid_alive(child_pid));
     }
 }

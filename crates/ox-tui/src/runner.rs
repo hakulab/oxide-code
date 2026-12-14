@@ -27,7 +27,8 @@ use ox_core::compaction::{
     estimate_tool_spec_tokens,
 };
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
-use ox_core::message::Message;
+use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
+use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
@@ -38,7 +39,7 @@ use ox_core::subagent::{
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 #[cfg(test)]
@@ -50,7 +51,7 @@ use self::actions::{
 };
 use self::actions::{
     apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
-    rewind_agent_session, switch_agent_session,
+    rewind_agent_session, start_mailbox_turn, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
@@ -405,6 +406,7 @@ struct ActiveTurn {
     tool_starts: HashMap<String, Instant>,
     model_turn_started_at: Option<Instant>,
     ttft_ms: Option<i64>,
+    peer_steering_injected: usize,
 }
 
 impl ActiveTurn {
@@ -421,6 +423,7 @@ impl ActiveTurn {
         self.tool_starts.clear();
         self.model_turn_started_at = None;
         self.ttft_ms = None;
+        self.peer_steering_injected = 0;
     }
 
     fn reset_model_turn(&mut self) {
@@ -587,6 +590,7 @@ where
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let mut permission_rx = app.take_permission_receiver();
     let mut compaction_confirm_rx = app.take_compaction_confirm_receiver();
+    let mailbox_notify = app.take_mailbox_notify();
     let mut prompt_wait = PromptWaitTracker::new(app);
     let mut spinner_tick: Option<tokio::time::Interval> = None;
     let mut signals_closed = false;
@@ -716,6 +720,16 @@ where
                     }
                     None => {
                         compaction_confirm_rx = None;
+                    }
+                }
+            }
+
+            () = wait_for_mailbox_notify(mailbox_notify.as_deref()), if mailbox_notify.is_some() && active_turn.stream.is_none() => {
+                if let Some(mailbox) = app.mailbox().cloned() {
+                    let pending = mailbox.drain_inbox(ROOT_PEER_ID);
+                    if !pending.is_empty() {
+                        start_mailbox_turn(app, pending, &mut active_turn, &mut host);
+                        redraw.needs_redraw = true;
                     }
                 }
             }
@@ -950,8 +964,11 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     host: &mut H,
 ) -> bool {
     let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
-    let mut immediate = handle_agent_event(first, app, active_turn);
+    let (mut immediate, mut pending_mail) = handle_agent_event(first, app, active_turn);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
+        if !pending_mail.is_empty() {
+            break;
+        }
         let Some(stream) = active_turn.stream.as_mut() else {
             break;
         };
@@ -961,12 +978,21 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         if matches!(next, Some(AgentEvent::Compacted { .. })) {
             compacted = true;
         }
-        if handle_agent_event(next, app, active_turn) {
+        let (next_immediate, next_mail) = handle_agent_event(next, app, active_turn);
+        if next_immediate {
             immediate = true;
+        }
+        if !next_mail.is_empty() {
+            pending_mail = next_mail;
+            break;
         }
     }
     if compacted {
         host.on_auto_compacted(app);
+    }
+    if !pending_mail.is_empty() {
+        start_mailbox_turn(app, pending_mail, active_turn, host);
+        immediate = true;
     }
     immediate
 }
@@ -1132,11 +1158,17 @@ async fn next_spinner_tick(interval: &mut Option<tokio::time::Interval>) {
     }
 }
 
+async fn wait_for_mailbox_notify(notify: Option<&Notify>) {
+    if let Some(inner) = notify {
+        inner.notified().await;
+    }
+}
+
 fn handle_agent_event(
     maybe_agent: Option<AgentEvent>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-) -> bool {
+) -> (bool, Vec<PeerMessage>) {
     let Some(event) = maybe_agent else {
         active_turn.stream = None;
         active_turn.steering = None;
@@ -1146,12 +1178,13 @@ fn handle_agent_event(
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
-        return true;
+        return (true, Vec::new());
     };
     let immediate = matches!(
         event,
         AgentEvent::SteeringInjected { .. } | AgentEvent::Done { .. } | AgentEvent::Error(_)
     );
+    let mut pending_mail = Vec::new();
     match &event {
         AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) => {
             if !text.is_empty() && active_turn.ttft_ms.is_none() {
@@ -1187,14 +1220,35 @@ fn handle_agent_event(
             record_turn_usage(app, *usage, duration_ms, active_turn.ttft_ms.take(), false);
         }
 
-        AgentEvent::SteeringInjected { .. } => {
+        AgentEvent::SteeringInjected { message, .. } => {
+            if message.content.iter().any(|block| {
+                matches!(
+                    block,
+                    ContentBlock::Text { text } if text.starts_with("[Message from ")
+                )
+            }) {
+                active_turn.peer_steering_injected += 1;
+            }
             active_turn.reset_model_turn();
         }
 
         AgentEvent::Compacted { .. } => {}
 
         AgentEvent::Done { .. } => {
+            let injected = active_turn.peer_steering_injected;
+            active_turn.stream = None;
+            active_turn.steering = None;
+            active_turn.cancel = None;
             active_turn.clear_turn_metrics();
+            app.set_active_steering(None);
+            if let Some(mailbox) = app.mailbox() {
+                let mut inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+                if injected > 0 {
+                    let drop_count = injected.min(inbox.len());
+                    inbox.drain(..drop_count);
+                }
+                pending_mail = inbox;
+            }
         }
 
         AgentEvent::Error(_) => {
@@ -1210,7 +1264,7 @@ fn handle_agent_event(
         }
     }
     app.apply_agent_event(event);
-    immediate
+    (immediate, pending_mail)
 }
 
 fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> Option<i64> {

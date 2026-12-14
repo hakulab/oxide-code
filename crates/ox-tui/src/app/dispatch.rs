@@ -794,6 +794,8 @@ impl App {
                 None
             }
 
+            CommandEffect::ListPeers => Some(AppAction::ListPeers),
+
             CommandEffect::OpenResume(Some(session_id)) => self.guard_idle(
                 "Cannot resume session while the agent is busy.",
                 AppAction::SwitchSession(session_id),

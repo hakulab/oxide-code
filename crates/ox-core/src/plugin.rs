@@ -29,12 +29,12 @@ pub use self::protocol::{
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
     HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
     HostSendMessageParams, HostSendMessageResult, InitializeParams, NegotiatedProtocol,
-    OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCapabilities, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginError,
-    PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
-    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, ToolCallParams, ToolCallResult,
-    ToolDefinition, negotiate_protocol,
+    OX_STATE_DB_ENV, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
+    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
+    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
+    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot,
+    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;

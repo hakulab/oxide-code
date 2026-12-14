@@ -27,6 +27,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "fork",
     "help",
     "palette",
+    "peers",
     "permissions",
     "quit",
     "resume",
@@ -111,6 +112,8 @@ pub enum CommandEffect {
     ClearScreen(Option<usize>),
     /// Open the searchable command palette overlay.
     OpenPalette,
+    /// List active in-process peers and other live `ox` sessions (`/peers`).
+    ListPeers,
     /// Open the fullscreen searchable session picker, or switch directly to `Some(session_id)`.
     OpenResume(Option<String>),
     /// Open the interactive rewind picker overlay.

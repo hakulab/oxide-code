@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
 use ox_acp::AcpSession;
-use ox_core::agent::{Agent, PermissionHandler};
+use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
+use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
+use ox_core::session::generate_session_id;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 use ox_core::trust::TrustDecision;
@@ -122,6 +124,7 @@ impl AcpSessionFactory {
                 permission_handler: None,
                 state_store: self.state_store.clone(),
                 ephemeral_allowlist: None,
+                mailbox: None,
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
@@ -148,13 +151,23 @@ impl AcpSessionFactory {
 }
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, plugins) = build_chat_agent(chat).await?;
+    let (agent, app, plugins, peer_handle) = build_chat_agent(chat).await?;
     let result = ox_tui::run_tui(agent, app).await;
+    if let Some(handle) = peer_handle {
+        handle.shutdown().await;
+    }
     shutdown_plugins(&plugins).await;
     result
 }
 
-async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
+async fn build_chat_agent(
+    chat: ChatArgs,
+) -> Result<(
+    Agent,
+    App,
+    Vec<Arc<PluginClient>>,
+    Option<PeerSessionHandle>,
+)> {
     build_chat_agent_with_default_config(chat, resolve_default_config_path(), true).await
 }
 
@@ -162,7 +175,12 @@ async fn build_chat_agent_with_default_config(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
     interactive: bool,
-) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
+) -> Result<(
+    Agent,
+    App,
+    Vec<Arc<PluginClient>>,
+    Option<PeerSessionHandle>,
+)> {
     let mut ws =
         WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
     let skills = discover_skills(
@@ -187,6 +205,9 @@ async fn build_chat_agent_with_default_config(
         .runtime
         .agent_config(chat.workspace.provider.system, chat.workspace.max_turns);
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (initial_steering_tx, _initial_steering_rx) = steering_channel();
+    let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
     let (agent, plugins) = ws
         .assemble_agent(
             agent_cfg,
@@ -198,6 +219,7 @@ async fn build_chat_agent_with_default_config(
                 state_store: state_store.clone(),
                 ephemeral_allowlist: Some(Arc::clone(&ephemeral_allowlist)),
             },
+            Some(Arc::clone(&mailbox)),
         )
         .await?;
     let agent = agent.with_compaction_confirm_handler(compaction_confirm_handler);
@@ -212,7 +234,8 @@ async fn build_chat_agent_with_default_config(
     ) {
         Ok(app) => app
             .with_permission_receiver(permission_rx)
-            .with_compaction_confirm_receiver(compaction_confirm_rx),
+            .with_compaction_confirm_receiver(compaction_confirm_rx)
+            .with_mailbox(Arc::clone(&mailbox), mailbox_notify),
 
         Err(err) => {
             shutdown_plugins(&plugins).await;
@@ -235,7 +258,33 @@ async fn build_chat_agent_with_default_config(
         }
     };
 
-    Ok((agent, app, plugins))
+    let peer_session_id = app
+        .session_id()
+        .map_or_else(generate_session_id, str::to_owned);
+    let peer_handle = start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone());
+
+    Ok((agent, app, plugins, peer_handle))
+}
+
+fn start_peer_session_handle(
+    mailbox: Arc<AgentMailbox>,
+    session_id: String,
+    cwd: PathBuf,
+) -> Option<PeerSessionHandle> {
+    let registry = match PeerRegistry::default_registry() {
+        Ok(registry) => registry,
+        Err(err) => {
+            tracing::debug!(error = %err, "peer IPC disabled: failed to resolve registry path");
+            return None;
+        }
+    };
+    match PeerSessionHandle::start(registry, mailbox, ROOT_PEER_ID, session_id, cwd, None) {
+        Ok(handle) => Some(handle),
+        Err(err) => {
+            tracing::warn!(error = %err, "failed to start cross-process peer IPC listener");
+            None
+        }
+    }
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -667,7 +716,7 @@ mod tests {
             .expect("builtin catalog should not be empty")
             .id
             .clone();
-        let (_agent, app, plugins) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins, _peer_handle) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -728,7 +777,7 @@ mod tests {
         )
         .await
         .expect("write project models.toml");
-        let (_agent, app, plugins) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins, _peer_handle) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -940,7 +989,7 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (_agent, _app, plugins) = build_chat_agent_with_default_config(
+        let (_agent, _app, plugins, _peer_handle) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {

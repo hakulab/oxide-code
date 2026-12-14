@@ -464,3 +464,16 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
         ]
     );
 }
+
+#[test]
+fn spawn_teammate_rejects_reserved_session_prefix() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let team = TeamHandle::new(spawner);
+
+    let err = team
+        .spawn_teammate("session:abc123", SpawnSpec::new("hi", dir.path()))
+        .expect_err("session: prefix must be rejected");
+    assert!(matches!(err, SpawnError::InvalidTeammateName(name) if name == "session:abc123"));
+}

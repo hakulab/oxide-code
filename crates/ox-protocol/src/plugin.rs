@@ -999,12 +999,34 @@ pub struct HostSendMessageResult {
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostListPeersParams {}
 
+/// Live external `ox` session peer metadata returned by `host/list_peers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSessionInfo {
+    /// Addressable peer identifier (for example `session:<id>`).
+    pub peer_id: String,
+    /// Unique session identifier of the running `ox` process.
+    pub session_id: String,
+    /// OS process identifier of the running `ox` session.
+    pub pid: u32,
+    /// Working directory of the running session.
+    pub cwd: PathBuf,
+    /// Git repository root enclosing `cwd`, when detected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<PathBuf>,
+    /// Optional human-readable session title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
 /// Result returned by the host for a `host/list_peers` callback request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct HostListPeersResult {
     /// Registered peer identifiers in deterministic sorted order.
     pub peers: Vec<String>,
+    /// Live cross-process `ox` sessions discovered via the local peer registry.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<PeerSessionInfo>,
 }
 
 /// Parsed standardized plugin-to-host callback request.
@@ -1165,12 +1187,33 @@ mod tests {
 
         let list_result = HostListPeersResult {
             peers: vec!["lead".into(), "worker".into()],
+            sessions: Vec::new(),
         };
         let list_result_json = serde_json::to_value(&list_result).expect("serialize list result");
+        assert!(list_result_json.get("sessions").is_none());
         assert_eq!(
             serde_json::from_value::<HostListPeersResult>(list_result_json)
                 .expect("deserialize list result"),
             list_result
+        );
+
+        let list_with_sessions = HostListPeersResult {
+            peers: vec!["lead".into(), "session:abc".into()],
+            sessions: vec![PeerSessionInfo {
+                peer_id: "session:abc".into(),
+                session_id: "abc".into(),
+                pid: 4242,
+                cwd: PathBuf::from("/workspace/repo"),
+                repo_root: Some(PathBuf::from("/workspace/repo")),
+                title: Some("Backend".into()),
+            }],
+        };
+        let sessions_json =
+            serde_json::to_value(&list_with_sessions).expect("serialize list result with sessions");
+        assert_eq!(
+            serde_json::from_value::<HostListPeersResult>(sessions_json)
+                .expect("deserialize list result with sessions"),
+            list_with_sessions
         );
     }
 

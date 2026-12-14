@@ -1,0 +1,696 @@
+//! Cross-process Unix domain socket registry and NDJSON transport for peer `ox` sessions.
+
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use ox_protocol::plugin::PeerSessionInfo;
+use ox_sys::fs::{
+    atomic_write_private, ensure_private_dir, list_files_with_extension, set_private_file_mode,
+};
+use ox_sys::process::is_pid_alive;
+use ox_sys::xdg;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{UnixListener, UnixStream};
+use tokio::task::JoinHandle;
+use tokio_util::sync::CancellationToken;
+
+use super::{AgentMailbox, MailboxError, SESSION_PEER_PREFIX};
+
+/// Subdirectory under `$XDG_RUNTIME_DIR/ox` or `$XDG_STATE_HOME/ox` storing peer session records.
+const PEERS_SUBDIR: &str = "peers";
+
+/// Parent application directory name under XDG base directories.
+const OX_DIR_NAME: &str = "ox";
+
+/// Maximum accepted NDJSON wire line size (256 KiB).
+const MAX_WIRE_LINE_BYTES: usize = 256 * 1024;
+
+/// Maximum safe Unix domain socket path length (macOS `sun_path` limit is 104 bytes).
+const MAX_SUN_PATH_BYTES: usize = 100;
+
+/// Server timeout for reading a single wire request line from an accepted peer connection.
+const SERVER_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Client timeout for a full send round-trip to a peer session socket.
+const CLIENT_ROUNDTRIP_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Client timeout for a lightweight liveness ping during peer discovery.
+const PING_TIMEOUT: Duration = Duration::from_millis(200);
+
+/// Metadata identifying the sending `ox` session on cross-process peer messages.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSenderMeta {
+    /// Session identifier of the sending process.
+    pub session_id: String,
+    /// OS process identifier of the sending process.
+    pub pid: u32,
+    /// Working directory of the sending process.
+    pub cwd: PathBuf,
+    /// Git repository root enclosing `cwd`, when detected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<PathBuf>,
+    /// Optional human-readable session title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// Persisted discovery record for a running `ox` session peer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeerSessionRecord {
+    /// Unique session identifier.
+    pub session_id: String,
+    /// OS process identifier.
+    pub pid: u32,
+    /// Path to the session's Unix domain socket.
+    pub socket_path: PathBuf,
+    /// Working directory of the session.
+    pub cwd: PathBuf,
+    /// Git repository root enclosing `cwd`, when detected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_root: Option<PathBuf>,
+    /// Optional human-readable session title.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Session startup timestamp in Unix epoch milliseconds.
+    pub started_at_ms: i64,
+}
+
+impl PeerSessionRecord {
+    /// Returns the addressable mailbox peer identifier (`session:<id>`) for this session.
+    #[must_use]
+    pub fn peer_id(&self) -> String {
+        format!("{SESSION_PEER_PREFIX}{}", self.session_id)
+    }
+
+    /// Converts this registry record into the plugin protocol [`PeerSessionInfo`] DTO.
+    #[must_use]
+    pub fn to_peer_session_info(&self) -> PeerSessionInfo {
+        PeerSessionInfo {
+            peer_id: self.peer_id(),
+            session_id: self.session_id.clone(),
+            pid: self.pid,
+            cwd: self.cwd.clone(),
+            repo_root: self.repo_root.clone(),
+            title: self.title.clone(),
+        }
+    }
+}
+
+/// Combined snapshot of in-process mailbox peers and live cross-process `ox` sessions.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PeerList {
+    /// In-process peer identifiers registered in the local [`AgentMailbox`].
+    pub local: Vec<String>,
+    /// Live cross-process `ox` sessions discovered via the local peer registry.
+    pub sessions: Vec<PeerSessionRecord>,
+}
+
+impl PeerList {
+    /// Returns all addressable peer identifiers (local and `session:<id>`) in sorted order.
+    #[must_use]
+    pub fn all_peer_ids(&self) -> Vec<String> {
+        let mut peers = Vec::with_capacity(self.local.len() + self.sessions.len());
+        peers.extend(self.local.iter().cloned());
+        peers.extend(self.sessions.iter().map(PeerSessionRecord::peer_id));
+        peers.sort();
+        peers.dedup();
+        peers
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+enum PeerWireRequest {
+    Ping,
+    Send { from: PeerSenderMeta, body: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum PeerWireResponse {
+    Ok { message_id: u64 },
+    Error { code: String, message: String },
+}
+
+/// Local filesystem directory storing active `ox` session peer records and Unix sockets.
+#[derive(Debug, Clone)]
+pub struct PeerRegistry {
+    dir: PathBuf,
+}
+
+impl PeerRegistry {
+    /// Resolves the default peer registry directory (`$XDG_RUNTIME_DIR/ox/peers`, falling back to
+    /// `$XDG_STATE_HOME/ox/peers`).
+    pub fn default_registry() -> io::Result<Self> {
+        let base = xdg::runtime_dir().or_else(xdg::state_home).ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::NotFound,
+                "cannot resolve peer registry directory: XDG_RUNTIME_DIR, XDG_STATE_HOME, and HOME are unset",
+            )
+        })?;
+        Ok(Self::new(base.join(OX_DIR_NAME).join(PEERS_SUBDIR)))
+    }
+
+    /// Creates a [`PeerRegistry`] rooted at an explicit directory (primarily for tests).
+    #[must_use]
+    pub const fn new(dir: PathBuf) -> Self {
+        Self { dir }
+    }
+
+    /// Returns the directory holding peer JSON records and Unix sockets.
+    #[must_use]
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Returns the JSON record path for `session_id`.
+    #[must_use]
+    pub fn record_path(&self, session_id: &str) -> PathBuf {
+        self.dir.join(format!("{session_id}.json"))
+    }
+
+    /// Returns the Unix domain socket path for `session_id`, falling back to a 16-hex-char
+    /// SHA-256 hash when the full path would exceed the 100-byte macOS `sun_path` guard.
+    #[must_use]
+    pub fn socket_path(&self, session_id: &str) -> PathBuf {
+        let direct = self.dir.join(format!("{session_id}.sock"));
+        if direct.as_os_str().as_encoded_bytes().len() <= MAX_SUN_PATH_BYTES {
+            return direct;
+        }
+        let digest = Sha256::digest(session_id.as_bytes());
+        let mut short_hex = String::with_capacity(16);
+        for byte in &digest[..8] {
+            use std::fmt::Write as _;
+            _ = write!(short_hex, "{byte:02x}");
+        }
+        self.dir.join(format!("{short_hex}.sock"))
+    }
+
+    /// Reads the persisted [`PeerSessionRecord`] for `session_id`, if present and valid.
+    pub fn read_record(&self, session_id: &str) -> io::Result<Option<PeerSessionRecord>> {
+        if !is_safe_session_id(session_id) {
+            return Ok(None);
+        }
+        let path = self.record_path(session_id);
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+        };
+        serde_json::from_str(&content)
+            .map(Some)
+            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+    }
+
+    /// Removes stale record and socket files for `session_id`.
+    pub fn prune_stale(&self, session_id: &str, socket_path: Option<&Path>) {
+        if is_safe_session_id(session_id) {
+            _ = fs::remove_file(self.record_path(session_id));
+        }
+        if let Some(socket) = socket_path {
+            _ = fs::remove_file(socket);
+        } else if is_safe_session_id(session_id) {
+            _ = fs::remove_file(self.socket_path(session_id));
+        }
+    }
+
+    /// Scans the registry for live `ox` sessions, pruning stale entries whose PID is dead or
+    /// whose socket returns `NotFound` / `ConnectionRefused`.
+    pub async fn discover_live(&self) -> io::Result<Vec<PeerSessionRecord>> {
+        let files = list_files_with_extension(&self.dir, "json")?;
+        let mut live = Vec::new();
+
+        for path in files {
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(record) = serde_json::from_str::<PeerSessionRecord>(&raw) else {
+                continue;
+            };
+
+            if !is_pid_alive(record.pid) {
+                _ = fs::remove_file(&path);
+                _ = fs::remove_file(&record.socket_path);
+                continue;
+            }
+
+            if !record.socket_path.exists() {
+                _ = fs::remove_file(&path);
+                continue;
+            }
+
+            match ping_socket(&record.socket_path, PING_TIMEOUT).await {
+                Ok(()) => live.push(record),
+                Err(err)
+                    if matches!(
+                        err.kind(),
+                        ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                    ) =>
+                {
+                    _ = fs::remove_file(&path);
+                    _ = fs::remove_file(&record.socket_path);
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        session_id = %record.session_id,
+                        error = %err,
+                        "skipping unresponsive peer session during discovery"
+                    );
+                }
+            }
+        }
+
+        live.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+        Ok(live)
+    }
+
+    /// Sends a peer message to `target_session_id` over its registered Unix domain socket.
+    pub async fn send_message(
+        &self,
+        target_session_id: &str,
+        from: PeerSenderMeta,
+        body: String,
+    ) -> Result<u64, MailboxError> {
+        if body.trim().is_empty() {
+            return Err(MailboxError::EmptyBody);
+        }
+        let peer = format!("{SESSION_PEER_PREFIX}{target_session_id}");
+        if !is_safe_session_id(target_session_id) {
+            return Err(MailboxError::UnknownPeer(peer));
+        }
+
+        let record = match self.read_record(target_session_id) {
+            Ok(Some(record)) => record,
+            Ok(None) => return Err(MailboxError::UnknownPeer(peer)),
+            Err(err) => {
+                return Err(MailboxError::UnreachablePeer {
+                    peer,
+                    reason: format!("failed to read peer record: {err}"),
+                });
+            }
+        };
+
+        if !is_pid_alive(record.pid) {
+            self.prune_stale(target_session_id, Some(&record.socket_path));
+            return Err(MailboxError::UnreachablePeer {
+                peer,
+                reason: "session process is no longer running".to_owned(),
+            });
+        }
+
+        let req = PeerWireRequest::Send { from, body };
+        match send_wire_request(&record.socket_path, &req, CLIENT_ROUNDTRIP_TIMEOUT).await {
+            Ok(PeerWireResponse::Ok { message_id }) => Ok(message_id),
+            Ok(PeerWireResponse::Error { code, message }) => Err(MailboxError::UnreachablePeer {
+                peer,
+                reason: format!("{code}: {message}"),
+            }),
+            Err(err) => {
+                if matches!(
+                    err.kind(),
+                    ErrorKind::NotFound | ErrorKind::ConnectionRefused
+                ) {
+                    self.prune_stale(target_session_id, Some(&record.socket_path));
+                }
+                Err(MailboxError::UnreachablePeer {
+                    peer,
+                    reason: err.to_string(),
+                })
+            }
+        }
+    }
+}
+
+/// Bridges an [`AgentMailbox`] to discover and message peer `ox` sessions across processes.
+#[derive(Debug, Clone)]
+pub struct PeerBridge {
+    registry: PeerRegistry,
+    local_sender: PeerSenderMeta,
+}
+
+impl PeerBridge {
+    /// Creates a [`PeerBridge`] using `registry` and `local_sender` for outgoing mail.
+    #[must_use]
+    pub const fn new(registry: PeerRegistry, local_sender: PeerSenderMeta) -> Self {
+        Self {
+            registry,
+            local_sender,
+        }
+    }
+
+    /// Returns the underlying [`PeerRegistry`].
+    #[must_use]
+    pub const fn registry(&self) -> &PeerRegistry {
+        &self.registry
+    }
+
+    /// Returns metadata describing the local sending session.
+    #[must_use]
+    pub const fn local_sender(&self) -> &PeerSenderMeta {
+        &self.local_sender
+    }
+
+    /// Discovers live peer sessions other than this process's own session.
+    pub async fn discover_other_sessions(&self) -> Vec<PeerSessionRecord> {
+        match self.registry.discover_live().await {
+            Ok(records) => records
+                .into_iter()
+                .filter(|record| record.session_id != self.local_sender.session_id)
+                .collect(),
+            Err(err) => {
+                tracing::debug!(error = %err, "failed to discover live peer sessions");
+                Vec::new()
+            }
+        }
+    }
+
+    /// Sends `body` to the running `ox` session identified by `target_session_id`.
+    pub async fn send_to_session(
+        &self,
+        target_session_id: &str,
+        body: String,
+    ) -> Result<u64, MailboxError> {
+        self.registry
+            .send_message(target_session_id, self.local_sender.clone(), body)
+            .await
+    }
+}
+
+/// Active Unix socket listener and registry entry for a running `ox` session.
+///
+/// Cleans up its socket and JSON discovery record on [`Self::shutdown`] and [`Drop`].
+pub struct PeerSessionHandle {
+    record: PeerSessionRecord,
+    record_path: PathBuf,
+    cancel: CancellationToken,
+    task: Option<JoinHandle<()>>,
+}
+
+impl PeerSessionHandle {
+    /// Binds a private Unix socket, writes the peer discovery record, attaches a [`PeerBridge`]
+    /// to `mailbox`, and spawns the inbound accept loop.
+    pub fn start(
+        registry: PeerRegistry,
+        mailbox: Arc<AgentMailbox>,
+        target_peer_id: impl Into<String>,
+        session_id: impl Into<String>,
+        cwd: PathBuf,
+        title: Option<String>,
+    ) -> io::Result<Self> {
+        let session_id = session_id.into();
+        if !is_safe_session_id(&session_id) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid session id for peer IPC: `{session_id}`"),
+            ));
+        }
+
+        ensure_private_dir(registry.dir())?;
+        let record_path = registry.record_path(&session_id);
+        let socket_path = registry.socket_path(&session_id);
+
+        if socket_path.exists() {
+            _ = fs::remove_file(&socket_path);
+        }
+
+        let listener = UnixListener::bind(&socket_path)?;
+        if let Err(err) = set_private_file_mode(&socket_path) {
+            _ = fs::remove_file(&socket_path);
+            return Err(err);
+        }
+
+        let repo_root = detect_repo_root(&cwd);
+        let pid = std::process::id();
+        let record = PeerSessionRecord {
+            session_id: session_id.clone(),
+            pid,
+            socket_path: socket_path.clone(),
+            cwd: cwd.clone(),
+            repo_root: repo_root.clone(),
+            title: title.clone(),
+            started_at_ms: crate::sqlite::now_millis(),
+        };
+
+        let serialized = serde_json::to_vec(&record)
+            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+        if let Err(err) = atomic_write_private(&record_path, &serialized) {
+            _ = fs::remove_file(&socket_path);
+            return Err(err);
+        }
+
+        let sender_meta = PeerSenderMeta {
+            session_id,
+            pid,
+            cwd,
+            repo_root,
+            title,
+        };
+        let bridge = Arc::new(PeerBridge::new(registry, sender_meta));
+        mailbox.set_peer_bridge(Some(bridge));
+
+        let cancel = CancellationToken::new();
+        let loop_cancel = cancel.clone();
+        let target_peer_id = target_peer_id.into();
+        let task = tokio::spawn(run_accept_loop(
+            listener,
+            mailbox,
+            target_peer_id,
+            loop_cancel,
+        ));
+
+        Ok(Self {
+            record,
+            record_path,
+            cancel,
+            task: Some(task),
+        })
+    }
+
+    /// Returns the persisted discovery record for this session.
+    #[must_use]
+    pub const fn record(&self) -> &PeerSessionRecord {
+        &self.record
+    }
+
+    /// Cancels the accept loop, awaits task completion, and removes the record and socket files.
+    pub async fn shutdown(mut self) {
+        self.cancel.cancel();
+        if let Some(task) = self.task.take() {
+            _ = task.await;
+        }
+        self.cleanup_files();
+    }
+
+    fn cleanup_files(&self) {
+        _ = fs::remove_file(&self.record_path);
+        _ = fs::remove_file(&self.record.socket_path);
+    }
+}
+
+impl Drop for PeerSessionHandle {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+        self.cleanup_files();
+    }
+}
+
+/// Detects the enclosing Git repository root for `cwd` by walking ancestors for `.git` (either a
+/// directory or a worktree pointer file).
+#[must_use]
+pub fn detect_repo_root(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .find(|dir| dir.join(".git").exists())
+        .map(Path::to_path_buf)
+}
+
+fn is_safe_session_id(session_id: &str) -> bool {
+    !session_id.is_empty()
+        && !session_id.contains('/')
+        && !session_id.contains('\\')
+        && !session_id.contains("..")
+        && !session_id.contains('\0')
+}
+
+async fn run_accept_loop(
+    listener: UnixListener,
+    mailbox: Arc<AgentMailbox>,
+    target_peer_id: String,
+    cancel: CancellationToken,
+) {
+    loop {
+        tokio::select! {
+            biased;
+            () = cancel.cancelled() => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _addr)) => {
+                    let mailbox = Arc::clone(&mailbox);
+                    let target_peer_id = target_peer_id.clone();
+                    tokio::spawn(async move {
+                        handle_connection(stream, mailbox, &target_peer_id).await;
+                    });
+                }
+                Err(err) => {
+                    tracing::debug!(error = %err, "peer IPC accept error");
+                }
+            }
+        }
+    }
+}
+
+async fn handle_connection(
+    mut stream: UnixStream,
+    mailbox: Arc<AgentMailbox>,
+    target_peer_id: &str,
+) {
+    let expected_uid = rustix::process::geteuid().as_raw();
+    match stream.peer_cred() {
+        Ok(cred) if cred.uid() == expected_uid => {}
+        Ok(_) => {
+            _ = write_wire_response(
+                &mut stream,
+                &PeerWireResponse::Error {
+                    code: "unauthorized".to_owned(),
+                    message: "peer UID mismatch".to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
+        Err(err) => {
+            _ = write_wire_response(
+                &mut stream,
+                &PeerWireResponse::Error {
+                    code: "unauthorized".to_owned(),
+                    message: format!("failed to verify peer credentials: {err}"),
+                },
+            )
+            .await;
+            return;
+        }
+    }
+
+    let (read_half, mut write_half) = stream.split();
+    let line = match tokio::time::timeout(SERVER_READ_TIMEOUT, read_capped_line(read_half)).await {
+        Ok(Ok(Some(line))) => line,
+        Ok(Ok(None)) => return,
+        Ok(Err(err)) => {
+            _ = write_wire_response(
+                &mut write_half,
+                &PeerWireResponse::Error {
+                    code: "bad_request".to_owned(),
+                    message: err.to_string(),
+                },
+            )
+            .await;
+            return;
+        }
+        Err(_) => {
+            _ = write_wire_response(
+                &mut write_half,
+                &PeerWireResponse::Error {
+                    code: "timeout".to_owned(),
+                    message: "timed out reading request".to_owned(),
+                },
+            )
+            .await;
+            return;
+        }
+    };
+
+    let response = match serde_json::from_str::<PeerWireRequest>(&line) {
+        Ok(PeerWireRequest::Ping) => PeerWireResponse::Ok { message_id: 0 },
+        Ok(PeerWireRequest::Send { from, body }) => {
+            match mailbox.deliver_external(target_peer_id, from, body) {
+                Ok(msg) => PeerWireResponse::Ok { message_id: msg.id },
+                Err(err) => PeerWireResponse::Error {
+                    code: "delivery_failed".to_owned(),
+                    message: err.to_string(),
+                },
+            }
+        }
+        Err(err) => PeerWireResponse::Error {
+            code: "bad_request".to_owned(),
+            message: format!("invalid request JSON: {err}"),
+        },
+    };
+
+    _ = write_wire_response(&mut write_half, &response).await;
+}
+
+async fn ping_socket(socket_path: &Path, timeout: Duration) -> io::Result<()> {
+    match send_wire_request(socket_path, &PeerWireRequest::Ping, timeout).await? {
+        PeerWireResponse::Ok { .. } => Ok(()),
+        PeerWireResponse::Error { code, message } => Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            format!("{code}: {message}"),
+        )),
+    }
+}
+
+async fn send_wire_request(
+    socket_path: &Path,
+    request: &PeerWireRequest,
+    timeout: Duration,
+) -> io::Result<PeerWireResponse> {
+    tokio::time::timeout(timeout, async {
+        let mut stream = UnixStream::connect(socket_path).await?;
+        let mut payload = serde_json::to_vec(request)
+            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+        payload.push(b'\n');
+        stream.write_all(&payload).await?;
+        stream.flush().await?;
+
+        let (read_half, _write_half) = stream.split();
+        let line = read_capped_line(read_half).await?.ok_or_else(|| {
+            io::Error::new(
+                ErrorKind::UnexpectedEof,
+                "peer closed connection before replying",
+            )
+        })?;
+        serde_json::from_str(&line).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
+    })
+    .await
+    .map_err(|_| io::Error::new(ErrorKind::TimedOut, "peer IPC request timed out"))?
+}
+
+async fn write_wire_response<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    response: &PeerWireResponse,
+) -> io::Result<()> {
+    let mut payload =
+        serde_json::to_vec(response).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+    payload.push(b'\n');
+    writer.write_all(&payload).await?;
+    writer.flush().await
+}
+
+async fn read_capped_line<R: tokio::io::AsyncRead + Unpin>(
+    reader: R,
+) -> io::Result<Option<String>> {
+    let mut limited = BufReader::new(reader.take((MAX_WIRE_LINE_BYTES + 1) as u64));
+    let mut buf = Vec::new();
+    let n = limited.read_until(b'\n', &mut buf).await?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() > MAX_WIRE_LINE_BYTES {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            format!("wire message exceeds {MAX_WIRE_LINE_BYTES} byte limit"),
+        ));
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+        if buf.last() == Some(&b'\r') {
+            buf.pop();
+        }
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|err| io::Error::new(ErrorKind::InvalidData, format!("invalid UTF-8 line: {err}")))
+}

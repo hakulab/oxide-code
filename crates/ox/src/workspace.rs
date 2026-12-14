@@ -13,6 +13,7 @@ use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
+use ox_core::mailbox::AgentMailbox;
 use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
 use ox_core::prompt::PromptSection;
@@ -129,6 +130,7 @@ impl WorkspaceRuntime {
         state_db_path: Option<&Path>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
         permissions: PermissionWiring,
+        mailbox: Option<Arc<AgentMailbox>>,
     ) -> Result<(Agent, Vec<Arc<PluginClient>>)> {
         let plugins = self
             .start_plugins(state_db_path, permissions.state_store.clone(), hint_tx)
@@ -146,6 +148,7 @@ impl WorkspaceRuntime {
                 .host_callback
                 .set_ephemeral_allowlist(Arc::clone(allowlist));
         }
+        plugins.host_callback.set_mailbox(mailbox.clone());
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
@@ -166,6 +169,7 @@ impl WorkspaceRuntime {
                 permission_handler: permissions.handler.clone(),
                 state_store: permissions.state_store.clone(),
                 ephemeral_allowlist: permissions.ephemeral_allowlist.clone(),
+                mailbox,
             },
         );
         plugins.host_callback.set_tools(Arc::clone(&tools));

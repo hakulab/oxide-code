@@ -219,3 +219,201 @@ async fn list_peers_tool_returns_sorted_peers_and_validates_args() {
     let bad = tool.execute(&ctx, json!({ "extra": true })).await;
     assert!(matches!(bad, Err(ToolError::InvalidArgs(_))));
 }
+
+#[test]
+fn peer_registry_socket_path_guards_sun_path_limit() {
+    let short_dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(short_dir.path().to_path_buf());
+    let short = registry.socket_path("session-1");
+    assert!(short.ends_with("session-1.sock"));
+
+    let long_id = "s".repeat(120);
+    let hashed = registry.socket_path(&long_id);
+    assert!(
+        hashed.as_os_str().as_encoded_bytes().len() <= 104,
+        "hashed socket path should fit within macOS sun_path limit: {}",
+        hashed.display()
+    );
+    let file_name = hashed
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("utf8 socket filename");
+    assert_eq!(
+        hashed.extension().and_then(|ext| ext.to_str()),
+        Some("sock")
+    );
+    assert_eq!(file_name.len(), 16 + ".sock".len());
+}
+
+#[test]
+fn detect_repo_root_handles_git_dir_worktree_file_and_non_git() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let non_git = dir.path().join("plain").join("nested");
+    std::fs::create_dir_all(&non_git).expect("create plain dir");
+    assert_eq!(detect_repo_root(&non_git), None);
+
+    let repo_dir = dir.path().join("repo");
+    let nested = repo_dir.join("a").join("b");
+    std::fs::create_dir_all(repo_dir.join(".git")).expect("create .git dir");
+    std::fs::create_dir_all(&nested).expect("create nested dir");
+    assert_eq!(detect_repo_root(&nested), Some(repo_dir));
+
+    let wt_dir = dir.path().join("worktree");
+    let wt_nested = wt_dir.join("src");
+    std::fs::create_dir_all(&wt_nested).expect("create worktree subdir");
+    std::fs::write(wt_dir.join(".git"), "gitdir: /tmp/fake\n").expect("write .git file");
+    assert_eq!(detect_repo_root(&wt_nested), Some(wt_dir));
+}
+
+#[tokio::test]
+async fn cross_process_ipc_discovers_sends_isolates_broadcast_and_cleans_up() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry_dir = dir.path().join("peers");
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(repo_a.join(".git")).expect("create repo-a .git");
+    std::fs::create_dir_all(repo_b.join(".git")).expect("create repo-b .git");
+
+    let mailbox_a = Arc::new(AgentMailbox::new());
+    let (tx_a, _rx_a) = steering_channel();
+    _ = mailbox_a.register(ROOT_PEER_ID, tx_a);
+
+    let mailbox_b = Arc::new(AgentMailbox::new());
+    let (tx_b, mut rx_b) = steering_channel();
+    let notify_b = mailbox_b.register(ROOT_PEER_ID, tx_b);
+
+    let handle_a = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox_a),
+        ROOT_PEER_ID,
+        "session-a",
+        repo_a.clone(),
+        Some("Frontend".to_owned()),
+    )
+    .expect("start handle_a");
+
+    let handle_b = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox_b),
+        ROOT_PEER_ID,
+        "session-b",
+        repo_b.clone(),
+        Some("Backend".to_owned()),
+    )
+    .expect("start handle_b");
+
+    let list_a = mailbox_a.list_all_peers().await;
+    assert_eq!(list_a.local, vec![ROOT_PEER_ID]);
+    assert_eq!(list_a.sessions.len(), 1);
+    assert_eq!(list_a.sessions[0].session_id, "session-b");
+    assert_eq!(list_a.sessions[0].peer_id(), "session:session-b");
+
+    let broadcast_sent = mailbox_a
+        .send_any(ROOT_PEER_ID, BROADCAST_RECIPIENT, "local only")
+        .await
+        .expect("broadcast");
+    assert_eq!(broadcast_sent, Vec::<PeerMessage>::new());
+    assert_eq!(
+        mailbox_b.drain_inbox(ROOT_PEER_ID),
+        Vec::<PeerMessage>::new()
+    );
+
+    let notified = notify_b.notified();
+    tokio::pin!(notified);
+    notified.as_mut().enable();
+
+    let sent = mailbox_a
+        .send_any(ROOT_PEER_ID, "session:session-b", "please rebase")
+        .await
+        .expect("cross-process send");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].to, "session:session-b");
+
+    tokio::time::timeout(Duration::from_secs(2), notified)
+        .await
+        .expect("cross-process send should wake recipient Notify");
+
+    let (steering_msg, mode) = rx_b.try_recv().expect("steering message enqueued");
+    assert_eq!(mode, SteeringMode::Queue);
+    assert!(
+        steering_msg
+            .text
+            .contains("[Message from session:session-a")
+    );
+    assert!(steering_msg.text.contains("repo: repo-a"));
+    assert!(steering_msg.text.contains("please rebase"));
+
+    let inbox_b = mailbox_b.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(inbox_b.len(), 1);
+    assert_eq!(inbox_b[0].from, "session:session-a");
+    assert_eq!(
+        inbox_b[0]
+            .sender_meta
+            .as_ref()
+            .and_then(|meta| meta.repo_root.as_ref()),
+        Some(&repo_a)
+    );
+
+    let record_b_path = PeerRegistry::new(registry_dir.clone()).record_path("session-b");
+    let socket_b_path = handle_b.record().socket_path.clone();
+    handle_b.shutdown().await;
+    assert!(!record_b_path.exists());
+    assert!(!socket_b_path.exists());
+
+    handle_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn peer_registry_prunes_stale_entries_on_dead_pid_and_refused_socket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().to_path_buf());
+
+    let dead_record = PeerSessionRecord {
+        session_id: "stale-dead".to_owned(),
+        pid: 0,
+        socket_path: dir.path().join("stale-dead.sock"),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 1,
+    };
+    let dead_path = registry.record_path("stale-dead");
+    std::fs::write(
+        &dead_path,
+        serde_json::to_vec(&dead_record).expect("serialize dead record"),
+    )
+    .expect("write dead record");
+
+    let refused_sock = dir.path().join("stale-refused.sock");
+    {
+        let _listener =
+            std::os::unix::net::UnixListener::bind(&refused_sock).expect("bind temp unix socket");
+    }
+    let refused_record = PeerSessionRecord {
+        session_id: "stale-refused".to_owned(),
+        pid: std::process::id(),
+        socket_path: refused_sock.clone(),
+        cwd: dir.path().to_path_buf(),
+        repo_root: None,
+        title: None,
+        started_at_ms: 2,
+    };
+    let refused_path = registry.record_path("stale-refused");
+    std::fs::write(
+        &refused_path,
+        serde_json::to_vec(&refused_record).expect("serialize refused record"),
+    )
+    .expect("write refused record");
+
+    let live = registry.discover_live().await.expect("discover_live");
+    assert_eq!(live, Vec::<PeerSessionRecord>::new());
+    assert!(!dead_path.exists(), "dead PID record should be pruned");
+    assert!(
+        !refused_path.exists(),
+        "connection-refused record should be pruned"
+    );
+    assert!(
+        !refused_sock.exists(),
+        "connection-refused socket should be pruned"
+    );
+}

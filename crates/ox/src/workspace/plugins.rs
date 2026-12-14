@@ -12,6 +12,10 @@ use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
 use ox_core::config::{AgentProfile, AttachmentsConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
+use ox_core::mailbox::{
+    AgentMailbox, LIST_PEERS_TOOL_NAME, ListPeersTool, ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME,
+    SendMessageTool,
+};
 use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginManager, PromptSectionsParams,
@@ -355,6 +359,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) state_store: Option<Arc<Mutex<StateStore>>>,
     pub(crate) ephemeral_allowlist: Option<EphemeralAllowlist>,
+    pub(crate) mailbox: Option<Arc<AgentMailbox>>,
 }
 
 pub(crate) fn build_tool_registry(
@@ -402,11 +407,23 @@ pub(crate) fn build_tool_registry(
     }
 
     let mut root_registry = (*base_tools).clone();
-    let allow_invoke = active_profile
-        .and_then(|profile| profile.tools.as_deref())
-        .is_none_or(|allowed| allowed.iter().any(|name| name == INVOKE_SUBAGENT_TOOL_NAME));
-    if allow_invoke {
+    let allowed_tools = active_profile.and_then(|profile| profile.tools.as_deref());
+    let allow_tool = |tool_name: &str| {
+        allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == tool_name))
+    };
+    if allow_tool(INVOKE_SUBAGENT_TOOL_NAME) {
         root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
+    }
+    if let Some(mailbox) = subagent.mailbox {
+        if allow_tool(SEND_MESSAGE_TOOL_NAME) {
+            root_registry.register(Arc::new(SendMessageTool::new(
+                Arc::clone(&mailbox),
+                ROOT_PEER_ID,
+            )));
+        }
+        if allow_tool(LIST_PEERS_TOOL_NAME) {
+            root_registry.register(Arc::new(ListPeersTool::new(mailbox)));
+        }
     }
 
     (Arc::new(root_registry), spawner)
@@ -973,6 +990,7 @@ mod tests {
                     permission_handler: None,
                     state_store: None,
                     ephemeral_allowlist: None,
+                    mailbox: None,
                 },
             );
 
@@ -1046,6 +1064,7 @@ mod tests {
                 permission_handler: None,
                 state_store: None,
                 ephemeral_allowlist: None,
+                mailbox: None,
             },
         );
         assert!(tools.get("load_skill").is_some());
@@ -1071,6 +1090,7 @@ mod tests {
                 permission_handler: None,
                 state_store: None,
                 ephemeral_allowlist: None,
+                mailbox: None,
             },
         );
         assert!(tools.get("load_skill").is_none());

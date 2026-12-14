@@ -5,6 +5,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{ForkPoint, SessionStore, build_session_tree, generate_session_id};
 
@@ -415,6 +416,88 @@ pub(crate) fn run_sessions_delete(
     }
 
     writeln!(stdout, "Deleted session {id}")?;
+    Ok(())
+}
+
+/// Lists live running `ox` sessions discovered via the local peer registry.
+pub(crate) async fn run_sessions_live(json: bool, stdout: impl Write) -> Result<()> {
+    let registry = PeerRegistry::default_registry()
+        .context("failed to resolve peer registry directory for live sessions")?;
+    run_sessions_live_in(&registry, json, stdout).await
+}
+
+async fn run_sessions_live_in(
+    registry: &PeerRegistry,
+    json: bool,
+    mut stdout: impl Write,
+) -> Result<()> {
+    let live = registry
+        .discover_live()
+        .await
+        .context("failed to discover live sessions")?;
+    if json {
+        serde_json::to_writer_pretty(&mut stdout, &live)
+            .context("failed to serialize live sessions as JSON")?;
+        writeln!(stdout)?;
+        return Ok(());
+    }
+
+    if live.is_empty() {
+        writeln!(stdout, "No live sessions found.")?;
+        return Ok(());
+    }
+
+    let peer_width = live
+        .iter()
+        .map(|record| record.peer_id().len())
+        .max()
+        .unwrap_or(0)
+        .max("PEER".len());
+    let pid_width = live
+        .iter()
+        .map(|record| record.pid.to_string().len())
+        .max()
+        .unwrap_or(0)
+        .max("PID".len());
+    let repo_names: Vec<String> = live
+        .iter()
+        .map(|record| {
+            record
+                .repo_root
+                .as_deref()
+                .and_then(|path| path.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("-")
+                .to_owned()
+        })
+        .collect();
+    let repo_width = repo_names
+        .iter()
+        .map(String::len)
+        .max()
+        .unwrap_or(0)
+        .max("REPO".len());
+
+    writeln!(
+        stdout,
+        "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  CWD",
+        "PEER", "PID", "REPO"
+    )?;
+    for (record, repo) in live.iter().zip(&repo_names) {
+        let title_suffix = record
+            .title
+            .as_deref()
+            .map(|title| format!(" ({title})"))
+            .unwrap_or_default();
+        writeln!(
+            stdout,
+            "{:<peer_width$}  {:<pid_width$}  {:<repo_width$}  {}{title_suffix}",
+            record.peer_id(),
+            record.pid,
+            repo,
+            record.cwd.display()
+        )?;
+    }
     Ok(())
 }
 
@@ -1098,6 +1181,54 @@ mod tests {
         let err = run_sessions_delete(&store, "session-1", &mut stdout)
             .expect_err("deleting missing session must fail");
         assert!(err.to_string().contains("session not found: session-1"));
+    }
+
+    #[tokio::test]
+    async fn run_sessions_live_formats_empty_table_and_json_output() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let registry = ox_core::mailbox::PeerRegistry::new(dir.path().join("peers"));
+
+        let mut empty_out = Vec::new();
+        super::run_sessions_live_in(&registry, false, &mut empty_out)
+            .await
+            .expect("empty live sessions");
+        assert_eq!(
+            String::from_utf8(empty_out).expect("utf8"),
+            "No live sessions found.\n"
+        );
+
+        let mailbox = std::sync::Arc::new(ox_core::mailbox::AgentMailbox::new());
+        let (tx, _rx) = ox_core::agent::steering_channel();
+        _ = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, tx);
+        let handle = ox_core::mailbox::PeerSessionHandle::start(
+            registry.clone(),
+            mailbox,
+            ox_core::mailbox::ROOT_PEER_ID,
+            "live-1",
+            dir.path().to_path_buf(),
+            Some("Demo".to_owned()),
+        )
+        .expect("start live peer handle");
+
+        let mut table_out = Vec::new();
+        super::run_sessions_live_in(&registry, false, &mut table_out)
+            .await
+            .expect("table live sessions");
+        let table = String::from_utf8(table_out).expect("utf8");
+        assert!(table.contains("PEER"));
+        assert!(table.contains("session:live-1"));
+        assert!(table.contains("(Demo)"));
+
+        let mut json_out = Vec::new();
+        super::run_sessions_live_in(&registry, true, &mut json_out)
+            .await
+            .expect("json live sessions");
+        let parsed: serde_json::Value =
+            serde_json::from_slice(&json_out).expect("valid JSON array");
+        assert_eq!(parsed.as_array().map(Vec::len), Some(1));
+        assert_eq!(parsed[0]["session_id"], "live-1");
+
+        handle.shutdown().await;
     }
 
     fn run_prepare(

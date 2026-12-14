@@ -19,6 +19,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/fork [turn]`                                         | Fork the active session, optionally up to a zero-based user turn index                                                                            |
 | `/help`                                                | Show available slash commands and keybindings                                                                                                     |
 | `/palette`                                             | Open searchable command palette                                                                                                                   |
+| `/peers`                                               | List active in-process peers and other running `ox` sessions                                                                                      |
 | `/permissions [list \| clear [session\|project\|all]]` | List or clear persisted tool permission allowlist rules (see [Permissions])                                                                       |
 | `/quit`                                                | Exit the TUI (aliases: `/exit`, `/q`)                                                                                                             |
 | `/resume [id]`                                         | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |

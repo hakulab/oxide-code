@@ -8,7 +8,7 @@ use futures_util::StreamExt as _;
 use ox_core::agent::PermissionHandler;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::hooks::{HookRunner, PermissionDecision};
-use ox_core::mailbox::{AgentMailbox, BROADCAST_RECIPIENT, MailboxError};
+use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord};
 use ox_core::message::Message;
 use ox_core::permissions::{
     EphemeralAllowlist, PermissionGateContext, evaluate_permission_request,
@@ -98,13 +98,6 @@ impl WorkspaceHostCallback {
         *guard = Some(spawner);
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "attached when team and mailbox sessions wire into Workspace in follow-up PRs"
-        )
-    )]
     pub(crate) fn set_mailbox(&self, mailbox: Option<Arc<AgentMailbox>>) {
         let mut guard = self.mailbox.write().unwrap_or_else(PoisonError::into_inner);
         *guard = mailbox;
@@ -183,8 +176,8 @@ impl WorkspaceHostCallback {
             }
             Some(HostRequest::Complete(complete)) => self.handle_complete(complete).await,
             Some(HostRequest::EmitHint(hint)) => Ok(self.handle_emit_hint(plugin_name, hint)),
-            Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg),
-            Some(HostRequest::ListPeers(_)) => self.handle_list_peers(),
+            Some(HostRequest::SendMessage(msg)) => self.handle_send_message(plugin_name, msg).await,
+            Some(HostRequest::ListPeers(_)) => self.handle_list_peers().await,
             None => Err(RpcError::method_not_found(method)),
         }
     }
@@ -422,7 +415,7 @@ impl WorkspaceHostCallback {
         }
     }
 
-    fn handle_send_message(
+    async fn handle_send_message(
         &self,
         plugin_name: &str,
         params: HostSendMessageParams,
@@ -454,37 +447,44 @@ impl WorkspaceHostCallback {
             return Err(RpcError::invalid_params("no active agent mailbox"));
         };
 
-        let delivered_to = if to == BROADCAST_RECIPIENT {
-            mailbox
-                .broadcast(from, params.body)
-                .into_iter()
-                .map(|msg| msg.to)
-                .collect()
-        } else {
-            let msg = mailbox
-                .send(from, to, params.body)
-                .map_err(|err| match err {
-                    MailboxError::UnknownPeer(_) | MailboxError::EmptyBody => {
-                        RpcError::invalid_params(err.to_string())
-                    }
-                })?;
-            vec![msg.to]
-        };
+        let delivered_to = mailbox
+            .send_any(from, to, params.body)
+            .await
+            .map_err(|err| match err {
+                MailboxError::UnknownPeer(_) | MailboxError::EmptyBody => {
+                    RpcError::invalid_params(err.to_string())
+                }
+                MailboxError::UnreachablePeer { .. } => RpcError::internal_error(err.to_string()),
+            })?
+            .into_iter()
+            .map(|msg| msg.to)
+            .collect();
 
         serde_json::to_value(HostSendMessageResult { delivered_to }).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize send_message result: {err}"))
         })
     }
 
-    fn handle_list_peers(&self) -> Result<Value, RpcError> {
-        let peers = self
+    async fn handle_list_peers(&self) -> Result<Value, RpcError> {
+        let mailbox = self
             .mailbox
             .read()
             .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|mailbox| mailbox.list_peers())
-            .unwrap_or_default();
-        serde_json::to_value(HostListPeersResult { peers }).map_err(|err| {
+            .clone();
+        let (peers, sessions) = match mailbox {
+            Some(mailbox) => {
+                let peer_list = mailbox.list_all_peers().await;
+                let peers = peer_list.all_peer_ids();
+                let sessions = peer_list
+                    .sessions
+                    .iter()
+                    .map(PeerSessionRecord::to_peer_session_info)
+                    .collect();
+                (peers, sessions)
+            }
+            None => (Vec::new(), Vec::new()),
+        };
+        serde_json::to_value(HostListPeersResult { peers, sessions }).map_err(|err| {
             RpcError::internal_error(format!("failed to serialize list_peers result: {err}"))
         })
     }

@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, RunOptions};
+use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, RunOptions, steering_channel};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
+use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 
@@ -115,6 +116,9 @@ async fn run_agent_with_io(
     let state_store = state_db_path
         .and_then(|path| StateStore::open(path).ok())
         .map(|store| Arc::new(Mutex::new(store)));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (steering_tx, steering_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, steering_tx);
     let (mut agent, plugin_clients) = ws
         .assemble_agent(
             agent_cfg,
@@ -125,13 +129,34 @@ async fn run_agent_with_io(
                 state_store,
                 ..PermissionWiring::default()
             },
+            Some(Arc::clone(&mailbox)),
         )
         .await?;
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
-    let stream = agent.run(messages, RunOptions::default());
+    let peer_session_id = session_id.clone().unwrap_or_else(generate_session_id);
+    let peer_handle = PeerRegistry::default_registry().ok().and_then(|registry| {
+        match PeerSessionHandle::start(
+            registry,
+            mailbox,
+            ROOT_PEER_ID,
+            peer_session_id,
+            ws.workdir.clone(),
+            None,
+        ) {
+            Ok(handle) => Some(handle),
+            Err(err) => {
+                tracing::warn!(error = %err, "failed to start cross-process peer IPC listener");
+                None
+            }
+        }
+    });
+    let stream = agent.run(messages, RunOptions::default().with_steering(steering_rx));
     let run_result = render_agent_stream(stream, stdout, stderr).await;
+    if let Some(handle) = peer_handle {
+        handle.shutdown().await;
+    }
     shutdown_plugins(&plugin_clients).await;
     let (final_messages, compacted) = run_result?;
 
@@ -279,9 +304,22 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
                 Err(anyhow!("{err}"))
             }
 
-            AgentEvent::ThinkingDelta(_)
-            | AgentEvent::TurnUsage(_)
-            | AgentEvent::SteeringInjected { .. } => Ok(()),
+            AgentEvent::SteeringInjected { message, .. } => {
+                self.ensure_newline()?;
+                let text = message
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                writeln!(self.stderr, "[peer] {text}")?;
+                Ok(())
+            }
+
+            AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => Ok(()),
         }
     }
 
