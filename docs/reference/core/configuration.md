@@ -137,7 +137,7 @@ env = { RUST_LOG = "info" }
 | ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `default_model`   | `string`  | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
 | `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
-| `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes]. |
+| `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
 | `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 
 ## Models and Providers
@@ -221,7 +221,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 | Field        | Type                  | Default    | Description                                                                                            |
 | ------------ | --------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
 | `policy`     | `string`              | `"auto"`   | Resolution policy: `"auto"`, `"native_only"`, `"plugin_first"`, or `"error"`                           |
-| `max_bytes`  | `integer`             | `20971520` | Maximum payload size in bytes for native pass-through (default 20 MiB). Oversized inputs may convert.  |
+| `max_bytes`  | `integer`             | `20971520` | Maximum payload size in bytes for native pass-through (default 20 MiB, above which inputs may convert) |
 | `converters` | `map<string, string>` | `{}`       | Optional MIME media type or wildcard pattern (`"video/*"`) mapped to a configured plugin name override |
 
 - `auto`: passes through natively when the model supports the media type and the payload fits within `max_bytes`, otherwise routes to a matching converter plugin or errors if none is available.

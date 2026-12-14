@@ -7,7 +7,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 
 ## `tool/call`
 
-Invokes a tool declared in the plugin manifest. Three optional context fields are omitted when unset:
+Invokes a tool declared in the plugin manifest. Optional context fields are omitted when unset:
 
 - `cwd`: Active session working directory.
 - `session_id`: Active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session).
