@@ -45,8 +45,9 @@ fn chat_tui_real_pty_smoke() {
 
     let mut pty = PtySession::spawn(cmd, PTY_COLS, PTY_ROWS);
 
-    pty.wait_for(TEST_MODEL, WAIT_TIMEOUT);
-    pty.wait_for("/help", WAIT_TIMEOUT);
+    pty.wait_for("Ask anything...", WAIT_TIMEOUT);
+    let after_ready = pty.wait_for("/help", WAIT_TIMEOUT);
+    pty.wait_for_frame_since(after_ready, WAIT_TIMEOUT);
 
     pty.send(b"/help\r");
     pty.wait_for("Slash Commands", WAIT_TIMEOUT);
@@ -217,12 +218,6 @@ impl PtySession {
         }
     }
 
-    fn send(&mut self, bytes: &[u8]) {
-        let writer = self.writer.as_mut().expect("PTY writer still open");
-        writer.write_all(bytes).expect("write to PTY master");
-        writer.flush().expect("flush PTY master");
-    }
-
     fn wait_for_frame_since(&self, mark: usize, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         let (lock, cvar) = &*self.output;
@@ -251,6 +246,12 @@ impl PtySession {
                 .expect("wait on PTY output condvar");
             buf = guard;
         }
+    }
+
+    fn send(&mut self, bytes: &[u8]) {
+        let writer = self.writer.as_mut().expect("PTY writer still open");
+        writer.write_all(bytes).expect("write to PTY master");
+        writer.flush().expect("flush PTY master");
     }
 
     fn output_len(&self) -> usize {
