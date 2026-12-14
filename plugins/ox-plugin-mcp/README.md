@@ -23,7 +23,13 @@ When the model calls `load_tool_schemas` with one or more tool names, `ox-core` 
 
 ## Configuration
 
-`ox` auto-enables `ox-plugin-mcp` under `name = "mcp"` whenever `mcp.toml` or `mcp.json` exists in an auto-discovered path (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`), inline `config` is set, or `enabled = true` is configured, without requiring an explicit `command`. To override discovery or point to a custom config path, add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
+`ox` auto-enables `ox-plugin-mcp` under `name = "mcp"` without requiring an explicit `command` when any of the following applies:
+
+- `mcp.toml` or `mcp.json` exists in an auto-discovered path (trusted `<workdir>/.ox/` or `$XDG_CONFIG_HOME/ox/`).
+- Inline `[[plugins]]` configuration sets `config` for `name = "mcp"`.
+- `enabled = true` is configured for `name = "mcp"`.
+
+To override discovery or point to a custom config path, add `ox-plugin-mcp` to `config.toml` under `[[plugins]]`:
 
 ```toml
 [[plugins]]

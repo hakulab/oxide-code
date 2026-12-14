@@ -137,7 +137,7 @@ env = { RUST_LOG = "info" }
 | ----------------- | --------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `default_model`   | `string`  | None    | Key in `[models.<name>]` used when `--model` is not passed on the CLI                                                               |
 | `max_stop_blocks` | `integer` | `3`     | Maximum `Stop` hook blocks allowed in a single agent run (`0` disables blocking `Stop` hooks)                                       |
-| `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file. See [Themes]. |
+| `theme`           | `string`  | None    | Built-in or custom theme name (default `"catppuccin-mocha"`), bare `themes/<name>.toml` stem, or path to a TOML file (see [Themes]) |
 | `package_roots`   | `path[]`  | `[]`    | Declarative package root directories loaded in list order before user configuration                                                 |
 
 ## Models and Providers
@@ -172,7 +172,13 @@ If none of these fields are set in the provider entry, `--api-key` from the CLI 
 
 #### `auth_command` JSON Payload, Caching, and Refresh
 
-When `auth_command` stdout starts with `{`, it is parsed as a JSON object with optional `token` (`string`), `headers` (`map<string, string>`), and `expires_at` (Unix epoch seconds as a number or an RFC 3339 timestamp string). At least one of a non-empty `token` or a non-empty `headers` map is required. Any other non-empty stdout is treated as a plain-text token.
+When `auth_command` stdout starts with `{`, it is parsed as a JSON object requiring at least one non-empty `token` or `headers` map (any other non-empty stdout is treated as a plain-text token):
+
+- `token` (`string`, optional): Bearer or API token value.
+- `headers` (`map<string, string>`, optional): Additional HTTP headers attached to requests.
+- `expires_at` (`number` or `string`, optional): Expiration time as Unix epoch seconds or an RFC 3339 timestamp string.
+
+Caching and precedence behavior:
 
 - **Header precedence**: `extra_headers` overrides `auth_command` `headers`, which overrides `token` (when an authentication header is not already supplied by `extra_headers` or `headers`), which overrides wire default headers.
 - **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.
@@ -215,7 +221,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 | Field        | Type                  | Default    | Description                                                                                            |
 | ------------ | --------------------- | ---------- | ------------------------------------------------------------------------------------------------------ |
 | `policy`     | `string`              | `"auto"`   | Resolution policy: `"auto"`, `"native_only"`, `"plugin_first"`, or `"error"`                           |
-| `max_bytes`  | `integer`             | `20971520` | Maximum payload size in bytes for native pass-through (default 20 MiB). Oversized inputs may convert.  |
+| `max_bytes`  | `integer`             | `20971520` | Maximum payload size in bytes for native pass-through (default 20 MiB, above which inputs may convert) |
 | `converters` | `map<string, string>` | `{}`       | Optional MIME media type or wildcard pattern (`"video/*"`) mapped to a configured plugin name override |
 
 - `auto`: passes through natively when the model supports the media type and the payload fits within `max_bytes`, otherwise routes to a matching converter plugin or errors if none is available.

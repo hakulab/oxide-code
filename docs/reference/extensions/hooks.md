@@ -129,7 +129,10 @@ Event-specific optional fields are omitted when absent:
   - `systemMessage` and `additionalContext` are combined and injected into the model context according to the event table above.
   - Plain text or empty stdout on exit `0` is ignored.
 
-- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`. Trimmed stderr (falling back to stdout) is returned as the block reason. On `Stop`, when `stop_block_count < max_stop_blocks` (default `3`, configurable via top-level `max_stop_blocks` in `config.toml`) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
+- **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
+
+  - Trimmed stderr (falling back to stdout) is returned as the block reason.
+  - On `Stop`, when `stop_block_count < max_stop_blocks` (default `3`, configurable via top-level `max_stop_blocks` in `config.toml`) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
 - **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.
 
@@ -139,9 +142,9 @@ When `matchers` is omitted, empty, or contains `"*"`, the hook matches every inv
 
 ## Execution Trace Log
 
-When a `StateStore` is attached (`$XDG_STATE_HOME/ox/state.db`), `ox` records each matching command and plugin hook invocation into the `hook_traces` table (retaining up to 1,000 most recent rows). Recording is best-effort and never alters hook outcomes.
+When a `StateStore` is attached (`$XDG_STATE_HOME/ox/state.db`), `ox` records each matching command and plugin hook invocation into the `hook_traces` table and retains the 1,000 most recent rows. Recording is best-effort and never alters hook outcomes.
 
-Each trace entry records the timestamp, session identifier, lifecycle event, tool name, matcher, source kind (`command` or `plugin`), source summary (truncated to 256 characters for command hooks), exit code, error message, wall-clock duration in milliseconds, configured `on_error` policy, and resulting decision. Inspect recent traces offline with `ox doctor` (use `--trace-limit <n>` or `--json`).
+Each trace entry captures the timestamp, session, event, and matcher metadata, hook source, execution status and duration, and resulting decision. Inspect recent traces offline with `ox doctor` (pass `--trace-limit <n>` to adjust the count, or `--json` for the exact field schema).
 
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
 

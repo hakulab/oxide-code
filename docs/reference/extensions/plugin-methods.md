@@ -7,7 +7,11 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 
 ## `tool/call`
 
-Invokes a tool declared in the plugin manifest. `cwd`, `session_id`, and `agent_id` are optional (omitted when unset): `cwd` carries the active session working directory, `session_id` carries the active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session), and `agent_id` identifies the calling agent (`"root"` for the top-level agent, `"subagent-<N>"` for spawned subagents, or `"teammate:<name>"` for team peers).
+Invokes a tool declared in the plugin manifest. Optional context fields are omitted when unset:
+
+- `cwd`: Active session working directory.
+- `session_id`: Active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session).
+- `agent_id`: Calling agent identifier (`"root"` for the top-level agent, `"subagent-<N>"` for spawned subagents, or `"teammate:<name>"` for team peers).
 
 Request:
 
@@ -403,7 +407,10 @@ Response:
 
 ### `host/invoke_tool`
 
-Invokes another tool registered in the host tool registry after passing through the unified permission gate (see [Permissions]). `is_error` defaults to `false` when omitted, and denied or unapproved calls return `is_error: true`. The host excludes the calling plugin from the permission hook runner (and from spawned child hook runners on `invoke_subagent`, with `max_stop_blocks = 0`) to prevent re-entrant deadlocks and recursive `Stop` loops.
+Invokes another tool registered in the host tool registry after passing through the unified permission gate (see [Permissions]):
+
+- `is_error` defaults to `false` when omitted, and denied or unapproved calls return `is_error: true`.
+- To prevent re-entrant deadlocks and recursive `Stop` loops, the host excludes the calling plugin from the permission hook runner and from spawned child hook runners on `invoke_subagent` (with `max_stop_blocks = 0`).
 
 Request:
 
@@ -500,7 +507,11 @@ Response:
 
 ### `host/send_message`
 
-Delivers a message to a registered in-process peer or another live `ox` session (`session:<id>`) in the active agent mailbox, or broadcasts to every registered in-process peer other than the sender when `to` is `"*"` (broadcasts never cross process boundaries). `from` is optional and defaults to the calling plugin's name. Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer, and `-32603` (`internal error`) when a cross-process session peer is unreachable.
+Delivers a message through the active agent mailbox (`from` is optional and defaults to the calling plugin's name):
+
+- **Direct delivery**: Sends to a registered in-process peer or another live `ox` session (`session:<id>`).
+- **Broadcast (`"*"`)**: Sends to every registered in-process peer other than the sender (broadcasts never cross process boundaries).
+- **Errors**: Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer. Returns `-32603` (`internal error`) when a cross-process session peer is unreachable.
 
 Request:
 
@@ -531,7 +542,10 @@ Response:
 
 ### `host/list_peers`
 
-Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order. Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached. When other live `ox` sessions are discovered, `sessions` provides structured metadata for each session (`peer_id`, `session_id`, `pid`, `cwd`, and optional `repo_root` and `title`). `sessions` is omitted when empty.
+Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order:
+
+- **Parameters**: Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached.
+- **Session metadata (`sessions`)**: Present when other live `ox` sessions are discovered (omitted when empty), with `peer_id`, `session_id`, `pid`, `cwd`, and optional `repo_root` and `title` for each session.
 
 Request:
 

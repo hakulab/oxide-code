@@ -70,15 +70,27 @@ An index `idx_compactions_session_seq ON compactions (session_id, up_to_seq DESC
 
 `is_user_turn(&Message)` returns `true` only when `role == Role::User` and `content` contains at least one non-`ContentBlock::ToolResult` block. Tool-result feedback messages are therefore excluded when indexing user turns.
 
-- `SessionStore::rewind` runs in a single `TransactionBehavior::Immediate` transaction: it bumps `sessions.updated_at`, verifies the session (`SessionError::NotFound`), resolves `RewindTarget` (`Message(id)` with `SessionError::MessageNotFound`, or `AfterUserTurn(idx)` / `BeforeUserTurn(idx)` with `SessionError::InvalidRewindTarget`), deletes subsequent rows (and the target row for `BeforeUserTurn`), prunes superseded compactions, and returns the deleted row count.
+- `SessionStore::rewind` runs in a single `TransactionBehavior::Immediate` transaction: it bumps `sessions.updated_at`, verifies the session (`SessionError::NotFound`), resolves `RewindTarget`, deletes subsequent rows (and the target row for `BeforeUserTurn`), prunes superseded compactions, and returns the deleted row count:
+
+  - `Message(id)`: Resolves by message row ID (`SessionError::MessageNotFound` if missing).
+  - `AfterUserTurn(idx)`: Keeps the indexed user turn and deletes later rows (`SessionError::InvalidRewindTarget` if out of range).
+  - `BeforeUserTurn(idx)`: Deletes the indexed user turn and all later rows (`SessionError::InvalidRewindTarget` if out of range).
+
 - `Agent::rewind` rewinds the attached `SessionStore` before reloading `Agent::history`, providing strong exception safety so a storage error leaves in-memory history unchanged. When no `SessionStore` is attached, it truncates `Agent::history` directly for user-turn targets.
 
 ## Forking Sessions
 
 Forking creates a new independent session from an existing parent session without modifying the parent or duplicating content-addressed blobs.
 
-- `SessionStore::fork_session` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, copies messages through `ForkPoint` (`Head`, `Seq(up_to_seq)`, `BeforeCompaction(up_to_seq)`, or `UserTurn(user_turn_index)` resolved via `is_user_turn`), and returns the newly created `SessionRecord`. `BeforeCompaction(up_to_seq)` copies only compactions strictly earlier than `up_to_seq`, leaving the forked session active at that epoch.
+- `SessionStore::fork_session` runs in a single `TransactionBehavior::Immediate` transaction, copies the parent's `title`, `model`, and `working_dir`, records `parent_session_id` and `forked_from_seq`, copies messages through `ForkPoint`, and returns the newly created `SessionRecord`:
+
+  - `Head`: Copies all messages in the parent session.
+  - `Seq(up_to_seq)`: Copies messages through the inclusive sequence number `up_to_seq`.
+  - `BeforeCompaction(up_to_seq)`: Copies messages through `up_to_seq` and only compactions strictly earlier than `up_to_seq`, leaving the forked session active at that epoch.
+  - `UserTurn(user_turn_index)`: Resolves the zero-based user turn via `is_user_turn` and copies messages through that turn.
+
 - `Agent::fork_session` forks the attached session and switches the active session identifier to the new fork, returning `Ok(None)` when no `SessionStore` is attached.
+
 - From the CLI, pass `--fork` (optionally with `--session <id>`) to `ox` or `ox run` to fork before starting the turn. In the interactive TUI, run `/fork` or `/fork <turn>` to fork the active session in place.
 
 ## Compaction Epochs

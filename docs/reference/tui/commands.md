@@ -26,7 +26,15 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/rewind [--no-prefill]`         | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)             |
 | `/side [topic \| list \| close]` | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                             |
 
-Active plugins register slash commands canonically as `/<plugin>:<name>` (collapsing whitespace to `-` and stripping any leading `/` from the command name, while keeping pre-qualified names containing `:` as declared). When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also exposes `/<name>` as a convenience alias (overriding any skill of the same name) in both dispatch and `/` completion. Collisions with built-ins or between plugins disable the bare alias and display a startup warning directing users to `/<plugin>:<name>`. Usage statistics (`/ox-plugin-stats:stats` and its uncontested `/stats [24h|7d|30d|all] [--plain]` alias, default `30d`) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
+### Plugin Commands
+
+Active plugins expose their manifest `commands` entries as TUI slash commands according to these rules:
+
+- **Canonical form**: Each command registers as `/<plugin>:<name>`, collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name. Entries whose normalized name already contains `:` register as declared without adding a second prefix.
+- **Bare alias**: When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also exposes `/<name>` as a convenience alias in both dispatch and `/` completion (overriding any skill of the same name).
+- **Collisions**: Collisions with built-in commands, built-in aliases, or another plugin's command disable the bare alias and display a startup warning directing users to `/<plugin>:<name>`.
+
+Usage statistics (`/ox-plugin-stats:stats` and its uncontested `/stats` alias) are provided by the official [`ox-plugin-stats`][ox-plugin-stats] plugin when installed.
 
 ### Command Palette
 
@@ -36,7 +44,11 @@ Open the searchable command palette with `/palette` (or `Ctrl+Shift+P` / `Cmd+Sh
 
 ### Session Picker
 
-Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects. Use `←` / `→` (or click a fold chevron) to expand or collapse branches and compacted epochs, preview earlier epoch transcripts and press `Enter` or `Ctrl+F` (or double-click) to fork and continue from any archived epoch as a new active session, or filter by title, id, model, or path with dimmed ancestor chains preserved during search.
+Open the fullscreen searchable session picker with `/resume` to browse a collapsible history tree of saved sessions, nested forks and side chats, and archived pre-compaction epochs across the current folder or all projects:
+
+- **Fold branches**: Press `←` / `→` (or click a fold chevron) to expand or collapse branches and compacted epochs.
+- **Preview and fork epochs**: Inspect earlier epoch transcripts and press `Enter` or `Ctrl+F` (or double-click) to fork and continue from any archived epoch as a new active session.
+- **Search**: Filter by title, ID, model, or path while preserving dimmed ancestor chains for matching sessions.
 
 ![Fullscreen searchable session picker with split transcript preview](../../assets/tui/resume-picker.webp)
 

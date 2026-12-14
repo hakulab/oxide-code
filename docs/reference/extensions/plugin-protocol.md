@@ -142,7 +142,7 @@ Each entry in `tools` accepts these optional fields:
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
-The TUI registers each manifest `commands` entry canonically as `/<plugin>:<name>` (collapsing whitespace in the plugin and command names to `-` and stripping any leading `/` from the command name). Entries whose normalized command name already contains `:` are registered as declared without adding a second prefix. When a bare `/<name>` does not collide with a built-in command, a built-in alias, or another plugin's command, the TUI also registers `/<name>` as a convenience alias. Collisions disable the bare alias and emit a startup warning directing users to `/<plugin>:<name>`. Regardless of whether the user invokes the qualified name or the bare alias, `command/invoke` receives the raw `name` declared in the manifest.
+`command/invoke` always receives the raw `name` declared in the manifest, regardless of whether the user invoked `/<plugin>:<name>` or an uncontested bare alias. See [Commands] for TUI slash-command namespacing and collision rules.
 
 #### Protocol Version and Capability Negotiation
 
@@ -265,13 +265,14 @@ Target resolution checks, in order:
 
 1. Direct invocation when trailing `-- <ARGS>...` are passed or `<TARGET>` contains `/` (or is an absolute path).
 2. A matching `[[plugins]]` entry in `--config` (or the default `config.toml`), falling back to the official plugin binary when `command` is omitted.
-3. Official plugin names (such as `tools`, `compaction`, `guard`, `mcp`, `stats`, `memory`) and executables on `PATH` or adjacent to `ox`.
+3. Official plugin names and executables on `PATH` or adjacent to `ox`.
 
-The harness stubs all seven `host/*` callbacks deterministically (no live network or LLM calls) and runs ten checks in order: `initialize`, `capability:tools`, `capability:commands`, `capability:hooks`, `capability:prompt_sections`, `capability:attachment_converter`, `capability:compaction`, `malformed_request` (`-32601`, `-32602`, and liveness), `cancellation` (`$/cancelRequest` tolerance and follow-up ping), and `shutdown`. Exit status is `0` when zero checks fail and non-zero otherwise. Pass `--json` to emit a structured JSON report to stdout.
+The harness stubs `host/*` callbacks deterministically without live network or LLM calls and runs checks in order across `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown`. It exits with status `0` when no checks fail and non-zero otherwise. Pass `--json` to emit a structured JSON report to stdout.
 
 [attachment-convert]: plugin-methods.md#attachmentconvert
 [command-invoke]: plugin-methods.md#commandinvoke
 [command-list]: plugin-methods.md#commandlist
+[Commands]: ../tui/commands.md#plugin-commands
 [compaction-compact]: plugin-methods.md#compactioncompact
 [hook-invoke]: plugin-methods.md#hookinvoke
 [Host Callbacks]: plugin-methods.md#host-callbacks

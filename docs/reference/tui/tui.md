@@ -98,7 +98,11 @@ slots = ["transcript", "input", "statusline"]
 
 #### `[tui.chrome.prefixes]`
 
-Configures the first-line and continuation prefix for each transcript message role. Each role accepts either a plain `string` (hanging-indent continuation spaces matching its display width, or empty when `""`) or a table with `first` and optional `continuation` strings (omitting `continuation` uses the same hanging-indent rule). Setting any role to `""` renders both first and continuation lines at column 0 with no leading space.
+Configures the first-line and continuation prefix for each transcript message role. Each role accepts one of three value shapes:
+
+- **Non-empty string**: Uses the string on the first line and hanging-indent spaces matching its display width on continuation lines.
+- **Empty string (`""`)**: Renders both first and continuation lines at column 0 with no leading space.
+- **Table (`{ first, continuation? }`)**: Sets `first` and an optional `continuation` string (omitting `continuation` uses the same hanging-indent rule).
 
 ```toml
 [tui.chrome.prefixes]
