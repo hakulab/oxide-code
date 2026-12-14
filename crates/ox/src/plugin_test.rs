@@ -890,13 +890,34 @@ mod tests {
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
         HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
+        PluginCapabilities, PluginCommand, PluginHookSubscription, PluginManifest, ToolCallResult,
+        ToolDefinition,
     };
+    use ox_core::prompt::PromptSection;
+    use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
     use tempfile::TempDir;
 
     use super::*;
 
     fn conformance_fixture_script() -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/conformance_plugin.sh")
+    }
+
+    fn base_manifest() -> PluginManifest {
+        PluginManifest {
+            name: "demo".into(),
+            version: "1.0.0".into(),
+            protocol_version: Some(1),
+            supported_protocol_versions: Vec::new(),
+            capabilities: PluginCapabilities::default(),
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks: Vec::new(),
+            prompt_sections: Vec::new(),
+            attachment_converters: Vec::new(),
+            hints: Vec::new(),
+            compaction: false,
+        }
     }
 
     #[tokio::test]
@@ -1105,5 +1126,419 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&out).expect("parse JSON output");
         assert_eq!(parsed["passed"], 10);
         assert_eq!(parsed["failed"], 0);
+    }
+
+    #[test]
+    fn resolve_target_plugin_handles_overrides_and_resolution_errors() {
+        let dir = TempDir::new().expect("temp dir");
+        let config_path = dir.path().join("config.toml");
+        let config_toml = formatdoc! {r#"
+            [[plugins]]
+            name = "with-cmd"
+            command = ["echo", "hi"]
+            config = {{ mode = "initial" }}
+
+            [[plugins]]
+            name = "missing-cmd"
+        "#};
+        std::fs::write(&config_path, config_toml).expect("write config.toml");
+
+        let bad_json = resolve_target_plugin(&PluginTestArgs {
+            target: "/bin/echo".into(),
+            args: Vec::new(),
+            config: None,
+            timeout_ms: 1_000,
+            plugin_config: Some("{not-json".into()),
+            json: false,
+        })
+        .expect_err("invalid --plugin-config JSON must fail");
+        assert!(bad_json.to_string().contains("--plugin-config"));
+
+        let missing_cfg = resolve_target_plugin(&PluginTestArgs {
+            target: "with-cmd".into(),
+            args: Vec::new(),
+            config: Some(dir.path().join("nonexistent.toml")),
+            timeout_ms: 1_000,
+            plugin_config: None,
+            json: false,
+        })
+        .expect_err("unreadable config path must fail");
+        assert!(missing_cfg.to_string().contains("failed to load config"));
+
+        let overridden = resolve_target_plugin(&PluginTestArgs {
+            target: "with-cmd".into(),
+            args: Vec::new(),
+            config: Some(config_path.clone()),
+            timeout_ms: 2_000,
+            plugin_config: Some(r#"{"mode":"override"}"#.into()),
+            json: false,
+        })
+        .expect("override configured plugin config");
+        assert_eq!(overridden.config, json!({ "mode": "override" }));
+
+        let empty_cmd = resolve_target_plugin(&PluginTestArgs {
+            target: "missing-cmd".into(),
+            args: Vec::new(),
+            config: Some(config_path.clone()),
+            timeout_ms: 1_000,
+            plugin_config: None,
+            json: false,
+        })
+        .expect_err("config entry with empty command and no binary must fail");
+        assert!(empty_cmd.to_string().contains("has no command in config"));
+
+        let unknown = resolve_target_plugin(&PluginTestArgs {
+            target: "__ox_nonexistent_plugin_target__".into(),
+            args: Vec::new(),
+            config: Some(config_path),
+            timeout_ms: 1_000,
+            plugin_config: None,
+            json: false,
+        })
+        .expect_err("unresolved plugin target must fail");
+        assert!(unknown.to_string().contains("could not resolve plugin"));
+    }
+
+    #[tokio::test]
+    async fn run_plugin_test_rejects_empty_manifest_name_and_prints_target_header() {
+        let script_path = conformance_fixture_script();
+
+        let args = PluginTestArgs {
+            target: "bash".into(),
+            args: vec![
+                script_path.to_string_lossy().into_owned(),
+                "empty_name".into(),
+            ],
+            config: None,
+            timeout_ms: 3_000,
+            plugin_config: None,
+            json: false,
+        };
+        let mut out = Vec::new();
+        let err = run_plugin_test(args, &mut out)
+            .await
+            .expect_err("empty manifest name must fail");
+        assert!(err.to_string().contains("1 check(s) failed"));
+
+        let text = String::from_utf8(out).expect("utf8 output");
+        assert!(text.contains("Plugin target: bash"));
+        assert!(text.contains("manifest `name` and `version` must be non-empty"));
+    }
+
+    #[tokio::test]
+    async fn check_tools_validates_definitions_and_unknown_tool_responses() {
+        let mut blank_desc = base_manifest();
+        blank_desc.tools.push(ToolDefinition {
+            name: "echo".into(),
+            description: "   ".into(),
+            input_schema: json!({}),
+            deferred: false,
+            display_arg: None,
+        });
+        let client = ScriptedPlugin::new(blank_desc).connect().await.unwrap();
+        let res = check_tools(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("empty name or description"));
+
+        let mut bad_schema = base_manifest();
+        bad_schema.tools.push(ToolDefinition {
+            name: "echo".into(),
+            description: "Echo".into(),
+            input_schema: json!("not-an-object"),
+            deferred: false,
+            display_arg: None,
+        });
+        let client = ScriptedPlugin::new(bad_schema).connect().await.unwrap();
+        let res = check_tools(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("input_schema must be a JSON object"));
+
+        let mut valid = base_manifest();
+        valid.tools.push(ToolDefinition {
+            name: "echo".into(),
+            description: "Echo".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            display_arg: None,
+        });
+
+        let client = ScriptedPlugin::new(valid.clone())
+            .on_request("tool/call", |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(ToolCallResult {
+                        content: "unknown tool".into(),
+                        is_error: true,
+                        display: None,
+                    })
+                    .unwrap(),
+                )
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_tools(&client).await;
+        assert_eq!(res.status, CheckStatus::Pass);
+        assert!(res.detail.contains("returned error output"));
+
+        let client = ScriptedPlugin::new(valid.clone())
+            .on_request("tool/call", |_| {
+                ScriptedReply::Result(
+                    serde_json::to_value(ToolCallResult {
+                        content: "ok".into(),
+                        is_error: false,
+                        display: None,
+                    })
+                    .unwrap(),
+                )
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_tools(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("without is_error or RPC error"));
+
+        let client = ScriptedPlugin::new(valid)
+            .on_request("tool/call", |_| ScriptedReply::Close)
+            .connect()
+            .await
+            .unwrap();
+        let res = check_tools(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("unknown tool probe failed"));
+    }
+
+    #[tokio::test]
+    async fn check_commands_and_hooks_report_failures() {
+        let mut with_cmd = base_manifest();
+        with_cmd.commands.push(PluginCommand {
+            name: "hello".into(),
+            description: "Say hello".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let client = ScriptedPlugin::new(with_cmd.clone())
+            .on_request("command/list", |_| {
+                ScriptedReply::Error(RpcError::internal_error("boom"))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_commands(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("command/list failed"));
+
+        let client = ScriptedPlugin::new(with_cmd.clone())
+            .on_request("command/list", |_| {
+                ScriptedReply::Result(json!({ "commands": [{ "name": "x", "description": "" }] }))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_commands(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("empty name or description"));
+
+        let client = ScriptedPlugin::new(with_cmd)
+            .on_request("command/list", |_| {
+                ScriptedReply::Result(
+                    json!({ "commands": [{ "name": "hello", "description": "Say hello" }] }),
+                )
+            })
+            .on_request("command/invoke", |_| ScriptedReply::Close)
+            .connect()
+            .await
+            .unwrap();
+        let res = check_commands(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("command/invoke probe failed"));
+
+        let mut with_hook = base_manifest();
+        with_hook.hooks.push(PluginHookSubscription {
+            event: HookEvent::PreToolUse,
+            matchers: Vec::new(),
+            on_error: ox_core::hooks::HookErrorPolicy::Allow,
+        });
+        let client = ScriptedPlugin::new(with_hook.clone())
+            .on_request("hook/invoke", |_| {
+                ScriptedReply::Error(RpcError::internal_error("hook crash"))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_hooks(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("hook/invoke returned RPC error"));
+
+        let client = ScriptedPlugin::new(with_hook)
+            .on_request("hook/invoke", |_| ScriptedReply::Close)
+            .connect()
+            .await
+            .unwrap();
+        let res = check_hooks(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("hook/invoke failed"));
+
+        for event in [
+            HookEvent::SessionStart,
+            HookEvent::UserPromptSubmit,
+            HookEvent::PreToolUse,
+            HookEvent::PermissionRequest,
+            HookEvent::PostToolUse,
+            HookEvent::PreCompact,
+            HookEvent::SubagentStop,
+            HookEvent::TurnEnd,
+            HookEvent::Stop,
+            HookEvent::PromptWait,
+            HookEvent::SessionEnd,
+        ] {
+            assert_eq!(sample_hook_input(event).event, event);
+        }
+    }
+
+    #[tokio::test]
+    async fn check_prompts_attachments_and_compaction_report_failures() {
+        let mut with_prompt = base_manifest();
+        with_prompt
+            .prompt_sections
+            .push(PromptSection::new("intro", "hi"));
+        let client = ScriptedPlugin::new(with_prompt.clone())
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Result(json!({ "sections": [{ "name": " ", "content": "x" }] }))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_prompt_sections(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("empty name"));
+
+        let client = ScriptedPlugin::new(with_prompt)
+            .on_request("prompt/sections", |_| {
+                ScriptedReply::Error(RpcError::internal_error("prompt fail"))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_prompt_sections(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("prompt/sections failed"));
+
+        let mut with_att = base_manifest();
+        with_att
+            .attachment_converters
+            .push("application/pdf".into());
+        let client = ScriptedPlugin::new(with_att.clone())
+            .on_request("attachment/convert", |_| {
+                ScriptedReply::Error(RpcError::invalid_params("empty payload"))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_attachment_converter(&client).await;
+        assert_eq!(res.status, CheckStatus::Pass);
+        assert!(res.detail.contains("structured RPC"));
+
+        let client = ScriptedPlugin::new(with_att)
+            .on_request("attachment/convert", |_| ScriptedReply::Close)
+            .connect()
+            .await
+            .unwrap();
+        let res = check_attachment_converter(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("attachment/convert failed"));
+
+        let mut with_compact = base_manifest();
+        with_compact.compaction = true;
+        let client = ScriptedPlugin::new(with_compact.clone())
+            .on_request("compaction/compact", |_| {
+                ScriptedReply::Result(json!({ "summary": "   " }))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_compaction(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("empty summary"));
+
+        let client = ScriptedPlugin::new(with_compact)
+            .on_request("compaction/compact", |_| {
+                ScriptedReply::Error(RpcError::internal_error("compact boom"))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_compaction(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("compaction/compact failed"));
+    }
+
+    #[tokio::test]
+    async fn check_malformed_cancellation_and_shutdown_detect_non_conformance() {
+        let timeout = Duration::from_secs(2);
+
+        let client = ScriptedPlugin::new(base_manifest())
+            .connect()
+            .await
+            .unwrap();
+        let res = check_malformed_request(&client, timeout).await;
+        assert_eq!(res.status, CheckStatus::Pass);
+        assert!(res.detail.contains("returned -32601 on unknown method"));
+
+        let mut with_tool = base_manifest();
+        with_tool.tools.push(ToolDefinition {
+            name: "echo".into(),
+            description: "Echo".into(),
+            input_schema: json!({}),
+            deferred: false,
+            display_arg: None,
+        });
+        let client = ScriptedPlugin::new(with_tool)
+            .on_request("tool/call", |_| ScriptedReply::Result(json!({})))
+            .connect()
+            .await
+            .unwrap();
+        let res = check_malformed_request(&client, timeout).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("expected RPC -32602"));
+
+        let mut with_cmd = base_manifest();
+        with_cmd.commands.push(PluginCommand {
+            name: "hello".into(),
+            description: "Hello".into(),
+            default_keybinding: None,
+            arguments: Vec::new(),
+        });
+        let client = ScriptedPlugin::new(with_cmd)
+            .on_request("command/invoke", |_| {
+                ScriptedReply::Error(RpcError::invalid_params("bad"))
+            })
+            .on_request(LIVENESS_PROBE, |_| ScriptedReply::Result(json!({})))
+            .connect()
+            .await
+            .unwrap();
+        let res = check_malformed_request(&client, timeout).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("post-error liveness probe"));
+
+        let client = ScriptedPlugin::new(base_manifest())
+            .on_request(POST_CANCEL_PROBE, |_| ScriptedReply::Result(json!({})))
+            .connect()
+            .await
+            .unwrap();
+        let res = check_cancellation(&client, timeout).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("post-cancel follow-up ping"));
+
+        let client = ScriptedPlugin::new(base_manifest())
+            .on_request("shutdown", |_| {
+                ScriptedReply::Error(RpcError::internal_error("refused"))
+            })
+            .connect()
+            .await
+            .unwrap();
+        let res = check_shutdown(&client).await;
+        assert_eq!(res.status, CheckStatus::Fail);
+        assert!(res.detail.contains("shutdown failed"));
     }
 }

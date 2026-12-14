@@ -97,10 +97,27 @@ run_bad_version() {
   done
 }
 
+run_empty_name() {
+  while IFS= read -r line; do
+    id=$(extract_id "$line")
+    method=$(extract_method "$line")
+    case "$method" in
+      initialize)
+        reply "$id" '{"name":"","version":"1.0.0","protocol_version":1}'
+        ;;
+      shutdown)
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
 case "$mode" in
   conforming) run_conforming ;;
   non_conforming) run_non_conforming ;;
   bad_version) run_bad_version ;;
+  empty_name) run_empty_name ;;
   *)
     printf 'unknown conformance_plugin mode: %s\n' "$mode" >&2
     exit 1
