@@ -4,6 +4,52 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.3] - 2026-12-14
+
+### Highlights
+
+- Concurrent `/side` chat pane (`Alt+S`) and ephemeral `/btw <question>` overlays let you ask read-only side questions or run multi-turn side branches alongside an active main turn, backed by a collapsible `/resume` history tree that previews and forks archived compaction epochs.
+- Built-in memory moves out of `ox-core` into the external auto-enabled `ox-plugin-memory` (`hakulab/agent-memory`), joined by the new official `ox-plugin-guard` plugin for declarative prompt and agent hooks, blocking `Stop` hooks, and interactive `PromptWait` / permission overlays.
+- Unified `AgentProfile` definitions (`[profiles.<name>]`, `profiles/<name>.toml`, and `profiles/<name>.md`) apply symmetrically across `--profile`, `invoke_subagent`, and `host/complete`, paired with `AgentMailbox` / `TeamHandle` peer messaging and `package_roots` / `AGENTS.md` discovery.
+- Bundled official skills debut with `/feedback` across release archives and Nix packages, while `SKILL.md` frontmatter standardizes on kebab-case keys and `ox-plugin-mcp` gains enterprise TLS, proxy controls, file-backed secrets, and dynamic `auth_command` support.
+- The built-in model catalog updates to GPT-6.3 Astra and GPT-6.1 Terra with explicit per-model `supported_efforts`, custom `[models.pricing]`, and richer `StatusLineInput` cost, throughput, and active-subagent telemetry.
+
+### Breaking changes
+
+- _(memory)_ Remove the built-in `ox_core::memory` module and `[memory]` configuration table in favor of the external `ox-plugin-memory` plugin from `hakulab/agent-memory`, which auto-enables when installed alongside `ox` or on `PATH` and is bundled in Nix packages and the Home Manager module ([#1512](https://github.com/hakulab/oxide-code/pull/1512), [#1526](https://github.com/hakulab/oxide-code/pull/1526))
+- _(models)_ Replace GPT-6.2 Astra with GPT-6.3 Astra, add GPT-6.1 Terra, declare explicit `supported_efforts` for all ten built-in models, and remove the `minimal` reasoning effort level (switch configs, CLI flags, and plugin requests to `low` or another supported level) ([#1502](https://github.com/hakulab/oxide-code/pull/1502))
+- _(skills)_ Switch `SKILL.md` frontmatter keys and activation values to canonical kebab-case (`user-invocable`, `on-files`, `on-tools`, and `activation: on-demand`), removing snake_case parsing and unused `model` / `tools` fields ([#1476](https://github.com/hakulab/oxide-code/pull/1476), [#1503](https://github.com/hakulab/oxide-code/pull/1503))
+- _(core)_ Unify `[profiles]` and `agents/<name>.md` subagent roles into a single `AgentProfile` schema (`[profiles.<name>]`, `profiles/<name>.toml`, and `profiles/<name>.md`), removing `agents/` discovery, `role` from `invoke_subagent`, and the `--model`-to-profile fallback ([#1468](https://github.com/hakulab/oxide-code/pull/1468), [#1477](https://github.com/hakulab/oxide-code/pull/1477))
+- _(hooks)_ Replace singular `matcher` with a `matchers` glob list in hook configs and plugin hook subscriptions ([#1470](https://github.com/hakulab/oxide-code/pull/1470))
+- _(core)_ Keep the pre-1.0 SQLite session schema at `user_version = 1` with `idx_sessions_parent_id` folded into initial setup and drop the v1-to-v2 migration path (pre-1.0 databases already at `user_version = 2` must be recreated or downgraded) ([#1505](https://github.com/hakulab/oxide-code/pull/1505))
+
+### Added
+
+- _(tui)_ Add `/btw <question>` ephemeral side questions in a scrollable `Overlay::Info` panel and a concurrent, read-only multi-turn Side Chat pane (`/side [topic | list | close]`, `Alt+S`) with responsive split / drawer layouts, clipboard paste, overlay focus gating, and persisted child-branch history ([#1499](https://github.com/hakulab/oxide-code/pull/1499), [#1518](https://github.com/hakulab/oxide-code/pull/1518), [#1524](https://github.com/hakulab/oxide-code/pull/1524), [#1525](https://github.com/hakulab/oxide-code/pull/1525))
+- _(tui)_ Turn `/resume` and `ox sessions list` into a collapsible parent-child history tree with nested archived compaction epochs that can be previewed and forked (`Enter` / `Ctrl+F`) into new active child branches ([#1510](https://github.com/hakulab/oxide-code/pull/1510), [#1516](https://github.com/hakulab/oxide-code/pull/1516))
+- _(plugins)_ Add the official `ox-plugin-guard` plugin for declarative TOML prompt hooks (`host/complete`) and multi-turn agent hooks (`host/invoke_tool` → `invoke_subagent`), auto-enabled when `guard.toml` is present ([#1475](https://github.com/hakulab/oxide-code/pull/1475))
+- _(hooks)_ Add blocking `Stop` hooks bounded by `max_stop_blocks`, richer `HookInput` context (`session_id`, `last_assistant_message`, `stop_block_count`), non-blocking `PromptWait` hooks for interactive idle and permission waits, and interactive TUI permission confirmation overlays when `PermissionRequest` hooks are configured ([#1470](https://github.com/hakulab/oxide-code/pull/1470), [#1471](https://github.com/hakulab/oxide-code/pull/1471))
+- _(skills)_ Add lowest-precedence bundled skill discovery (`XDG_DATA_HOME`, `XDG_DATA_DIRS`, and sibling `skills/`), ship the official `/feedback` skill in release archives and Nix packages (`programs.oxide-code.defaultSkills.enable`), and wire `package_roots` discovery and `AGENTS.md` instruction loading across chat, headless, and ACP runs ([#1467](https://github.com/hakulab/oxide-code/pull/1467), [#1519](https://github.com/hakulab/oxide-code/pull/1519), [#1523](https://github.com/hakulab/oxide-code/pull/1523))
+- _(mcp)_ Add enterprise TLS (`extra_ca_certs`), proxy controls (`no_proxy`, `clear_proxy`), file-backed secrets (`bearer_token_file`, `header_files`, `env_files`), and dynamic `auth_command` support to `ox-plugin-mcp` with credential redaction ([#1466](https://github.com/hakulab/oxide-code/pull/1466))
+- _(core)_ Add custom `[models.pricing]` rates and enrich `StatusLineInput` telemetry with `cost_usd`, `output_tokens_per_sec`, `active_subagents`, and `reasoning_effort` ([#1469](https://github.com/hakulab/oxide-code/pull/1469))
+- _(core)_ Add cross-provider profile resolution across `--profile`, `invoke_subagent`, and `host/complete`, with orthogonal `SpawnSpec` persistence, streaming spawner, session lineage, `AgentMailbox` / `TeamHandle` persistent peer teammates (`send_message`, `list_peers`), and `host/send_message` / `host/list_peers` plugin callbacks ([#1468](https://github.com/hakulab/oxide-code/pull/1468), [#1477](https://github.com/hakulab/oxide-code/pull/1477), [#1497](https://github.com/hakulab/oxide-code/pull/1497), [#1498](https://github.com/hakulab/oxide-code/pull/1498), [#1517](https://github.com/hakulab/oxide-code/pull/1517))
+- _(protocol)_ Forward workspace trust (`trusted`) to plugin `prompt/sections` RPC requests ([#1483](https://github.com/hakulab/oxide-code/pull/1483))
+
+### Changed
+
+- _(core)_ Route always-active skills directly into the `skills` section of `SystemPromptBuilder`, exclude them from the on-demand `load_skill` index, and register non-empty unknown `prompts/<section>.md` files as custom system prompt sections ([#1476](https://github.com/hakulab/oxide-code/pull/1476))
+- _(plugin-mcp)_ Migrate `ox-plugin-mcp`'s client transport to the official `rmcp` SDK ([#1450](https://github.com/hakulab/oxide-code/pull/1450))
+
+### Fixed
+
+- _(core)_ Merge `extra_ca_certs` into the default TLS root store so custom CAs extend system roots, and keep the `ox-plugin-statusline` daemon alive on transient Unix-socket `accept()` errors ([#1443](https://github.com/hakulab/oxide-code/pull/1443))
+
+### Dependencies
+
+- _(deps)_ Update `rusqlite` to `0.44` (updating bundled SQLite to `3.55.0`) ([#1520](https://github.com/hakulab/oxide-code/pull/1520))
+
+[0.2.0-alpha.3]: https://github.com/hakulab/oxide-code/compare/v0.2.0-alpha.2...v0.2.0-alpha.3
+
 ## [0.2.0-alpha.2] - 2026-12-11
 
 ### Highlights
