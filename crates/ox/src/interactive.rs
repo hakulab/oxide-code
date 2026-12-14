@@ -6,10 +6,12 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
 use ox_acp::AcpSession;
-use ox_core::agent::{Agent, PermissionHandler};
+use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
+use ox_core::mailbox::{AgentMailbox, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::permissions::EphemeralAllowlist;
 use ox_core::plugin::{PluginClient, PluginHint};
+use ox_core::session::generate_session_id;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 use ox_core::trust::TrustDecision;
@@ -25,7 +27,7 @@ use crate::runtime::{
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
     PermissionWiring, SubagentWiring, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
-    discover_skills, resolve_workspace_trust, shutdown_plugins,
+    discover_skills, resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -122,6 +124,7 @@ impl AcpSessionFactory {
                 permission_handler: None,
                 state_store: self.state_store.clone(),
                 ephemeral_allowlist: None,
+                mailbox: None,
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
@@ -148,13 +151,23 @@ impl AcpSessionFactory {
 }
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, plugins) = build_chat_agent(chat).await?;
+    let (agent, app, plugins, peer_handle) = build_chat_agent(chat).await?;
     let result = ox_tui::run_tui(agent, app).await;
+    if let Some(handle) = peer_handle {
+        handle.shutdown().await;
+    }
     shutdown_plugins(&plugins).await;
     result
 }
 
-async fn build_chat_agent(chat: ChatArgs) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
+async fn build_chat_agent(
+    chat: ChatArgs,
+) -> Result<(
+    Agent,
+    App,
+    Vec<Arc<PluginClient>>,
+    Option<PeerSessionHandle>,
+)> {
     build_chat_agent_with_default_config(chat, resolve_default_config_path(), true).await
 }
 
@@ -162,7 +175,12 @@ async fn build_chat_agent_with_default_config(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
     interactive: bool,
-) -> Result<(Agent, App, Vec<Arc<PluginClient>>)> {
+) -> Result<(
+    Agent,
+    App,
+    Vec<Arc<PluginClient>>,
+    Option<PeerSessionHandle>,
+)> {
     let mut ws =
         WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
     let skills = discover_skills(
@@ -187,6 +205,9 @@ async fn build_chat_agent_with_default_config(
         .runtime
         .agent_config(chat.workspace.provider.system, chat.workspace.max_turns);
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (initial_steering_tx, _initial_steering_rx) = steering_channel();
+    let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
     let (agent, plugins) = ws
         .assemble_agent(
             agent_cfg,
@@ -198,6 +219,7 @@ async fn build_chat_agent_with_default_config(
                 state_store: state_store.clone(),
                 ephemeral_allowlist: Some(Arc::clone(&ephemeral_allowlist)),
             },
+            Some(Arc::clone(&mailbox)),
         )
         .await?;
     let agent = agent.with_compaction_confirm_handler(compaction_confirm_handler);
@@ -212,7 +234,8 @@ async fn build_chat_agent_with_default_config(
     ) {
         Ok(app) => app
             .with_permission_receiver(permission_rx)
-            .with_compaction_confirm_receiver(compaction_confirm_rx),
+            .with_compaction_confirm_receiver(compaction_confirm_rx)
+            .with_mailbox(Arc::clone(&mailbox), mailbox_notify),
 
         Err(err) => {
             shutdown_plugins(&plugins).await;
@@ -220,7 +243,7 @@ async fn build_chat_agent_with_default_config(
         }
     };
 
-    let (app, agent) = match attach_chat_session(
+    let (app, agent, session_title) = match attach_chat_session(
         app,
         agent,
         chat.session,
@@ -235,7 +258,13 @@ async fn build_chat_agent_with_default_config(
         }
     };
 
-    Ok((agent, app, plugins))
+    let peer_session_id = app
+        .session_id()
+        .map_or_else(generate_session_id, str::to_owned);
+    let peer_handle =
+        start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
+
+    Ok((agent, app, plugins, peer_handle))
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -374,9 +403,9 @@ fn attach_chat_session(
     session: crate::SessionArgs,
     wire_model: &str,
     workdir: &std::path::Path,
-) -> Result<(App, Agent)> {
+) -> Result<(App, Agent, Option<String>)> {
     let Some(session_mode) = session.to_mode() else {
-        return Ok((app, agent));
+        return Ok((app, agent, None));
     };
     let store = open_session_store(session.session_db)?;
     let session_ctx = SessionContext {
@@ -390,7 +419,7 @@ fn attach_chat_session(
     }
     app = app.with_session_id(active.id.clone());
     agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
-    Ok((app, agent))
+    Ok((app, agent, Some(active.title)))
 }
 
 #[cfg(test)]
@@ -667,7 +696,7 @@ mod tests {
             .expect("builtin catalog should not be empty")
             .id
             .clone();
-        let (_agent, app, plugins) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins, _peer_handle) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -728,7 +757,7 @@ mod tests {
         )
         .await
         .expect("write project models.toml");
-        let (_agent, app, plugins) = build_chat_agent_with_default_config(
+        let (_agent, app, plugins, _peer_handle) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -940,7 +969,7 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (_agent, _app, plugins) = build_chat_agent_with_default_config(
+        let (_agent, _app, plugins, _peer_handle) = build_chat_agent_with_default_config(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -1035,7 +1064,7 @@ mod tests {
             Message::user("prior prompt"),
             Message::assistant("prior reply"),
         ];
-        let (app, agent) = attach_chat_session(
+        let (app, agent, title) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
             SessionArgs {
@@ -1049,10 +1078,11 @@ mod tests {
         .expect("attach_chat_session should resume existing session");
 
         assert_eq!(app.session_id(), Some("session-42"));
+        assert_eq!(title.as_deref(), Some("Chat resume"));
         assert_eq!(app.messages(), expected.as_slice());
         assert_eq!(agent.session().map(|(_, id)| id), Some("session-42"));
 
-        let (ephemeral_app, ephemeral_agent) = attach_chat_session(
+        let (ephemeral_app, ephemeral_agent, ephemeral_title) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
             ephemeral_session_args(),
@@ -1061,6 +1091,7 @@ mod tests {
         )
         .expect("ephemeral attach_chat_session should succeed");
         assert_eq!(ephemeral_app.session_id(), None);
+        assert_eq!(ephemeral_title, None);
         assert_eq!(ephemeral_app.messages(), []);
         assert!(ephemeral_agent.session().is_none());
     }

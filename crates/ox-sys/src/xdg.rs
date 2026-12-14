@@ -52,6 +52,16 @@ pub fn state_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Path
     resolve_dir(xdg, home, &[".local", "state"])
 }
 
+/// Returns the XDG runtime directory (`$XDG_RUNTIME_DIR`), if set and non-empty.
+pub fn runtime_dir() -> Option<PathBuf> {
+    runtime_dir_from(env::var_os("XDG_RUNTIME_DIR").as_deref())
+}
+
+/// Resolves the XDG runtime directory from an explicit `XDG_RUNTIME_DIR` value.
+pub fn runtime_dir_from(xdg: Option<&OsStr>) -> Option<PathBuf> {
+    xdg.filter(|value| !value.is_empty()).map(PathBuf::from)
+}
+
 fn resolve_live(var: &str, from_xdg: impl FnOnce(Xdg) -> Option<PathBuf>) -> Option<PathBuf> {
     if let Some(dir) = env::var_os(var).filter(|value| !value.is_empty()) {
         return Some(PathBuf::from(dir));
@@ -82,7 +92,7 @@ mod tests {
 
     use super::{
         config_home, config_home_from, data_dirs, data_dirs_from, data_home, data_home_from,
-        state_home, state_home_from,
+        runtime_dir, runtime_dir_from, state_home, state_home_from,
     };
 
     #[test]
@@ -147,6 +157,16 @@ mod tests {
     }
 
     #[test]
+    fn runtime_dir_from_returns_non_empty_value_only() {
+        assert_eq!(
+            runtime_dir_from(Some(OsStr::new("/run/user/1000"))),
+            Some(PathBuf::from("/run/user/1000"))
+        );
+        assert_eq!(runtime_dir_from(Some(OsStr::new(""))), None);
+        assert_eq!(runtime_dir_from(None), None);
+    }
+
+    #[test]
     fn xdg_live_helpers_return_paths_when_home_is_available() {
         if std::env::var_os("HOME").is_some() {
             assert!(config_home().is_some());
@@ -154,5 +174,6 @@ mod tests {
             assert!(state_home().is_some());
         }
         _ = data_dirs();
+        _ = runtime_dir();
     }
 }

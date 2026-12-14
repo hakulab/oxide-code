@@ -76,6 +76,15 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
     });
+    register_session_builtins(registry);
+}
+
+fn register_session_builtins(registry: &mut CommandRegistry) {
+    registry.register(
+        "peers",
+        "List active in-process peers and other running ox sessions",
+        |_| CommandEffect::ListPeers,
+    );
     registry.register_with_context(
         CommandSpec {
             name: "permissions".into(),

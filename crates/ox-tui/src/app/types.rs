@@ -178,6 +178,8 @@ pub enum AppAction {
     CancelSideChat,
     /// List direct child side-chat branches of the active session (`/side list`).
     ListSideChats,
+    /// List active in-process peers and other live `ox` sessions (`/peers`).
+    ListPeers,
     /// Switch the active session to `session_id` and reload its transcript.
     SwitchSession(String),
     /// Fork `session_id` at `at` (optionally overriding the title) and switch to the fork.

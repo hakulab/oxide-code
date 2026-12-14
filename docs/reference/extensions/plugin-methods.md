@@ -500,7 +500,7 @@ Response:
 
 ### `host/send_message`
 
-Delivers a message to a registered peer in the active agent mailbox, or broadcasts to every registered peer other than the sender when `to` is `"*"`. `from` is optional and defaults to the calling plugin's name. Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer.
+Delivers a message to a registered in-process peer or another live `ox` session (`session:<id>`) in the active agent mailbox, or broadcasts to every registered in-process peer other than the sender when `to` is `"*"` (broadcasts never cross process boundaries). `from` is optional and defaults to the calling plugin's name. Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer, and `-32603` (`internal error`) when a cross-process session peer is unreachable.
 
 Request:
 
@@ -531,7 +531,7 @@ Response:
 
 ### `host/list_peers`
 
-Lists all peer identifiers currently registered in the active agent mailbox in sorted order. Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached.
+Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order. Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached. When other live `ox` sessions are discovered, `sessions` provides structured metadata for each session (`peer_id`, `session_id`, `pid`, `cwd`, and optional `repo_root` and `title`). `sessions` is omitted when empty.
 
 Request:
 
@@ -551,7 +551,16 @@ Response:
   "jsonrpc": "2.0",
   "id": 107,
   "result": {
-    "peers": ["lead", "reviewer"]
+    "peers": ["lead", "reviewer", "session:abc123"],
+    "sessions": [
+      {
+        "peer_id": "session:abc123",
+        "session_id": "abc123",
+        "pid": 4242,
+        "cwd": "/workspace/repo",
+        "repo_root": "/workspace/repo"
+      }
+    ]
   }
 }
 ```

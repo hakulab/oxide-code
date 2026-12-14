@@ -92,6 +92,8 @@ Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` gl
 
 - `ox sessions list`: List persisted sessions as a parent-child tree ordered by subtree recency, indenting child sessions with tree connectors and annotating compacted sessions with `[N compacted]`.
 
+- `ox sessions live [--json]`: List currently running `ox` sessions registered for cross-process peer messaging (pruning stale entries), or emit raw JSON with `--json`.
+
 - `ox sessions show <id>`: Print messages for a persisted session (displays the active post-compaction history by default):
 
   - `--full`: Print all raw messages across every compaction epoch.

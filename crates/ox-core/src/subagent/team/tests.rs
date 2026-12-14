@@ -292,6 +292,10 @@ async fn spawn_teammate_rejects_invalid_and_duplicate_names() {
         team.spawn_teammate("*", SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName("*".to_owned()))
     );
+    assert_eq!(
+        team.spawn_teammate("session:abc123", SpawnSpec::new("hi", dir.path())),
+        Err(SpawnError::InvalidTeammateName("session:abc123".to_owned()))
+    );
 
     team.spawn_teammate("alice", SpawnSpec::new("hi", dir.path()))
         .unwrap();

@@ -14,7 +14,7 @@ use super::{
 use crate::agent::{AgentEvent, RunOptions, steering_channel};
 use crate::mailbox::{
     AgentMailbox, BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, PeerMessage,
-    SEND_MESSAGE_TOOL_NAME, SendMessageTool,
+    SEND_MESSAGE_TOOL_NAME, SESSION_PEER_PREFIX, SendMessageTool,
 };
 use crate::message::Message;
 
@@ -90,7 +90,10 @@ impl TeamHandle {
     ) -> Result<(), SpawnError> {
         let raw_name = name.into();
         let trimmed = raw_name.trim();
-        if trimmed.is_empty() || trimmed == BROADCAST_RECIPIENT {
+        if trimmed.is_empty()
+            || trimmed == BROADCAST_RECIPIENT
+            || trimmed.starts_with(SESSION_PEER_PREFIX)
+        {
             return Err(SpawnError::InvalidTeammateName(raw_name));
         }
         let name = trimmed.to_owned();

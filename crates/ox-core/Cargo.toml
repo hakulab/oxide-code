@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-support = ["dep:rustix"]
+test-support = []
 
 [dependencies]
 async-trait.workspace = true
@@ -25,14 +25,14 @@ ox-protocol.workspace = true
 ox-sys.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
-rustix = { workspace = true, optional = true }
+rustix.workspace = true
 saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sse-stream.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
 tokio-util.workspace = true
 toml.workspace = true
 tracing.workspace = true

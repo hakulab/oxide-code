@@ -1522,3 +1522,264 @@ async fn run_loop_handles_compaction_confirm_receiver_and_cancels_on_exit() {
         "pending compaction confirm must be declined when run_loop exits"
     );
 }
+
+#[tokio::test]
+async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
+    use ox_core::agent::steering_channel;
+    use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry_dir = dir.path().join("peers");
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(repo_a.join(".git")).expect("create repo-a .git");
+    std::fs::create_dir_all(repo_b.join(".git")).expect("create repo-b .git");
+
+    let mailbox_a = Arc::new(AgentMailbox::new());
+    let (tx_a, _rx_a) = steering_channel();
+    let (tx_helper, _rx_helper) = steering_channel();
+    let notify_a = mailbox_a.register(ROOT_PEER_ID, tx_a);
+    _ = mailbox_a.register("helper", tx_helper);
+
+    let mailbox_b = Arc::new(AgentMailbox::new());
+    let (tx_b, _rx_b) = steering_channel();
+    _ = mailbox_b.register(ROOT_PEER_ID, tx_b);
+
+    let handle_a = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox_a),
+        ROOT_PEER_ID,
+        "session-a",
+        repo_a,
+        Some("Frontend".to_owned()),
+    )
+    .expect("start handle_a");
+
+    let handle_b = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir),
+        Arc::clone(&mailbox_b),
+        ROOT_PEER_ID,
+        "session-b",
+        repo_b.clone(),
+        Some("Backend".to_owned()),
+    )
+    .expect("start handle_b");
+
+    let mut app = test_app().with_mailbox(Arc::clone(&mailbox_a), notify_a);
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(100, 16, tx.clone(), |text| {
+        text.contains("session:session-b")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    for ch in "/peers".chars() {
+        tx.send(Ok(Event::Key(key(ch)))).expect("send key");
+    }
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("send enter");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_test_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _, _| Box::pin(stream::empty()),
+            |_| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("run_loop should render /peers output and quit")
+    .expect("run_loop should succeed");
+
+    let peer_markdown = app
+        .entries()
+        .iter()
+        .find_map(|entry| match entry {
+            TranscriptEntry::Markdown(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("/peers should emit markdown transcript entry");
+    assert!(peer_markdown.contains("`helper`"));
+    assert!(peer_markdown.contains("`session:session-b`"));
+    assert!(peer_markdown.contains("repo `repo-b`"));
+    assert!(peer_markdown.contains(&repo_b.display().to_string()));
+    assert!(peer_markdown.contains(&format!("pid {}", handle_b.record().pid)));
+    assert!(peer_markdown.contains("Backend"));
+
+    handle_b.shutdown().await;
+    handle_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn run_loop_wakes_idle_agent_on_cross_process_peer_message() {
+    use ox_core::agent::steering_channel;
+    use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry_dir = dir.path().join("peers");
+    let repo_a = dir.path().join("repo-a");
+    let repo_b = dir.path().join("repo-b");
+    std::fs::create_dir_all(repo_a.join(".git")).expect("create repo-a .git");
+    std::fs::create_dir_all(repo_b.join(".git")).expect("create repo-b .git");
+
+    let mailbox_a = Arc::new(AgentMailbox::new());
+    let (tx_a, _rx_a) = steering_channel();
+    _ = mailbox_a.register(ROOT_PEER_ID, tx_a);
+
+    let mailbox_b = Arc::new(AgentMailbox::new());
+    let (tx_b, _rx_b) = steering_channel();
+    let notify_b = mailbox_b.register(ROOT_PEER_ID, tx_b);
+
+    let handle_a = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir.clone()),
+        Arc::clone(&mailbox_a),
+        ROOT_PEER_ID,
+        "session-a",
+        repo_a.clone(),
+        Some("Frontend".to_owned()),
+    )
+    .expect("start handle_a");
+
+    let handle_b = PeerSessionHandle::start(
+        PeerRegistry::new(registry_dir),
+        Arc::clone(&mailbox_b),
+        ROOT_PEER_ID,
+        "session-b",
+        repo_b,
+        Some("Backend".to_owned()),
+    )
+    .expect("start handle_b");
+
+    let mut app = test_app().with_mailbox(Arc::clone(&mailbox_b), notify_b);
+    let agent = AgentTestBuilder::new(".")
+        .turns([text_turn_with_usage("rebased", 10, 5)])
+        .build();
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(100, 16, tx.clone(), |text| {
+        text.contains("rebased") && !text.contains("Thinking...")
+    });
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let sender_mailbox = Arc::clone(&mailbox_a);
+    let send_task = tokio::spawn(async move {
+        tokio::task::yield_now().await;
+        sender_mailbox
+            .send_any(ROOT_PEER_ID, "session:session-b", "please rebase")
+            .await
+            .expect("cross-process send to idle TUI");
+    });
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_test_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |messages, steering, cancel| {
+                agent.run(
+                    messages,
+                    RunOptions::default()
+                        .with_steering(steering)
+                        .with_cancel(cancel),
+                )
+            },
+            |_| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("idle run_loop should wake on cross-process mail and complete turn")
+    .expect("run_loop should succeed");
+
+    send_task.await.expect("send task should complete");
+
+    let user_prompt = app
+        .entries()
+        .iter()
+        .find_map(|entry| match entry {
+            TranscriptEntry::User(text) => Some(text.as_str()),
+            _ => None,
+        })
+        .expect("idle wake-up should record formatted peer prompt");
+    assert!(user_prompt.contains("[Message from session:session-a"));
+    assert!(user_prompt.contains("repo: repo-a"));
+    assert!(user_prompt.contains(&format!("cwd: {}", repo_a.display())));
+    assert!(user_prompt.contains(&format!("pid: {}", handle_a.record().pid)));
+    assert!(user_prompt.contains("]: please rebase"));
+    assert!(
+        app.entries()
+            .contains(&TranscriptEntry::Assistant("rebased".into()))
+    );
+
+    handle_b.shutdown().await;
+    handle_a.shutdown().await;
+}
+
+#[tokio::test]
+async fn run_loop_prunes_injected_peer_mail_on_error_and_interrupt_without_replay() {
+    use ox_core::agent::steering_channel;
+    use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
+
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (init_tx, _init_rx) = steering_channel();
+    let notify = mailbox.register(ROOT_PEER_ID, init_tx);
+    let mut app = test_app().with_mailbox(Arc::clone(&mailbox), notify);
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let backend = QuitOnRenderBackend::new(80, 14, tx.clone(), |text| text.contains("turn boom"));
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    tx.send(Ok(Event::Key(key('a')))).expect("send prompt");
+    tx.send(Ok(Event::Key(key(KeyCode::Enter))))
+        .expect("submit prompt");
+
+    let mut turn_count = 0usize;
+    let send_mailbox = Arc::clone(&mailbox);
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_test_loop(
+            &mut terminal,
+            &mut app,
+            &mut events,
+            |_, _, _| {
+                turn_count += 1;
+                let msg = send_mailbox
+                    .send("teammate", ROOT_PEER_ID, "mid-turn update")
+                    .expect("send peer mail");
+                let injected = Message::user(msg.format_for_agent());
+                Box::pin(stream::iter([
+                    AgentEvent::SteeringInjected {
+                        message: injected,
+                        mode: SteeringMode::Queue,
+                    },
+                    AgentEvent::Error("turn boom".to_owned()),
+                ]))
+            },
+            |_| Ok(()),
+            |_, initial| Ok(EditorOutcome::Updated(initial.to_owned())),
+        ),
+    )
+    .await
+    .expect("run_loop should finish on error")
+    .expect("run_loop should succeed");
+
+    assert_eq!(
+        turn_count, 1,
+        "injected peer mail must not replay after error"
+    );
+    assert_eq!(
+        mailbox.drain_inbox(ROOT_PEER_ID),
+        Vec::new(),
+        "injected peer mail should be pruned from inbox on error"
+    );
+}

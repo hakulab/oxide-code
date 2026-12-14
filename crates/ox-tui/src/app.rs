@@ -22,6 +22,7 @@ use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract_prior_summary};
 use ox_core::hooks::PermissionDecision;
+use ox_core::mailbox::AgentMailbox;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::permissions::{EphemeralAllowlist, PermissionScope, canonicalize_json};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
@@ -32,7 +33,7 @@ use ox_core::state::StateStore;
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ratatui::text::Line;
 use serde_json::Value;
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
@@ -89,6 +90,8 @@ pub struct App {
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     permission_rx: Option<PermissionRequestReceiver>,
+    mailbox: Option<Arc<AgentMailbox>>,
+    mailbox_notify: Option<Arc<Notify>>,
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
     next_permission_id: u64,
@@ -129,6 +132,8 @@ impl App {
             hint_engine,
             plugin_hint_rx: None,
             permission_rx: None,
+            mailbox: None,
+            mailbox_notify: None,
             active_permission: None,
             queued_permissions: VecDeque::new(),
             next_permission_id: 1,
@@ -236,6 +241,24 @@ impl App {
         self
     }
 
+    /// Attaches the shared [`AgentMailbox`] and wake-up [`Notify`] handle for peer messaging.
+    #[must_use]
+    pub fn with_mailbox(mut self, mailbox: Arc<AgentMailbox>, notify: Arc<Notify>) -> Self {
+        self.mailbox = Some(mailbox);
+        self.mailbox_notify = Some(notify);
+        self
+    }
+
+    /// Returns the attached [`AgentMailbox`], if any.
+    #[must_use]
+    pub fn mailbox(&self) -> Option<&Arc<AgentMailbox>> {
+        self.mailbox.as_ref()
+    }
+
+    /// Takes the peer mailbox wake-up [`Notify`] handle for the async runner event loop.
+    pub(crate) fn take_mailbox_notify(&mut self) -> Option<Arc<Notify>> {
+        self.mailbox_notify.take()
+    }
     /// Attaches a shared in-memory allowlist used for session approvals when no persisted
     /// session id is active.
     #[must_use]

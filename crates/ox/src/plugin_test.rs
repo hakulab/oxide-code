@@ -178,6 +178,7 @@ impl HostCallback for ConformanceHostCallback {
 
             HostRequest::ListPeers(_) => serde_json::to_value(HostListPeersResult {
                 peers: vec!["conformance-host".into()],
+                sessions: Vec::new(),
             })
             .map_err(|err| RpcError::internal_error(err.to_string()))?,
         };

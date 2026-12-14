@@ -46,7 +46,8 @@ use crate::permissions::{open_state_store, run_permissions_clear, run_permission
 use crate::plugin_test::{PluginTestArgs, run_plugin_test};
 use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
-    SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_show,
+    SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_live,
+    run_sessions_show,
 };
 use crate::workspace::resolve_workspace_trust;
 
@@ -287,6 +288,12 @@ pub(crate) struct SessionShowArgs {
 enum SessionsCommand {
     /// List persisted sessions ordered by last update time.
     List,
+    /// List currently running `ox` sessions registered for peer messaging.
+    Live {
+        /// Emit raw JSON.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show persisted messages for a session.
     Show(SessionShowArgs),
     /// Delete a persisted session and its messages.
@@ -372,7 +379,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         },
         Some(Command::Run(args)) => run_headless(args).await,
         Some(Command::Sessions { action, session_db }) => {
-            run_sessions_command(action, session_db, std::io::stdout())
+            run_sessions_command(action, session_db, std::io::stdout()).await
         }
         None => run_chat(cli.chat).await,
     }
@@ -422,14 +429,18 @@ async fn run_mcp_command(action: McpCommand, socket: Option<PathBuf>) -> Result<
     }
 }
 
-fn run_sessions_command(
+async fn run_sessions_command(
     action: SessionsCommand,
     session_db: Option<PathBuf>,
     stdout: impl std::io::Write,
 ) -> Result<()> {
+    if let SessionsCommand::Live { json } = action {
+        return run_sessions_live(json, stdout).await;
+    }
     let store = open_session_store(session_db)?;
     match action {
         SessionsCommand::List => run_sessions_list(&store, stdout),
+        SessionsCommand::Live { .. } => unreachable!(),
         SessionsCommand::Show(args) => run_sessions_show(&store, &args, stdout),
         SessionsCommand::Delete { id } => run_sessions_delete(&store, &id, stdout),
     }
@@ -769,8 +780,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn run_sessions_command_lists_and_deletes_from_db_path() {
+    #[tokio::test]
+    async fn run_sessions_command_lists_and_deletes_from_db_path() {
         let dir = TempDir::new().expect("create temp dir");
         let db_path = dir.path().join("sessions.db");
         let store = SessionStore::open(&db_path).expect("open store");
@@ -781,6 +792,7 @@ mod tests {
 
         let mut stdout = Vec::new();
         run_sessions_command(SessionsCommand::List, Some(db_path.clone()), &mut stdout)
+            .await
             .expect("list sessions");
         let listed = String::from_utf8(stdout).expect("utf8");
         assert!(listed.contains("session-99"));
@@ -794,6 +806,7 @@ mod tests {
             Some(db_path),
             &mut stdout,
         )
+        .await
         .expect("delete session");
         assert_eq!(
             String::from_utf8(stdout).expect("utf8"),
@@ -1022,5 +1035,27 @@ mod tests {
             Cli::try_parse_from(["ox", "plugin", "test"]).is_err(),
             "missing plugin test target must fail"
         );
+    }
+
+    #[test]
+    fn cli_parses_sessions_live_with_and_without_json() {
+        let plain = Cli::try_parse_from(["ox", "sessions", "live"]).expect("parse sessions live");
+        assert!(matches!(
+            plain.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Live { json: false },
+                session_db: None,
+            })
+        ));
+
+        let as_json = Cli::try_parse_from(["ox", "sessions", "live", "--json"])
+            .expect("parse sessions live --json");
+        assert!(matches!(
+            as_json.command,
+            Some(Command::Sessions {
+                action: SessionsCommand::Live { json: true },
+                session_db: None,
+            })
+        ));
     }
 }

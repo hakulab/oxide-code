@@ -1,19 +1,31 @@
-//! Peer-to-peer agent mailbox and messaging tools for coordinated teammates.
+//! Peer-to-peer agent mailbox and messaging tools for coordinated teammates and sessions.
 
+pub mod ipc;
 pub mod tools;
 
 use std::collections::{BTreeMap, VecDeque};
+use std::fmt;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Notify;
 
+pub use self::ipc::{
+    PeerBridge, PeerList, PeerRegistry, PeerSenderMeta, PeerSessionHandle, PeerSessionRecord,
+    detect_repo_root,
+};
 pub use self::tools::{
     BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, SEND_MESSAGE_TOOL_NAME,
     SendMessageTool,
 };
 use crate::agent::{SteeringMode, SteeringSender};
+
+/// Prefix identifying cross-process `ox` session peers (`session:<session_id>`).
+pub const SESSION_PEER_PREFIX: &str = "session:";
+
+/// Peer identifier used by the root agent within a process mailbox.
+pub const ROOT_PEER_ID: &str = "root";
 
 /// Message exchanged between two registered peers in an [`AgentMailbox`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,13 +40,30 @@ pub struct PeerMessage {
     pub body: String,
     /// Creation timestamp in Unix epoch milliseconds.
     pub timestamp_ms: i64,
+    /// Sender session metadata attached to cross-process peer messages.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_meta: Option<PeerSenderMeta>,
 }
 
 impl PeerMessage {
     /// Formats this message as a user prompt or mid-stream steering entry for the recipient agent.
     #[must_use]
     pub fn format_for_agent(&self) -> String {
-        format!("[Message from {}]: {}", self.from, self.body)
+        if let Some(meta) = &self.sender_meta {
+            let repo_part = meta
+                .repo_name()
+                .map(|name| format!("repo: {name}, "))
+                .unwrap_or_default();
+            format!(
+                "[Message from {} ({repo_part}cwd: {}, pid: {})]: {}",
+                self.from,
+                meta.cwd.display(),
+                meta.pid,
+                self.body
+            )
+        } else {
+            format!("[Message from {}]: {}", self.from, self.body)
+        }
     }
 }
 
@@ -44,6 +73,15 @@ pub enum MailboxError {
     /// Target peer identifier is not currently registered in the mailbox.
     #[error("unknown peer `{0}`")]
     UnknownPeer(String),
+
+    /// External peer session could not be reached over its local IPC socket.
+    #[error("unreachable peer `{peer}`: {reason}")]
+    UnreachablePeer {
+        /// Target peer identifier.
+        peer: String,
+        /// Human-readable transport or liveness failure reason.
+        reason: String,
+    },
 
     /// Message body was empty or contained only whitespace.
     #[error("message body must not be empty")]
@@ -60,6 +98,7 @@ struct PeerSlot {
 struct MailboxInner {
     next_id: u64,
     peers: BTreeMap<String, PeerSlot>,
+    bridge: Option<Arc<PeerBridge>>,
 }
 
 /// Shared in-memory mailbox coordinating message delivery between registered peer agents.
@@ -72,11 +111,39 @@ pub struct AgentMailbox {
     inner: Arc<Mutex<MailboxInner>>,
 }
 
+impl fmt::Debug for AgentMailbox {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let inner = crate::lock_unpoisoned(&self.inner);
+        f.debug_struct("AgentMailbox")
+            .field("peers", &inner.peers.keys().collect::<Vec<_>>())
+            .field("has_bridge", &inner.bridge.is_some())
+            .finish()
+    }
+}
+
 impl AgentMailbox {
     /// Creates an empty [`AgentMailbox`].
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attaches or clears the cross-process [`PeerBridge`] on this mailbox.
+    pub fn set_peer_bridge(&self, bridge: Option<Arc<PeerBridge>>) {
+        crate::lock_unpoisoned(&self.inner).bridge = bridge;
+    }
+
+    /// Attaches a cross-process [`PeerBridge`] using builder syntax.
+    #[must_use]
+    pub fn with_peer_bridge(self, bridge: Arc<PeerBridge>) -> Self {
+        self.set_peer_bridge(Some(bridge));
+        self
+    }
+
+    /// Returns the attached cross-process [`PeerBridge`], if any.
+    #[must_use]
+    pub fn peer_bridge(&self) -> Option<Arc<PeerBridge>> {
+        crate::lock_unpoisoned(&self.inner).bridge.clone()
     }
 
     /// Registers `peer_id` with `steering` and returns the [`Notify`] handle woken on new mail.
@@ -115,6 +182,34 @@ impl AgentMailbox {
         slot.inbox.drain(..).collect()
     }
 
+    /// Atomically replaces `peer_id`'s [`SteeringSender`] and replays any unread inbox messages
+    /// onto it with [`SteeringMode::Queue`] while keeping them in the inbox until confirmed
+    /// injected.
+    pub fn rebind_and_replay(&self, peer_id: &str, steering: SteeringSender) {
+        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let Some(slot) = inner.peers.get_mut(peer_id) else {
+            return;
+        };
+        slot.steering = steering;
+        for msg in &slot.inbox {
+            _ = slot
+                .steering
+                .send(msg.format_for_agent(), SteeringMode::Queue);
+        }
+    }
+
+    /// Removes up to `count` oldest unread messages from `peer_id`'s inbox.
+    pub fn prune_inbox_prefix(&self, peer_id: &str, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let mut inner = crate::lock_unpoisoned(&self.inner);
+        if let Some(slot) = inner.peers.get_mut(peer_id) {
+            let drop_count = count.min(slot.inbox.len());
+            slot.inbox.drain(..drop_count);
+        }
+    }
+
     /// Removes `peer_id` and its unread inbox from the mailbox.
     pub fn unregister(&self, peer_id: &str) {
         crate::lock_unpoisoned(&self.inner).peers.remove(peer_id);
@@ -136,7 +231,7 @@ impl AgentMailbox {
         }
 
         let mut inner = crate::lock_unpoisoned(&self.inner);
-        let MailboxInner { next_id, peers } = &mut *inner;
+        let MailboxInner { next_id, peers, .. } = &mut *inner;
         let Some(slot) = peers.get_mut(&to) else {
             return Err(MailboxError::UnknownPeer(to));
         };
@@ -148,6 +243,40 @@ impl AgentMailbox {
             to,
             body,
             timestamp_ms: crate::sqlite::now_millis(),
+            sender_meta: None,
+        };
+        deliver_to_slot(slot, &msg);
+        Ok(msg)
+    }
+
+    /// Delivers an inbound cross-process message from `sender` to registered local peer `to`.
+    pub fn deliver_external(
+        &self,
+        to: impl Into<String>,
+        sender: PeerSenderMeta,
+        body: impl Into<String>,
+    ) -> Result<PeerMessage, MailboxError> {
+        let to = to.into();
+        let body = body.into();
+        if body.trim().is_empty() {
+            return Err(MailboxError::EmptyBody);
+        }
+
+        let from = format!("{SESSION_PEER_PREFIX}{}", sender.session_id);
+        let mut inner = crate::lock_unpoisoned(&self.inner);
+        let MailboxInner { next_id, peers, .. } = &mut *inner;
+        let Some(slot) = peers.get_mut(&to) else {
+            return Err(MailboxError::UnknownPeer(to));
+        };
+
+        *next_id += 1;
+        let msg = PeerMessage {
+            id: *next_id,
+            from,
+            to,
+            body,
+            timestamp_ms: crate::sqlite::now_millis(),
+            sender_meta: Some(sender),
         };
         deliver_to_slot(slot, &msg);
         Ok(msg)
@@ -163,7 +292,7 @@ impl AgentMailbox {
         }
 
         let mut inner = crate::lock_unpoisoned(&self.inner);
-        let MailboxInner { next_id, peers } = &mut *inner;
+        let MailboxInner { next_id, peers, .. } = &mut *inner;
         let timestamp_ms = crate::sqlite::now_millis();
         let mut delivered = Vec::with_capacity(peers.len());
         for (to, slot) in peers.iter_mut() {
@@ -177,11 +306,59 @@ impl AgentMailbox {
                 to: to.clone(),
                 body: body.clone(),
                 timestamp_ms,
+                sender_meta: None,
             };
             deliver_to_slot(slot, &msg);
             delivered.push(msg);
         }
         delivered
+    }
+
+    /// Delivers `body` from `from` to `to`, routing `"*"` to in-process broadcast only,
+    /// `session:<id>` to the cross-process Unix socket bridge, and all other names locally.
+    pub async fn send_any(
+        &self,
+        from: impl Into<String>,
+        to: impl Into<String>,
+        body: impl Into<String>,
+    ) -> Result<Vec<PeerMessage>, MailboxError> {
+        let from = from.into();
+        let to = to.into();
+        let body = body.into();
+        if body.trim().is_empty() {
+            return Err(MailboxError::EmptyBody);
+        }
+
+        if to == BROADCAST_RECIPIENT {
+            return Ok(self.broadcast(from, body));
+        }
+
+        if let Some(session_id) = to.strip_prefix(SESSION_PEER_PREFIX) {
+            let Some(bridge) = self.peer_bridge() else {
+                return Err(MailboxError::UnknownPeer(to));
+            };
+            let message_id = bridge.send_to_session(session_id, body.clone()).await?;
+            return Ok(vec![PeerMessage {
+                id: message_id,
+                from,
+                to,
+                body,
+                timestamp_ms: crate::sqlite::now_millis(),
+                sender_meta: Some(bridge.local_sender().clone()),
+            }]);
+        }
+
+        self.send(from, to, body).map(|msg| vec![msg])
+    }
+
+    /// Returns both locally registered peers and live cross-process `ox` sessions.
+    pub async fn list_all_peers(&self) -> PeerList {
+        let local = self.list_peers();
+        let sessions = match self.peer_bridge() {
+            Some(bridge) => bridge.discover_other_sessions().await,
+            None => Vec::new(),
+        };
+        PeerList { local, sessions }
     }
 
     /// Removes and returns all queued messages for `peer_id` in FIFO order.

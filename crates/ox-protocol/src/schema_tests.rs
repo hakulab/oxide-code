@@ -13,12 +13,13 @@ use crate::plugin::{
     HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
     HostListPeersResult, HostLogLevel, HostLogParams, HostSendMessageParams, HostSendMessageResult,
-    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PermissionDecision,
-    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
-    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSection, PromptSectionsParams, PromptSectionsResult, PromptWaitKind,
-    ProtocolVersionMismatch, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot,
-    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
+    PermissionDecision, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
+    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
+    PluginHookSubscription, PluginManifest, PromptSection, PromptSectionsParams,
+    PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, ToolCallParams, ToolCallResult,
+    ToolDefinition, negotiate_protocol,
 };
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
@@ -71,6 +72,7 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<HostSendMessageResult>(&mut schemas, "HostSendMessageResult");
     insert_schema::<InitializeParams>(&mut schemas, "InitializeParams");
     insert_schema::<InputModality>(&mut schemas, "InputModality");
+    insert_schema::<PeerSessionInfo>(&mut schemas, "PeerSessionInfo");
     insert_schema::<PermissionDecision>(&mut schemas, "PermissionDecision");
     insert_schema::<PluginCapabilities>(&mut schemas, "PluginCapabilities");
     insert_schema::<PluginCommand>(&mut schemas, "PluginCommand");
@@ -768,6 +770,15 @@ fn host_display_and_tui_wire_types_tolerate_unknown_fields() {
     );
     assert_tolerates_unknown::<HostListPeersParams>("HostListPeersParams", json!({}));
     assert_tolerates_unknown::<HostListPeersResult>("HostListPeersResult", json!({ "peers": [] }));
+    assert_tolerates_unknown::<PeerSessionInfo>(
+        "PeerSessionInfo",
+        json!({
+            "peer_id": "session:abc",
+            "session_id": "abc",
+            "pid": 42,
+            "cwd": "/workspace",
+        }),
+    );
     assert_tolerates_unknown::<ToolDisplay>("ToolDisplay", json!({}));
     assert_tolerates_unknown::<DisplayField>("DisplayField", json!({ "key": "k", "value": "v" }));
     assert_tolerates_unknown::<DisplayBlock>(

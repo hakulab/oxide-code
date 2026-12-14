@@ -5,8 +5,11 @@ use std::path::Path;
 use std::process::Stdio;
 
 use anyhow::Result;
-use ox_core::agent::{Agent, AgentEvent, CancellationToken, steering_channel};
+use ox_core::agent::{
+    Agent, AgentEvent, CancellationToken, SteeringReceiver, SteeringSender, steering_channel,
+};
 use ox_core::compaction::CompactionError;
+use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::plugin::PluginCommandOutputMode;
 use ox_core::session::{ForkPoint, RewindTarget, SessionError};
@@ -17,6 +20,7 @@ use tokio::sync::mpsc;
 use super::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
     LoopContext, LoopControl, PluginCommandOutcome, RunnerHost, ShellCommandOutcome,
+    prune_injected_peer_mail,
 };
 use crate::app::{App, AppAction};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -75,6 +79,7 @@ where
         }
         AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
         AppAction::ListSideChats => handle_side_list(ctx.app),
+        AppAction::ListPeers => handle_list_peers(ctx.app).await,
         AppAction::SwitchSession(id) => {
             handle_switch_session(ctx.app, &id, &mut |sid| ctx.host.switch_session(sid));
         }
@@ -116,7 +121,10 @@ where
             args,
             *ctx.terminal_size,
         ),
-        AppAction::InterruptTurn => ctx.active_turn.cancel_and_clear(),
+        AppAction::InterruptTurn => {
+            prune_injected_peer_mail(ctx.app, ctx.active_turn);
+            ctx.active_turn.cancel_and_clear();
+        }
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
             let size = ctx.terminal.size()?;
@@ -140,13 +148,91 @@ fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
     host: &mut H,
 ) {
     let (tx, rx) = steering_channel();
+    if let Some(mailbox) = app.mailbox() {
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
+    }
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+}
+
+pub(super) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    mut pending: Vec<PeerMessage>,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let (tx, rx) = steering_channel();
+    if let Some(mailbox) = app.mailbox() {
+        pending.extend(mailbox.rebind_and_drain(ROOT_PEER_ID, tx.clone()));
+    }
+    let prompt = pending
+        .iter()
+        .map(PeerMessage::format_for_agent)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let messages = app.submit_user_message(prompt, Vec::new());
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+}
+
+fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    messages: Vec<Message>,
+    tx: SteeringSender,
+    rx: SteeringReceiver,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
     let cancel = CancellationToken::new();
     app.set_active_steering(Some(tx.clone()));
     active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
+    active_turn.peer_steering_injected = 0;
     active_turn.tool_starts.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(host.start_turn(messages, rx, cancel));
+}
+
+async fn handle_list_peers(app: &mut App) {
+    let Some(mailbox) = app.mailbox().cloned() else {
+        app.push_system_message("Peer messaging is not active in this session.");
+        return;
+    };
+    let peer_list = mailbox.list_all_peers().await;
+    if peer_list.local.is_empty() && peer_list.sessions.is_empty() {
+        app.push_system_message("No active peers or other running ox sessions.");
+        return;
+    }
+
+    let mut lines = Vec::new();
+    if !peer_list.local.is_empty() {
+        lines.push("**In-process peers**".to_owned());
+        for peer in &peer_list.local {
+            lines.push(format!("- `{peer}`"));
+        }
+    }
+    if !peer_list.sessions.is_empty() {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push("**Live ox sessions**".to_owned());
+        for session in &peer_list.sessions {
+            let repo = session
+                .repo_name()
+                .map(|name| format!("repo `{name}`, "))
+                .unwrap_or_default();
+            let title = session
+                .title
+                .as_deref()
+                .map(|title| format!(" — {title}"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "- `{}` ({repo}cwd `{}`, pid {}){title}",
+                session.peer_id(),
+                session.cwd.display(),
+                session.pid
+            ));
+        }
+    }
+    app.push_markdown_message(lines.join("\n"));
 }
 
 fn start_btw_question<B: Backend, H: RunnerHost<B>>(

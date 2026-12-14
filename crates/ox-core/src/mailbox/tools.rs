@@ -47,13 +47,13 @@ impl Tool for SendMessageTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: SEND_MESSAGE_TOOL_NAME.to_owned(),
-            description: r#"Send a message to a peer agent by name, or use "*" to broadcast to all other peers."#.to_owned(),
+            description: r#"Send a message to an in-process peer agent or another running ox session (`session:<id>`), or use "*" to broadcast to all other in-process peers."#.to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "to": {
                         "type": "string",
-                        "description": r#"Recipient peer name, or "*" to broadcast to all other peers."#
+                        "description": r#"Recipient peer name (`<teammate>` or `session:<id>`), or "*" to broadcast to all other in-process peers."#
                     },
                     "body": {
                         "type": "string",
@@ -85,26 +85,31 @@ impl Tool for SendMessageTool {
             ));
         }
 
-        if to == BROADCAST_RECIPIENT {
-            let sent = self.mailbox.broadcast(&self.sender_id, parsed.body);
-            if sent.is_empty() {
-                return Ok(ToolOutput::ok(
-                    "No other peers registered to receive broadcast.",
-                ));
+        match self
+            .mailbox
+            .send_any(&self.sender_id, to, parsed.body)
+            .await
+        {
+            Ok(sent) if to == BROADCAST_RECIPIENT => {
+                if sent.is_empty() {
+                    return Ok(ToolOutput::ok(
+                        "No other peers registered to receive broadcast.",
+                    ));
+                }
+                let recipients: Vec<&str> = sent.iter().map(|msg| msg.to.as_str()).collect();
+                Ok(ToolOutput::ok(format!(
+                    "Broadcast message to {} peer(s): {}",
+                    sent.len(),
+                    recipients.join(", ")
+                )))
             }
-            let recipients: Vec<&str> = sent.iter().map(|msg| msg.to.as_str()).collect();
-            return Ok(ToolOutput::ok(format!(
-                "Broadcast message to {} peer(s): {}",
-                sent.len(),
-                recipients.join(", ")
-            )));
-        }
-
-        match self.mailbox.send(&self.sender_id, to, parsed.body) {
-            Ok(msg) => Ok(ToolOutput::ok(format!(
-                "Sent message #{} to `{}`.",
-                msg.id, msg.to
-            ))),
+            Ok(sent) => {
+                let msg = &sent[0];
+                Ok(ToolOutput::ok(format!(
+                    "Sent message #{} to `{}`.",
+                    msg.id, msg.to
+                )))
+            }
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }
     }
@@ -131,7 +136,7 @@ impl Tool for ListPeersTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: LIST_PEERS_TOOL_NAME.to_owned(),
-            description: "List the names of all registered peer agents in the shared mailbox."
+            description: "List registered in-process peer agents and other live ox sessions."
                 .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -149,10 +154,29 @@ impl Tool for ListPeersTool {
                 .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         }
 
-        let peers = self.mailbox.list_peers();
-        if peers.is_empty() {
+        let peer_list = self.mailbox.list_all_peers().await;
+        if peer_list.local.is_empty() && peer_list.sessions.is_empty() {
             return Ok(ToolOutput::ok("No peers registered."));
         }
-        Ok(ToolOutput::ok(peers.join("\n")))
+        let mut lines = Vec::with_capacity(peer_list.local.len() + peer_list.sessions.len());
+        lines.extend(peer_list.local);
+        for session in peer_list.sessions {
+            let repo = session
+                .repo_name()
+                .map(|name| format!("repo: {name}, "))
+                .unwrap_or_default();
+            let title = session
+                .title
+                .as_deref()
+                .map(|title| format!(", title: {title}"))
+                .unwrap_or_default();
+            lines.push(format!(
+                "{} ({repo}cwd: {}, pid: {}{title})",
+                session.peer_id(),
+                session.cwd.display(),
+                session.pid
+            ));
+        }
+        Ok(ToolOutput::ok(lines.join("\n")))
     }
 }

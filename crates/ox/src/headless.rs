@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, RunOptions};
+use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, RunOptions, steering_channel};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
+use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 
@@ -18,7 +19,10 @@ use crate::runtime::resolve_default_config_path;
 use crate::sessions::{
     SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
 };
-use crate::workspace::{PermissionWiring, WorkspaceRuntime, discover_skills, shutdown_plugins};
+use crate::workspace::{
+    PermissionWiring, WorkspaceRuntime, discover_skills, shutdown_plugins,
+    start_peer_session_handle,
+};
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let ws =
@@ -102,8 +106,12 @@ async fn run_agent_with_io(
         workdir: &ws.workdir,
         prompt: &prompt,
     };
-    let (mut messages, prior_count, session_id) =
-        prepare_headless_session(session, &session_ctx, &mut stderr)?;
+    let PreparedHeadlessSession {
+        mut messages,
+        prior_count,
+        session_id,
+        session_title,
+    } = prepare_headless_session(session, &session_ctx, &mut stderr)?;
     let mut user_content = Vec::with_capacity(1 + attachments.len());
     user_content.push(ContentBlock::Text { text: prompt });
     user_content.extend(attachments);
@@ -115,6 +123,9 @@ async fn run_agent_with_io(
     let state_store = state_db_path
         .and_then(|path| StateStore::open(path).ok())
         .map(|store| Arc::new(Mutex::new(store)));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (steering_tx, steering_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, steering_tx);
     let (mut agent, plugin_clients) = ws
         .assemble_agent(
             agent_cfg,
@@ -125,13 +136,20 @@ async fn run_agent_with_io(
                 state_store,
                 ..PermissionWiring::default()
             },
+            Some(Arc::clone(&mailbox)),
         )
         .await?;
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
-    let stream = agent.run(messages, RunOptions::default());
+    let peer_session_id = session_id.clone().unwrap_or_else(generate_session_id);
+    let peer_handle =
+        start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
+    let stream = agent.run(messages, RunOptions::default().with_steering(steering_rx));
     let run_result = render_agent_stream(stream, stdout, stderr).await;
+    if let Some(handle) = peer_handle {
+        handle.shutdown().await;
+    }
     shutdown_plugins(&plugin_clients).await;
     let (final_messages, compacted) = run_result?;
 
@@ -142,20 +160,37 @@ async fn run_agent_with_io(
     Ok(())
 }
 
+struct PreparedHeadlessSession {
+    messages: Vec<Message>,
+    prior_count: usize,
+    session_id: Option<String>,
+    session_title: Option<String>,
+}
+
 fn prepare_headless_session(
     session: SessionArg<'_>,
     ctx: &SessionContext<'_>,
     stderr: &mut impl std::io::Write,
-) -> Result<(Vec<Message>, usize, Option<String>)> {
+) -> Result<PreparedHeadlessSession> {
     let Some((store, session_mode)) = session else {
-        return Ok((Vec::new(), 0, None));
+        return Ok(PreparedHeadlessSession {
+            messages: Vec::new(),
+            prior_count: 0,
+            session_id: None,
+            session_title: None,
+        });
     };
     let guard = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let session = prepare_session(&guard, session_mode, ctx, stderr)?;
-    let count = session.prior_messages.len();
-    Ok((session.prior_messages, count, Some(session.id)))
+    let prior_count = session.prior_messages.len();
+    Ok(PreparedHeadlessSession {
+        messages: session.prior_messages,
+        prior_count,
+        session_id: Some(session.id),
+        session_title: Some(session.title),
+    })
 }
 
 fn persist_run_messages(
@@ -279,9 +314,22 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
                 Err(anyhow!("{err}"))
             }
 
-            AgentEvent::ThinkingDelta(_)
-            | AgentEvent::TurnUsage(_)
-            | AgentEvent::SteeringInjected { .. } => Ok(()),
+            AgentEvent::SteeringInjected { message, .. } => {
+                self.ensure_newline()?;
+                let text = message
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                writeln!(self.stderr, "[peer] {text}")?;
+                Ok(())
+            }
+
+            AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => Ok(()),
         }
     }
 
@@ -728,6 +776,42 @@ mod tests {
         let err = result.expect_err("stream closing without Done must fail");
         assert!(err.to_string().contains("ended unexpectedly"));
         assert_eq!(stdout, "hi\n");
+    }
+
+    #[tokio::test]
+    async fn render_agent_stream_reports_injected_steering_to_stderr() {
+        let injected = Message {
+            role: ox_core::message::Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: "[Message from session:peer-1]: rebase now".into(),
+                },
+                ContentBlock::Attachment {
+                    media_type: "image/png".into(),
+                    filename: None,
+                    source: ox_core::message::AttachmentSource::Base64 {
+                        data: "AAAA".into(),
+                    },
+                },
+            ],
+        };
+        let (result, stdout, stderr) = render_events(vec![
+            AgentEvent::TextDelta("partial".into()),
+            AgentEvent::SteeringInjected {
+                mode: ox_core::agent::SteeringMode::Queue,
+                message: injected,
+            },
+            AgentEvent::TextDelta("done".into()),
+            AgentEvent::Done {
+                reason: AgentStopReason::Completed(StopReason::EndTurn),
+                turns: 2,
+                messages: Vec::new(),
+            },
+        ])
+        .await;
+        result.expect("render should succeed");
+        assert_eq!(stdout, "partial\ndone\n");
+        assert_eq!(stderr, "[peer] [Message from session:peer-1]: rebase now\n");
     }
 
     async fn run_text_turn(
