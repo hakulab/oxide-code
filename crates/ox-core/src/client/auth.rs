@@ -575,16 +575,11 @@ mod tests {
     async fn invalid_auth_command_header_does_not_poison_cache() {
         let dir = tempdir().unwrap();
         let counter = dir.path().join("count");
-        let cfg = ProviderConfig {
-            auth_command: Some(vec![
-                "sh".into(),
-                "-c".into(),
-                r#"printf 'x\n' >>"$1"; count=$(wc -l <"$1" | tr -d '[:space:]'); if [ "$count" -eq 1 ]; then printf '%s\n' '{"token":"tok-1","headers":{"X-Bad":"line1\r\nline2"}}'; else printf '%s\n' '{"token":"tok-2","headers":{"X-Good":"ok"}}'; fi"#.into(),
-                "auth-script".into(),
-                counter.to_string_lossy().into_owned(),
-            ]),
-            ..test_provider_config(ProviderWire::OpenAi)
-        };
+        let mut cfg = counter_config(&counter, None, None);
+        cfg.auth_command
+            .as_mut()
+            .expect("counter_config sets auth_command")
+            .push("--bad-first-header".into());
         let cache = CredentialCache::new();
 
         let err = cache
@@ -606,8 +601,8 @@ mod tests {
             Some("Bearer tok-2")
         );
         assert_eq!(
-            header_map(&recovered).get("x-good").map(String::as_str),
-            Some("ok")
+            header_map(&recovered).get("x-tenant").map(String::as_str),
+            Some("tenant-1")
         );
         assert_eq!(read_counter(&counter), 2);
     }
