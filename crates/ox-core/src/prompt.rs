@@ -9,6 +9,8 @@ use ox_sys::fs as ox_fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::compaction::estimate_text_tokens;
+
 /// Filename searched for instruction documents at package, config, and workspace roots.
 pub const AGENTS_FILENAME: &str = "AGENTS.md";
 
@@ -45,6 +47,20 @@ pub enum SectionOverride {
     Append(String),
     /// Remove the section from the rendered prompt.
     Remove,
+}
+
+/// Per-source estimated token breakdown of a rendered [`SystemPromptBuilder`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PromptTokenBreakdown {
+    /// Estimated tokens from instructions (`AGENTS.md`, base system prompt, and other general
+    /// sections).
+    pub instructions_tokens: u64,
+    /// Estimated tokens from the `skills` section.
+    pub skills_tokens: u64,
+    /// Estimated tokens from MCP and tool-index sections (`mcp`, `tools`, or `mcp_*`).
+    pub mcp_index_tokens: u64,
+    /// Sum of all section token estimates.
+    pub total_tokens: u64,
 }
 
 /// Ordered builder for assembling a system prompt from named sections.
@@ -196,6 +212,40 @@ impl SystemPromptBuilder {
             .filter(|content| !content.is_empty())
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// Computes a per-source estimated token breakdown across all non-empty sections.
+    pub fn token_breakdown(&self) -> PromptTokenBreakdown {
+        let mut breakdown = PromptTokenBreakdown::default();
+
+        for section in &self.sections {
+            let trimmed = section.content.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let tokens = estimate_text_tokens(trimmed);
+            match section.name.as_str() {
+                "skills" => {
+                    breakdown.skills_tokens = breakdown.skills_tokens.saturating_add(tokens);
+                }
+                "mcp" | "tools" => {
+                    breakdown.mcp_index_tokens = breakdown.mcp_index_tokens.saturating_add(tokens);
+                }
+                name if name.starts_with("mcp_") => {
+                    breakdown.mcp_index_tokens = breakdown.mcp_index_tokens.saturating_add(tokens);
+                }
+                _ => {
+                    breakdown.instructions_tokens =
+                        breakdown.instructions_tokens.saturating_add(tokens);
+                }
+            }
+        }
+
+        breakdown.total_tokens = breakdown
+            .instructions_tokens
+            .saturating_add(breakdown.skills_tokens)
+            .saturating_add(breakdown.mcp_index_tokens);
+        breakdown
     }
 }
 

@@ -829,32 +829,17 @@ impl App {
                 AppAction::Fork(turn),
             ),
 
-            CommandEffect::SideChat(cmd) => match cmd {
-                SideChatCmd::Open(None) => {
-                    if self.focus_side_chat() {
-                        None
-                    } else {
-                        Some(AppAction::OpenSideChat {
-                            topic: None,
-                            session_id: None,
-                        })
-                    }
-                }
-                SideChatCmd::Open(Some(topic)) => Some(AppAction::OpenSideChat {
-                    topic: Some(topic),
-                    session_id: None,
-                }),
-                SideChatCmd::List => Some(AppAction::ListSideChats),
-                SideChatCmd::Close => {
-                    self.close_side_chat();
-                    Some(AppAction::CancelSideChat)
-                }
-            },
+            CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
 
             CommandEffect::Compact(focus) => self.guard_idle(
                 "Cannot compact while the agent is busy.",
                 AppAction::Compact(focus),
             ),
+
+            CommandEffect::OpenContext => {
+                self.open_context_overlay();
+                None
+            }
 
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
@@ -877,6 +862,37 @@ impl App {
                 args,
             }),
         }
+    }
+
+    fn apply_side_chat_command(&mut self, cmd: SideChatCmd) -> Option<AppAction> {
+        match cmd {
+            SideChatCmd::Open(None) => {
+                if self.focus_side_chat() {
+                    None
+                } else {
+                    Some(AppAction::OpenSideChat {
+                        topic: None,
+                        session_id: None,
+                    })
+                }
+            }
+            SideChatCmd::Open(Some(topic)) => Some(AppAction::OpenSideChat {
+                topic: Some(topic),
+                session_id: None,
+            }),
+            SideChatCmd::List => Some(AppAction::ListSideChats),
+            SideChatCmd::Close => {
+                self.close_side_chat();
+                Some(AppAction::CancelSideChat)
+            }
+        }
+    }
+
+    fn open_context_overlay(&mut self) {
+        let body = crate::render::context::format_context_breakdown_markdown(
+            &self.session_context_snapshot(),
+        );
+        self.open_overlay(Overlay::info("Context Breakdown", body, false));
     }
 
     fn clear_transcript(&mut self) {

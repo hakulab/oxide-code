@@ -431,3 +431,30 @@ fn session_context_snapshot_breaks_down_messages_and_metadata() {
     assert_eq!(snap.tool_result_count, 2);
     assert_eq!(snap.largest_tool_output, Some(("bash".into(), 100)));
 }
+
+#[test]
+fn context_command_opens_context_breakdown_info_overlay() {
+    let mut app = test_app()
+        .with_context_window(100_000)
+        .with_messages(vec![Message::user("hello")]);
+    app.set_prompt_breakdown(ox_core::prompt::PromptTokenBreakdown {
+        instructions_tokens: 1_200,
+        skills_tokens: 300,
+        mcp_index_tokens: 500,
+        total_tokens: 2_000,
+    });
+
+    app.set_input("/context".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    match app.overlay() {
+        Some(Overlay::Info { title, body, .. }) => {
+            assert_eq!(title, "Context Breakdown");
+            assert!(body.contains(TEST_MODEL));
+            assert!(body.contains("System prompt & AGENTS.md"));
+            assert!(body.contains("Skills"));
+            assert!(body.contains("Tool schemas & MCP index"));
+        }
+        other => panic!("expected Context Breakdown info overlay, got {other:?}"),
+    }
+}

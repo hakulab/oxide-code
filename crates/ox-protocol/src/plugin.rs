@@ -320,9 +320,22 @@ pub struct SessionContextSnapshot {
     /// Auto-compaction threshold percentage (`0..=100`), when enabled.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub auto_compact_threshold_pct: Option<u8>,
+    /// Effective auto-compaction threshold in tokens, when enabled and context window is known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub compaction_threshold_tokens: Option<u64>,
     /// Estimated tokens occupied by the active system prompt.
     #[serde(default)]
     pub system_tokens: u64,
+    /// Estimated tokens occupied by instruction sections (`AGENTS.md`, base system prompt, and
+    /// other non-skill, non-MCP sections).
+    #[serde(default)]
+    pub instructions_tokens: u64,
+    /// Estimated tokens occupied by the `skills` system prompt section.
+    #[serde(default)]
+    pub skills_tokens: u64,
+    /// Estimated tokens occupied by MCP / tool index system prompt sections.
+    #[serde(default)]
+    pub mcp_index_tokens: u64,
     /// Estimated tokens occupied by active tool JSON schemas.
     #[serde(default)]
     pub tool_schema_tokens: u64,
@@ -362,6 +375,15 @@ pub struct SessionContextSnapshot {
     /// Tool name and estimated token size of the largest tool result in the session, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub largest_tool_output: Option<(String, u64)>,
+    /// Cumulative uncached input tokens reported across turns in the active session.
+    #[serde(default)]
+    pub session_input_tokens: u64,
+    /// Cumulative prompt-cache read tokens reported across turns in the active session.
+    #[serde(default)]
+    pub session_cache_read_tokens: u64,
+    /// Cumulative prompt-cache write tokens reported across turns in the active session.
+    #[serde(default)]
+    pub session_cache_write_tokens: u64,
 }
 
 /// Runtime context passed to a plugin when invoking a slash command via `command/invoke`.

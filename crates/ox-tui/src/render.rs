@@ -1,5 +1,6 @@
 //! Rendering: syntax highlighting, markdown, status line, UI layout, and text wrapping.
 
+pub(crate) mod context;
 pub(crate) mod highlight;
 pub(crate) mod hit_map;
 pub(crate) mod markdown;

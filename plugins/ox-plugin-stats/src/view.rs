@@ -1483,7 +1483,12 @@ fn render_context_meter(
         ]));
     }
     if let Some(threshold) = snapshot.auto_compact_threshold_pct.map(f64::from) {
-        meter_lines.push(meter_threshold_line(threshold, usize::from(width), ctx));
+        meter_lines.push(meter_threshold_line(
+            threshold,
+            snapshot.compaction_threshold_tokens,
+            usize::from(width),
+            ctx,
+        ));
     }
     meter_lines.push(meter_bar_line(
         totals.total,
@@ -1491,6 +1496,23 @@ fn render_context_meter(
         usize::from(width),
         ctx,
     ));
+    if snapshot.session_cache_read_tokens > 0 || snapshot.session_cache_write_tokens > 0 {
+        let total_prompt = snapshot
+            .session_input_tokens
+            .saturating_add(snapshot.session_cache_read_tokens)
+            .saturating_add(snapshot.session_cache_write_tokens);
+        let hit_pct = format_pct(ratio_pct(snapshot.session_cache_read_tokens, total_prompt));
+        let detail = format!(
+            "{hit_pct} hit ({} read · {} write)",
+            format_tokens(snapshot.session_cache_read_tokens),
+            format_tokens(snapshot.session_cache_write_tokens),
+        );
+        meter_lines.push(Line::from(vec![
+            Span::styled("Prompt cache", ctx.theme.muted),
+            Span::styled(ctx.glyphs.sep, ctx.theme.muted),
+            Span::styled(detail, ctx.theme.fg),
+        ]));
+    }
 
     let h = u16::try_from(meter_lines.len()).unwrap_or(1);
     render_widget_to_ansi(width, h, |frame| {
@@ -1531,7 +1553,7 @@ fn build_context_table_spec(
             "System prompt".into(),
             format_tokens(snapshot.system_tokens),
             share(snapshot.system_tokens),
-            "Active system prompt".into(),
+            format_system_prompt_details(snapshot),
         ],
         vec![
             "Tool definitions".into(),
@@ -1543,10 +1565,7 @@ fn build_context_table_spec(
             "Conversation messages".into(),
             format_tokens(totals.conversation),
             share(totals.conversation),
-            format!(
-                "{} user · {} assistant",
-                snapshot.user_turns, snapshot.assistant_messages
-            ),
+            format_conversation_details(snapshot),
         ],
         vec![
             "Tool outputs".into(),
@@ -1596,19 +1615,73 @@ fn build_context_table_spec(
             totals.fill_pct.map_or_else(|| "--".to_owned(), format_pct),
             snapshot.context_window.map_or_else(
                 || "Window size unknown".to_owned(),
-                |w| format!("of {} window", format_tokens(w)),
+                |w| match snapshot.compaction_threshold_tokens {
+                    Some(threshold) => format!(
+                        "of {} window · compact at {}",
+                        format_tokens(w),
+                        format_tokens(threshold)
+                    ),
+                    None => format!("of {} window", format_tokens(w)),
+                },
             ),
         ]),
     }
 }
 
-fn meter_threshold_line(threshold: f64, width: usize, ctx: DrawCtx) -> Line<'static> {
+fn format_system_prompt_details(snapshot: &SessionContextSnapshot) -> String {
+    if snapshot.skills_tokens == 0 && snapshot.mcp_index_tokens == 0 {
+        return "Active system prompt".to_owned();
+    }
+    let mut parts = Vec::new();
+    if snapshot.instructions_tokens > 0 {
+        parts.push(format!(
+            "instructions {}",
+            format_tokens(snapshot.instructions_tokens)
+        ));
+    }
+    if snapshot.skills_tokens > 0 {
+        parts.push(format!("skills {}", format_tokens(snapshot.skills_tokens)));
+    }
+    if snapshot.mcp_index_tokens > 0 {
+        parts.push(format!(
+            "MCP index {}",
+            format_tokens(snapshot.mcp_index_tokens)
+        ));
+    }
+    parts.join(" · ")
+}
+
+fn format_conversation_details(snapshot: &SessionContextSnapshot) -> String {
+    if snapshot.compaction_summary_tokens > 0 {
+        format!(
+            "{} user · {} assistant · summary {}",
+            snapshot.user_turns,
+            snapshot.assistant_messages,
+            format_tokens(snapshot.compaction_summary_tokens)
+        )
+    } else {
+        format!(
+            "{} user · {} assistant",
+            snapshot.user_turns, snapshot.assistant_messages
+        )
+    }
+}
+
+fn meter_threshold_line(
+    threshold: f64,
+    threshold_tokens: Option<u64>,
+    width: usize,
+    ctx: DrawCtx,
+) -> Line<'static> {
     if width == 0 {
         return Line::default();
     }
     let clamped = threshold.clamp(0.0, 100.0);
     let marker_col = rounded_share_cells(clamped / 100.0, width.saturating_sub(1));
-    let label = format!("auto-compact {clamped:.0}%");
+    let label = match threshold_tokens {
+        Some(tokens) => format!("auto-compact {clamped:.0}% ({})", format_tokens(tokens)),
+        None => format!("auto-compact {clamped:.0}%"),
+    };
     let marker = ctx.glyphs.threshold_marker;
 
     if marker_col + marker.width() + 1 + label.width() <= width {
@@ -2039,6 +2112,42 @@ mod tests {
     }
 
     #[test]
+    fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
+        let no_cache = sample_session_context(40_000, 200_000);
+        let view_without_cache = build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&no_cache),
+            &RenderContext::default(),
+        );
+        let plain_without_cache = tab_plain(&view_without_cache, 3);
+        assert!(
+            !plain_without_cache.contains("Prompt cache"),
+            "expected Prompt cache line to be omitted when cache tokens are 0:\n{plain_without_cache}"
+        );
+
+        let mut with_cache = sample_session_context(40_000, 200_000);
+        with_cache.session_input_tokens = 20_000;
+        with_cache.session_cache_read_tokens = 70_000;
+        with_cache.session_cache_write_tokens = 10_000;
+        let view_with_cache = build_stats_view(
+            StatsRange::Month,
+            &StatsReport::default(),
+            Some(&with_cache),
+            &RenderContext::default(),
+        );
+        let plain_with_cache = tab_plain(&view_with_cache, 3);
+        assert!(
+            plain_with_cache.contains("Prompt cache"),
+            "expected Prompt cache line:\n{plain_with_cache}"
+        );
+        assert!(
+            plain_with_cache.contains("70.0% hit (70.0K read · 10.0K write)"),
+            "expected 70.0% session cache hit ratio:\n{plain_with_cache}"
+        );
+    }
+
+    #[test]
     fn meter_threshold_pins_pointer_and_flips_label_at_right_edge() {
         let ctx = DrawCtx {
             theme: StatsTheme::default(),
@@ -2056,7 +2165,7 @@ mod tests {
             let rendered =
                 render_widget_to_ansi(u16::try_from(width).expect("width fits"), 1, |f| {
                     f.render_widget(
-                        Paragraph::new(meter_threshold_line(pct, width, ctx)),
+                        Paragraph::new(meter_threshold_line(pct, None, width, ctx)),
                         f.area(),
                     );
                 });

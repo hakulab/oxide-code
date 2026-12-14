@@ -398,7 +398,11 @@ pub(super) struct UsageState {
     pub(super) session_cost_micros: Option<i64>,
     pub(super) last_output_tokens_per_sec: Option<f64>,
     pub(super) auto_compact_threshold_pct: Option<u8>,
+    pub(super) compaction_threshold_tokens: Option<u64>,
     pub(super) system_tokens: u64,
+    pub(super) instructions_tokens: u64,
+    pub(super) skills_tokens: u64,
+    pub(super) mcp_index_tokens: u64,
     pub(super) tool_schema_tokens: u64,
     pub(super) tool_count: u64,
 }

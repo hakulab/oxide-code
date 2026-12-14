@@ -1,0 +1,65 @@
+---
+source: crates/ox-tui/src/render/context.rs
+expression: matrix
+---
+=== populated ===
+**Model**: `test-model` (test-provider)
+**Context**: 48.0K / 200.0K (24.0%)
+**Auto-compact**: 160.0K (80%, 112.0K headroom)
+
+| Category | Tokens | Share |
+| --- | ---: | ---: |
+| System prompt & AGENTS.md | 3.2K | 1.6% |
+| Skills | 1.8K | 0.9% |
+| Tool schemas & MCP index | 6.0K | 3.0% |
+| Compaction summary | 2.0K | 1.0% |
+| Conversation turns | 35.0K | 17.5% |
+| Free space | 152.0K | 76.0% |
+| **Total** | **48.0K** | **24.0%** |
+
+=== pre-turn estimated ===
+**Model**: `test-model` (test-provider)
+**Context**: 4.0K / 100.0K (4.0%)
+**Auto-compact**: 80.0K (80%, 76.0K headroom)
+
+| Category | Tokens | Share |
+| --- | ---: | ---: |
+| System prompt & AGENTS.md | 2.5K | 2.5% |
+| Skills | 0 | 0.0% |
+| Tool schemas & MCP index | 1.5K | 1.5% |
+| Compaction summary | 0 | 0.0% |
+| Conversation turns | 0 | 0.0% |
+| Free space | 96.0K | 96.0% |
+| **Total** | **4.0K** | **4.0%** |
+
+=== near-limit + cache ===
+**Model**: `test-model` (test-provider)
+**Context**: 85.0K / 100.0K (85.0%)
+**Auto-compact**: 80.0K (80%, at threshold)
+
+| Category | Tokens | Share |
+| --- | ---: | ---: |
+| System prompt & AGENTS.md | 5.0K | 5.0% |
+| Skills | 2.0K | 2.0% |
+| Tool schemas & MCP index | 8.0K | 8.0% |
+| Compaction summary | 0 | 0.0% |
+| Conversation turns | 70.0K | 70.0% |
+| Free space | 15.0K | 15.0% |
+| **Total** | **85.0K** | **85.0%** |
+
+**Prompt cache**: 70.0% hit (70.0K read, 10.0K write, 20.0K uncached)
+
+=== unknown window ===
+**Model**: `test-model`
+**Context**: 12.5K tokens (window unknown)
+**Auto-compact**: disabled
+
+| Category | Tokens | Share |
+| --- | ---: | ---: |
+| System prompt & AGENTS.md | 2.5K | 20.0% |
+| Skills | 0 | 0.0% |
+| Tool schemas & MCP index | 0 | 0.0% |
+| Compaction summary | 0 | 0.0% |
+| Conversation turns | 10.0K | 80.0% |
+| Free space | -- | -- |
+| **Total** | **12.5K** | **--** |

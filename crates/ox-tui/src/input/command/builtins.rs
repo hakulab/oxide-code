@@ -35,6 +35,11 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
         "Compact conversation history ([focus])",
         handle_compact_command,
     );
+    registry.register(
+        "context",
+        "Show current context window token breakdown",
+        |_| CommandEffect::OpenContext,
+    );
     registry.register_with_context(
         CommandSpec {
             name: "copy".into(),

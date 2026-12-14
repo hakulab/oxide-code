@@ -34,6 +34,7 @@ use crate::config::CompactionConfig;
 use crate::hooks::{HookOutcome, HookRunner, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
+use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
 use crate::skills::SkillRegistry;
 use crate::tools::{ToolContext, ToolRegistry, load_tool_schemas_spec};
@@ -62,6 +63,8 @@ pub struct AgentConfig {
     pub reasoning_effort: Option<ReasoningEffort>,
     /// Optional system instruction sent with each turn.
     pub system: Option<String>,
+    /// Optional per-source estimated token breakdown for [`Self::system`].
+    pub system_breakdown: Option<PromptTokenBreakdown>,
     /// Skill names pinned at session start from the attached [`SkillRegistry`].
     pub pinned_skills: Vec<String>,
     /// Maximum number of model turns before stopping.
@@ -83,6 +86,7 @@ impl AgentConfig {
             max_output_tokens: None,
             reasoning_effort: None,
             system: None,
+            system_breakdown: None,
             pinned_skills: Vec::new(),
             max_turns: DEFAULT_MAX_TURNS,
             max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,

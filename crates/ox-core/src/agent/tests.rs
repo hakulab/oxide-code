@@ -1,6 +1,7 @@
 mod compaction;
 mod core;
 mod hooks;
+mod prompt_cache;
 mod skills;
 mod steering;
 

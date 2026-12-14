@@ -88,7 +88,11 @@ where
                 .host
                 .on_compact(focus, ctx.app.messages().to_vec())
                 .await;
+            let compacted = result.is_ok();
             apply_compact_result(ctx.app, result);
+            if compacted {
+                ctx.host.sync_context_metadata(ctx.app);
+            }
         }
         AppAction::RunShell { command, inject } => spawn_shell_command(
             ctx.app,

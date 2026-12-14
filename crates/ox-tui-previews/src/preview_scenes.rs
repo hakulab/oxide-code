@@ -651,6 +651,7 @@ fn preview_stats_context_snapshot() -> SessionContextSnapshot {
         deferred_tools_loaded: 3,
         tool_result_count: 29,
         largest_tool_output: Some(("read".to_owned(), 31_400)),
+        ..SessionContextSnapshot::default()
     }
 }
 

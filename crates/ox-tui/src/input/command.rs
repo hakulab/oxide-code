@@ -21,6 +21,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "clear",
     "clear-screen",
     "compact",
+    "context",
     "copy",
     "export",
     "fork",
@@ -119,6 +120,8 @@ pub enum CommandEffect {
     SideChat(SideChatCmd),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),
+    /// Open the read-only context window token breakdown overlay (`/context`).
+    OpenContext,
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
     /// Open the interactive code-block picker overlay for the given extracted snippets.
