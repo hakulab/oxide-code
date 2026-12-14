@@ -156,6 +156,8 @@ trait RunnerHost<B: Backend> {
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
+    fn on_auto_compacted(&mut self, _app: &mut App) {}
+
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
 
     fn on_resume(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
@@ -276,6 +278,11 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
     }
 
     fn sync_context_metadata(&self, app: &mut App) {
+        sync_agent_context_metadata(&self.agent, app);
+    }
+
+    fn on_auto_compacted(&mut self, app: &mut App) {
+        self.agent.refresh_system_prompt();
         sync_agent_context_metadata(&self.agent, app);
     }
 
@@ -643,7 +650,7 @@ where
             }
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
-                let immediate = drain_agent_events(maybe_agent, app, &mut active_turn, &host);
+                let immediate = drain_agent_events(maybe_agent, app, &mut active_turn, &mut host);
                 schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
             }
 
@@ -925,7 +932,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
-    host: &H,
+    host: &mut H,
 ) -> bool {
     let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
     let mut immediate = handle_agent_event(first, app, active_turn);
@@ -944,7 +951,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         }
     }
     if compacted {
-        host.sync_context_metadata(app);
+        host.on_auto_compacted(app);
     }
     immediate
 }

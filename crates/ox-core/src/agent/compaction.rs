@@ -50,12 +50,16 @@ impl Agent {
         }
 
         *messages = next_messages;
-        refresh_system_prompt(
-            self.runtime.system_refresher.as_ref(),
-            &mut self.config.system,
-        );
+        refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
         Ok(outcome)
+    }
+
+    /// Rebuilds [`AgentConfig::system`] via the configured [`SystemPromptRefresher`] (when set)
+    /// and clears any cached [`AgentConfig::system_breakdown`] so metadata callers re-estimate
+    /// from the refreshed prompt.
+    pub fn refresh_system_prompt(&mut self) {
+        refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
     }
 }
 
@@ -94,7 +98,7 @@ pub(super) async fn maybe_auto_compact(
                 &ctx.runtime.tools,
                 MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
             );
-            refresh_system_prompt(ctx.runtime.system_refresher.as_ref(), &mut config.system);
+            refresh_system_prompt(ctx.runtime.system_refresher.as_ref(), config);
             inject_pinned_skills(
                 &ctx.runtime.skills,
                 &config.pinned_skills,
@@ -153,9 +157,10 @@ fn should_auto_compact(config: &AgentConfig, last_context_fill: u64) -> bool {
             .is_some_and(|w| last_context_fill >= config.compaction.effective_threshold(w))
 }
 
-fn refresh_system_prompt(refresher: Option<&SystemPromptRefresher>, system: &mut Option<String>) {
+fn refresh_system_prompt(refresher: Option<&SystemPromptRefresher>, config: &mut AgentConfig) {
     if let Some(refresher) = refresher {
-        *system = refresher();
+        config.system = refresher();
+        config.system_breakdown = None;
     }
 }
 

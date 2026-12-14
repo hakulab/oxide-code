@@ -17,110 +17,6 @@ use crate::test_support::{
 };
 use crate::tools::LOAD_TOOL_SCHEMAS_NAME;
 
-#[derive(Debug)]
-struct SerializedProviderRequest {
-    provider: &'static str,
-    system: String,
-    tools: String,
-    messages: Vec<String>,
-}
-
-fn serialize_for_all_providers(req: &Request) -> [SerializedProviderRequest; 3] {
-    [
-        parse_provider_request(
-            "openai",
-            &openai::serialize_request_json(req).expect("serialize openai request"),
-            "instructions",
-            "tools",
-            "input",
-        ),
-        parse_provider_request(
-            "anthropic",
-            &anthropic::serialize_request_json(req).expect("serialize anthropic request"),
-            "system",
-            "tools",
-            "messages",
-        ),
-        parse_provider_request(
-            "google",
-            &google::serialize_request_json(req).expect("serialize google request"),
-            "systemInstruction",
-            "tools",
-            "contents",
-        ),
-    ]
-}
-
-fn parse_provider_request(
-    provider: &'static str,
-    raw_json: &str,
-    system_key: &str,
-    tools_key: &str,
-    messages_key: &str,
-) -> SerializedProviderRequest {
-    let value: Value = serde_json::from_str(raw_json).expect("parse serialized wire JSON");
-    let system = serde_json::to_string(&value[system_key]).expect("serialize system field");
-    let tools = serde_json::to_string(&value[tools_key]).expect("serialize tools field");
-    let messages = value[messages_key]
-        .as_array()
-        .expect("messages field should be an array")
-        .iter()
-        .map(|item| serde_json::to_string(item).expect("serialize message item"))
-        .collect();
-
-    SerializedProviderRequest {
-        provider,
-        system,
-        tools,
-        messages,
-    }
-}
-
-fn assert_message_prefix_identical(
-    prev: &SerializedProviderRequest,
-    next: &SerializedProviderRequest,
-    context: &str,
-) {
-    assert!(
-        next.messages.len() > prev.messages.len(),
-        "{} ({context}): expected message list to grow ({} -> {})",
-        prev.provider,
-        prev.messages.len(),
-        next.messages.len(),
-    );
-    assert_eq!(
-        &next.messages[..prev.messages.len()],
-        prev.messages.as_slice(),
-        "{} ({context}): message prefix drifted across turns",
-        prev.provider,
-    );
-}
-
-fn realistic_system_prompt() -> String {
-    SystemPromptBuilder::new()
-        .with_section("base", "You are a concise coding assistant.")
-        .with_section("instructions", "Follow workspace AGENTS.md rules strictly.")
-        .with_section(
-            "skills",
-            r#"<available-skills><skill name="rust">Use Result.</skill></available-skills>"#,
-        )
-        .with_section(
-            "mcp",
-            r#"<deferred-tools><tool name="mcp__echo" description="Echo text" /></deferred-tools>"#,
-        )
-        .render()
-}
-
-fn tools_with_deferred_echo() -> crate::tools::ToolRegistry {
-    let mut registry = stub_file_tools_registry();
-    registry.register(Arc::new(
-        StubTool::new("mcp__echo")
-            .with_description("Echo text back")
-            .deferred(),
-    ));
-    registry
-}
-
 #[tokio::test]
 async fn within_epoch_multi_turn_requests_keep_byte_stable_prefix_across_providers() {
     let dir = tempdir().expect("create tempdir");
@@ -343,6 +239,110 @@ async fn compactor_plugin(summary: &'static str) -> Arc<PluginManager> {
         .expect("connect compactor plugin"),
     );
     Arc::new(PluginManager::from_clients(vec![compactor]))
+}
+
+#[derive(Debug)]
+struct SerializedProviderRequest {
+    provider: &'static str,
+    system: String,
+    tools: String,
+    messages: Vec<String>,
+}
+
+fn serialize_for_all_providers(req: &Request) -> [SerializedProviderRequest; 3] {
+    [
+        parse_provider_request(
+            "openai",
+            &openai::serialize_request_json(req).expect("serialize openai request"),
+            "instructions",
+            "tools",
+            "input",
+        ),
+        parse_provider_request(
+            "anthropic",
+            &anthropic::serialize_request_json(req).expect("serialize anthropic request"),
+            "system",
+            "tools",
+            "messages",
+        ),
+        parse_provider_request(
+            "google",
+            &google::serialize_request_json(req).expect("serialize google request"),
+            "systemInstruction",
+            "tools",
+            "contents",
+        ),
+    ]
+}
+
+fn parse_provider_request(
+    provider: &'static str,
+    raw_json: &str,
+    system_key: &str,
+    tools_key: &str,
+    messages_key: &str,
+) -> SerializedProviderRequest {
+    let value: Value = serde_json::from_str(raw_json).expect("parse serialized wire JSON");
+    let system = serde_json::to_string(&value[system_key]).expect("serialize system field");
+    let tools = serde_json::to_string(&value[tools_key]).expect("serialize tools field");
+    let messages = value[messages_key]
+        .as_array()
+        .expect("messages field should be an array")
+        .iter()
+        .map(|item| serde_json::to_string(item).expect("serialize message item"))
+        .collect();
+
+    SerializedProviderRequest {
+        provider,
+        system,
+        tools,
+        messages,
+    }
+}
+
+fn assert_message_prefix_identical(
+    prev: &SerializedProviderRequest,
+    next: &SerializedProviderRequest,
+    context: &str,
+) {
+    assert!(
+        next.messages.len() > prev.messages.len(),
+        "{} ({context}): expected message list to grow ({} -> {})",
+        prev.provider,
+        prev.messages.len(),
+        next.messages.len(),
+    );
+    assert_eq!(
+        &next.messages[..prev.messages.len()],
+        prev.messages.as_slice(),
+        "{} ({context}): message prefix drifted across turns",
+        prev.provider,
+    );
+}
+
+fn realistic_system_prompt() -> String {
+    SystemPromptBuilder::new()
+        .with_section("base", "You are a concise coding assistant.")
+        .with_section("instructions", "Follow workspace AGENTS.md rules strictly.")
+        .with_section(
+            "skills",
+            r#"<available-skills><skill name="rust">Use Result.</skill></available-skills>"#,
+        )
+        .with_section(
+            "mcp",
+            r#"<deferred-tools><tool name="mcp__echo" description="Echo text" /></deferred-tools>"#,
+        )
+        .render()
+}
+
+fn tools_with_deferred_echo() -> crate::tools::ToolRegistry {
+    let mut registry = stub_file_tools_registry();
+    registry.register(Arc::new(
+        StubTool::new("mcp__echo")
+            .with_description("Echo text back")
+            .deferred(),
+    ));
+    registry
 }
 
 fn high_usage_write_turn(path: &str) -> ScriptedTurn {

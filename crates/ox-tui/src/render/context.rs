@@ -181,7 +181,7 @@ fn write_context_table(out: &mut String, breakdown: &ContextBreakdown) {
 }
 
 fn write_prompt_cache_summary(out: &mut String, snapshot: &SessionContextSnapshot) {
-    if snapshot.session_cache_read_tokens == 0 {
+    if snapshot.session_cache_read_tokens == 0 && snapshot.session_cache_write_tokens == 0 {
         return;
     }
 

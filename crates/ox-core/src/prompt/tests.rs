@@ -304,3 +304,21 @@ fn load_instructions_isolates_invalid_utf8_and_loads_sibling_files() {
         PromptError::ReadFile { path, .. } if path == &bad
     ));
 }
+
+#[test]
+fn token_breakdown_classifies_sections_and_skips_blank_entries() {
+    let builder = SystemPromptBuilder::new()
+        .with_section("base", "abcd1234")
+        .with_section("instructions", "你好")
+        .with_section("skills", "abcdefghijkl")
+        .with_section("mcp", "abcd")
+        .with_section("tools", "abcdefgh")
+        .with_section("mcp_github", "中文测试")
+        .with_section("blank", "   \n\t  ");
+
+    let breakdown = builder.token_breakdown();
+    assert_eq!(breakdown.instructions_tokens, 4);
+    assert_eq!(breakdown.skills_tokens, 3);
+    assert_eq!(breakdown.mcp_index_tokens, 7);
+    assert_eq!(breakdown.total_tokens, 14);
+}
