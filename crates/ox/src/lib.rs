@@ -1,5 +1,6 @@
 //! CLI argument parsing, command dispatch, and I/O wiring for `oxide-code`.
 
+mod doctor;
 mod headless;
 mod interactive;
 mod logging;
@@ -36,6 +37,7 @@ use ox_core::message::Message;
 use ox_core::permissions::{AllowlistFilter, PermissionScope};
 use ox_core::trust::TrustDecision;
 
+use crate::doctor::{DoctorArgs, run_doctor};
 use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
@@ -207,6 +209,8 @@ enum Command {
         #[command(flatten)]
         common: PromptArgs,
     },
+    /// Run offline read-only diagnostics and display recent hook execution traces.
+    Doctor(DoctorArgs),
     /// Call and inspect MCP tools over a local Unix socket.
     Mcp {
         /// MCP subcommand action.
@@ -327,6 +331,7 @@ pub async fn run() -> Result<()> {
         Some(
             Command::Acp(_)
             | Command::Complete { .. }
+            | Command::Doctor(_)
             | Command::Mcp { .. }
             | Command::Permissions { .. }
             | Command::Run(_)
@@ -342,6 +347,7 @@ async fn dispatch(cli: Cli) -> Result<()> {
         Some(Command::Acp(acp)) => run_acp(acp).await,
         Some(Command::Chat(chat)) => run_chat(chat).await,
         Some(Command::Complete { common }) => run_complete_command(common).await,
+        Some(Command::Doctor(args)) => run_doctor(args, std::io::stdout()).await,
         Some(Command::Mcp { action, socket }) => run_mcp_command(action, socket).await,
         Some(Command::Permissions { action, state_db }) => {
             run_permissions_command(action, state_db, std::io::stdout())
@@ -899,5 +905,48 @@ mod tests {
                 "expected parse failure for {invalid:?}"
             );
         }
+    }
+
+    #[test]
+    fn cli_parses_doctor_defaults_and_flags() {
+        let default_cli = Cli::try_parse_from(["ox", "doctor"]).expect("parse default ox doctor");
+        let Some(Command::Doctor(args)) = default_cli.command else {
+            panic!("expected Doctor command");
+        };
+        assert_eq!(args.config, None);
+        assert_eq!(args.cwd, None);
+        assert!(!args.trust);
+        assert_eq!(args.session_db, None);
+        assert_eq!(args.state_db, None);
+        assert!(!args.json);
+        assert_eq!(args.trace_limit, 20);
+
+        let full_cli = Cli::try_parse_from([
+            "ox",
+            "doctor",
+            "-c",
+            "/tmp/config.toml",
+            "-C",
+            "/tmp/work",
+            "--trust",
+            "--session-db",
+            "/tmp/sessions.db",
+            "--state-db",
+            "/tmp/state.db",
+            "--json",
+            "--trace-limit",
+            "5",
+        ])
+        .expect("parse full ox doctor");
+        let Some(Command::Doctor(full)) = full_cli.command else {
+            panic!("expected Doctor command");
+        };
+        assert_eq!(full.config, Some(PathBuf::from("/tmp/config.toml")));
+        assert_eq!(full.cwd, Some(PathBuf::from("/tmp/work")));
+        assert!(full.trust);
+        assert_eq!(full.session_db, Some(PathBuf::from("/tmp/sessions.db")));
+        assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
+        assert!(full.json);
+        assert_eq!(full.trace_limit, 5);
     }
 }

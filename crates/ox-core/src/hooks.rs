@@ -3,8 +3,8 @@
 mod exec;
 
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use globset::Glob;
 use ox_protocol::plugin::PluginHookSubscription;
@@ -17,6 +17,10 @@ use thiserror::Error;
 
 use self::exec::{ExecutedHook, execute_hook, executed_hook_from_plugin};
 use crate::plugin::PluginClient;
+use crate::state::{DEFAULT_MAX_HOOK_TRACES, HookTraceEvent, StateStore, now_millis};
+
+/// Maximum number of characters stored for a command hook's `source` in trace logs.
+const MAX_TRACE_SOURCE_CHARS: usize = 256;
 
 /// Default execution timeout for a command hook (30 seconds).
 pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;
@@ -320,6 +324,8 @@ pub enum HookError {
         program: String,
         /// Exit status string.
         status: String,
+        /// Numeric exit code when the process terminated normally.
+        exit_code: Option<i32>,
         /// Trimmed stderr or stdout message.
         message: String,
     },
@@ -352,6 +358,7 @@ pub enum HookOutcome {
 pub struct HookRunner {
     hooks: Vec<HookConfig>,
     plugins: Vec<Arc<PluginClient>>,
+    state_store: Option<Arc<Mutex<StateStore>>>,
 }
 
 impl HookRunner {
@@ -360,6 +367,7 @@ impl HookRunner {
         Self {
             hooks,
             plugins: Vec::new(),
+            state_store: None,
         }
     }
 
@@ -367,6 +375,13 @@ impl HookRunner {
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
         self.plugins = plugins;
+        self
+    }
+
+    /// Attaches a [`StateStore`] for best-effort recording of hook execution traces.
+    #[must_use]
+    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
+        self.state_store = Some(store);
         self
     }
 
@@ -387,6 +402,7 @@ impl HookRunner {
         Self {
             hooks: self.hooks.clone(),
             plugins,
+            state_store: self.state_store.clone(),
         }
     }
 
@@ -421,9 +437,27 @@ impl HookRunner {
                 continue;
             }
 
-            let executed = execute_hook(hook, &acc.input)
-                .await
-                .map_err(|err| err.to_string());
+            let started = Instant::now();
+            let raw = execute_hook(hook, &acc.input).await;
+            let duration_ms = elapsed_millis(started);
+            let exit_code = trace_exit_code(&raw);
+            let executed = raw.map_err(|err| err.to_string());
+            let (decision, error) = run_trace_outcome(acc.input.event, &executed, hook.on_error);
+            self.record_trace(&HookTraceEvent {
+                ts_ms: now_millis(),
+                session_id: acc.input.session_id.clone(),
+                event: hook_event_name(acc.input.event).to_owned(),
+                tool_name: acc.input.tool_name.clone(),
+                matcher: join_matchers(&hook.matchers),
+                source_kind: "command".to_owned(),
+                source: format_command_source(&hook.command),
+                exit_code,
+                error,
+                duration_ms,
+                on_error: hook_error_policy_name(hook.on_error).to_owned(),
+                decision: decision.to_owned(),
+            });
+
             if let Some(short_circuit) = acc.apply(executed, hook.on_error) {
                 return short_circuit;
             }
@@ -435,11 +469,29 @@ impl HookRunner {
                     continue;
                 }
 
+                let started = Instant::now();
                 let executed = plugin
                     .invoke_hook(&acc.input)
                     .await
                     .map(executed_hook_from_plugin)
                     .map_err(|err| err.to_string());
+                let duration_ms = elapsed_millis(started);
+                let (decision, error) = run_trace_outcome(acc.input.event, &executed, sub.on_error);
+                self.record_trace(&HookTraceEvent {
+                    ts_ms: now_millis(),
+                    session_id: acc.input.session_id.clone(),
+                    event: hook_event_name(acc.input.event).to_owned(),
+                    tool_name: acc.input.tool_name.clone(),
+                    matcher: join_matchers(&sub.matchers),
+                    source_kind: "plugin".to_owned(),
+                    source: plugin.manifest().name.clone(),
+                    exit_code: None,
+                    error,
+                    duration_ms,
+                    on_error: hook_error_policy_name(sub.on_error).to_owned(),
+                    decision: decision.to_owned(),
+                });
+
                 if let Some(short_circuit) = acc.apply(executed, sub.on_error) {
                     return short_circuit;
                 }
@@ -469,12 +521,30 @@ impl HookRunner {
                 continue;
             }
 
-            if let Some(decision) = extract_permission_outcome(
-                execute_hook(hook, input)
-                    .await
-                    .map_err(|err| err.to_string()),
-                hook.on_error,
-            ) {
+            let started = Instant::now();
+            let raw = execute_hook(hook, input).await;
+            let duration_ms = elapsed_millis(started);
+            let exit_code = trace_exit_code(&raw);
+            let executed = raw.map_err(|err| err.to_string());
+            let error = executed.as_ref().err().cloned();
+            let outcome = extract_permission_outcome(executed, hook.on_error);
+            let decision = permission_trace_decision(outcome.as_ref(), error.is_some());
+            self.record_trace(&HookTraceEvent {
+                ts_ms: now_millis(),
+                session_id: input.session_id.clone(),
+                event: hook_event_name(input.event).to_owned(),
+                tool_name: input.tool_name.clone(),
+                matcher: join_matchers(&hook.matchers),
+                source_kind: "command".to_owned(),
+                source: format_command_source(&hook.command),
+                exit_code,
+                error,
+                duration_ms,
+                on_error: hook_error_policy_name(hook.on_error).to_owned(),
+                decision: decision.to_owned(),
+            });
+
+            if let Some(decision) = outcome {
                 return Some(decision);
             }
         }
@@ -485,18 +555,48 @@ impl HookRunner {
                     continue;
                 }
 
+                let started = Instant::now();
                 let executed = plugin
                     .invoke_hook(input)
                     .await
                     .map(executed_hook_from_plugin)
                     .map_err(|err| err.to_string());
-                if let Some(decision) = extract_permission_outcome(executed, sub.on_error) {
+                let duration_ms = elapsed_millis(started);
+                let error = executed.as_ref().err().cloned();
+                let outcome = extract_permission_outcome(executed, sub.on_error);
+                let decision = permission_trace_decision(outcome.as_ref(), error.is_some());
+                self.record_trace(&HookTraceEvent {
+                    ts_ms: now_millis(),
+                    session_id: input.session_id.clone(),
+                    event: hook_event_name(input.event).to_owned(),
+                    tool_name: input.tool_name.clone(),
+                    matcher: join_matchers(&sub.matchers),
+                    source_kind: "plugin".to_owned(),
+                    source: plugin.manifest().name.clone(),
+                    exit_code: None,
+                    error,
+                    duration_ms,
+                    on_error: hook_error_policy_name(sub.on_error).to_owned(),
+                    decision: decision.to_owned(),
+                });
+
+                if let Some(decision) = outcome {
                     return Some(decision);
                 }
             }
         }
 
         None
+    }
+
+    fn record_trace(&self, event: &HookTraceEvent) {
+        let Some(store) = &self.state_store else {
+            return;
+        };
+        let guard = crate::lock_unpoisoned(store);
+        if let Err(err) = guard.record_hook_trace_bounded(event, DEFAULT_MAX_HOOK_TRACES) {
+            tracing::debug!(error = %err, "failed to record hook execution trace");
+        }
     }
 }
 
@@ -637,6 +737,121 @@ pub(crate) fn matches_tool_matchers(matchers: &[String], tool_name: Option<&str>
 /// Matches `text` against a glob `pattern` (`*`, `**`, `?`, `{a,b}`).
 pub(crate) fn glob_matches(pattern: &str, text: &str) -> bool {
     Glob::new(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(text))
+}
+
+/// Validates that `pattern` compiles as a `globset` matcher pattern.
+pub fn validate_glob(pattern: &str) -> Result<(), String> {
+    Glob::new(pattern)
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
+fn elapsed_millis(started: Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+fn trace_exit_code(raw: &Result<ExecutedHook, HookError>) -> Option<i32> {
+    match raw {
+        Ok(executed) => executed.exit_code,
+        Err(HookError::ExitStatus { exit_code, .. }) => *exit_code,
+        Err(_) => None,
+    }
+}
+
+fn run_trace_outcome(
+    event: HookEvent,
+    executed: &Result<ExecutedHook, String>,
+    on_error: HookErrorPolicy,
+) -> (&'static str, Option<String>) {
+    match executed {
+        Ok(ExecutedHook {
+            outcome: HookOutcome::Allow { .. },
+            ..
+        }) => ("allow", None),
+        Ok(ExecutedHook {
+            outcome: HookOutcome::Block { .. },
+            ..
+        }) => ("block", None),
+        Ok(ExecutedHook {
+            outcome: HookOutcome::Error { message },
+            ..
+        }) => ("error", Some(message.clone())),
+        Err(message) => {
+            let decision = if on_error == HookErrorPolicy::Block
+                && matches!(
+                    event,
+                    HookEvent::UserPromptSubmit
+                        | HookEvent::PreToolUse
+                        | HookEvent::PermissionRequest
+                        | HookEvent::Stop
+                ) {
+                "block"
+            } else {
+                "error"
+            };
+            (decision, Some(message.clone()))
+        }
+    }
+}
+
+fn permission_trace_decision(
+    outcome: Option<&PermissionHookOutcome>,
+    had_error: bool,
+) -> &'static str {
+    match outcome {
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Allow,
+            ..
+        }) => "allow",
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Deny,
+            ..
+        }) => "deny",
+        Some(PermissionHookOutcome {
+            decision: PermissionDecision::Ask,
+            ..
+        }) => "ask",
+        None if had_error => "error",
+        None => "none",
+    }
+}
+
+fn hook_event_name(event: HookEvent) -> &'static str {
+    match event {
+        HookEvent::SessionStart => "SessionStart",
+        HookEvent::UserPromptSubmit => "UserPromptSubmit",
+        HookEvent::PreToolUse => "PreToolUse",
+        HookEvent::PermissionRequest => "PermissionRequest",
+        HookEvent::PostToolUse => "PostToolUse",
+        HookEvent::PreCompact => "PreCompact",
+        HookEvent::SubagentStop => "SubagentStop",
+        HookEvent::TurnEnd => "TurnEnd",
+        HookEvent::Stop => "Stop",
+        HookEvent::PromptWait => "PromptWait",
+        HookEvent::SessionEnd => "SessionEnd",
+    }
+}
+
+fn hook_error_policy_name(policy: HookErrorPolicy) -> &'static str {
+    match policy {
+        HookErrorPolicy::Allow => "allow",
+        HookErrorPolicy::Block => "block",
+    }
+}
+
+fn join_matchers(matchers: &[String]) -> Option<String> {
+    (!matchers.is_empty()).then(|| matchers.join(","))
+}
+
+fn format_command_source(command: &[String]) -> String {
+    let joined = command.join(" ");
+    let mut chars = joined.chars();
+    let truncated: String = chars.by_ref().take(MAX_TRACE_SOURCE_CHARS).collect();
+    if chars.next().is_some() {
+        truncated
+    } else {
+        joined
+    }
 }
 
 #[cfg(test)]

@@ -328,6 +328,58 @@ fn discover_orders_roots_with_project_precedence_and_skips_malformed() {
 }
 
 #[test]
+fn discover_with_diagnostics_isolates_malformed_and_dangling_symlinks_while_loading_siblings() {
+    let temp = TempDir::new().expect("tempdir");
+    let root = temp.path().join("skills");
+    let missing_root = temp.path().join("missing-root");
+    let dangling_root = temp.path().join("dangling-root");
+    std::os::unix::fs::symlink(temp.path().join("nonexistent-target"), &dangling_root)
+        .expect("create dangling root symlink");
+
+    write_skill(
+        &root,
+        "valid",
+        indoc! {"
+            ---
+            name: valid
+            description: Valid skill
+            ---
+
+            Body.
+        "},
+    );
+    write_skill(&root, "broken", "no frontmatter");
+    std::os::unix::fs::symlink(
+        temp.path().join("missing-skill-dir"),
+        root.join("dangling-entry"),
+    )
+    .expect("create dangling entry symlink");
+
+    let discovery = SkillRegistry::discover_with_diagnostics(&[missing_root, dangling_root, root]);
+    assert_eq!(discovery.registry.len(), 1);
+    assert!(discovery.registry.get("valid").is_some());
+    assert_eq!(discovery.diagnostics.len(), 3);
+    assert!(
+        discovery
+            .diagnostics
+            .iter()
+            .any(|err| matches!(err, SkillError::ReadDir { .. }))
+    );
+    assert!(
+        discovery
+            .diagnostics
+            .iter()
+            .any(|err| matches!(err, SkillError::MissingFrontmatter { .. }))
+    );
+    assert!(
+        discovery
+            .diagnostics
+            .iter()
+            .any(|err| matches!(err, SkillError::Io { .. }))
+    );
+}
+
+#[test]
 fn discover_combines_default_and_extra_roots() {
     let temp = TempDir::new().expect("tempdir");
     let cwd = temp.path().join("repo");

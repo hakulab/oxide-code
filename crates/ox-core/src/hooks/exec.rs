@@ -22,6 +22,7 @@ struct HookStdoutEnvelope {
 pub(super) struct ExecutedHook {
     pub(super) outcome: HookOutcome,
     pub(super) permission: Option<PermissionHookOutcome>,
+    pub(super) exit_code: Option<i32>,
 }
 
 pub(super) async fn execute_hook(
@@ -76,14 +77,16 @@ fn interpret_hook_output(program: &str, output: &Output) -> Result<ExecutedHook,
             Ok(ExecutedHook {
                 outcome: HookOutcome::Block { reason },
                 permission: None,
+                exit_code: Some(2),
             })
         }
 
-        _ => {
+        code => {
             let message = pick_message(&stderr, &stdout).unwrap_or_default();
             Err(HookError::ExitStatus {
                 program: program.to_owned(),
                 status: output.status.to_string(),
+                exit_code: code,
                 message,
             })
         }
@@ -99,10 +102,11 @@ pub(super) fn executed_hook_from_plugin(result: PluginHookResult) -> ExecutedHoo
         return ExecutedHook {
             outcome: HookOutcome::Block { reason },
             permission: None,
+            exit_code: None,
         };
     }
 
-    executed_hook_from_fields(result.system_message, result.hook_specific_output)
+    executed_hook_from_fields(result.system_message, result.hook_specific_output, None)
 }
 
 fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
@@ -113,15 +117,21 @@ fn parse_allow_stdout(stdout: &str) -> ExecutedHook {
                 updated_input: None,
             },
             permission: None,
+            exit_code: Some(0),
         };
     };
 
-    executed_hook_from_fields(envelope.system_message, envelope.hook_specific_output)
+    executed_hook_from_fields(
+        envelope.system_message,
+        envelope.hook_specific_output,
+        Some(0),
+    )
 }
 
 fn executed_hook_from_fields(
     envelope_system_message: Option<String>,
     hook_specific_output: Option<HookSpecificOutput>,
+    exit_code: Option<i32>,
 ) -> ExecutedHook {
     let (additional_context, updated_input, permission) = match hook_specific_output {
         Some(specific) => {
@@ -154,6 +164,7 @@ fn executed_hook_from_fields(
             updated_input,
         },
         permission,
+        exit_code,
     }
 }
 

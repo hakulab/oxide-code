@@ -8,18 +8,21 @@ use rusqlite::{
     Connection, OptionalExtension as _, Transaction, TransactionBehavior, params, params_from_iter,
     types::Value as SqlValue,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::permissions::{
     AllowlistEntry, AllowlistFilter, PermissionScope, canonicalize_project_path,
 };
 use crate::sqlite;
+pub use crate::sqlite::{SqliteInspection, now_millis};
 
-pub use crate::sqlite::now_millis;
+/// Highest SQLite schema version supported by [`StateStore`].
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
-const CURRENT_SCHEMA_VERSION: u32 = 1;
+/// Default maximum number of rows retained in `hook_traces`.
+pub const DEFAULT_MAX_HOOK_TRACES: usize = 1_000;
 
 /// Errors produced while opening or accessing a [`StateStore`].
 #[derive(Debug, Error)]
@@ -99,6 +102,35 @@ pub struct ToolEvent {
     pub output_bytes: Option<i64>,
 }
 
+/// A single recorded command or plugin hook execution trace entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookTraceEvent {
+    /// Event timestamp in Unix epoch milliseconds.
+    pub ts_ms: i64,
+    /// Optional session identifier associated with the hook invocation.
+    pub session_id: Option<String>,
+    /// Lifecycle event name (for example `PreToolUse` or `PermissionRequest`).
+    pub event: String,
+    /// Optional tool name associated with the event.
+    pub tool_name: Option<String>,
+    /// Optional comma-joined matcher expression configured on the hook.
+    pub matcher: Option<String>,
+    /// Hook source kind (`"command"` or `"plugin"`).
+    pub source_kind: String,
+    /// Hook command summary or plugin name.
+    pub source: String,
+    /// Process exit code for command hooks, when available.
+    pub exit_code: Option<i32>,
+    /// Error message when hook execution failed.
+    pub error: Option<String>,
+    /// Wall-clock hook execution duration in milliseconds.
+    pub duration_ms: i64,
+    /// Configured error policy (`"allow"` or `"block"`).
+    pub on_error: String,
+    /// Resulting hook decision (`"allow"`, `"block"`, `"error"`, `"deny"`, `"ask"`, or `"none"`).
+    pub decision: String,
+}
+
 /// Returns the default state database path (`$XDG_STATE_HOME/ox/state.db`).
 pub fn default_state_db_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("state.db"))
@@ -130,6 +162,12 @@ impl StateStore {
     pub fn open_in_memory() -> Result<Self, StateError> {
         let conn = sqlite::open_in_memory()?;
         Self::initialize(conn, None)
+    }
+
+    /// Performs a read-only health inspection of a state database at `path` without creating
+    /// missing files.
+    pub fn inspect(path: impl AsRef<Path>) -> SqliteInspection {
+        sqlite::inspect_sqlite(path.as_ref(), CURRENT_SCHEMA_VERSION)
     }
 
     /// Returns the filesystem path backing this store, or `None` for an in-memory store.
@@ -194,6 +232,50 @@ impl StateStore {
         )?;
 
         Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records a single hook execution trace event and returns its inserted row identifier.
+    pub fn record_hook_trace(&self, event: &HookTraceEvent) -> Result<i64, StateError> {
+        insert_hook_trace(&self.conn, event)
+    }
+
+    /// Records a hook execution trace event and prunes older rows past `max_rows` inside a single
+    /// `IMMEDIATE` transaction.
+    pub fn record_hook_trace_bounded(
+        &self,
+        event: &HookTraceEvent,
+        max_rows: usize,
+    ) -> Result<i64, StateError> {
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
+        let id = insert_hook_trace(&tx, event)?;
+        if max_rows == 0 {
+            tx.execute("DELETE FROM hook_traces", [])?;
+        } else {
+            let keep = i64::try_from(max_rows).unwrap_or(i64::MAX);
+            tx.execute(
+                indoc! {"
+                    DELETE FROM hook_traces
+                    WHERE id NOT IN (
+                        SELECT id FROM hook_traces
+                        ORDER BY id DESC
+                        LIMIT ?1
+                    )
+                "},
+                params![keep],
+            )?;
+        }
+        tx.commit()?;
+        Ok(id)
+    }
+
+    /// Lists up to `limit` most recent hook execution traces ordered newest first.
+    pub fn list_hook_traces(&self, limit: usize) -> Result<Vec<HookTraceEvent>, StateError> {
+        list_hook_traces_with(&self.conn, limit)
+    }
+
+    /// Returns the total number of stored hook execution trace rows.
+    pub fn hook_trace_count(&self) -> Result<usize, StateError> {
+        hook_trace_count_with(&self.conn)
     }
 
     /// Reads and deserializes a JSON value from `state_kv`, returning `None` if `key` is absent.
@@ -419,6 +501,23 @@ impl StateStore {
             );
             CREATE INDEX IF NOT EXISTS idx_permission_allowlist_scope
                 ON permission_allowlist (scope_type, scope_key, tool_name);
+            CREATE TABLE IF NOT EXISTS hook_traces (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                ts_ms INTEGER NOT NULL,
+                session_id TEXT,
+                event TEXT NOT NULL,
+                tool_name TEXT,
+                matcher TEXT,
+                source_kind TEXT NOT NULL,
+                source TEXT NOT NULL,
+                exit_code INTEGER,
+                error TEXT,
+                duration_ms INTEGER NOT NULL,
+                on_error TEXT NOT NULL,
+                decision TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_hook_traces_ts_ms
+                ON hook_traces (ts_ms DESC, id DESC);
         "})?;
 
         tx.commit()?;
@@ -429,6 +528,106 @@ impl StateStore {
     pub(crate) fn conn(&self) -> &Connection {
         &self.conn
     }
+}
+
+/// Reads hook trace count and up to `limit` most recent traces from `path` using a read-only
+/// SQLite connection.
+///
+/// Returns `(0, Vec::new())` when the database file does not exist or does not yet have a
+/// `hook_traces` table.
+pub fn read_hook_traces_readonly(
+    path: &Path,
+    limit: usize,
+) -> Result<(usize, Vec<HookTraceEvent>), StateError> {
+    if std::fs::metadata(path)
+        .err()
+        .is_some_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok((0, Vec::new()));
+    }
+
+    let conn = sqlite::open_sqlite_readonly(path)?;
+    let has_table: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'hook_traces'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if has_table.is_none() {
+        return Ok((0, Vec::new()));
+    }
+
+    let total = hook_trace_count_with(&conn)?;
+    let entries = list_hook_traces_with(&conn, limit)?;
+    Ok((total, entries))
+}
+
+fn insert_hook_trace(conn: &Connection, event: &HookTraceEvent) -> Result<i64, StateError> {
+    conn.execute(
+        indoc! {"
+            INSERT INTO hook_traces (
+                ts_ms, session_id, event, tool_name, matcher,
+                source_kind, source, exit_code, error, duration_ms, on_error, decision
+            )
+            VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+        "},
+        params![
+            event.ts_ms,
+            event.session_id,
+            event.event,
+            event.tool_name,
+            event.matcher,
+            event.source_kind,
+            event.source,
+            event.exit_code,
+            event.error,
+            event.duration_ms,
+            event.on_error,
+            event.decision,
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
+}
+
+fn list_hook_traces_with(
+    conn: &Connection,
+    limit: usize,
+) -> Result<Vec<HookTraceEvent>, StateError> {
+    if limit == 0 {
+        return Ok(Vec::new());
+    }
+    let sql_limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let mut stmt = conn.prepare(indoc! {"
+        SELECT ts_ms, session_id, event, tool_name, matcher,
+               source_kind, source, exit_code, error, duration_ms, on_error, decision
+        FROM hook_traces
+        ORDER BY ts_ms DESC, id DESC
+        LIMIT ?1
+    "})?;
+    let rows = stmt.query_map(params![sql_limit], |row| {
+        Ok(HookTraceEvent {
+            ts_ms: row.get(0)?,
+            session_id: row.get(1)?,
+            event: row.get(2)?,
+            tool_name: row.get(3)?,
+            matcher: row.get(4)?,
+            source_kind: row.get(5)?,
+            source: row.get(6)?,
+            exit_code: row.get(7)?,
+            error: row.get(8)?,
+            duration_ms: row.get(9)?,
+            on_error: row.get(10)?,
+            decision: row.get(11)?,
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(StateError::from)
+}
+
+fn hook_trace_count_with(conn: &Connection) -> Result<usize, StateError> {
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM hook_traces", [], |row| row.get(0))?;
+    Ok(usize::try_from(count).unwrap_or(0))
 }
 
 fn get_kv_with<T: DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>, StateError> {
@@ -495,7 +694,9 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{StateError, StateStore, ToolEvent, UsageEvent};
+    use super::{
+        HookTraceEvent, StateError, StateStore, ToolEvent, UsageEvent, read_hook_traces_readonly,
+    };
     use crate::permissions::{AllowlistFilter, PermissionScope, canonicalize_json};
     use crate::test_support::{
         TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, read_tool_events, read_usage_events,
@@ -765,5 +966,79 @@ mod tests {
                 .expect("list after full clear"),
             Vec::new()
         );
+    }
+
+    #[test]
+    fn hook_traces_record_prune_and_read_only_handle_missing_and_legacy_dbs() {
+        let dir = TempDir::new().expect("create temp dir");
+        let missing = dir.path().join("missing-state.db");
+
+        let missing_inspection = StateStore::inspect(&missing);
+        assert!(!missing_inspection.exists);
+        assert!(missing_inspection.error.is_none());
+        assert!(!missing.exists(), "inspect must not create missing db");
+        assert_eq!(
+            read_hook_traces_readonly(&missing, 10).expect("missing db returns empty"),
+            (0, Vec::new())
+        );
+
+        let legacy_path = dir.path().join("legacy.db");
+        {
+            let conn = rusqlite::Connection::open(&legacy_path).expect("create legacy db");
+            conn.execute_batch(
+                "CREATE TABLE state_kv (key TEXT PRIMARY KEY); PRAGMA user_version = 1;",
+            )
+            .expect("init legacy db");
+        }
+        assert_eq!(
+            read_hook_traces_readonly(&legacy_path, 10).expect("legacy db without hook_traces"),
+            (0, Vec::new())
+        );
+
+        let db_path = dir.path().join("state.db");
+        let store = StateStore::open(&db_path).expect("open state store");
+        for i in 0..4_i64 {
+            let trace = HookTraceEvent {
+                ts_ms: 1_000 + i,
+                session_id: Some("s-1".into()),
+                event: "PreToolUse".into(),
+                tool_name: Some("bash".into()),
+                matcher: Some("bash".into()),
+                source_kind: "command".into(),
+                source: format!("hook-{i}"),
+                exit_code: Some(0),
+                error: None,
+                duration_ms: 5 + i,
+                on_error: "allow".into(),
+                decision: "allow".into(),
+            };
+            store
+                .record_hook_trace_bounded(&trace, 2)
+                .expect("record bounded trace");
+        }
+
+        assert_eq!(store.hook_trace_count().expect("count"), 2);
+        let listed = store.list_hook_traces(10).expect("list traces");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].source, "hook-3");
+        assert_eq!(listed[1].source, "hook-2");
+
+        let inspection = StateStore::inspect(&db_path);
+        assert!(inspection.exists);
+        assert!(inspection.integrity_ok);
+        assert_eq!(inspection.schema_version, Some(1));
+        assert!(inspection.error.is_none());
+
+        let (total, readonly) = read_hook_traces_readonly(&db_path, 1).expect("read only");
+        assert_eq!(total, 2);
+        assert_eq!(readonly.len(), 1);
+        assert_eq!(readonly[0].source, "hook-3");
+
+        let corrupt_path = dir.path().join("corrupt.db");
+        std::fs::write(&corrupt_path, b"not a sqlite file").expect("write corrupt db");
+        let corrupt = StateStore::inspect(&corrupt_path);
+        assert!(corrupt.exists);
+        assert!(!corrupt.integrity_ok);
+        assert!(corrupt.error.is_some());
     }
 }

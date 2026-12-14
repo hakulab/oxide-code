@@ -920,6 +920,75 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
     assert!(stop_json.get("wait_kind").is_none());
 }
 
+#[tokio::test]
+async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_without_plugin() {
+    use std::sync::Mutex;
+
+    use crate::state::StateStore;
+
+    let dir = tempdir().expect("create tempdir");
+    let store = Arc::new(Mutex::new(
+        StateStore::open_in_memory().expect("open in-memory state store"),
+    ));
+
+    let plugin = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest(
+            "audit",
+            vec![PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Allow,
+            }],
+        ))
+        .on_request("hook/invoke", |_| ScriptedReply::Result(json!({})))
+        .connect()
+        .await
+        .expect("connect audit plugin"),
+    );
+
+    let runner = HookRunner::new(vec![
+        sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 0"),
+        sh_hook(
+            HookEvent::PermissionRequest,
+            Some("bash"),
+            r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#,
+        ),
+    ])
+    .with_plugins(vec![plugin])
+    .with_state_store(Arc::clone(&store));
+
+    let pre = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }))
+        .with_session_id(Some("s-trace".into()));
+    assert!(matches!(runner.run(&pre).await, HookOutcome::Allow { .. }));
+
+    let perm = HookInput::permission_request(dir.path(), "bash", json!({}), None)
+        .with_session_id(Some("s-trace".into()));
+    let perm_outcome = runner.evaluate_permission(&perm).await;
+    assert_eq!(
+        perm_outcome.map(|o| o.decision),
+        Some(PermissionDecision::Allow)
+    );
+
+    let without = runner.without_plugin("audit");
+    assert!(matches!(without.run(&pre).await, HookOutcome::Allow { .. }));
+
+    let traces = store
+        .lock()
+        .expect("lock store")
+        .list_hook_traces(10)
+        .expect("list traces");
+    assert_eq!(traces.len(), 4);
+    assert_eq!(traces[0].source_kind, "command");
+    assert_eq!(traces[0].event, "PreToolUse");
+    assert_eq!(traces[0].exit_code, Some(0));
+    assert_eq!(traces[0].decision, "allow");
+    assert_eq!(traces[1].event, "PermissionRequest");
+    assert_eq!(traces[1].decision, "allow");
+    assert_eq!(traces[2].source_kind, "plugin");
+    assert_eq!(traces[2].source, "audit");
+    assert_eq!(traces[2].exit_code, None);
+}
+
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
     HookConfig {
         event,

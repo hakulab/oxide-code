@@ -39,7 +39,9 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
             .path()
             .map(PathBuf::from)
     });
-    let plugins = ws.start_plugins(state_db_path.as_deref(), None).await?;
+    let plugins = ws
+        .start_plugins(state_db_path.as_deref(), state_store.clone(), None)
+        .await?;
     if let Some(store) = &state_store {
         plugins.host_callback.set_state_store(Arc::clone(store));
     }

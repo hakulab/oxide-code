@@ -20,7 +20,7 @@ pub mod plugin;
 pub mod prompt;
 pub mod session;
 pub mod skills;
-pub(crate) mod sqlite;
+pub mod sqlite;
 pub mod state;
 pub mod subagent;
 #[cfg(any(test, feature = "test-support"))]

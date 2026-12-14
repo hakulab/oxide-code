@@ -298,11 +298,43 @@ fn load_instructions_isolates_invalid_utf8_and_loads_sibling_files() {
         loaded.content.as_deref(),
         Some("Before rules.\n\nAfter rules.")
     );
+    assert_eq!(loaded.loaded_paths.len(), 2);
     assert_eq!(loaded.errors.len(), 1);
     assert!(matches!(
         &loaded.errors[0],
         PromptError::ReadFile { path, .. } if path == &bad
     ));
+}
+
+#[test]
+fn load_instructions_reports_dangling_symlink_and_fault_isolated_overrides_continue_past_bad_file()
+{
+    let dir = TempDir::new().unwrap();
+    let dangling = dir.path().join("dangling-agents.md");
+    std::os::unix::fs::symlink(dir.path().join("missing-target.md"), &dangling).unwrap();
+    let good = dir.path().join("good-agents.md");
+    fs::write(&good, "Good instructions.\n").unwrap();
+
+    let loaded = load_instructions(&[dangling.clone(), good.clone()]);
+    assert_eq!(loaded.content.as_deref(), Some("Good instructions."));
+    assert_eq!(loaded.loaded_paths, vec![good]);
+    assert_eq!(loaded.errors.len(), 1);
+    assert!(matches!(
+        &loaded.errors[0],
+        PromptError::ReadFile { path, .. } if path == &dangling
+    ));
+
+    let overrides_dir = dir.path().join("prompts");
+    fs::create_dir(&overrides_dir).unwrap();
+    fs::write(overrides_dir.join("a_bad.md"), [0xff, 0xfe]).unwrap();
+    fs::write(overrides_dir.join("b_good.md"), "Valid override.\n").unwrap();
+
+    let mut builder = SystemPromptBuilder::new();
+    let result = builder.apply_overrides_from_dir_fault_isolated(&overrides_dir, &[]);
+    assert_eq!(result.applied, 1);
+    assert_eq!(result.errors.len(), 1);
+    assert!(matches!(&result.errors[0], PromptError::ReadFile { .. }));
+    assert_eq!(builder.render(), "Valid override.");
 }
 
 #[test]

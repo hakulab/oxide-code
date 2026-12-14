@@ -8,7 +8,7 @@ pub mod openai;
 use std::collections::VecDeque;
 use std::io::Cursor;
 use std::ops::AddAssign;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
@@ -200,6 +200,28 @@ pub fn build_wire(config: ProviderConfig) -> Result<Arc<dyn Wire>, ClientError> 
         ProviderWire::OpenAi => Arc::new(openai::OpenAiWire::new(config)?),
     };
     Ok(wire)
+}
+
+/// Validates a PEM CA certificate bundle at `path`, returning the number of parsed certificates.
+///
+/// Fails with [`ClientError::CaCert`] if the file is unreadable, contains invalid PEM data, or
+/// contains zero certificates.
+pub fn validate_ca_cert_file(path: &Path) -> Result<usize, ClientError> {
+    let pem = std::fs::read(path).map_err(|err| ClientError::CaCert {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    let certs = reqwest::Certificate::from_pem_bundle(&pem).map_err(|err| ClientError::CaCert {
+        path: path.to_path_buf(),
+        message: err.to_string(),
+    })?;
+    if certs.is_empty() {
+        return Err(ClientError::CaCert {
+            path: path.to_path_buf(),
+            message: "no PEM certificates found".to_owned(),
+        });
+    }
+    Ok(certs.len())
 }
 
 /// Builds a [`reqwest::Client`] honoring `timeout_ms`, `extra_ca_certs`, `no_proxy`, and

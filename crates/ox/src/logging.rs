@@ -78,7 +78,7 @@ pub(crate) fn init(mode: LogMode) {
 }
 
 /// Returns the default log file path (`$XDG_STATE_HOME/ox/logs/ox.log`).
-fn default_log_path() -> Option<PathBuf> {
+pub(crate) fn default_log_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("logs").join("ox.log"))
 }
 

@@ -23,26 +23,35 @@ pub(super) struct SystemPromptInputs {
     pub(super) prompt_dirs: Vec<PathBuf>,
 }
 
-pub(crate) fn discover_skills(
+pub(crate) fn collect_skill_roots(
     workdir: &Path,
     trust: TrustDecision,
     user_skills_dir: Option<&Path>,
     package_skill_dirs: &[PathBuf],
-) -> Arc<SkillRegistry> {
+) -> Vec<PathBuf> {
     let exe_dir = std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf));
     let data_home = xdg::data_home();
     let data_dirs = xdg::data_dirs();
     let bundled_roots = bundled_skill_roots(data_home.as_deref(), &data_dirs, exe_dir.as_deref());
-    let roots = assemble_skill_roots(
+    assemble_skill_roots(
         workdir,
         trust,
         SkillRegistry::default_roots(workdir),
         user_skills_dir,
         package_skill_dirs,
         &bundled_roots,
-    );
+    )
+}
+
+pub(crate) fn discover_skills(
+    workdir: &Path,
+    trust: TrustDecision,
+    user_skills_dir: Option<&Path>,
+    package_skill_dirs: &[PathBuf],
+) -> Arc<SkillRegistry> {
+    let roots = collect_skill_roots(workdir, trust, user_skills_dir, package_skill_dirs);
     Arc::new(SkillRegistry::discover(&roots))
 }
 
@@ -177,11 +186,12 @@ fn build_system_prompt_with_breakdown(
             if !seen_prompt_dirs.insert(canonical) {
                 continue;
             }
-            if let Err(err) = builder.apply_overrides_from_dir(&dir, &vars) {
+            let result = builder.apply_overrides_from_dir_fault_isolated(&dir, &vars);
+            for err in result.errors {
                 tracing::warn!(
                     path = %dir.display(),
                     error = %err,
-                    "failed to apply prompt overrides from directory"
+                    "failed to apply prompt override from directory"
                 );
             }
         }

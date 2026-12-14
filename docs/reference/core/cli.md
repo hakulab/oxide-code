@@ -72,6 +72,20 @@ Sends a single prompt directly to the configured provider without tools and stre
 | ----------------------- | ------------------------------------------- |
 | `-p`, `--prompt <text>` | Prompt text to send to the model (required) |
 
+### `ox doctor`
+
+Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `state.db`), TLS / proxy settings, and recent hook execution traces. Exits with a non-zero status when any check fails.
+
+| Flag                    | Description                                                                    |
+| ----------------------- | ------------------------------------------------------------------------------ |
+| `-c`, `--config <path>` | Path to a TOML configuration file (also read from `OX_CONFIG`)                 |
+| `-C`, `--cwd <path>`    | Working directory to inspect (defaults to current)                             |
+| `--trust`               | Trust the working directory when inspecting project-local resources            |
+| `--session-db <path>`   | Override the SQLite session database path                                      |
+| `--state-db <path>`     | Override the SQLite state database path                                        |
+| `--json`                | Emit the diagnostic report as pretty-printed JSON                              |
+| `--trace-limit <count>` | Maximum number of recent hook traces to display from `state.db` (default `20`) |
+
 ### `ox sessions`
 
 Manages persisted SQLite conversation sessions. Accepts `--session-db <path>` globally.

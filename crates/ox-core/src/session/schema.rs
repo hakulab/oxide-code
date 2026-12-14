@@ -12,7 +12,8 @@ use super::SessionError;
 use crate::message::{AttachmentSource, ContentBlock};
 use crate::sqlite;
 
-pub(super) const CURRENT_SCHEMA_VERSION: u32 = 1;
+/// Highest SQLite schema version supported by [`super::SessionStore`].
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 
 pub(super) fn migrate(conn: &mut Connection) -> Result<(), SessionError> {
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;

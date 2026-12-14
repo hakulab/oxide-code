@@ -1884,6 +1884,7 @@ dependencies = [
  "ox-sys",
  "ox-tui",
  "regex",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

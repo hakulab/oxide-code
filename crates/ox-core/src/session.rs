@@ -16,9 +16,11 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehav
 use thiserror::Error;
 
 pub use self::branch::{ForkPoint, RewindTarget};
+pub use self::schema::CURRENT_SCHEMA_VERSION;
 use self::schema::{migrate, store_message_blobs};
 pub use self::tree::{SessionTreeNode, build_session_tree};
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+pub use crate::sqlite::SqliteInspection;
 use crate::sqlite::{self, now_millis};
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -213,6 +215,12 @@ impl SessionStore {
     pub fn open_in_memory() -> Result<Self, SessionError> {
         let conn = sqlite::open_in_memory()?;
         Self::initialize(conn)
+    }
+
+    /// Performs a read-only health inspection of a session database at `path` without creating
+    /// missing files.
+    pub fn inspect(path: impl AsRef<Path>) -> SqliteInspection {
+        sqlite::inspect_sqlite(path.as_ref(), CURRENT_SCHEMA_VERSION)
     }
 
     /// Creates a new session record and returns it.
