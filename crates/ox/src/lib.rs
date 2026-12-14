@@ -491,8 +491,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, McpCommand, PermissionsCommand, RunArgs, SessionArgs, SessionShowArgs,
-        SessionsCommand, run_sessions_command,
+        Cli, Command, McpCommand, PermissionsCommand, PluginCommand, RunArgs, SessionArgs,
+        SessionShowArgs, SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -966,5 +966,57 @@ mod tests {
         assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
         assert!(full.json);
         assert_eq!(full.trace_limit, 5);
+    }
+
+    #[test]
+    fn cli_parses_plugin_test_flags_and_trailing_args() {
+        let default = Cli::try_parse_from(["ox", "plugin", "test", "demo"])
+            .expect("parse default plugin test");
+        assert!(matches!(
+            default.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Test(ref args),
+            }) if args.target == "demo"
+                && args.args.is_empty()
+                && args.config.is_none()
+                && args.timeout_ms == 5_000
+                && args.plugin_config.is_none()
+                && !args.json
+        ));
+
+        let full = Cli::try_parse_from([
+            "ox",
+            "plugin",
+            "test",
+            "/usr/local/bin/demo-plugin",
+            "--config",
+            "/tmp/ox.toml",
+            "--timeout-ms",
+            "1500",
+            "--plugin-config",
+            r#"{"mode":"strict"}"#,
+            "--json",
+            "--",
+            "--serve",
+            "--port",
+            "8080",
+        ])
+        .expect("parse full plugin test");
+        assert!(matches!(
+            full.command,
+            Some(Command::Plugin {
+                action: PluginCommand::Test(ref args),
+            }) if args.target == "/usr/local/bin/demo-plugin"
+                && args.args == vec!["--serve", "--port", "8080"]
+                && args.config == Some(PathBuf::from("/tmp/ox.toml"))
+                && args.timeout_ms == 1_500
+                && args.plugin_config.as_deref() == Some(r#"{"mode":"strict"}"#)
+                && args.json
+        ));
+
+        assert!(
+            Cli::try_parse_from(["ox", "plugin", "test"]).is_err(),
+            "missing plugin test target must fail"
+        );
     }
 }

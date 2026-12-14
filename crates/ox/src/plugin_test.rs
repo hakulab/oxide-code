@@ -950,7 +950,7 @@ mod tests {
               method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
               case "$method" in
                 initialize)
-                  printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"demo","version":"1.0.0","protocol_version":1,"tools":[{"name":"echo","description":"Echo tool","input_schema":{"type":"object"}}]}}\n' "$id"
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"demo","version":"1.0.0","protocol_version":1,"tools":[{"name":"echo","description":"Echo tool","input_schema":{"type":"object"}}],"commands":[{"name":"hello","description":"Say hello"}],"hooks":[{"event":"PreToolUse"}],"prompt_sections":[{"name":"intro","content":"hi"}],"attachment_converters":["application/pdf"],"compaction":true}}\n' "$id"
                   ;;
                 tool/call)
                   if printf '%s\n' "$line" | grep -q '"params":"not-an-object"'; then
@@ -958,6 +958,24 @@ mod tests {
                   else
                     printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown tool"}}\n' "$id"
                   fi
+                  ;;
+                command/list)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"commands":[{"name":"hello","description":"Say hello"}]}}\n' "$id"
+                  ;;
+                command/invoke)
+                  printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"unknown command"}}\n' "$id"
+                  ;;
+                hook/invoke)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+                  ;;
+                prompt/sections)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"sections":[{"name":"intro","content":"hi"}]}}\n' "$id"
+                  ;;
+                attachment/convert)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"blocks":[]}}\n' "$id"
+                  ;;
+                compaction/compact)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"summary":"compacted summary"}}\n' "$id"
                   ;;
                 shutdown)
                   printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
@@ -991,8 +1009,88 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&out).expect("parse JSON output");
         assert_eq!(parsed["plugin_name"], "demo");
         assert_eq!(parsed["protocol_version"], 1);
+        assert_eq!(parsed["passed"], 10);
+        assert_eq!(parsed["skipped"], 0);
         assert_eq!(parsed["failed"], 0);
-        assert_eq!(parsed["checks"].as_array().unwrap().len(), 10);
+
+        let actual: Vec<(&str, &str)> = parsed["checks"]
+            .as_array()
+            .expect("checks array")
+            .iter()
+            .map(|c| {
+                (
+                    c["name"].as_str().expect("check name"),
+                    c["status"].as_str().expect("check status"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("initialize", "pass"),
+                ("capability:tools", "pass"),
+                ("capability:commands", "pass"),
+                ("capability:hooks", "pass"),
+                ("capability:prompt_sections", "pass"),
+                ("capability:attachment_converter", "pass"),
+                ("capability:compaction", "pass"),
+                ("malformed_request", "pass"),
+                ("cancellation", "pass"),
+                ("shutdown", "pass"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn run_plugin_test_reports_skips_and_post_init_failure_in_text_output() {
+        let dir = TempDir::new().expect("temp dir");
+        let script_path = dir.path().join("non_conforming_plugin.sh");
+        let script = indoc! {r#"
+            #!/bin/sh
+            while IFS= read -r line; do
+              id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+              method=$(printf '%s\n' "$line" | sed -n 's/.*"method":"\([^"]*\)".*/\1/p')
+              case "$method" in
+                initialize)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"minimal","version":"0.2.0","protocol_version":1}}\n' "$id"
+                  ;;
+                __ox_conformance/unknown_method)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+                  ;;
+                shutdown)
+                  printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
+                  exit 0
+                  ;;
+                '$/cancelRequest')
+                  ;;
+                *)
+                  if [ -n "$id" ]; then
+                    printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"method not found"}}\n' "$id"
+                  fi
+                  ;;
+              esac
+            done
+        "#};
+        std::fs::write(&script_path, script).expect("write script");
+
+        let args = PluginTestArgs {
+            target: "sh".into(),
+            args: vec![script_path.to_string_lossy().into_owned()],
+            config: None,
+            timeout_ms: 3_000,
+            plugin_config: None,
+            json: false,
+        };
+        let mut out = Vec::new();
+        let err = run_plugin_test(args, &mut out)
+            .await
+            .expect_err("non-conformant plugin must fail");
+        assert!(err.to_string().contains("1 check(s) failed"));
+
+        let text = String::from_utf8(out).expect("utf8 output");
+        assert!(text.contains("Plugin: minimal 0.2.0 (protocol v1)"));
+        assert!(text.contains("[FAIL] malformed_request"));
+        assert!(text.contains("Summary: 3 passed, 6 skipped, 1 failed"));
     }
 
     #[tokio::test]
@@ -1001,8 +1099,9 @@ mod tests {
         let script_path = dir.path().join("bad_version_plugin.sh");
         let script = indoc! {r#"
             #!/bin/sh
-            IFS= read -r line
-            printf '{"jsonrpc":"2.0","id":1,"result":{"name":"future","version":"2.0.0","protocol_version":99}}\n'
+            while IFS= read -r line; do
+              printf '{"jsonrpc":"2.0","id":1,"result":{"name":"future","version":"2.0.0","protocol_version":99}}\n'
+            done
         "#};
         std::fs::write(&script_path, script).expect("write script");
 
