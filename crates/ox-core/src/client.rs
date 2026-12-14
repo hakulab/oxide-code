@@ -238,19 +238,22 @@ pub fn build_http_client(config: &ProviderConfig) -> Result<reqwest::Client, Cli
     if !config.extra_headers.is_empty() {
         let mut headers = HeaderMap::new();
         for (name, value) in &config.extra_headers {
-            let header_name = HeaderName::from_bytes(name.as_bytes()).map_err(|err| {
-                ClientError::InvalidHeader {
-                    name: name.clone(),
-                    message: err.to_string(),
-                }
-            })?;
-            let header_value = header_value(name, value)?;
-            headers.insert(header_name, header_value);
+            let name_header = header_name(name)?;
+            let value_header = header_value(name, value)?;
+            headers.insert(name_header, value_header);
         }
         builder = builder.default_headers(headers);
     }
 
     Ok(builder.build()?)
+}
+
+/// Parses `name` into an HTTP [`HeaderName`], mapping errors to [`ClientError::InvalidHeader`].
+pub(crate) fn header_name(name: &str) -> Result<HeaderName, ClientError> {
+    HeaderName::from_bytes(name.as_bytes()).map_err(|err| ClientError::InvalidHeader {
+        name: name.to_owned(),
+        message: err.to_string(),
+    })
 }
 
 /// Parses `value` into an HTTP [`HeaderValue`], mapping errors to [`ClientError::InvalidHeader`].
@@ -267,26 +270,6 @@ pub(crate) fn has_extra_header(config: &ProviderConfig, name: &str) -> bool {
         .extra_headers
         .keys()
         .any(|k| k.eq_ignore_ascii_case(name))
-}
-
-/// Resolves an API credential from `config`, or falls back to the non-empty `env_var` env var.
-#[cfg(test)]
-pub(crate) async fn resolve_credential(
-    config: &ProviderConfig,
-    env_var: &str,
-) -> Result<Option<String>, ClientError> {
-    if let Some(key) = config.resolve_api_key().await? {
-        return Ok(Some(key));
-    }
-
-    if let Ok(env_key) = std::env::var(env_var) {
-        let trimmed = env_key.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some(trimmed.to_owned()));
-        }
-    }
-
-    Ok(None)
 }
 
 /// POSTs `body` as JSON to `url` with resolved auth headers and retry, refreshing `auth_command`

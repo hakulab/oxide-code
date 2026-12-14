@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use reqwest::header::{HeaderName, HeaderValue};
 use tokio::sync::Mutex;
 
-use super::{ClientError, has_extra_header, header_value};
+use super::{ClientError, has_extra_header, header_name, header_value};
 use crate::config::{ProviderConfig, ResolvedCredential};
 
 /// Margin before `expires_at` at which cached credentials are proactively refreshed.
@@ -169,21 +169,21 @@ impl CredentialCache {
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let resolved = resolve_with_env_fallback(config, spec.env_var).await?;
         if let Some((credential, from_auth_command)) = resolved {
+            let headers = build_request_headers(config, spec, Some(&credential))?;
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
-            guard.entry = from_auth_command.then(|| CachedCredential {
-                credential: credential.clone(),
+            guard.entry = from_auth_command.then_some(CachedCredential {
+                credential,
                 from_auth_command,
             });
-            let headers = build_request_headers(config, spec, Some(&credential))?;
             Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command,
                 generation,
             })
         } else {
-            guard.entry = None;
             let headers = build_request_headers(config, spec, None)?;
+            guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command: false,
@@ -207,7 +207,7 @@ impl CredentialCache {
     }
 }
 
-async fn resolve_with_env_fallback(
+pub(crate) async fn resolve_with_env_fallback(
     config: &ProviderConfig,
     env_var: &str,
 ) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
@@ -232,25 +232,6 @@ async fn resolve_with_env_fallback(
     Ok(None)
 }
 
-fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {
-    existing_auth_headers
-        .iter()
-        .any(|name| has_extra_header(config, name))
-}
-
-fn has_header_ci(headers: &[(HeaderName, HeaderValue)], name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(existing, _)| existing.as_str().eq_ignore_ascii_case(name))
-}
-
-fn parse_header_name(name: &str) -> Result<HeaderName, ClientError> {
-    HeaderName::from_bytes(name.as_bytes()).map_err(|err| ClientError::InvalidHeader {
-        name: name.to_owned(),
-        message: err.to_string(),
-    })
-}
-
 /// Builds per-request headers enforcing strict precedence:
 /// `config.extra_headers` > `credential.headers` > `credential.token` > `spec.default_headers`.
 ///
@@ -265,10 +246,10 @@ fn build_request_headers(
 
     if let Some(cred) = credential {
         for (name, value) in &cred.headers {
-            let header_name = parse_header_name(name)?;
-            let header_val = header_value(name, value)?;
+            let parsed_name = header_name(name)?;
+            let parsed_value = header_value(name, value)?;
             if !has_extra_header(config, name) {
-                headers.push((header_name, header_val));
+                headers.push((parsed_name, parsed_value));
             }
         }
 
@@ -288,21 +269,33 @@ fn build_request_headers(
             } else {
                 token.clone()
             };
-            let header_name = parse_header_name(spec.token_header)?;
-            let header_val = header_value(spec.token_header, &raw)?;
-            headers.push((header_name, header_val));
+            let parsed_name = header_name(spec.token_header)?;
+            let parsed_value = header_value(spec.token_header, &raw)?;
+            headers.push((parsed_name, parsed_value));
         }
     }
 
     for &(name, value) in spec.default_headers {
         if !has_extra_header(config, name) && !has_header_ci(&headers, name) {
-            let header_name = parse_header_name(name)?;
-            let header_val = header_value(name, value)?;
-            headers.push((header_name, header_val));
+            let parsed_name = header_name(name)?;
+            let parsed_value = header_value(name, value)?;
+            headers.push((parsed_name, parsed_value));
         }
     }
 
     Ok(headers)
+}
+
+fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&str]) -> bool {
+    existing_auth_headers
+        .iter()
+        .any(|name| has_extra_header(config, name))
+}
+
+fn has_header_ci(headers: &[(HeaderName, HeaderValue)], name: &str) -> bool {
+    headers
+        .iter()
+        .any(|(existing, _)| existing.as_str().eq_ignore_ascii_case(name))
 }
 
 #[cfg(test)]
@@ -359,12 +352,11 @@ mod tests {
         }
     }
 
-    fn read_counter(path: &Path) -> u32 {
+    fn read_counter(path: &Path) -> usize {
         std::fs::read_to_string(path)
             .expect("counter file should exist")
-            .trim()
-            .parse()
-            .expect("counter should be numeric")
+            .lines()
+            .count()
     }
 
     fn header_map(auth: &ResolvedRequestAuth) -> BTreeMap<String, String> {
@@ -575,6 +567,47 @@ mod tests {
         assert_eq!(
             header_map(&r2).get("authorization").map(String::as_str),
             Some("Bearer tok-2")
+        );
+        assert_eq!(read_counter(&counter), 2);
+    }
+
+    #[tokio::test]
+    async fn invalid_auth_command_header_does_not_poison_cache() {
+        let dir = tempdir().unwrap();
+        let counter = dir.path().join("count");
+        let cfg = ProviderConfig {
+            auth_command: Some(vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf 'x\n' >>"$1"; count=$(wc -l <"$1" | tr -d '[:space:]'); if [ "$count" -eq 1 ]; then printf '%s\n' '{"token":"tok-1","headers":{"X-Bad":"line1\r\nline2"}}'; else printf '%s\n' '{"token":"tok-2","headers":{"X-Good":"ok"}}'; fi"#.into(),
+                "auth-script".into(),
+                counter.to_string_lossy().into_owned(),
+            ]),
+            ..test_provider_config(ProviderWire::OpenAi)
+        };
+        let cache = CredentialCache::new();
+
+        let err = cache
+            .resolve(&cfg, OPENAI_SPEC)
+            .await
+            .expect_err("invalid header value must fail");
+        assert!(matches!(err, ClientError::InvalidHeader { .. }));
+        assert_eq!(read_counter(&counter), 1);
+
+        let recovered = cache
+            .resolve(&cfg, OPENAI_SPEC)
+            .await
+            .expect("subsequent resolve should re-run auth_command and succeed");
+        assert_eq!(recovered.generation, 1);
+        assert_eq!(
+            header_map(&recovered)
+                .get("authorization")
+                .map(String::as_str),
+            Some("Bearer tok-2")
+        );
+        assert_eq!(
+            header_map(&recovered).get("x-good").map(String::as_str),
+            Some("ok")
         );
         assert_eq!(read_counter(&counter), 2);
     }

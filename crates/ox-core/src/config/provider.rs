@@ -240,7 +240,7 @@ enum ExpiresAtValue {
     String(String),
 }
 
-pub(crate) fn parse_auth_command_output(
+fn parse_auth_command_output(
     program: &str,
     stdout: &str,
 ) -> Result<Option<ResolvedCredential>, ConfigError> {
@@ -258,17 +258,14 @@ pub(crate) fn parse_auth_command_output(
     }
 
     let parsed: AuthCommandJson = serde_json::from_str(trimmed).map_err(|err| {
+        let (line, column) = (err.line(), err.column());
         let message = match err.classify() {
-            Category::Syntax | Category::Eof => format!(
-                "malformed JSON payload at line {}, column {}",
-                err.line(),
-                err.column()
-            ),
-            Category::Data => format!(
-                "invalid JSON credential schema at line {}, column {}",
-                err.line(),
-                err.column()
-            ),
+            Category::Syntax | Category::Eof => {
+                format!("malformed JSON payload at line {line}, column {column}")
+            }
+            Category::Data => {
+                format!("invalid JSON credential schema at line {line}, column {column}")
+            }
             Category::Io => "failed to read JSON credential payload".into(),
         };
         auth_output_error(program, message)

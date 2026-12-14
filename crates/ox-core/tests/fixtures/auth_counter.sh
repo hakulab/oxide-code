@@ -30,12 +30,8 @@ if [ -n "$sleep_secs" ]; then
   sleep "$sleep_secs"
 fi
 
-count=0
-if [ -f "$counter_file" ]; then
-  count=$(cat "$counter_file")
-fi
-count=$((count + 1))
-printf '%s\n' "$count" >"$counter_file"
+printf 'x\n' >>"$counter_file"
+count=$(wc -l <"$counter_file" | tr -d '[:space:]')
 
 if [ -n "$expires_at" ]; then
   printf '{"token":"tok-%s","headers":{"x-tenant":"tenant-1","x-override":"from-cred","x-attempt":"%s"},"expires_at":%s}\n' \

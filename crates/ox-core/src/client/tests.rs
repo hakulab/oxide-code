@@ -13,10 +13,11 @@ use tempfile::tempdir;
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
+use super::auth::resolve_with_env_fallback;
 use super::{
     ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
     SseParser, StopReason, build_http_client, build_wire, collect_sse_chunks, map_sse_error,
-    normalize_media_type, parse_retry_after, resolve_credential, retry_delay, send_with_retry,
+    normalize_media_type, parse_retry_after, retry_delay, send_with_retry,
     sse_event_stream_from_bytes,
 };
 use crate::config::{ProviderConfig, ProviderWire};
@@ -175,16 +176,19 @@ fn build_http_client_errors_on_invalid_extra_headers() {
 }
 
 #[tokio::test]
-async fn resolve_credential_uses_config_and_returns_none_when_unset() {
+async fn resolve_with_env_fallback_uses_config_and_returns_none_when_unset() {
     let mut cfg = test_provider_config(ProviderWire::Google);
     cfg.api_key = Some("config-secret".into());
-    let resolved = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
-        .await
-        .unwrap();
-    assert_eq!(resolved.as_deref(), Some("config-secret"));
+    let (resolved, from_auth_command) =
+        resolve_with_env_fallback(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
+            .await
+            .unwrap()
+            .expect("config api_key should resolve");
+    assert_eq!(resolved.token.as_deref(), Some("config-secret"));
+    assert!(!from_auth_command);
 
     cfg.api_key = None;
-    let missing = resolve_credential(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
+    let missing = resolve_with_env_fallback(&cfg, "OX_NONEXISTENT_TEST_CREDENTIAL_VAR")
         .await
         .unwrap();
     assert_eq!(missing, None);
@@ -590,17 +594,17 @@ fn auth_counter_config(
     }
 }
 
-fn read_counter(path: &Path) -> u32 {
+fn read_counter(path: &Path) -> usize {
     std::fs::read_to_string(path)
         .expect("counter file should exist")
-        .trim()
-        .parse()
-        .expect("counter should be numeric")
+        .lines()
+        .count()
 }
 
 #[tokio::test]
 async fn json_auth_command_injects_headers_and_caches_across_streams() {
     for fixture in WIRE_FIXTURES {
+        let wire_kind = fixture.wire;
         let server = MockServer::start().await;
         let dir = tempdir().unwrap();
         let counter = dir.path().join("count");
@@ -636,7 +640,7 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
             let events: Vec<ResponseEvent> = wire
                 .stream(sample_request())
                 .await
-                .unwrap_or_else(|err| panic!("wire {:?} stream failed: {err:?}", fixture.wire))
+                .unwrap_or_else(|err| panic!("wire {wire_kind:?} stream failed: {err:?}"))
                 .collect::<Vec<_>>()
                 .await
                 .into_iter()
@@ -644,16 +648,14 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
                 .collect();
             assert!(
                 events.contains(&ResponseEvent::TextDelta("ok".into())),
-                "wire {:?} missing expected text delta: {events:?}",
-                fixture.wire
+                "wire {wire_kind:?} missing expected text delta: {events:?}"
             );
         }
 
         assert_eq!(
             read_counter(&counter),
             1,
-            "wire {:?} should reuse cached auth_command credential",
-            fixture.wire
+            "wire {wire_kind:?} should reuse cached auth_command credential"
         );
     }
 }
@@ -661,6 +663,7 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
 #[tokio::test]
 async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
     for fixture in WIRE_FIXTURES {
+        let wire_kind = fixture.wire;
         let server = MockServer::start().await;
         let dir = tempdir().unwrap();
         let counter = dir.path().join("count");
@@ -702,7 +705,7 @@ async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
         let events: Vec<ResponseEvent> = wire
             .stream(sample_request())
             .await
-            .unwrap_or_else(|err| panic!("wire {:?} 401 refresh failed: {err:?}", fixture.wire))
+            .unwrap_or_else(|err| panic!("wire {wire_kind:?} 401 refresh failed: {err:?}"))
             .collect::<Vec<_>>()
             .await
             .into_iter()
@@ -711,14 +714,12 @@ async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
 
         assert!(
             events.contains(&ResponseEvent::TextDelta("ok".into())),
-            "wire {:?} missing text delta after refresh: {events:?}",
-            fixture.wire
+            "wire {wire_kind:?} missing text delta after refresh: {events:?}"
         );
         assert_eq!(
             read_counter(&counter),
             2,
-            "wire {:?} should run auth_command twice on 401 refresh",
-            fixture.wire
+            "wire {wire_kind:?} should run auth_command twice on 401 refresh"
         );
     }
 }
@@ -726,6 +727,7 @@ async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
 #[tokio::test]
 async fn auth_command_401_retry_is_capped_at_one_refresh() {
     for fixture in WIRE_FIXTURES {
+        let wire_kind = fixture.wire;
         let server = MockServer::start().await;
         let dir = tempdir().unwrap();
         let counter = dir.path().join("count");
@@ -748,24 +750,21 @@ async fn auth_command_401_retry_is_capped_at_one_refresh() {
         .unwrap();
 
         let Err(err) = wire.stream(sample_request()).await else {
-            panic!("wire {:?} repeated 401 must fail", fixture.wire);
+            panic!("wire {wire_kind:?} repeated 401 must fail");
         };
         assert!(
             matches!(err, ClientError::HttpStatus { status: 401, .. }),
-            "wire {:?} expected 401 HttpStatus, got {err:?}",
-            fixture.wire
+            "wire {wire_kind:?} expected 401 HttpStatus, got {err:?}"
         );
         assert_eq!(
             read_counter(&counter),
             2,
-            "wire {:?} should run auth_command exactly twice",
-            fixture.wire
+            "wire {wire_kind:?} should run auth_command exactly twice"
         );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             2,
-            "wire {:?} server should receive exactly 2 requests",
-            fixture.wire
+            "wire {wire_kind:?} server should receive exactly 2 requests"
         );
     }
 }
@@ -773,6 +772,7 @@ async fn auth_command_401_retry_is_capped_at_one_refresh() {
 #[tokio::test]
 async fn static_api_key_does_not_retry_on_401() {
     for fixture in WIRE_FIXTURES {
+        let wire_kind = fixture.wire;
         let server = MockServer::start().await;
         let calls = Arc::new(AtomicUsize::new(0));
 
@@ -793,23 +793,21 @@ async fn static_api_key_does_not_retry_on_401() {
             api_key: Some("static-key".into()),
             no_proxy: true,
             max_retries: Some(0),
-            ..test_provider_config(fixture.wire)
+            ..test_provider_config(wire_kind)
         })
         .unwrap();
 
         let Err(err) = wire.stream(sample_request()).await else {
-            panic!("wire {:?} static api_key 401 must fail", fixture.wire);
+            panic!("wire {wire_kind:?} static api_key 401 must fail");
         };
         assert!(
             matches!(err, ClientError::HttpStatus { status: 401, .. }),
-            "wire {:?} expected 401 HttpStatus, got {err:?}",
-            fixture.wire
+            "wire {wire_kind:?} expected 401 HttpStatus, got {err:?}"
         );
         assert_eq!(
             calls.load(Ordering::SeqCst),
             1,
-            "wire {:?} static api_key must not retry on 401",
-            fixture.wire
+            "wire {wire_kind:?} static api_key must not retry on 401"
         );
     }
 }
