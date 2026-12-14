@@ -113,6 +113,7 @@ impl TeamHandle {
         }
 
         spec.lifecycle = SpawnLifecycle::Persistent;
+        spec.agent_id = Some(format!("teammate:{name}"));
         ensure_mailbox_tools_allowed(&mut spec.allowed_tools);
 
         let teammate_spawner = build_teammate_spawner(&self.spawner, &self.mailbox, &name);

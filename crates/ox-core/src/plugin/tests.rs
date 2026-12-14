@@ -150,6 +150,146 @@ async fn plugin_tool_execute_forwards_cwd_and_call_tool_omits_cwd() {
 }
 
 #[tokio::test]
+async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
+    let seen_params = Arc::new(StdMutex::new(Vec::new()));
+    let seen_params_ref = Arc::clone(&seen_params);
+
+    let mut manifest = test_manifest("meta-tools");
+    manifest.tools.push(ToolDefinition {
+        name: "probe".into(),
+        description: "Record tool/call params".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        display_arg: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", move |params| {
+                seen_params_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({ "content": "ok" }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+
+    let with_meta = ToolContext::new("/workspace")
+        .with_session_id("session-1")
+        .with_agent_id("root");
+    let without_meta = ToolContext::new("/workspace");
+
+    for (ctx, case) in [
+        (&with_meta, "tool_with_meta"),
+        (&without_meta, "tool_without_meta"),
+    ] {
+        let out = registry
+            .execute(ctx, "probe", json!({ "case": case }))
+            .await
+            .unwrap();
+        assert_eq!(out, ToolOutput::ok("ok"));
+    }
+
+    for (options, case) in [
+        (
+            ToolCallOptions::default()
+                .with_session_id("session-2")
+                .with_agent_id("subagent-7"),
+            "direct_with_meta",
+        ),
+        (ToolCallOptions::default(), "direct_without_meta"),
+    ] {
+        let out = client
+            .call_tool("probe", json!({ "case": case }), options)
+            .await
+            .unwrap();
+        assert_eq!(out, ToolOutput::ok("ok"));
+    }
+
+    let recorded = seen_params.lock().unwrap().clone();
+    insta::assert_json_snapshot!(recorded, @r#"
+    [
+      {
+        "agent_id": "root",
+        "arguments": {
+          "case": "tool_with_meta"
+        },
+        "cwd": "/workspace",
+        "name": "probe",
+        "session_id": "session-1"
+      },
+      {
+        "arguments": {
+          "case": "tool_without_meta"
+        },
+        "cwd": "/workspace",
+        "name": "probe"
+      },
+      {
+        "agent_id": "subagent-7",
+        "arguments": {
+          "case": "direct_with_meta"
+        },
+        "name": "probe",
+        "session_id": "session-2"
+      },
+      {
+        "arguments": {
+          "case": "direct_without_meta"
+        },
+        "name": "probe"
+      }
+    ]
+    "#);
+}
+
+#[tokio::test]
+async fn plugin_tool_call_is_compatible_with_handler_ignoring_metadata() {
+    #[derive(serde::Deserialize)]
+    struct LegacyToolCallParams {
+        name: String,
+        arguments: Value,
+    }
+
+    let mut manifest = test_manifest("legacy-tools");
+    manifest.tools.push(ToolDefinition {
+        name: "echo".into(),
+        description: "Legacy echo tool".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        display_arg: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", |params| {
+                let parsed: LegacyToolCallParams =
+                    serde_json::from_value(params).expect("legacy handler ignores extra metadata");
+                let name = parsed.name;
+                let msg = parsed.arguments["msg"].as_str().unwrap_or_default();
+                ScriptedReply::Result(json!({ "content": format!("{name}:{msg}") }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+
+    let ctx = ToolContext::new("/workspace")
+        .with_session_id("session-legacy")
+        .with_agent_id("root");
+    let out = registry
+        .execute(&ctx, "echo", json!({ "msg": "hi" }))
+        .await
+        .unwrap();
+
+    assert_eq!(out, ToolOutput::ok("echo:hi"));
+}
+
+#[tokio::test]
 async fn unbounded_rpc_timeout_allows_slow_tool_call_and_respects_cancel() {
     let call_started = Arc::new(Notify::new());
     let call_started_peer = Arc::clone(&call_started);

@@ -24,6 +24,8 @@ description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provide
 | `max_depth`        | `Option<usize>`           | Spawner default (`3`)     | Maximum nesting depth for recursive delegation                            |
 | `read_only`        | `bool`                    | `false`                   | Strip mutating tools before applying allowlists                           |
 | `pinned_skills`    | `Vec<String>`             | `[]`                      | Skill names pinned at session start from the spawner's skill registry     |
+| `session_id`       | `Option<String>`          | Inherited from spawner    | Optional session identifier forwarded to the child `ToolContext`          |
+| `agent_id`         | `Option<String>`          | Generated `subagent-<N>`  | Optional calling agent identifier assigned to the child `ToolContext`     |
 
 ## Cross-Provider Model and Profile Resolution
 

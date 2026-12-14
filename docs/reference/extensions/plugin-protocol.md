@@ -152,15 +152,15 @@ Response:
 
 After `initialize`, the host dispatches capability requests according to the plugin's declared manifest. See [Plugin Methods] for full request and response schemas:
 
-| Method                                     | Purpose                                                            |
-| ------------------------------------------ | ------------------------------------------------------------------ |
-| [`tool/call`][tool-call]                   | Invoke a declared tool with JSON arguments and optional `cwd`      |
-| [`command/list`][command-list]             | Dynamically refresh the plugin's slash commands                    |
-| [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view` |
-| [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with `HookInput`                   |
-| [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                    |
-| [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks         |
-| [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction     |
+| Method                                     | Purpose                                                                                     |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------- |
+| [`tool/call`][tool-call]                   | Invoke a declared tool with JSON arguments and optional `cwd`, `session_id`, and `agent_id` |
+| [`command/list`][command-list]             | Dynamically refresh the plugin's slash commands                                             |
+| [`command/invoke`][command-invoke]         | Execute a slash command with runtime `context` and optional `view`                          |
+| [`hook/invoke`][hook-invoke]               | Run a subscribed lifecycle hook with `HookInput`                                            |
+| [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                                             |
+| [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks                                  |
+| [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction                              |
 
 ## Plugin-to-Host Callbacks
 

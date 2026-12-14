@@ -32,7 +32,7 @@ pub use self::protocol::{
     PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
     PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
     PluginManifest, PromptSectionsParams, REQUEST_CANCELLED, ReasoningEffort,
-    SessionContextSnapshot, ToolCallResult, ToolDefinition,
+    SessionContextSnapshot, ToolCallParams, ToolCallResult, ToolDefinition,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -71,6 +71,10 @@ pub struct ToolCallOptions<'a> {
     /// Optional cancellation token that sends `$/cancelRequest` if triggered before the plugin
     /// responds.
     pub cancel: Option<&'a CancellationToken>,
+    /// Optional active session identifier forwarded to the plugin.
+    pub session_id: Option<&'a str>,
+    /// Optional calling agent identifier forwarded to the plugin.
+    pub agent_id: Option<&'a str>,
 }
 
 impl<'a> ToolCallOptions<'a> {
@@ -85,6 +89,20 @@ impl<'a> ToolCallOptions<'a> {
     #[must_use]
     pub const fn with_cancel(mut self, cancel: &'a CancellationToken) -> Self {
         self.cancel = Some(cancel);
+        self
+    }
+
+    /// Sets the active session identifier forwarded in `tool/call`.
+    #[must_use]
+    pub const fn with_session_id(mut self, session_id: &'a str) -> Self {
+        self.session_id = Some(session_id);
+        self
+    }
+
+    /// Sets the calling agent identifier forwarded in `tool/call`.
+    #[must_use]
+    pub const fn with_agent_id(mut self, agent_id: &'a str) -> Self {
+        self.agent_id = Some(agent_id);
         self
     }
 }
@@ -202,8 +220,8 @@ impl PluginClient {
         &self.manifest
     }
 
-    /// Invokes a plugin tool via `tool/call` with optional working directory and cancellation
-    /// controls.
+    /// Invokes a plugin tool via `tool/call` with optional working directory, caller metadata, and
+    /// cancellation controls.
     pub async fn call_tool(
         &self,
         name: &str,
@@ -214,10 +232,16 @@ impl PluginClient {
             "name": name,
             "arguments": arguments,
         });
-        if let Some(cwd) = options.cwd
-            && let Some(obj) = params.as_object_mut()
-        {
-            obj.insert("cwd".into(), json!(cwd.to_string_lossy()));
+        if let Some(obj) = params.as_object_mut() {
+            if let Some(cwd) = options.cwd {
+                obj.insert("cwd".into(), json!(cwd.to_string_lossy()));
+            }
+            if let Some(session_id) = options.session_id {
+                obj.insert("session_id".into(), json!(session_id));
+            }
+            if let Some(agent_id) = options.agent_id {
+                obj.insert("agent_id".into(), json!(agent_id));
+            }
         }
 
         let result = self
@@ -385,17 +409,14 @@ impl Tool for PluginTool {
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        match self
-            .client
-            .call_tool(
-                &self.spec.name,
-                args,
-                ToolCallOptions::default()
-                    .with_cwd(ctx.cwd.as_path())
-                    .with_cancel(&ctx.cancel),
-            )
-            .await
-        {
+        let options = ToolCallOptions {
+            cwd: Some(ctx.cwd.as_path()),
+            cancel: Some(&ctx.cancel),
+            session_id: ctx.session_id.as_deref(),
+            agent_id: ctx.agent_id.as_deref(),
+        };
+
+        match self.client.call_tool(&self.spec.name, args, options).await {
             Ok(output) => Ok(output),
 
             Err(PluginError::Cancelled) => Ok(ToolOutput::error(crate::CANCELLED_BY_USER_MESSAGE)),

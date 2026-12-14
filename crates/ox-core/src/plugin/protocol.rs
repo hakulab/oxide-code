@@ -10,7 +10,8 @@ pub use ox_protocol::plugin::{
     HostSendMessageResult, OX_STATE_DB_ENV, PROTOCOL_VERSION, PluginCommand, PluginCommandArg,
     PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
     PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
-    REQUEST_CANCELLED, ReasoningEffort, SessionContextSnapshot, ToolCallResult, ToolDefinition,
+    REQUEST_CANCELLED, ReasoningEffort, SessionContextSnapshot, ToolCallParams, ToolCallResult,
+    ToolDefinition,
 };
 use thiserror::Error;
 

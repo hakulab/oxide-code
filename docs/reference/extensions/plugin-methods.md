@@ -7,7 +7,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 
 ## `tool/call`
 
-Invokes a tool declared in the plugin manifest. `cwd` is optional (omitted when unset) and carries the active session working directory when the tool is executed through the host tool registry.
+Invokes a tool declared in the plugin manifest. `cwd`, `session_id`, and `agent_id` are optional (omitted when unset): `cwd` carries the active session working directory, `session_id` carries the active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session), and `agent_id` identifies the calling agent (`"root"` for the top-level agent, `"subagent-<N>"` for spawned subagents, or `"teammate:<name>"` for team peers).
 
 Request:
 
@@ -21,7 +21,9 @@ Request:
     "arguments": {
       "key": "value"
     },
-    "cwd": "/workspace"
+    "cwd": "/workspace",
+    "session_id": "session-1",
+    "agent_id": "root"
   }
 }
 ```
