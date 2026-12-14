@@ -7,6 +7,7 @@ use std::path::Path;
 use ox_core::skills::SkillRegistry;
 
 use crate::input::command::CommandRegistry;
+use crate::input::is_subsequence;
 use crate::style::config::TuiTriggerConfig;
 
 /// Maximum number of relative file paths collected during bounded workspace discovery.
@@ -199,27 +200,55 @@ fn command_candidates(
     ctx: &TriggerContext<'_>,
 ) -> Vec<TriggerCandidate> {
     let needle = query.to_ascii_lowercase();
-    let mut matches: Vec<TriggerCandidate> = ctx
+    let mut ranked: Vec<(u8, TriggerCandidate)> = ctx
         .commands
         .specs()
         .into_iter()
-        .map(|spec| (spec.name.as_str(), spec.description.as_str()))
-        .chain(
-            ctx.commands
-                .plugin_aliases()
-                .into_iter()
-                .map(|(alias, spec)| (alias, spec.description.as_str())),
-        )
-        .filter(|(name, _)| name.to_ascii_lowercase().contains(&needle))
-        .map(|(name, description)| TriggerCandidate {
-            label: name.to_owned(),
-            insert_text: format!("{prefix}{name}"),
-            description: description.to_owned(),
-            source_tag: "[cmd]",
+        .filter_map(|spec| {
+            let aliases = ctx.commands.aliases_for(&spec.name);
+            let rank = command_match_rank(&spec.name, &aliases, &needle)?;
+            Some((
+                rank,
+                TriggerCandidate {
+                    label: spec.name.clone(),
+                    insert_text: format!("{prefix}{}", spec.name),
+                    description: spec.description.clone(),
+                    source_tag: "[cmd]",
+                },
+            ))
         })
         .collect();
-    sort_by_prefix_then_label(&mut matches, &needle);
-    matches
+    ranked
+        .sort_by(|(a_rank, a), (b_rank, b)| a_rank.cmp(b_rank).then_with(|| a.label.cmp(&b.label)));
+    ranked.into_iter().map(|(_, candidate)| candidate).collect()
+}
+
+fn command_match_rank(name: &str, aliases: &[&str], needle: &str) -> Option<u8> {
+    if needle.is_empty() {
+        return Some(0);
+    }
+    let lower = name.to_ascii_lowercase();
+    if lower == needle
+        || aliases
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(needle))
+    {
+        return Some(0);
+    }
+    let suffix = lower.split_once(':').map(|(_, s)| s);
+    if suffix == Some(needle) {
+        return Some(1);
+    }
+    if lower.starts_with(needle) {
+        return Some(2);
+    }
+    if suffix.is_some_and(|s| s.starts_with(needle)) {
+        return Some(3);
+    }
+    if lower.contains(needle) {
+        return Some(4);
+    }
+    is_subsequence(&lower, needle).then_some(5)
 }
 
 fn skill_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<TriggerCandidate> {
@@ -530,7 +559,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn slash_completion_includes_qualified_plugin_commands_and_uncontested_bare_aliases() {
+    async fn slash_completion_matches_plugin_commands_by_full_name_suffix_and_fuzzy_query() {
         let metrics = mock_plugin(
             "ox-metrics",
             vec![
@@ -560,10 +589,7 @@ mod tests {
             .collect();
         assert_eq!(
             stats_labels,
-            vec![
-                ("stats", "/stats", "[cmd]"),
-                ("ox-metrics:stats", "/ox-metrics:stats", "[cmd]"),
-            ]
+            vec![("ox-metrics:stats", "/ox-metrics:stats", "[cmd]")]
         );
 
         let deploy_trigger = router
@@ -575,6 +601,50 @@ mod tests {
             .map(|c| c.label.as_str())
             .collect();
         assert_eq!(deploy_labels, vec!["ox-metrics:deploy", "ox-ops:deploy"]);
+
+        let fuzzy_trigger = router
+            .detect("/sts", "/sts".len(), &ctx)
+            .expect("fuzzy trigger");
+        assert!(
+            fuzzy_trigger
+                .candidates
+                .iter()
+                .any(|c| c.label == "ox-metrics:stats")
+        );
+    }
+
+    #[tokio::test]
+    async fn slash_completion_ranks_exact_alias_and_exact_suffix_above_prefix_matches() {
+        let alpha = mock_plugin(
+            "alpha",
+            vec![
+                plugin_cmd("stats-all", "All stats"),
+                plugin_cmd("exit", "Plugin exit"),
+            ],
+        )
+        .await;
+        let beta = mock_plugin("beta", vec![plugin_cmd("stats", "Exact stats")]).await;
+        let mut commands = CommandRegistry::with_builtins();
+        _ = commands.register_plugin_commands(&[alpha, beta]);
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: None,
+            cwd: None,
+            cached_files: None,
+        };
+
+        let exit_trigger = router
+            .detect("/exit", "/exit".len(), &ctx)
+            .expect("exit trigger");
+        assert_eq!(exit_trigger.candidates[0].label, "quit");
+        assert_eq!(exit_trigger.candidates[1].label, "alpha:exit");
+
+        let stats_trigger = router
+            .detect("/stats", "/stats".len(), &ctx)
+            .expect("stats trigger");
+        assert_eq!(stats_trigger.candidates[0].label, "beta:stats");
+        assert_eq!(stats_trigger.candidates[1].label, "alpha:stats-all");
     }
 
     fn write_skill(root: &std::path::Path, dir: &str, content: &str) {

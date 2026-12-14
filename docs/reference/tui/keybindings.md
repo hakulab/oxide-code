@@ -70,13 +70,13 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 Inline overlays and trigger completion popups handle their own navigation keys while open and dismiss on `Esc`.
 
-| Surface          | Keys                                                                          | Behavior                                                                                               |
-| ---------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| Completion popup | `Up` / `Down`, `Tab` or `Enter`, `Esc`                                        | Move through candidates, insert the highlighted candidate (submitting if already exact), or dismiss    |
-| Command palette  | `Up` / `Ctrl+P`, `Down` / `Ctrl+N`, `Enter`, `Esc`, typing + readline editing | Filter by name, description, or shortcut, move through entries, execute the selection, or dismiss      |
-| Selection list   | `Up` / `Down`, `Ctrl+R`, `Enter`, `Backspace` / typing, `Esc`                 | Filter items by substring, move or cycle (`Ctrl+R`) through matches, confirm the selection, or dismiss |
-| Confirmation     | `Left` / `Right` / `Tab`, `y` / `n`, `Enter`, `Esc`                           | Toggle Yes / No, answer immediately with `y` or `n`, confirm the highlighted choice, or dismiss        |
-| Text input       | `Enter`, `Esc`, typing + readline editing                                     | Edit single-line text, submit with `Enter`, or dismiss                                                 |
+| Surface          | Keys                                                                          | Behavior                                                                                                     |
+| ---------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Completion popup | `Up` / `Down`, `Tab` or `Enter`, `Esc`                                        | Move through candidates, insert with `Tab` (or execute the highlighted slash command on `Enter`), or dismiss |
+| Command palette  | `Up` / `Ctrl+P`, `Down` / `Ctrl+N`, `Enter`, `Esc`, typing + readline editing | Filter by name, description, or shortcut, move through entries, execute the selection, or dismiss            |
+| Selection list   | `Up` / `Down`, `Ctrl+R`, `Enter`, `Backspace` / typing, `Esc`                 | Filter items by substring, move or cycle (`Ctrl+R`) through matches, confirm the selection, or dismiss       |
+| Confirmation     | `Left` / `Right` / `Tab`, `y` / `n`, `Enter`, `Esc`                           | Toggle Yes / No, answer immediately with `y` or `n`, confirm the highlighted choice, or dismiss              |
+| Text input       | `Enter`, `Esc`, typing + readline editing                                     | Edit single-line text, submit with `Enter`, or dismiss                                                       |
 
 The command palette and text input overlays support standard readline editing chords:
 

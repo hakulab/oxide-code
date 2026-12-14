@@ -461,29 +461,93 @@ fn context_command_opens_context_breakdown_info_overlay() {
 }
 
 #[tokio::test]
-async fn with_plugins_surfaces_collision_warnings_and_preserves_them_across_with_messages() {
+async fn with_plugins_emits_no_startup_warnings_and_enter_selects_highlighted_command() {
     let alpha = mock_plugin(
         "alpha",
         vec![
             plugin_cmd("deploy", "alpha deploy"),
+            plugin_cmd("stats", "alpha stats"),
             plugin_cmd("help", "alpha help"),
         ],
     )
     .await;
     let beta = mock_plugin("beta", vec![plugin_cmd("deploy", "beta deploy")]).await;
 
-    let app = test_app().with_plugins(vec![alpha, beta]);
-    let expected_deploy = TranscriptEntry::System(
-        "Plugin command collision on `/deploy` between `alpha`, `beta`. Bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).".into(),
+    let mut app = test_app().with_plugins(vec![alpha, beta]);
+    assert_eq!(app.entries(), []);
+
+    type_text(&mut app, "/sta");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "alpha".into(),
+            command: "stats".into(),
+            args: String::new(),
+        })
     );
-    let expected_help = TranscriptEntry::System(
-        "Plugin `alpha` command `/help` collides with built-in command `/help`. Use `/alpha:help` instead.".into(),
+    assert!(app.active_trigger().is_none());
+
+    type_text(&mut app, "/deploy");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "beta".into(),
+            command: "deploy".into(),
+            args: String::new(),
+        })
     );
 
-    assert!(app.entries().contains(&expected_deploy));
-    assert!(app.entries().contains(&expected_help));
+    type_text(&mut app, "/stats 7d");
+    assert!(app.active_trigger().is_none());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "alpha".into(),
+            command: "stats".into(),
+            args: "7d".into(),
+        })
+    );
 
-    let resumed = app.with_messages(vec![Message::user("hello"), Message::assistant("hi")]);
-    assert!(resumed.entries().contains(&expected_deploy));
-    assert!(resumed.entries().contains(&expected_help));
+    type_text(&mut app, "/deploy prod");
+    assert!(app.active_trigger().is_none());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.entries().last(),
+        Some(&TranscriptEntry::System(
+            "Ambiguous command `/deploy`, matches: /alpha:deploy, /beta:deploy.".into()
+        ))
+    );
+}
+
+#[tokio::test]
+async fn enter_in_slash_popup_prefers_exact_builtin_alias_and_exact_plugin_suffix() {
+    let alpha = mock_plugin(
+        "alpha",
+        vec![
+            plugin_cmd("stats-all", "alpha all stats"),
+            plugin_cmd("exit", "alpha exit"),
+        ],
+    )
+    .await;
+    let beta = mock_plugin("beta", vec![plugin_cmd("stats", "beta stats")]).await;
+
+    let mut app = test_app().with_plugins(vec![alpha, beta]);
+
+    type_text(&mut app, "/stats");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::InvokePluginCommand {
+            plugin: "beta".into(),
+            command: "stats".into(),
+            args: String::new(),
+        })
+    );
+
+    type_text(&mut app, "/exit");
+    assert!(app.active_trigger().is_some());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
 }

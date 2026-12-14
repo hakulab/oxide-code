@@ -416,21 +416,34 @@ impl App {
                 self.composer.clear_trigger();
                 true
             }
-            (KeyCode::Tab | KeyCode::Enter, KeyModifiers::NONE) => {
+            (KeyCode::Tab, KeyModifiers::NONE) => {
+                let selected = trigger.selected;
+                self.accept_trigger_candidate(selected);
+                true
+            }
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let selected = trigger.selected;
+                let is_line_start_command = trigger.prefix
+                    == self.tui_config.input.triggers.command
+                    && self.composer.input.as_str()[..trigger.start_byte]
+                        .trim()
+                        .is_empty();
+                if is_line_start_command {
+                    self.replace_trigger_candidate(selected, false);
+                    return false;
+                }
                 let current_token = self
                     .composer
                     .input
                     .as_str()
                     .get(trigger.start_byte..trigger.end_byte);
-                if key.code == KeyCode::Enter
-                    && trigger
-                        .selected_candidate()
-                        .is_some_and(|c| current_token == Some(c.insert_text.as_str()))
+                if trigger
+                    .selected_candidate()
+                    .is_some_and(|c| current_token == Some(c.insert_text.as_str()))
                 {
                     self.composer.clear_trigger();
                     return false;
                 }
-                let selected = trigger.selected;
                 self.accept_trigger_candidate(selected);
                 true
             }
@@ -439,6 +452,10 @@ impl App {
     }
 
     pub(super) fn accept_trigger_candidate(&mut self, candidate_idx: usize) {
+        self.replace_trigger_candidate(candidate_idx, true);
+    }
+
+    fn replace_trigger_candidate(&mut self, candidate_idx: usize, trailing_space: bool) {
         let Some(trigger) = self.composer.active_trigger.as_ref() else {
             return;
         };
@@ -450,7 +467,11 @@ impl App {
         };
         self.composer.cached_trigger_files = None;
         if let Some(candidate) = trigger.candidates.get(candidate_idx) {
-            let replacement = format!("{} ", candidate.insert_text);
+            let replacement = if trailing_space {
+                format!("{} ", candidate.insert_text)
+            } else {
+                candidate.insert_text.clone()
+            };
             self.composer
                 .input
                 .replace_range(trigger.start_byte, trigger.end_byte, &replacement);

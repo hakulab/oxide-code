@@ -4,6 +4,7 @@ use std::cell::Cell;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
+use crate::input::is_subsequence;
 use crate::input::keymap::CommandId;
 use crate::input::plain_char;
 use crate::input::text_input::TextCursor;
@@ -507,11 +508,22 @@ fn filter_palette_entries<'a>(entries: &'a [PaletteEntry], query: &str) -> Vec<&
         return entries.iter().collect();
     }
     let needle = query.to_lowercase();
+    let query_bare = needle.strip_prefix('/').unwrap_or(&needle);
+    let slash_prefixed = needle.starts_with('/');
     entries
         .iter()
         .filter(|entry| {
-            entry.name.to_lowercase().contains(&needle)
-                || entry.description.to_lowercase().contains(&needle)
+            let name_lower = entry.name.to_lowercase();
+            if name_lower.contains(&needle) {
+                return true;
+            }
+            if !query_bare.is_empty() && (!slash_prefixed || name_lower.starts_with('/')) {
+                let bare_name = name_lower.strip_prefix('/').unwrap_or(&name_lower);
+                if is_subsequence(bare_name, query_bare) {
+                    return true;
+                }
+            }
+            entry.description.to_lowercase().contains(&needle)
                 || entry
                     .shortcut
                     .as_deref()
@@ -929,6 +941,48 @@ mod tests {
             overlay.handle_key(key(KeyCode::Esc)),
             Some(OverlayOutcome::Dismissed)
         );
+    }
+
+    #[test]
+    fn palette_matches_plugin_commands_by_suffix_slash_prefix_and_fuzzy_query() {
+        let entries = vec![
+            PaletteEntry {
+                name: "/ox-plugin-stats:stats".into(),
+                description: "Usage statistics".into(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand("ox-plugin-stats:stats".into()),
+            },
+            PaletteEntry {
+                name: "/alpha:deploy".into(),
+                description: "Alpha deploy".into(),
+                shortcut: None,
+                target: PaletteTarget::SlashCommand("alpha:deploy".into()),
+            },
+            PaletteEntry {
+                name: "clear-screen".into(),
+                description: "Clear screen".into(),
+                shortcut: Some("Ctrl+L".into()),
+                target: PaletteTarget::KeyAction(CommandId::ClearScreen),
+            },
+        ];
+
+        for query in ["/stats", "/sta", "stats", "sts", "ox-plugin-stats"] {
+            let mut overlay = Overlay::palette("Command Palette", entries.clone());
+            for ch in query.chars() {
+                overlay.handle_key(key(ch));
+            }
+            let filtered = overlay.filtered_palette_entries();
+            assert!(
+                filtered.iter().any(|e| e.name == "/ox-plugin-stats:stats"),
+                "query `{query}` should match `/ox-plugin-stats:stats`"
+            );
+            if query.starts_with('/') {
+                assert!(
+                    !filtered.iter().any(|e| e.name == "clear-screen"),
+                    "slash-prefixed query `{query}` should not match key action"
+                );
+            }
+        }
     }
 
     #[test]

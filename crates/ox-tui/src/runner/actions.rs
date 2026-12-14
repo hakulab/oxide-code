@@ -896,10 +896,7 @@ where
 }
 
 pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOutcome) {
-    let warnings = app.replace_plugins(outcome.plugins);
-    for warning in warnings {
-        app.push_system_message(warning);
-    }
+    app.replace_plugins(outcome.plugins);
 
     let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
     let failed = outcome.failed;
