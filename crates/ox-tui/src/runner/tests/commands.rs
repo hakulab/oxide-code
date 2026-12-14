@@ -28,7 +28,7 @@ use super::super::{
     spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
 };
 use super::TestHost;
-use crate::app::{App, TranscriptEntry};
+use crate::app::{App, AppAction, TranscriptEntry};
 use crate::clipboard::ClipboardContent;
 
 #[test]
@@ -1063,6 +1063,13 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
             "Reloaded 1 plugin; 1 failed (broken: spawn failed).".into()
         ))
     );
+
+    // Idle `/plugin reload` dispatches `AppAction::ReloadPlugins`.
+    app.set_input("/plugin reload".into());
+    let idle_action = app.handle_key(crossterm::event::KeyEvent::from(
+        crossterm::event::KeyCode::Enter,
+    ));
+    assert_eq!(idle_action, Some(AppAction::ReloadPlugins));
 
     // `/plugin reload` is blocked while the agent is busy.
     app.submit_user_message("working".into(), Vec::new());

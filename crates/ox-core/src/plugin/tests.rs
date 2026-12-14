@@ -1768,13 +1768,10 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
     client.shutdown().await.expect("shutdown");
 }
 
-#[tokio::test]
-async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
-    let dir = tempdir().expect("tempdir");
-    let count_file = dir.path().join("spawn-count");
+fn write_flaky_restart_script(dir: &Path, count_file: &Path) -> PathBuf {
     let count_path = count_file.display();
-    let script = write_restart_script(
-        dir.path(),
+    write_restart_script(
+        dir,
         "fail_three_times.sh",
         &formatdoc! {r#"
             #!/bin/sh
@@ -1785,7 +1782,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
             count=$((count + 1))
             printf '%s' "$count" > "{count_path}"
 
-            if [ "$count" -ge 2 ] && [ "$count" -le 4 ]; then
+            if [ "$count" -ge 2 ] && [ "$count" -le 5 ]; then
                 exit 1
             fi
 
@@ -1808,7 +1805,14 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
                 esac
             done
         "#},
-    );
+    )
+}
+
+#[tokio::test]
+async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let script = write_flaky_restart_script(dir.path(), &count_file);
 
     let cfg = script_plugin_config("flaky", &script);
     let client = Arc::new(
@@ -1861,17 +1865,35 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
         "unexpected tool error: {tool_err:?}"
     );
 
+    // Plugin slash commands also fast-fail with unavailable guidance without respawning.
+    let cmd_err = client
+        .invoke_command("ping", "", &PluginCommandContext::default())
+        .await
+        .expect_err("unavailable plugin command should fast-fail");
+    assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
+    assert!(cmd_err.to_string().contains("/plugin reload"));
+    assert_eq!(read_spawn_count(&count_file), "4");
+
+    // Failed manual reload keeps the plugin marked unavailable.
+    client
+        .reload()
+        .await
+        .expect_err("failing manual reload should return error");
+    assert!(client.is_unavailable());
+    assert!(client.unavailable_reason().is_some());
+    assert_eq!(read_spawn_count(&count_file), "5");
+
     // Manual reload recovers without backoff and clears unavailable state.
     client.reload().await.expect("manual reload should recover");
     assert!(!client.is_unavailable());
     assert_eq!(client.unavailable_reason(), None);
-    assert_eq!(read_spawn_count(&count_file), "5");
+    assert_eq!(read_spawn_count(&count_file), "6");
 
     let out = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
         .await
         .expect("call after reload should succeed");
-    assert_eq!(out, ToolOutput::ok("reloaded-ok-5"));
+    assert_eq!(out, ToolOutput::ok("reloaded-ok-6"));
 
     client.shutdown().await.expect("shutdown");
 }
@@ -1936,6 +1958,96 @@ async fn concurrent_callers_share_single_restart_attempt() {
         std::fs::read_to_string(&count_file).expect("read count"),
         "2"
     );
+
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
+    let dir = tempdir().expect("tempdir");
+    let count_file = dir.path().join("spawn-count");
+    let count_path = count_file.display();
+    let script = write_restart_script(
+        dir.path(),
+        "cancel_backoff.sh",
+        &formatdoc! {r#"
+            #!/bin/sh
+            count=0
+            if [ -f "{count_path}" ]; then
+                count=$(cat "{count_path}")
+            fi
+            count=$((count + 1))
+            printf '%s' "$count" > "{count_path}"
+
+            while IFS= read -r line; do
+                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                case "$line" in
+                    *'"method":"initialize"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"cancel-backoff","version":"0.1.0"}}}}\n' "$id"
+                        ;;
+                    *'"method":"tool/call"'*)
+                        if [ "$count" -eq 1 ]; then
+                            exit 1
+                        fi
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":"ok-%s"}}}}\n' "$id" "$count"
+                        ;;
+                    *'"method":"shutdown"'*)
+                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
+                        exit 0
+                        ;;
+                esac
+            done
+        "#},
+    );
+
+    let cfg = script_plugin_config("cancel-backoff", &script);
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        .await
+        .expect("initial spawn")
+        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS]);
+
+    let cancel = CancellationToken::new();
+    let trigger = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        trigger.cancel();
+    });
+
+    let err = tokio::time::timeout(
+        Duration::from_secs(2),
+        client.call_tool(
+            "ping",
+            json!({}),
+            ToolCallOptions {
+                cancel: Some(&cancel),
+                ..ToolCallOptions::default()
+            },
+        ),
+    )
+    .await
+    .expect("cancelled backoff should abort promptly")
+    .expect_err("cancelled backoff should return Cancelled");
+    assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
+    assert!(!client.is_unavailable());
+    assert_eq!(read_spawn_count(&count_file), "1");
+
+    // Subsequent pre-cancelled call on the already-closed transport also aborts without spawning.
+    let pre_cancelled = client
+        .call_tool(
+            "ping",
+            json!({}),
+            ToolCallOptions {
+                cancel: Some(&cancel),
+                ..ToolCallOptions::default()
+            },
+        )
+        .await
+        .expect_err("pre-cancelled call on closed transport should abort");
+    assert!(
+        matches!(pre_cancelled, PluginError::Cancelled),
+        "got {pre_cancelled:?}"
+    );
+    assert_eq!(read_spawn_count(&count_file), "1");
 
     client.shutdown().await.expect("shutdown");
 }
@@ -2035,6 +2147,15 @@ async fn shutdown_prevents_subsequent_restart() {
         .await
         .expect_err("request after shutdown must fail");
     assert!(matches!(err, PluginError::Closed), "got {err:?}");
+
+    let reload_err = client
+        .reload()
+        .await
+        .expect_err("reload after shutdown must fail");
+    assert!(
+        matches!(reload_err, PluginError::Closed),
+        "got {reload_err:?}"
+    );
     assert_eq!(
         std::fs::read_to_string(&count_file).expect("read count"),
         "1"
