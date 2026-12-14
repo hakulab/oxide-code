@@ -15,14 +15,23 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
         return out;
     }
 
+    let total_cache_hit = format_cache_hit(
+        summary.cache_hit_pct,
+        summary.input_tokens,
+        summary.cache_read_tokens,
+        summary.cache_write_tokens,
+    );
     let total_cost = summary
         .cost_micros
         .map_or_else(|| "--".to_owned(), format_cost_usd);
     _ = writeln!(
         out,
-        "| Model | Turns | Input | Output | Cache Read | Cache Write | Est. Cost |"
+        "| Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |"
     );
-    _ = writeln!(out, "| --- | ---: | ---: | ---: | ---: | ---: | ---: |");
+    _ = writeln!(
+        out,
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |"
+    );
 
     for row in &summary.by_model {
         let model = &row.model;
@@ -31,12 +40,18 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
         let output = row.output_tokens;
         let cache_read = row.cache_read_tokens;
         let cache_write = row.cache_write_tokens;
+        let cache_hit = format_cache_hit(
+            row.cache_hit_pct,
+            row.input_tokens,
+            row.cache_read_tokens,
+            row.cache_write_tokens,
+        );
         let cost = row
             .cost_micros
             .map_or_else(|| "--".to_owned(), format_cost_usd);
         _ = writeln!(
             out,
-            "| `{model}` | {turns} | {input} | {output} | {cache_read} | {cache_write} | {cost} |"
+            "| `{model}` | {turns} | {input} | {output} | {cache_read} | {cache_write} | {cache_hit} | {cost} |"
         );
     }
 
@@ -47,10 +62,28 @@ pub fn format_usage_markdown(range: StatsRange, summary: &UsageSummary) -> Strin
     let cache_write = summary.cache_write_tokens;
     _ = writeln!(
         out,
-        "| **Total** | **{turns}** | **{input}** | **{output}** | **{cache_read}** | **{cache_write}** | **{total_cost}** |"
+        "| **Total** | **{turns}** | **{input}** | **{output}** | **{cache_read}** | **{cache_write}** | **{total_cache_hit}** | **{total_cost}** |"
     );
 
     out
+}
+
+fn format_cache_hit(
+    explicit_pct: Option<f64>,
+    input_tokens: u64,
+    cache_read_tokens: u64,
+    cache_write_tokens: u64,
+) -> String {
+    if cache_read_tokens == 0 {
+        return "--".to_owned();
+    }
+    let pct = explicit_pct.unwrap_or_else(|| {
+        let denom = input_tokens
+            .saturating_add(cache_read_tokens)
+            .saturating_add(cache_write_tokens);
+        (u64_to_f64(cache_read_tokens) / u64_to_f64(denom)) * 100.0
+    });
+    format_pct(pct)
 }
 
 pub(crate) fn format_cost_usd(cost_micros: i64) -> String {
@@ -150,11 +183,11 @@ mod tests {
             @"
         ## Usage Summary (Last 7 Days)
 
-        | Model | Turns | Input | Output | Cache Read | Cache Write | Est. Cost |
-        | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-        | `test-model` | 2 | 1000 | 500 | 3000 | 200 | $0.0125 |
-        | `test-model-alt` | 1 | 500 | 250 | 0 | 0 | -- |
-        | **Total** | **3** | **1500** | **750** | **3000** | **200** | **$0.0125** |
+        | Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |
+        | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+        | `test-model` | 2 | 1000 | 500 | 3000 | 200 | 71.4% | $0.0125 |
+        | `test-model-alt` | 1 | 500 | 250 | 0 | 0 | -- | -- |
+        | **Total** | **3** | **1500** | **750** | **3000** | **200** | **63.8%** | **$0.0125** |
         "
         );
     }

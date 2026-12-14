@@ -20,10 +20,11 @@ use std::time::{Duration, Instant};
 use ox_core::agent::{SteeringMessage, SteeringSender};
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
-use ox_core::compaction::{estimate_message_tokens, extract_prior_summary};
+use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract_prior_summary};
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
+use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -280,6 +281,12 @@ impl App {
         self.usage.auto_compact_threshold_pct = pct;
     }
 
+    /// Updates the effective auto-compaction threshold in tokens (`None` when disabled or window
+    /// unknown).
+    pub const fn set_compaction_threshold_tokens(&mut self, tokens: Option<u64>) {
+        self.usage.compaction_threshold_tokens = tokens;
+    }
+
     /// Updates estimated prompt and tool schema metadata reported in [`SessionContextSnapshot`].
     pub const fn set_context_metadata(
         &mut self,
@@ -288,8 +295,19 @@ impl App {
         tool_count: u64,
     ) {
         self.usage.system_tokens = system_tokens;
+        self.usage.instructions_tokens = system_tokens;
+        self.usage.skills_tokens = 0;
+        self.usage.mcp_index_tokens = 0;
         self.usage.tool_schema_tokens = tool_schema_tokens;
         self.usage.tool_count = tool_count;
+    }
+
+    /// Updates the per-source system prompt token breakdown reported in [`SessionContextSnapshot`].
+    pub const fn set_prompt_breakdown(&mut self, breakdown: PromptTokenBreakdown) {
+        self.usage.system_tokens = breakdown.total_tokens;
+        self.usage.instructions_tokens = breakdown.instructions_tokens;
+        self.usage.skills_tokens = breakdown.skills_tokens;
+        self.usage.mcp_index_tokens = breakdown.mcp_index_tokens;
     }
 
     /// Sets the [`StatusLineConfig`] controlling segment layout or external command replacement.
@@ -416,9 +434,16 @@ impl App {
             context_window: self.usage.context_window,
             latest_context_tokens: self.usage.latest_context_tokens,
             auto_compact_threshold_pct: self.usage.auto_compact_threshold_pct,
+            compaction_threshold_tokens: self.usage.compaction_threshold_tokens,
             system_tokens: self.usage.system_tokens,
+            instructions_tokens: self.usage.instructions_tokens,
+            skills_tokens: self.usage.skills_tokens,
+            mcp_index_tokens: self.usage.mcp_index_tokens,
             tool_schema_tokens: self.usage.tool_schema_tokens,
             tool_count: self.usage.tool_count,
+            session_input_tokens: self.usage.usage.input_tokens,
+            session_cache_read_tokens: self.usage.usage.cache_read_tokens,
+            session_cache_write_tokens: self.usage.usage.cache_write_tokens,
             ..SessionContextSnapshot::default()
         };
         accumulate_messages_into_snapshot(&self.transcript.messages, &mut snapshot);
@@ -1062,7 +1087,7 @@ fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut Sessio
         for block in &message.content {
             match block {
                 ContentBlock::Text { text } => {
-                    let tokens = (text.chars().count() as u64) / 4;
+                    let tokens = estimate_text_tokens(text);
                     match message.role {
                         Role::User => {
                             snapshot.user_tokens = snapshot.user_tokens.saturating_add(tokens);
@@ -1077,13 +1102,13 @@ fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut Sessio
                 ContentBlock::Reasoning { text, .. } => {
                     snapshot.reasoning_tokens = snapshot
                         .reasoning_tokens
-                        .saturating_add((text.chars().count() as u64) / 4);
+                        .saturating_add(estimate_text_tokens(text));
                 }
 
                 ContentBlock::RedactedReasoning { data } => {
                     snapshot.reasoning_tokens = snapshot
                         .reasoning_tokens
-                        .saturating_add((data.chars().count() as u64) / 4);
+                        .saturating_add(estimate_text_tokens(data));
                 }
 
                 ContentBlock::ToolCall {
@@ -1100,15 +1125,15 @@ fn accumulate_messages_into_snapshot(messages: &[Message], snapshot: &mut Sessio
                             loaded_deferred.insert(item);
                         }
                     }
-                    let chars = (name.chars().count() as u64)
-                        .saturating_add(arguments.to_string().chars().count() as u64);
-                    snapshot.assistant_tokens = snapshot.assistant_tokens.saturating_add(chars / 4);
+                    let tokens = estimate_text_tokens(name)
+                        .saturating_add(estimate_text_tokens(&arguments.to_string()));
+                    snapshot.assistant_tokens = snapshot.assistant_tokens.saturating_add(tokens);
                 }
 
                 ContentBlock::ToolResult {
                     call_id, content, ..
                 } => {
-                    let tokens = (content.chars().count() as u64) / 4;
+                    let tokens = estimate_text_tokens(content);
                     snapshot.tool_output_tokens =
                         snapshot.tool_output_tokens.saturating_add(tokens);
                     snapshot.tool_result_count = snapshot.tool_result_count.saturating_add(1);

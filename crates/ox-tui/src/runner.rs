@@ -22,10 +22,14 @@ use ox_core::agent::{
     SteeringSender,
 };
 use ox_core::client::Usage;
-use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::compaction::{
+    CompactionError, CompactionOutcome, CompactionTrigger, estimate_text_tokens,
+    estimate_tool_spec_tokens,
+};
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
-use ox_core::message::{Message, ToolSpec};
+use ox_core::message::Message;
 use ox_core::plugin::{PluginCommandOutput, PluginError, PluginHint};
+use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ox_core::subagent::{
@@ -150,6 +154,8 @@ trait RunnerHost<B: Backend> {
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
 
+    fn sync_context_metadata(&self, _app: &mut App) {}
+
     fn on_suspend(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
 
     fn on_resume(&mut self, terminal: &mut Terminal<B>) -> Result<()>;
@@ -267,6 +273,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
                 .await?;
             Ok((messages, outcome))
         })
+    }
+
+    fn sync_context_metadata(&self, app: &mut App) {
+        sync_agent_context_metadata(&self.agent, app);
     }
 
     fn on_suspend(&mut self, terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> Result<()> {
@@ -633,7 +643,7 @@ where
             }
 
             maybe_agent = next_agent_event(&mut active_turn.stream), if active_turn.stream.is_some() => {
-                let immediate = drain_agent_events(maybe_agent, app, &mut active_turn);
+                let immediate = drain_agent_events(maybe_agent, app, &mut active_turn, &host);
                 schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
             }
 
@@ -911,11 +921,13 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
 ///
 /// Returns `true` if any applied event requires an immediate redraw (turn completion, error, or
 /// stream EOF).
-fn drain_agent_events(
+fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
+    host: &H,
 ) -> bool {
+    let mut compacted = matches!(first, Some(AgentEvent::Compacted { .. }));
     let mut immediate = handle_agent_event(first, app, active_turn);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
         let Some(stream) = active_turn.stream.as_mut() else {
@@ -924,9 +936,15 @@ fn drain_agent_events(
         let Some(next) = stream.next().now_or_never() else {
             break;
         };
+        if matches!(next, Some(AgentEvent::Compacted { .. })) {
+            compacted = true;
+        }
         if handle_agent_event(next, app, active_turn) {
             immediate = true;
         }
+    }
+    if compacted {
+        host.sync_context_metadata(app);
     }
     immediate
 }
@@ -1183,10 +1201,19 @@ fn elapsed_model_turn_ms(model_turn_started_at: Option<Instant>, app: &App) -> O
 
 fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
     let config = agent.config();
-    let system_tokens = config
-        .system
-        .as_deref()
-        .map_or(0, |text| (text.chars().count() as u64) / 4);
+    let breakdown = if config.system.is_none() {
+        PromptTokenBreakdown::default()
+    } else if let Some(breakdown) = config.system_breakdown {
+        breakdown
+    } else {
+        let tokens = config.system.as_deref().map_or(0, estimate_text_tokens);
+        PromptTokenBreakdown {
+            instructions_tokens: tokens,
+            skills_tokens: 0,
+            mcp_index_tokens: 0,
+            total_tokens: tokens,
+        }
+    };
     let specs = agent.tools().specs();
     let tool_count = specs.len() as u64;
     let tool_schema_tokens: u64 = specs
@@ -1194,20 +1221,25 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
         .filter(|spec| !spec.deferred)
         .map(estimate_tool_spec_tokens)
         .sum();
-    app.set_context_metadata(system_tokens, tool_schema_tokens, tool_count);
+    app.set_context_metadata(breakdown.total_tokens, tool_schema_tokens, tool_count);
+    app.set_prompt_breakdown(breakdown);
     app.set_auto_compact_threshold_pct(
         config
             .compaction
             .enabled
             .then_some(config.compaction.auto_compact_pct),
     );
-}
-
-fn estimate_tool_spec_tokens(spec: &ToolSpec) -> u64 {
-    let chars = (spec.name.chars().count() as u64)
-        .saturating_add(spec.description.chars().count() as u64)
-        .saturating_add(spec.input_schema.to_string().chars().count() as u64);
-    chars / 4
+    app.set_compaction_threshold_tokens(
+        config
+            .compaction
+            .enabled
+            .then(|| {
+                config
+                    .context_window
+                    .map(|window| config.compaction.effective_threshold(window))
+            })
+            .flatten(),
+    );
 }
 
 fn record_turn_usage(

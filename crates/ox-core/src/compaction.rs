@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use crate::budget::{allocate_fair_budgets, truncate_chars_with_marker};
 use crate::config::CompactionConfig;
-use crate::message::{ContentBlock, Message, Role};
+use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::{CompactionRpcParams, PluginError, PluginManager};
 use crate::session::{SessionError, is_user_turn};
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillActivation, SkillRegistry, format_skill_block};
@@ -102,31 +102,66 @@ pub struct CompactionSummaryView {
     pub archived_seq_range: Option<(i64, i64)>,
 }
 
-/// Estimates the approximate token count of `message` using `chars / 4` plus a fixed allowance per
-/// attachment.
+/// Estimates the approximate token count of `text`.
+///
+/// Counts CJK, Hangul, Kana, and fullwidth characters at ~1 token per character and all other
+/// characters at ~4 characters per token.
+pub fn estimate_text_tokens(text: &str) -> u64 {
+    let (cjk, other) = count_token_chars(text);
+    cjk.saturating_add(other / 4)
+}
+
+/// Estimates the approximate token count of a [`ToolSpec`] across its name, description, and JSON
+/// input schema.
+pub fn estimate_tool_spec_tokens(spec: &ToolSpec) -> u64 {
+    let mut cjk: u64 = 0;
+    let mut other: u64 = 0;
+
+    for part in [
+        spec.name.as_str(),
+        spec.description.as_str(),
+        &spec.input_schema.to_string(),
+    ] {
+        let (part_cjk, part_other) = count_token_chars(part);
+        cjk = cjk.saturating_add(part_cjk);
+        other = other.saturating_add(part_other);
+    }
+
+    cjk.saturating_add(other / 4)
+}
+
+/// Estimates the approximate token count of `message` using CJK-aware character heuristics plus a
+/// fixed allowance per attachment.
 pub fn estimate_message_tokens(message: &Message) -> u64 {
-    let mut chars: u64 = 0;
+    let mut cjk: u64 = 0;
+    let mut other: u64 = 0;
     let mut attachment_tokens: u64 = 0;
+
+    let mut add_text = |text: &str| {
+        let (text_cjk, text_other) = count_token_chars(text);
+        cjk = cjk.saturating_add(text_cjk);
+        other = other.saturating_add(text_other);
+    };
 
     for block in &message.content {
         match block {
             ContentBlock::Text { text } | ContentBlock::Reasoning { text, .. } => {
-                chars = chars.saturating_add(text.chars().count() as u64);
+                add_text(text);
             }
 
             ContentBlock::RedactedReasoning { data } => {
-                chars = chars.saturating_add(data.chars().count() as u64);
+                add_text(data);
             }
 
             ContentBlock::ToolCall {
                 name, arguments, ..
             } => {
-                chars = chars.saturating_add(name.chars().count() as u64);
-                chars = chars.saturating_add(arguments.to_string().chars().count() as u64);
+                add_text(name);
+                add_text(&arguments.to_string());
             }
 
             ContentBlock::ToolResult { content, .. } => {
-                chars = chars.saturating_add(content.chars().count() as u64);
+                add_text(content);
             }
 
             ContentBlock::Attachment { .. } => {
@@ -135,7 +170,43 @@ pub fn estimate_message_tokens(message: &Message) -> u64 {
         }
     }
 
-    (chars / 4).saturating_add(attachment_tokens)
+    cjk.saturating_add(other / 4)
+        .saturating_add(attachment_tokens)
+}
+
+fn count_token_chars(text: &str) -> (u64, u64) {
+    let mut cjk: u64 = 0;
+    let mut other: u64 = 0;
+
+    for ch in text.chars() {
+        if is_cjk_or_fullwidth(ch) {
+            cjk = cjk.saturating_add(1);
+        } else {
+            other = other.saturating_add(1);
+        }
+    }
+
+    (cjk, other)
+}
+
+const fn is_cjk_or_fullwidth(c: char) -> bool {
+    if c.is_ascii() {
+        return false;
+    }
+
+    matches!(
+        c as u32,
+        0x1100..=0x11FF
+            | 0x2E80..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xA960..=0xA97F
+            | 0xAC00..=0xD7FF
+            | 0xF900..=0xFAFF
+            | 0xFE30..=0xFE4F
+            | 0xFF00..=0xFFEF
+            | 0x20000..=0x2FA1F
+            | 0x30000..=0x323AF
+    )
 }
 
 /// Finds the message index where compaction should split `messages` into

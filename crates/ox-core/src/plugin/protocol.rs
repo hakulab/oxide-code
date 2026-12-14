@@ -313,6 +313,7 @@ mod tests {
                 deferred_tools_loaded: 2,
                 tool_result_count: 5,
                 largest_tool_output: Some(("bash".into(), 1_400)),
+                ..SessionContextSnapshot::default()
             }),
             render: Some(json!({ "width": 100, "height": 24 })),
         };

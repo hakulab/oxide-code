@@ -655,4 +655,10 @@ struct AnthropicStreamError {
 }
 
 #[cfg(test)]
+pub(crate) fn serialize_request_json(req: &Request) -> Result<String, ClientError> {
+    let wire_req = AnthropicRequest::from_request(req)?;
+    serde_json::to_string(&wire_req).map_err(|err| ClientError::StreamParse(err.to_string()))
+}
+
+#[cfg(test)]
 mod tests;

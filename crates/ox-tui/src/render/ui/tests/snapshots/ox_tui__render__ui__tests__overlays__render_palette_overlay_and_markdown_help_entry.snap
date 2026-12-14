@@ -21,8 +21,8 @@ expression: "render_snapshot_matrix([(\"default\", default_screen),\n(\"empty_fi
 │    /clear         Clear transcript and conversation history                            │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                 │
 │    /compact       Compact conversation history ([focus])                               │
+│    /context       Show current context window token breakdown                          │
 │    /copy          Copy last assistant message or a code block to clipboard             │
-│    /export        Export conversation transcript to a Markdown file                    │
 ╰────────────────────────────────────────────────────────────────────────────────────────╯
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)

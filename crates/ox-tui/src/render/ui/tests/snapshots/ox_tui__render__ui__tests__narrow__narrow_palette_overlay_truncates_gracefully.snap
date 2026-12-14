@@ -17,8 +17,8 @@ commands).
 │    /clear        │
 │    /clear-screen │
 │    /compact      │
+│    /context      │
 │    /copy         │
-│    /export       │
 ╰──────────────────╯
 ────────────────────
 ❯ Ask anything...
@@ -39,8 +39,8 @@ begin (/help for commands).
 │    /clear         Clear transcript … │
 │    /clear-screen  Redraw screen and… │
 │    /compact       Compact conversat… │
+│    /context       Show current cont… │
 │    /copy          Copy last assista… │
-│    /export        Export conversati… │
 ╰──────────────────────────────────────╯
 ────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -61,8 +61,8 @@ Type a prompt below and press Enter to begin
 │    /clear         Clear transcript and conver… │
 │    /clear-screen  Redraw screen and hide earl… │
 │    /compact       Compact conversation histor… │
+│    /context       Show current context window… │
 │    /copy          Copy last assistant message… │
-│    /export        Export conversation transcr… │
 ╰────────────────────────────────────────────────╯
 ──────────────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -83,8 +83,8 @@ commands).
 │    /clear         Clear transcript and conversation his… │
 │    /clear-screen  Redraw screen and hide earlier turns … │
 │    /compact       Compact conversation history ([focus]) │
+│    /context       Show current context window token bre… │
 │    /copy          Copy last assistant message or a code… │
-│    /export        Export conversation transcript to a M… │
 ╰──────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -105,8 +105,8 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /clear         Clear transcript and conversation history                  │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)       │
 │    /compact       Compact conversation history ([focus])                     │
+│    /context       Show current context window token breakdown                │
 │    /copy          Copy last assistant message or a code block to clipboard   │
-│    /export        Export conversation transcript to a Markdown file          │
 ╰──────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)
@@ -127,8 +127,8 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /clear         Clear transcript and conversation history                                      │
 │    /clear-screen  Redraw screen and hide earlier turns (keeps history)                           │
 │    /compact       Compact conversation history ([focus])                                         │
+│    /context       Show current context window token breakdown                                    │
 │    /copy          Copy last assistant message or a code block to clipboard                       │
-│    /export        Export conversation transcript to a Markdown file                              │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ────────────────────────────────────────────────────────────────────────────────────────────────────
 ❯ Ask anything... (/help)

@@ -32,7 +32,7 @@ See [Commands] for slash command usage.
 
 Before summarizing, `ox` walks backward through the conversation to find a split index `(to_summarize, to_keep)`:
 
-- Each message is estimated at `chars / 4` tokens plus `256` tokens per attachment.
+- Each message is estimated at `1` token per CJK, Hangul, Kana, or fullwidth character and `chars / 4` tokens for all other characters, plus `256` tokens per attachment.
 - `ox` accumulates at least `keep_recent_tokens` of recent messages to keep verbatim.
 - The cut always snaps to a human user-turn boundary (`index > 0`), so `ToolCall` / `ToolResult` pairs are never split across the compaction boundary.
 

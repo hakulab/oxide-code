@@ -68,6 +68,7 @@ fn with_builtins_dispatches_stateless_commands_aliases_and_errors() {
                 "preserve error handling details".into(),
             ))),
         ),
+        ("/context", Some(CommandEffect::OpenContext)),
         ("/fork", Some(CommandEffect::Fork(None))),
         ("/fork 1", Some(CommandEffect::Fork(Some(1)))),
         (
@@ -479,6 +480,12 @@ async fn register_plugin_commands_registers_stats_and_protects_core_builtins() {
                 default_keybinding: None,
                 arguments: Vec::new(),
             },
+            PluginCommand {
+                name: "context".into(),
+                description: "Attempted context shadow".into(),
+                default_keybinding: None,
+                arguments: Vec::new(),
+            },
         ],
     )
     .await;
@@ -499,6 +506,10 @@ async fn register_plugin_commands_registers_stats_and_protects_core_builtins() {
         Some(CommandEffect::MarkdownMessage(_))
     ));
     assert_eq!(
+        registry.dispatch_stateless("/context"),
+        Some(CommandEffect::OpenContext)
+    );
+    assert_eq!(
         registry
             .specs()
             .into_iter()
@@ -511,6 +522,14 @@ async fn register_plugin_commands_registers_stats_and_protects_core_builtins() {
             .specs()
             .into_iter()
             .find(|spec| spec.name == "export")
+            .map(|spec| &spec.source),
+        Some(&CommandSource::BuiltIn)
+    );
+    assert_eq!(
+        registry
+            .specs()
+            .into_iter()
+            .find(|spec| spec.name == "context")
             .map(|spec| &spec.source),
         Some(&CommandSource::BuiltIn)
     );

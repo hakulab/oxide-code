@@ -447,6 +447,7 @@ mod tests {
             deferred_tools_loaded: 2,
             tool_result_count: 5,
             largest_tool_output: Some(("read".to_owned(), 1_400)),
+            ..SessionContextSnapshot::default()
         };
 
         let all_resp = client

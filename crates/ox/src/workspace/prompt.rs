@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ox_core::agent::SystemPromptRefresher;
-use ox_core::prompt::{AGENTS_FILENAME, PromptSection, SystemPromptBuilder, load_instructions};
+use ox_core::prompt::{
+    AGENTS_FILENAME, PromptSection, PromptTokenBreakdown, SystemPromptBuilder, load_instructions,
+};
 use ox_core::skills::SkillRegistry;
 use ox_core::trust::TrustDecision;
 use ox_sys::xdg;
@@ -92,13 +94,23 @@ fn assemble_skill_roots(
 
 pub(super) fn build_system_prompt_and_refresher(
     inputs: SystemPromptInputs,
-) -> (Option<String>, SystemPromptRefresher) {
-    let system = build_system_prompt(&inputs);
+) -> (
+    Option<String>,
+    Option<PromptTokenBreakdown>,
+    SystemPromptRefresher,
+) {
+    let (system, breakdown) = build_system_prompt_with_breakdown(&inputs);
     let refresher = Arc::new(move || build_system_prompt(&inputs));
-    (system, refresher)
+    (system, breakdown, refresher)
 }
 
 fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
+    build_system_prompt_with_breakdown(inputs).0
+}
+
+fn build_system_prompt_with_breakdown(
+    inputs: &SystemPromptInputs,
+) -> (Option<String>, Option<PromptTokenBreakdown>) {
     let mut builder = SystemPromptBuilder::new();
 
     let mut instruction_paths = inputs.instruction_files.clone();
@@ -177,9 +189,9 @@ fn build_system_prompt(inputs: &SystemPromptInputs) -> Option<String> {
 
     let rendered = builder.render();
     if rendered.is_empty() {
-        None
+        (None, None)
     } else {
-        Some(rendered)
+        (Some(rendered), Some(builder.token_breakdown()))
     }
 }
 

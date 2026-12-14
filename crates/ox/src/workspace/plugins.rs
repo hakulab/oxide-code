@@ -1195,7 +1195,7 @@ mod tests {
             PromptSection::new("static_sec", "Manifest fallback section"),
         ];
         let skills = discover_skills(dir.path(), TrustDecision::Untrusted, None, &[]);
-        let (untrusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
+        let (untrusted_prompt, _, _) = build_system_prompt_and_refresher(SystemPromptInputs {
             workdir: dir.path().to_path_buf(),
             trust: TrustDecision::Untrusted,
             model: None,
@@ -1210,7 +1210,7 @@ mod tests {
         assert!(untrusted_prompt.contains("Manifest fallback section"));
         assert!(!untrusted_prompt.contains("Workspace override"));
 
-        let (trusted_prompt, _) = build_system_prompt_and_refresher(SystemPromptInputs {
+        let (trusted_prompt, _, _) = build_system_prompt_and_refresher(SystemPromptInputs {
             workdir: dir.path().to_path_buf(),
             trust: TrustDecision::Allowed,
             model: None,

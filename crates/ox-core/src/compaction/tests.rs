@@ -9,9 +9,9 @@ use tempfile::tempdir;
 use super::{
     ATTACHMENT_TOKEN_ESTIMATE, CompactRequest, CompactionError, CompactionSummaryView,
     CompactionTrigger, MAX_PRESERVED_SKILLS_CHARS, SUMMARY_CLOSE_TAG, SUMMARY_OPEN_TAG,
-    attach_archive_pointer, compact_messages, estimate_message_tokens, extract_active_skills_block,
-    find_cut_point, format_active_skills_block_with_budget, parse_compaction_summary,
-    prune_deferred_tools,
+    attach_archive_pointer, compact_messages, estimate_message_tokens, estimate_text_tokens,
+    extract_active_skills_block, find_cut_point, format_active_skills_block_with_budget,
+    parse_compaction_summary, prune_deferred_tools,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -21,12 +21,46 @@ use crate::test_support::{ScriptedPlugin, ScriptedReply, StubTool, test_manifest
 use crate::tools::ToolRegistry;
 
 #[test]
-fn estimate_message_tokens_counts_chars_and_attachments() {
-    let msg = Message {
-        role: Role::User,
+fn estimate_text_and_message_tokens_handle_cjk_scripts_mixed_text_and_blocks() {
+    let text_cases = [
+        ("empty", "", 0),
+        ("short_ascii", "abc", 0),
+        ("pure_ascii", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", 10),
+        ("han", "你好世界", 4),
+        ("kana", "こんにちはカタカナ", 9),
+        ("hangul", "안녕하세요", 5),
+        ("fullwidth", "ＡＢＣ１２３！", 7),
+        ("cjk_ext_b_and_g", "\u{20000}\u{20001}\u{30000}", 3),
+        ("mixed_ascii_and_cjk", "hello 世界! 1234", 5),
+    ];
+
+    for (label, text, expected) in text_cases {
+        assert_eq!(estimate_text_tokens(text), expected, "case `{label}`");
+    }
+
+    let multi_block = Message {
+        role: Role::Assistant,
         content: vec![
             ContentBlock::Text {
-                text: "a".repeat(40),
+                text: "你好".into(),
+            },
+            ContentBlock::Reasoning {
+                text: "plan".into(),
+                signature: None,
+            },
+            ContentBlock::RedactedReasoning {
+                data: "data".into(),
+            },
+            ContentBlock::ToolCall {
+                id: "c1".into(),
+                name: "read".into(),
+                arguments: json!({ "q": "世界" }),
+                thought_signature: None,
+            },
+            ContentBlock::ToolResult {
+                call_id: "c1".into(),
+                content: "結果1234".into(),
+                is_error: false,
             },
             ContentBlock::Attachment {
                 media_type: "image/png".into(),
@@ -37,10 +71,39 @@ fn estimate_message_tokens_counts_chars_and_attachments() {
             },
         ],
     };
+
     assert_eq!(
-        estimate_message_tokens(&msg),
-        10 + ATTACHMENT_TOKEN_ESTIMATE
+        estimate_message_tokens(&multi_block),
+        6 + 24 / 4 + ATTACHMENT_TOKEN_ESTIMATE
     );
+}
+
+#[test]
+fn find_cut_point_triggers_earlier_for_cjk_than_equal_char_ascii() {
+    let cjk_chunk = "漢".repeat(30);
+    let ascii_chunk = "a".repeat(30);
+
+    let cjk_messages = vec![
+        Message::user(&cjk_chunk),
+        Message::assistant(&cjk_chunk),
+        Message::user(&cjk_chunk),
+        Message::assistant(&cjk_chunk),
+        Message::user(&cjk_chunk),
+        Message::assistant(&cjk_chunk),
+    ];
+    let ascii_messages = vec![
+        Message::user(&ascii_chunk),
+        Message::assistant(&ascii_chunk),
+        Message::user(&ascii_chunk),
+        Message::assistant(&ascii_chunk),
+        Message::user(&ascii_chunk),
+        Message::assistant(&ascii_chunk),
+    ];
+
+    assert_eq!(find_cut_point(&cjk_messages, 40), Some(4));
+    assert_eq!(find_cut_point(&ascii_messages, 40), None);
+    assert_eq!(find_cut_point(&cjk_messages, 25), Some(4));
+    assert_eq!(find_cut_point(&ascii_messages, 25), Some(2));
 }
 
 #[test]

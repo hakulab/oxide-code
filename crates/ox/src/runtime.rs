@@ -96,6 +96,7 @@ impl ResolvedRuntime {
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
             system: system.or_else(|| profile.and_then(|p| p.system_prompt.clone())),
+            system_breakdown: None,
             pinned_skills: profile.map(|p| p.skills.clone()).unwrap_or_default(),
             max_turns: max_turns
                 .or_else(|| profile.and_then(|p| p.max_turns))
