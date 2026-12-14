@@ -16,6 +16,7 @@ const OX_BIN: &str = env!("CARGO_BIN_EXE_ox");
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PTY_COLS: u16 = 120;
 const PTY_ROWS: u16 = 100;
+const END_SYNC_UPDATE: &[u8] = b"\x1b[?2026l";
 
 #[test]
 fn chat_tui_real_pty_smoke() {
@@ -53,11 +54,12 @@ fn chat_tui_real_pty_smoke() {
     pty.send(b"/context\r");
     pty.wait_for("Context Breakdown", WAIT_TIMEOUT);
     pty.wait_for("Free space", WAIT_TIMEOUT);
-    pty.wait_for("Total", WAIT_TIMEOUT);
+    let after_total = pty.wait_for("Total", WAIT_TIMEOUT);
+    pty.wait_for_frame_since(after_total, WAIT_TIMEOUT);
 
     let after_context = pty.output_len();
     pty.send(b"\x1b");
-    pty.wait_for_output_since(after_context, WAIT_TIMEOUT);
+    pty.wait_for_frame_since(after_context, WAIT_TIMEOUT);
 
     pty.send(b"/permissions\r");
     pty.wait_for("No tool permission allowlist rules.", WAIT_TIMEOUT);
@@ -113,12 +115,6 @@ fn write_offline_config(dir: &Path) -> PathBuf {
     "#};
     fs::write(&config_path, contents).expect("write offline test config");
     config_path
-}
-
-fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
 }
 
 #[derive(Default)]
@@ -193,13 +189,7 @@ impl PtySession {
         }
     }
 
-    fn send(&mut self, bytes: &[u8]) {
-        let writer = self.writer.as_mut().expect("PTY writer still open");
-        writer.write_all(bytes).expect("write to PTY master");
-        writer.flush().expect("flush PTY master");
-    }
-
-    fn wait_for(&self, needle: &str, timeout: Duration) {
+    fn wait_for(&self, needle: &str, timeout: Duration) -> usize {
         let deadline = Instant::now() + timeout;
         let (lock, cvar) = &*self.output;
         let mut buf = lock.lock().expect("lock PTY output buffer");
@@ -207,7 +197,8 @@ impl PtySession {
         loop {
             let stripped = strip_ansi(&buf.bytes);
             if stripped.contains(needle) {
-                return;
+                return rfind_bytes(&buf.bytes, needle.as_bytes())
+                    .map_or(buf.bytes.len(), |pos| pos + needle.len());
             }
             if buf.closed {
                 drop(buf);
@@ -226,17 +217,53 @@ impl PtySession {
         }
     }
 
+    fn send(&mut self, bytes: &[u8]) {
+        let writer = self.writer.as_mut().expect("PTY writer still open");
+        writer.write_all(bytes).expect("write to PTY master");
+        writer.flush().expect("flush PTY master");
+    }
+
+    fn wait_for_frame_since(&self, mark: usize, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let (lock, cvar) = &*self.output;
+        let mut buf = lock.lock().expect("lock PTY output buffer");
+
+        loop {
+            if buf.bytes.len() >= mark && contains_bytes(&buf.bytes[mark..], END_SYNC_UPDATE) {
+                return;
+            }
+            if buf.closed {
+                let stripped = strip_ansi(&buf.bytes);
+                drop(buf);
+                panic!(
+                    "PTY closed before completing synchronized frame past byte {mark}\n--- stripped output ---\n{stripped}"
+                );
+            }
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                let stripped = strip_ansi(&buf.bytes);
+                drop(buf);
+                panic!(
+                    "timed out after {timeout:?} waiting for synchronized frame past byte {mark}\n--- stripped output ---\n{stripped}"
+                );
+            };
+            let (guard, _) = cvar
+                .wait_timeout(buf, remaining)
+                .expect("wait on PTY output condvar");
+            buf = guard;
+        }
+    }
+
+    fn output_len(&self) -> usize {
+        let (lock, _) = &*self.output;
+        lock.lock().expect("lock PTY output buffer").bytes.len()
+    }
+
     fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
         let deadline = Instant::now() + timeout;
 
         loop {
             if let Some(status) = self.child.try_wait().expect("poll child exit status") {
-                self.exited = true;
-                self.writer.take();
-                self.master.take();
-                if let Some(handle) = self.reader.take() {
-                    _ = handle.join();
-                }
+                self.finish_after_exit();
                 return status;
             }
 
@@ -252,12 +279,7 @@ impl PtySession {
             if buf.closed {
                 drop(buf);
                 let status = self.child.wait().expect("wait for closed child");
-                self.exited = true;
-                self.writer.take();
-                self.master.take();
-                if let Some(handle) = self.reader.take() {
-                    _ = handle.join();
-                }
+                self.finish_after_exit();
                 return status;
             }
             _ = cvar
@@ -266,44 +288,18 @@ impl PtySession {
         }
     }
 
-    fn output_len(&self) -> usize {
-        let (lock, _) = &*self.output;
-        lock.lock().expect("lock PTY output buffer").bytes.len()
-    }
-
-    fn wait_for_output_since(&self, mark: usize, timeout: Duration) {
-        let deadline = Instant::now() + timeout;
-        let (lock, cvar) = &*self.output;
-        let mut buf = lock.lock().expect("lock PTY output buffer");
-
-        loop {
-            if buf.bytes.len() > mark {
-                return;
-            }
-            if buf.closed {
-                let stripped = strip_ansi(&buf.bytes);
-                drop(buf);
-                panic!(
-                    "PTY closed before producing output past byte {mark}\n--- stripped output ---\n{stripped}"
-                );
-            }
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                let stripped = strip_ansi(&buf.bytes);
-                drop(buf);
-                panic!(
-                    "timed out after {timeout:?} waiting for output past byte {mark}\n--- stripped output ---\n{stripped}"
-                );
-            };
-            let (guard, _) = cvar
-                .wait_timeout(buf, remaining)
-                .expect("wait on PTY output condvar");
-            buf = guard;
-        }
-    }
-
     fn raw_output(&self) -> Vec<u8> {
         let (lock, _) = &*self.output;
         lock.lock().expect("lock PTY output buffer").bytes.clone()
+    }
+
+    fn finish_after_exit(&mut self) {
+        self.exited = true;
+        self.writer.take();
+        self.master.take();
+        if let Some(handle) = self.reader.take() {
+            _ = handle.join();
+        }
     }
 }
 
@@ -373,4 +369,16 @@ fn strip_ansi(bytes: &[u8]) -> String {
     }
 
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
+}
+
+fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .rposition(|window| window == needle)
 }

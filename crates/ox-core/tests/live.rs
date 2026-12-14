@@ -261,6 +261,7 @@ fn load_live_target() -> LiveTarget {
 
     let model_key = std::env::var("OX_LIVE_MODEL")
         .ok()
+        .filter(|value| !value.is_empty())
         .or_else(|| config.default_model.clone())
         .expect("set OX_LIVE_MODEL or default_model in OX_LIVE_CONFIG");
 

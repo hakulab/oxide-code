@@ -17,12 +17,12 @@ fn live_cli_run_text_completion() {
 
     let output = run_ox(&target, tmp.path(), &[], "Reply with exactly: pong");
 
+    let status = output.status;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "ox run failed with {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
+        status.success(),
+        "ox run failed with {status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stdout.to_lowercase().contains("pong"),
@@ -58,12 +58,12 @@ fn live_cli_run_tool_call_roundtrip() {
         "Call the load_skill tool with name 'live-probe' and reply with the exact token inside it.",
     );
 
+    let status = output.status;
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        output.status.success(),
-        "ox run failed with {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
-        output.status
+        status.success(),
+        "ox run failed with {status:?}\nstdout:\n{stdout}\nstderr:\n{stderr}"
     );
     assert!(
         stderr.contains("[tool] load_skill"),
