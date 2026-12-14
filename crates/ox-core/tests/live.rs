@@ -1,12 +1,13 @@
 //! Opt-in live integration tests against a real LLM provider endpoint.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use futures_util::StreamExt as _;
 use ox_core::client::anthropic::AnthropicWire;
 use ox_core::client::google::GoogleWire;
 use ox_core::client::openai::OpenAiWire;
-use ox_core::client::{EventStream, Request, ResponseEvent, Wire};
+use ox_core::client::{EventStream, Request, ResponseEvent, Usage, Wire};
 use ox_core::config::{Config, ProviderWire};
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 use serde_json::json;
@@ -184,6 +185,66 @@ async fn live_streaming_cancellation() {
     drop(stream);
 }
 
+#[tokio::test]
+#[ignore = "requires live provider config (OX_LIVE_CONFIG)"]
+async fn live_usage_and_prompt_cache() {
+    let target = load_live_target();
+    let system_prompt = build_cacheable_system_prompt();
+
+    let turn1 = Request {
+        model: target.model.clone(),
+        system: Some(system_prompt.clone()),
+        messages: vec![Message::user("Reply with exactly: one")],
+        tools: Vec::new(),
+        max_output_tokens: Some(128),
+        reasoning_effort: None,
+    };
+    let stream1 = target.wire.stream(turn1).await.expect("turn 1 should open");
+    let (reply1, usage1) = collect_response_with_usage(stream1, "turn 1").await;
+
+    assert!(
+        usage1.input_tokens > 0 && usage1.output_tokens > 0,
+        "expected positive input and output tokens on turn 1, got {usage1:?}"
+    );
+    println!(
+        "turn 1 usage: input={} output={} cache_read={} cache_write={}",
+        usage1.input_tokens,
+        usage1.output_tokens,
+        usage1.cache_read_tokens,
+        usage1.cache_write_tokens
+    );
+
+    let turn2 = Request {
+        model: target.model,
+        system: Some(system_prompt),
+        messages: vec![
+            Message::user("Reply with exactly: one"),
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentBlock::Text { text: reply1 }],
+            },
+            Message::user("Reply with exactly: two"),
+        ],
+        tools: Vec::new(),
+        max_output_tokens: Some(128),
+        reasoning_effort: None,
+    };
+    let stream2 = target.wire.stream(turn2).await.expect("turn 2 should open");
+    let (_reply2, usage2) = collect_response_with_usage(stream2, "turn 2").await;
+
+    assert!(
+        usage2.input_tokens > 0 && usage2.output_tokens > 0,
+        "expected positive input and output tokens on turn 2, got {usage2:?}"
+    );
+    println!(
+        "turn 2 usage: input={} output={} cache_read={} cache_write={}",
+        usage2.input_tokens,
+        usage2.output_tokens,
+        usage2.cache_read_tokens,
+        usage2.cache_write_tokens
+    );
+}
+
 struct LiveTarget {
     wire: Box<dyn Wire>,
     model: String,
@@ -200,6 +261,7 @@ fn load_live_target() -> LiveTarget {
 
     let model_key = std::env::var("OX_LIVE_MODEL")
         .ok()
+        .filter(|value| !value.is_empty())
         .or_else(|| config.default_model.clone())
         .expect("set OX_LIVE_MODEL or default_model in OX_LIVE_CONFIG");
 
@@ -233,23 +295,44 @@ fn load_live_target() -> LiveTarget {
     }
 }
 
-async fn collect_text_response(mut stream: EventStream, label: &str) -> String {
+fn build_cacheable_system_prompt() -> String {
+    let mut prompt = String::from(
+        "You are a concise assistant participating in a prompt-cache and token-usage smoke test. \
+         Follow user instructions exactly.\n\nReference handbook:\n",
+    );
+    for idx in 1..=70 {
+        _ = writeln!(
+            prompt,
+            "Section {idx:02}: When handling workspace automation, keep state deterministic, \
+             validate inputs before mutating files, and report concise outcomes without extraneous \
+             commentary or formatting."
+        );
+    }
+    prompt
+}
+
+async fn collect_text_response(stream: EventStream, label: &str) -> String {
+    collect_response_with_usage(stream, label).await.0
+}
+
+async fn collect_response_with_usage(mut stream: EventStream, label: &str) -> (String, Usage) {
     let mut text = String::new();
+    let mut usage = Usage::default();
     let mut done = false;
 
     while let Some(event) = stream.next().await {
         match event.unwrap_or_else(|err| panic!("{label} event should succeed: {err}")) {
             ResponseEvent::TextDelta(chunk) => text.push_str(&chunk),
+            ResponseEvent::Usage(u) => usage += u,
             ResponseEvent::Done(_) => done = true,
             ResponseEvent::ReasoningDelta { .. }
             | ResponseEvent::RedactedReasoning(_)
-            | ResponseEvent::ToolCall { .. }
-            | ResponseEvent::Usage(_) => {}
+            | ResponseEvent::ToolCall { .. } => {}
         }
     }
 
     assert!(done, "{label} should emit Done");
-    text
+    (text, usage)
 }
 
 fn push_coalesced_event(

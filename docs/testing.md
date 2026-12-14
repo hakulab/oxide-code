@@ -8,8 +8,8 @@ description: Three-layer test pyramid covering unit, integration, and live provi
 ## Test Layers
 
 - **Layer 1 (Unit)**: in-module `#[cfg(test)]` tests covering pure logic, parsers, SQLite stores, `Agent` and `PluginClient` protocol edge cases with scripted doubles, `ox-acp` stdio framing, and `ox-tui` / `ox-tui-svg` rendering.
-- **Layer 2 (Offline integration)**: `tests/*.rs` suites running with zero external network access to exercise CLI binaries, real POSIX child processes, wire serialization against local `wiremock` servers, and repository guardrails (model names, skills, and TUI preview parity).
-- **Layer 3 (Opt-in live smoke)**: `#[ignore]` integration tests in `crates/ox-core/tests/live.rs` verifying real LLM provider wire contracts.
+- **Layer 2 (Offline integration)**: `tests/*.rs` suites running with zero external network access to exercise CLI binaries, real POSIX child processes, real-PTY interactive TUI smoke flows (`crates/ox/tests/cli_tui_pty.rs`), wire serialization against local `wiremock` servers, and repository guardrails (model names, skills, and TUI preview parity).
+- **Layer 3 (Opt-in live smoke)**: `#[ignore]` integration tests in `crates/ox-core/tests/live.rs` and `crates/ox/tests/live_cli.rs` verifying real LLM provider wire contracts and end-to-end `ox run` execution.
 
 Run Layers 1 and 2 together across all workspace crates:
 
@@ -27,10 +27,11 @@ Formatted text, tool output contracts, terminal frames, and SVG outputs use [`in
 
 ## Opt-in Live Smoke Tests
 
-Run `crates/ox-core/tests/live.rs` with a local TOML configuration file (any valid `ox` config, never committed to the repository):
+Run `crates/ox-core/tests/live.rs` (provider wire contracts, usage, and prompt caching) or `crates/ox/tests/live_cli.rs` (end-to-end `ox run` text and tool-call roundtrips) with a local TOML configuration file (any valid `ox` config, never committed to the repository):
 
 ```bash
 OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignored --nocapture
+OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox --test live_cli -- --ignored --nocapture
 ```
 
 - `OX_LIVE_CONFIG` (required): path to the TOML configuration file defining providers and models.
