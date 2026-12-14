@@ -11,247 +11,6 @@ use tokio::io::{BufReader, duplex};
 use super::{request_host_complete, serve};
 use crate::protocol::HostCompleteParams as WireHostCompleteParams;
 
-async fn read_json<T: serde::de::DeserializeOwned>(
-    reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
-) -> T {
-    let line = read_line(reader)
-        .await
-        .expect("read line should succeed")
-        .expect("line should be present");
-    serde_json::from_str(&line).expect("payload should deserialize")
-}
-
-async fn spawn_initialized_plugin(
-    max_tokens: Option<u32>,
-) -> (
-    tokio::io::WriteHalf<tokio::io::DuplexStream>,
-    BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-    tokio::task::JoinHandle<anyhow::Result<()>>,
-) {
-    let (client_io, server_io) = duplex(16 * 1024);
-    let (server_rx, server_tx) = tokio::io::split(server_io);
-    let (client_rx, mut client_tx) = tokio::io::split(client_io);
-    let mut client_rx = BufReader::new(client_rx);
-
-    let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
-
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            1,
-            "initialize",
-            json!({
-                "protocol_version": 1,
-                "config": { "max_tokens": max_tokens }
-            }),
-        ),
-    )
-    .await
-    .expect("write initialize should succeed");
-    let init_resp: Response = read_json(&mut client_rx).await;
-    let manifest: PluginManifest =
-        serde_json::from_value(init_resp.result.expect("initialize should succeed"))
-            .expect("manifest should deserialize");
-    assert_eq!(manifest.name, "ox-plugin-compaction");
-    assert!(manifest.compaction);
-
-    (client_tx, client_rx, server)
-}
-
-async fn shutdown_plugin(
-    client_tx: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
-    client_rx: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
-    server: tokio::task::JoinHandle<anyhow::Result<()>>,
-) {
-    write_message(client_tx, &Request::new(99, "shutdown", json!({})))
-        .await
-        .expect("write shutdown should succeed");
-    let shutdown_resp: Response = read_json(client_rx).await;
-    assert!(shutdown_resp.error.is_none());
-
-    server
-        .await
-        .expect("server task should join")
-        .expect("server should exit cleanly");
-}
-
-struct CompactionServeCase {
-    name: &'static str,
-    max_tokens: Option<u32>,
-    req_id: u64,
-    params: CompactionRpcParams,
-    sys_needle: &'static str,
-    prompt_needles: &'static [&'static str],
-    model_reply: &'static str,
-    expected_summary: &'static str,
-}
-
-async fn run_compaction_serve_case(case: CompactionServeCase) {
-    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(case.max_tokens).await;
-
-    write_message(
-        &mut client_tx,
-        &Request::new(
-            case.req_id,
-            "compaction/compact",
-            serde_json::to_value(&case.params).expect("params should serialize"),
-        ),
-    )
-    .await
-    .expect("write compaction request should succeed");
-
-    let host_req: Request = read_json(&mut client_rx).await;
-    assert_eq!(
-        host_req.method, HOST_METHOD_COMPLETE,
-        "case `{}`",
-        case.name
-    );
-    let complete_params: HostCompleteParams =
-        serde_json::from_value(host_req.params.expect("host/complete params should exist"))
-            .expect("host/complete params should deserialize");
-    assert_eq!(
-        complete_params.max_tokens, case.max_tokens,
-        "case `{}`",
-        case.name
-    );
-    assert!(
-        complete_params
-            .system
-            .as_deref()
-            .expect("system prompt should be set")
-            .contains(case.sys_needle),
-        "case `{}` system prompt missing `{}`",
-        case.name,
-        case.sys_needle
-    );
-    for needle in case.prompt_needles {
-        assert!(
-            complete_params.prompt.contains(needle),
-            "case `{}` prompt missing `{needle}`",
-            case.name
-        );
-    }
-
-    let host_resp = Response::ok(
-        host_req.id.expect("host request should have id"),
-        serde_json::to_value(HostCompleteResult {
-            content: case.model_reply.to_owned(),
-        })
-        .expect("result should serialize"),
-    );
-    write_message(&mut client_tx, &host_resp)
-        .await
-        .expect("write host/complete response should succeed");
-
-    let compact_resp: Response = read_json(&mut client_rx).await;
-    let compact_result: CompactionRpcResult =
-        serde_json::from_value(compact_resp.result.expect("compaction should succeed"))
-            .expect("compaction result should deserialize");
-    assert_eq!(
-        compact_result.summary, case.expected_summary,
-        "case `{}`",
-        case.name
-    );
-
-    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
-}
-
-fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> CompactionRpcParams {
-    CompactionRpcParams {
-        messages,
-        previous_summary: None,
-        focus: None,
-        hook_guidance: None,
-        trigger: trigger.to_owned(),
-        model: "test-model".to_owned(),
-        cwd: None,
-        prompt_file: None,
-        prompt_override: None,
-        prompt_append: None,
-        active_skills: None,
-        subagent_outputs: None,
-    }
-}
-
-fn initial_compaction_case() -> CompactionServeCase {
-    CompactionServeCase {
-        name: "initial",
-        max_tokens: Some(2048),
-        req_id: 2,
-        params: CompactionRpcParams {
-            focus: Some("Keep file paths".to_owned()),
-            prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
-            active_skills: Some(
-                indoc! {r#"
-                    <active-skills>
-                    <skill name="rust">
-                    Use indoc.
-                    </skill>
-                    </active-skills>"#
-                }
-                .to_owned(),
-            ),
-            subagent_outputs: Some(
-                indoc! {r#"
-                    <subagent-outputs>
-                    <subagent profile="reviewer" task="Check stats">
-                    Looks good.
-                    </subagent>
-                    </subagent-outputs>"#
-                }
-                .to_owned(),
-            ),
-            ..sample_compaction_params(
-                vec![
-                    Message::user("Implement stats plugin"),
-                    Message {
-                        role: Role::Assistant,
-                        content: vec![
-                            ContentBlock::Text {
-                                text: "Created ox-plugin-stats.".to_owned(),
-                            },
-                            ContentBlock::ToolCall {
-                                id: "c1".to_owned(),
-                                name: "write".to_owned(),
-                                arguments: json!({
-                                    "path": "plugins/ox-plugin-stats/src/lib.rs"
-                                }),
-                                thought_signature: None,
-                            },
-                        ],
-                    },
-                ],
-                "manual",
-            )
-        },
-        sys_needle: "Preserve subagent findings for test-model.",
-        prompt_needles: &["Implement stats plugin", "Keep file paths"],
-        model_reply: "## Goal\nImplement stats plugin.",
-        expected_summary: indoc! {r#"
-            <compaction-summary>
-            ## Goal
-            Implement stats plugin.
-
-            <modified-files>
-            plugins/ox-plugin-stats/src/lib.rs
-            </modified-files>
-
-            <active-skills>
-            <skill name="rust">
-            Use indoc.
-            </skill>
-            </active-skills>
-
-            <subagent-outputs>
-            <subagent profile="reviewer" task="Check stats">
-            Looks good.
-            </subagent>
-            </subagent-outputs>
-            </compaction-summary>"#
-        },
-    }
-}
-
 #[tokio::test]
 async fn serve_handles_initial_incremental_and_empty_compaction() {
     let cases = [
@@ -261,13 +20,22 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             max_tokens: None,
             req_id: 3,
             params: CompactionRpcParams {
-                previous_summary: Some("## Goal\nImplement stats plugin.".to_owned()),
+                previous_summary: Some(
+                    indoc! {"
+                        ## Goal
+                        Implement stats plugin."
+                    }
+                    .to_owned(),
+                ),
                 hook_guidance: Some("Preserve test names".to_owned()),
                 ..sample_compaction_params(vec![Message::user("Add tests")], "auto")
             },
             sys_needle: "updating an existing compaction summary",
             prompt_needles: &["Preserve test names"],
-            model_reply: "## Goal\nUpdated summary.",
+            model_reply: indoc! {"
+                ## Goal
+                Updated summary."
+            },
             expected_summary: indoc! {"
                 <compaction-summary>
                 ## Goal
@@ -417,4 +185,248 @@ async fn request_host_complete_errors_on_eof_missing_and_malformed_result() {
             err.message
         );
     }
+}
+
+struct CompactionServeCase {
+    name: &'static str,
+    max_tokens: Option<u32>,
+    req_id: u64,
+    params: CompactionRpcParams,
+    sys_needle: &'static str,
+    prompt_needles: &'static [&'static str],
+    model_reply: &'static str,
+    expected_summary: &'static str,
+}
+
+fn initial_compaction_case() -> CompactionServeCase {
+    CompactionServeCase {
+        name: "initial",
+        max_tokens: Some(2048),
+        req_id: 2,
+        params: CompactionRpcParams {
+            focus: Some("Keep file paths".to_owned()),
+            prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
+            active_skills: Some(
+                indoc! {r#"
+                    <active-skills>
+                    <skill name="rust">
+                    Use indoc.
+                    </skill>
+                    </active-skills>"#
+                }
+                .to_owned(),
+            ),
+            subagent_outputs: Some(
+                indoc! {r#"
+                    <subagent-outputs>
+                    <subagent profile="reviewer" task="Check stats">
+                    Looks good.
+                    </subagent>
+                    </subagent-outputs>"#
+                }
+                .to_owned(),
+            ),
+            ..sample_compaction_params(
+                vec![
+                    Message::user("Implement stats plugin"),
+                    Message {
+                        role: Role::Assistant,
+                        content: vec![
+                            ContentBlock::Text {
+                                text: "Created ox-plugin-stats.".to_owned(),
+                            },
+                            ContentBlock::ToolCall {
+                                id: "c1".to_owned(),
+                                name: "write".to_owned(),
+                                arguments: json!({
+                                    "path": "plugins/ox-plugin-stats/src/lib.rs"
+                                }),
+                                thought_signature: None,
+                            },
+                        ],
+                    },
+                ],
+                "manual",
+            )
+        },
+        sys_needle: "Preserve subagent findings for test-model.",
+        prompt_needles: &["Implement stats plugin", "Keep file paths"],
+        model_reply: indoc! {"
+            ## Goal
+            Implement stats plugin."
+        },
+        expected_summary: indoc! {r#"
+            <compaction-summary>
+            ## Goal
+            Implement stats plugin.
+
+            <modified-files>
+            plugins/ox-plugin-stats/src/lib.rs
+            </modified-files>
+
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>
+
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Check stats">
+            Looks good.
+            </subagent>
+            </subagent-outputs>
+            </compaction-summary>"#
+        },
+    }
+}
+
+fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> CompactionRpcParams {
+    CompactionRpcParams {
+        messages,
+        previous_summary: None,
+        focus: None,
+        hook_guidance: None,
+        trigger: trigger.to_owned(),
+        model: "test-model".to_owned(),
+        cwd: None,
+        prompt_file: None,
+        prompt_override: None,
+        prompt_append: None,
+        active_skills: None,
+        subagent_outputs: None,
+    }
+}
+
+async fn run_compaction_serve_case(case: CompactionServeCase) {
+    let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(case.max_tokens).await;
+
+    write_message(
+        &mut client_tx,
+        &Request::new(
+            case.req_id,
+            "compaction/compact",
+            serde_json::to_value(&case.params).expect("params should serialize"),
+        ),
+    )
+    .await
+    .expect("write compaction request should succeed");
+
+    let host_req: Request = read_json(&mut client_rx).await;
+    assert_eq!(
+        host_req.method, HOST_METHOD_COMPLETE,
+        "case `{}`",
+        case.name
+    );
+    let complete_params: HostCompleteParams =
+        serde_json::from_value(host_req.params.expect("host/complete params should exist"))
+            .expect("host/complete params should deserialize");
+    assert_eq!(
+        complete_params.max_tokens, case.max_tokens,
+        "case `{}`",
+        case.name
+    );
+    assert!(
+        complete_params
+            .system
+            .as_deref()
+            .expect("system prompt should be set")
+            .contains(case.sys_needle),
+        "case `{}` system prompt missing `{}`",
+        case.name,
+        case.sys_needle
+    );
+    for needle in case.prompt_needles {
+        assert!(
+            complete_params.prompt.contains(needle),
+            "case `{}` prompt missing `{needle}`",
+            case.name
+        );
+    }
+
+    let host_resp = Response::ok(
+        host_req.id.expect("host request should have id"),
+        serde_json::to_value(HostCompleteResult {
+            content: case.model_reply.to_owned(),
+        })
+        .expect("result should serialize"),
+    );
+    write_message(&mut client_tx, &host_resp)
+        .await
+        .expect("write host/complete response should succeed");
+
+    let compact_resp: Response = read_json(&mut client_rx).await;
+    let compact_result: CompactionRpcResult =
+        serde_json::from_value(compact_resp.result.expect("compaction should succeed"))
+            .expect("compaction result should deserialize");
+    assert_eq!(
+        compact_result.summary, case.expected_summary,
+        "case `{}`",
+        case.name
+    );
+
+    shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
+}
+
+async fn spawn_initialized_plugin(
+    max_tokens: Option<u32>,
+) -> (
+    tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    let (client_io, server_io) = duplex(16 * 1024);
+    let (server_rx, server_tx) = tokio::io::split(server_io);
+    let (client_rx, mut client_tx) = tokio::io::split(client_io);
+    let mut client_rx = BufReader::new(client_rx);
+
+    let server = tokio::spawn(async move { serve(server_rx, server_tx).await });
+
+    write_message(
+        &mut client_tx,
+        &Request::new(
+            1,
+            "initialize",
+            json!({
+                "protocol_version": 1,
+                "config": { "max_tokens": max_tokens }
+            }),
+        ),
+    )
+    .await
+    .expect("write initialize should succeed");
+    let init_resp: Response = read_json(&mut client_rx).await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.result.expect("initialize should succeed"))
+            .expect("manifest should deserialize");
+    assert_eq!(manifest.name, "ox-plugin-compaction");
+    assert!(manifest.compaction);
+
+    (client_tx, client_rx, server)
+}
+
+async fn shutdown_plugin(
+    client_tx: &mut tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    client_rx: &mut BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    server: tokio::task::JoinHandle<anyhow::Result<()>>,
+) {
+    write_message(client_tx, &Request::new(99, "shutdown", json!({})))
+        .await
+        .expect("write shutdown should succeed");
+    let shutdown_resp: Response = read_json(client_rx).await;
+    assert!(shutdown_resp.error.is_none());
+
+    server
+        .await
+        .expect("server task should join")
+        .expect("server should exit cleanly");
+}
+
+async fn read_json<T: serde::de::DeserializeOwned>(
+    reader: &mut BufReader<impl tokio::io::AsyncRead + Unpin>,
+) -> T {
+    let line = read_line(reader)
+        .await
+        .expect("read line should succeed")
+        .expect("line should be present");
+    serde_json::from_str(&line).expect("payload should deserialize")
 }

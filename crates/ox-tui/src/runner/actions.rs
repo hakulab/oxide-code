@@ -216,21 +216,20 @@ async fn handle_list_peers(app: &mut App) {
         }
         lines.push("**Live ox sessions**".to_owned());
         for session in &peer_list.sessions {
-            let repo = session
-                .repo_name()
-                .map(|name| format!("repo `{name}`, "))
-                .unwrap_or_default();
+            let mut details = Vec::new();
+            if let Some(name) = session.repo_name() {
+                details.push(format!("repo `{name}`"));
+            }
+            details.push(format!("cwd `{}`", session.cwd.display()));
+            details.push(format!("pid {}", session.pid));
+            let details = details.join(", ");
+            let peer_id = session.peer_id();
             let title = session
                 .title
                 .as_deref()
                 .map(|title| format!(" ({title})"))
                 .unwrap_or_default();
-            lines.push(format!(
-                "- `{}` ({repo}cwd `{}`, pid {}){title}",
-                session.peer_id(),
-                session.cwd.display(),
-                session.pid
-            ));
+            lines.push(format!("- `{peer_id}` ({details}){title}"));
         }
     }
     app.push_markdown_message(lines.join("\n"));
@@ -916,9 +915,9 @@ pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOu
             .collect::<Vec<_>>()
             .join("; ");
         let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+        let failed_count = failed.len();
         app.push_system_message(format!(
-            "Reloaded {reloaded} {noun}; {} failed ({details}).",
-            failed.len()
+            "Reloaded {reloaded} {noun}, {failed_count} failed ({details})."
         ));
     }
 }

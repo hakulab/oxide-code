@@ -169,7 +169,7 @@ fn parse_placeholder(rest: &str) -> Option<(&str, usize)> {
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
+    use indoc::{formatdoc, indoc};
     use tempfile::tempdir;
 
     use super::{render_template, resolve_compaction_prompt};
@@ -245,6 +245,8 @@ mod tests {
     #[test]
     fn resolve_compaction_prompt_appends_rendered_prompt_append() {
         let dir = tempdir().expect("create tempdir");
+        let cwd = dir.path().display();
+
         let appended = resolve_compaction_prompt(
             Some(dir.path()),
             Some("test-model"),
@@ -254,12 +256,14 @@ mod tests {
             false,
         )
         .expect("append prompt");
+
         assert_eq!(
             appended,
-            format!(
-                "base prompt\n\nKeep notes for test-model in {}.",
-                dir.path().display()
-            )
+            formatdoc! {"
+                base prompt
+
+                Keep notes for test-model in {cwd}."
+            }
         );
 
         let blank_append = resolve_compaction_prompt(
@@ -271,6 +275,7 @@ mod tests {
             false,
         )
         .expect("blank append ignored");
+
         assert_eq!(blank_append, "base prompt");
     }
 

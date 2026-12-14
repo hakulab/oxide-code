@@ -437,7 +437,12 @@ mod tests {
             </subagent-outputs>"#
         };
 
-        let wrapped = wrap_summary("## Goal\nShip it.", &files, Some(skills), Some(subagents));
+        let body = indoc! {"
+            ## Goal
+            Ship it."
+        };
+        let wrapped = wrap_summary(body, &files, Some(skills), Some(subagents));
+
         assert_eq!(
             wrapped,
             formatdoc! {r#"

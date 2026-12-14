@@ -189,76 +189,6 @@ fn register_alias_and_aliases_for_resolve_custom_and_help_aliases() {
     );
 }
 
-fn write_test_skill(root: &Path, dir: &str, content: &str) {
-    let skill_dir = root.join(dir);
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
-}
-
-fn write_sample_skills(root: &Path) {
-    for (dir, content) in [
-        (
-            "review",
-            indoc! {"
-                ---
-                name: review
-                description: Review changes for correctness
-                ---
-
-                Inspect all modified files carefully.
-            "},
-        ),
-        (
-            "always-on",
-            indoc! {"
-                ---
-                name: always-on
-                description: Always active skill
-                activation: always
-                ---
-
-                Always active body.
-            "},
-        ),
-        (
-            "hidden",
-            indoc! {"
-                ---
-                name: hidden
-                description: Hidden on-demand skill
-                user-invocable: false
-                ---
-
-                Hidden body.
-            "},
-        ),
-        (
-            "help",
-            indoc! {"
-                ---
-                name: help
-                description: Collides with built-in command
-                ---
-
-                Shadowed body.
-            "},
-        ),
-        (
-            "exit",
-            indoc! {"
-                ---
-                name: exit
-                description: Collides with built-in alias
-                ---
-
-                Shadowed alias body.
-            "},
-        ),
-    ] {
-        write_test_skill(root, dir, content);
-    }
-}
-
 #[test]
 fn register_skills_exposes_user_invocable_skills_skips_collisions_and_formats_prompts() {
     let temp = TempDir::new().expect("tempdir");
@@ -765,10 +695,9 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
     }
 
     let dir = TempDir::new().expect("tempdir");
-    let skill_dir = dir.path().join("review");
-    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
-    std::fs::write(
-        skill_dir.join(SKILL_FILENAME),
+    write_test_skill(
+        dir.path(),
+        "review",
         indoc! {"
             ---
             name: review
@@ -777,8 +706,7 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
             ---
             Review carefully.
         "},
-    )
-    .expect("write skill");
+    );
     let skills = Arc::new(SkillRegistry::discover(&[dir.path().to_path_buf()]));
     assert_eq!(registry.register_skills(&skills), 1);
 
@@ -824,4 +752,74 @@ async fn plugin_reload_builtin_and_clear_plugin_commands_restores_skills() {
             args: String::new(),
         })
     );
+}
+
+fn write_sample_skills(root: &Path) {
+    for (dir, content) in [
+        (
+            "review",
+            indoc! {"
+                ---
+                name: review
+                description: Review changes for correctness
+                ---
+
+                Inspect all modified files carefully.
+            "},
+        ),
+        (
+            "always-on",
+            indoc! {"
+                ---
+                name: always-on
+                description: Always active skill
+                activation: always
+                ---
+
+                Always active body.
+            "},
+        ),
+        (
+            "hidden",
+            indoc! {"
+                ---
+                name: hidden
+                description: Hidden on-demand skill
+                user-invocable: false
+                ---
+
+                Hidden body.
+            "},
+        ),
+        (
+            "help",
+            indoc! {"
+                ---
+                name: help
+                description: Collides with built-in command
+                ---
+
+                Shadowed body.
+            "},
+        ),
+        (
+            "exit",
+            indoc! {"
+                ---
+                name: exit
+                description: Collides with built-in alias
+                ---
+
+                Shadowed alias body.
+            "},
+        ),
+    ] {
+        write_test_skill(root, dir, content);
+    }
+}
+
+fn write_test_skill(root: &Path, dir: &str, content: &str) {
+    let skill_dir = root.join(dir);
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(skill_dir.join(SKILL_FILENAME), content).expect("write SKILL.md");
 }
