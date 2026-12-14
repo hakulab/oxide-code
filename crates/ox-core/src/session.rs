@@ -629,19 +629,6 @@ pub fn is_user_turn(message: &Message) -> bool {
             .any(|block| !matches!(block, ContentBlock::ToolResult { .. }))
 }
 
-fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(), SessionError> {
-    let updated = tx.execute(
-        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
-        params![now, session_id],
-    )?;
-    if updated == 0 {
-        return Err(SessionError::NotFound {
-            id: session_id.to_owned(),
-        });
-    }
-    Ok(())
-}
-
 fn row_to_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<SessionRecord> {
     Ok(SessionRecord {
         id: row.get(0)?,
@@ -676,6 +663,19 @@ fn role_to_str(role: Role) -> &'static str {
         Role::User => "user",
         Role::Assistant => "assistant",
     }
+}
+
+fn touch_session(tx: &Transaction<'_>, session_id: &str, now: i64) -> Result<(), SessionError> {
+    let updated = tx.execute(
+        "UPDATE sessions SET updated_at = ?1 WHERE id = ?2",
+        params![now, session_id],
+    )?;
+    if updated == 0 {
+        return Err(SessionError::NotFound {
+            id: session_id.to_owned(),
+        });
+    }
+    Ok(())
 }
 
 fn role_from_str(raw: &str) -> Result<Role, SessionError> {

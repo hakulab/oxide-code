@@ -949,11 +949,6 @@ impl Tool for InvokeSubagentTool {
     }
 }
 
-fn generate_subagent_id() -> String {
-    let id = SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("subagent-{id}")
-}
-
 fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
     let assistant = messages.iter().rev().find(|m| m.role == Role::Assistant)?;
     let parts: Vec<&str> = assistant
@@ -965,6 +960,11 @@ fn extract_final_assistant_text(messages: &[Message]) -> Option<String> {
         })
         .collect();
     Some(parts.join("\n"))
+}
+
+fn generate_subagent_id() -> String {
+    let id = SUBAGENT_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("subagent-{id}")
 }
 
 fn derive_spawn_title(prompt: &str) -> String {

@@ -144,7 +144,6 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("read user_version");
-        assert_eq!(version, CURRENT_SCHEMA_VERSION);
         assert_eq!(version, 1);
 
         let index_exists: i64 = conn

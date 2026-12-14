@@ -5,15 +5,13 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{AgentConfig, AgentEvent, RunOptions};
-use super::stub_file_tools_registry;
-use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire, anthropic, google, openai};
+use super::{compactor_plugin, high_usage_write_turn, stub_file_tools_registry};
+use crate::client::{Request, Wire, anthropic, google, openai};
 use crate::compaction::SUMMARY_OPEN_TAG;
 use crate::message::Message;
-use crate::plugin::{PluginManager, PluginManifest};
 use crate::prompt::SystemPromptBuilder;
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, StubTool,
-    TEST_MODEL, events_turn, test_manifest, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedWire, StubTool, TEST_MODEL, text_turn, tool_call_turn,
 };
 use crate::tools::LOAD_TOOL_SCHEMAS_NAME;
 
@@ -225,22 +223,6 @@ async fn compaction_epoch_refreshes_system_and_stabilizes_new_epoch() {
     }
 }
 
-async fn compactor_plugin(summary: &'static str) -> Arc<PluginManager> {
-    let compactor = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            ScriptedReply::Result(json!({ "summary": summary }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor plugin"),
-    );
-    Arc::new(PluginManager::from_clients(vec![compactor]))
-}
-
 #[derive(Debug)]
 struct SerializedProviderRequest {
     provider: &'static str,
@@ -343,23 +325,4 @@ fn tools_with_deferred_echo() -> crate::tools::ToolRegistry {
             .deferred(),
     ));
     registry
-}
-
-fn high_usage_write_turn(path: &str) -> ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: "c1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": path, "content": "hi\n" }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 9_000,
-            output_tokens: 400,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
 }

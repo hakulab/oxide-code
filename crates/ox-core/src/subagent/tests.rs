@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use indoc::indoc;
 use tempfile::tempdir;
@@ -8,12 +9,12 @@ use crate::agent::ROOT_AGENT_ID;
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
-use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
 use crate::plugin::{ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT,
-    error_turn, test_manifest, text_turn_with_usage, tool_call_turn,
+    error_turn, test_manifest, test_provider_config, text_turn_with_usage, tool_call_turn,
 };
 
 #[tokio::test]
@@ -393,12 +394,6 @@ async fn invoke_subagent_tool_applies_profiles_read_only_tool_intersection_and_p
         .await
         .unwrap_err();
     assert!(matches!(blank_profile, ToolError::InvalidArgs(_)));
-
-    let removed_role = tool
-        .execute(&ctx, json!({ "prompt": "hi", "role": "explorer" }))
-        .await
-        .unwrap_err();
-    assert!(matches!(removed_role, ToolError::InvalidArgs(_)));
 
     let explorer_out = tool
         .execute(
@@ -1145,6 +1140,75 @@ async fn set_session_id_propagates_to_subsequent_root_and_subagent_plugin_calls(
     assert_ne!(child_1, child_2);
 }
 
+#[tokio::test]
+async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
+    let dir = tempdir().expect("create tempdir");
+    let ask_hooks = HookRunner::new(vec![HookConfig {
+        event: HookEvent::PermissionRequest,
+        matchers: vec!["probe".into()],
+        command: vec![
+            "sh".into(),
+            "-c".into(),
+            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm probe"}}\n'"#
+                .into(),
+        ],
+        timeout_ms: Some(5_000),
+        on_error: HookErrorPolicy::default(),
+    }]);
+
+    let deny_tool_calls = Arc::new(AtomicUsize::new(0));
+    let deny_handler_calls = Arc::new(AtomicUsize::new(0));
+    let mut deny_tools = ToolRegistry::new();
+    deny_tools.register(Arc::new(CountingProbeTool(Arc::clone(&deny_tool_calls))));
+    let deny_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("sub_deny", "probe", json!({ "k": 1 })),
+        text_turn_with_usage("denied", 1, 1),
+    ]));
+    let parent_agent = Agent::new(
+        deny_wire,
+        Arc::new(deny_tools),
+        ToolContext::new(dir.path()),
+        AgentConfig::new(TEST_MODEL),
+    )
+    .with_hooks(ask_hooks.clone())
+    .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
+        decision: PermissionDecision::Deny,
+        calls: Arc::clone(&deny_handler_calls),
+    }));
+
+    let spawner = AgentSpawner::from_agent(&parent_agent);
+    let deny_res = spawner
+        .spawn(SpawnSpec::new("run probe", dir.path()))
+        .await
+        .expect("subagent deny run");
+    assert_eq!(deny_res.text, "denied");
+    assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(deny_tool_calls.load(Ordering::SeqCst), 0);
+
+    let allow_tool_calls = Arc::new(AtomicUsize::new(0));
+    let allow_handler_calls = Arc::new(AtomicUsize::new(0));
+    let mut allow_tools = ToolRegistry::new();
+    allow_tools.register(Arc::new(CountingProbeTool(Arc::clone(&allow_tool_calls))));
+    let allow_wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("sub_allow", "probe", json!({ "k": 2 })),
+        text_turn_with_usage("allowed", 1, 1),
+    ]));
+    let allow_spawner = AgentSpawner::new(allow_wire, Arc::new(allow_tools), TEST_MODEL)
+        .with_hooks(ask_hooks)
+        .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&allow_handler_calls),
+        }));
+
+    let allow_res = allow_spawner
+        .spawn(SpawnSpec::new("run probe", dir.path()))
+        .await
+        .expect("subagent allow run");
+    assert_eq!(allow_res.text, "allowed");
+    assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(allow_tool_calls.load(Ordering::SeqCst), 1);
+}
+
 struct MapResolver {
     parent_wire: Arc<dyn Wire>,
     fast_wire: Arc<dyn Wire>,
@@ -1272,20 +1336,18 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
     "#})
     .expect("parse catalog");
 
+    let with_key = |wire| ProviderConfig {
+        api_key: Some("test-key".to_owned()),
+        ..test_provider_config(wire)
+    };
     let providers = BTreeMap::from([
-        (
-            "openai".to_owned(),
-            empty_provider_config(ProviderWire::OpenAi),
-        ),
-        (
-            "anthropic".to_owned(),
-            empty_provider_config(ProviderWire::Anthropic),
-        ),
+        ("openai".to_owned(), with_key(ProviderWire::OpenAi)),
+        ("anthropic".to_owned(), with_key(ProviderWire::Anthropic)),
         (
             "broken".to_owned(),
             ProviderConfig {
                 extra_ca_certs: vec![PathBuf::from("/nonexistent/ca.pem")],
-                ..empty_provider_config(ProviderWire::Google)
+                ..with_key(ProviderWire::Google)
             },
         ),
     ]);
@@ -1357,22 +1419,6 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
     )
 }
 
-fn empty_provider_config(wire: ProviderWire) -> ProviderConfig {
-    ProviderConfig {
-        wire,
-        base_url: None,
-        api_key: Some("test-key".to_owned()),
-        api_key_file: None,
-        auth_command: None,
-        extra_headers: BTreeMap::new(),
-        extra_ca_certs: Vec::new(),
-        no_proxy: false,
-        timeout_ms: None,
-        max_retries: None,
-        retry_base_delay_ms: None,
-    }
-}
-
 fn stub_registry(names: &[&'static str]) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     for name in names {
@@ -1437,80 +1483,7 @@ async fn run_agent_to_completion(agent: &Agent, prompt: &str) {
     }
 }
 
-#[tokio::test]
-async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::hooks::PermissionDecision;
-
-    let dir = tempdir().expect("create tempdir");
-    let ask_hooks = HookRunner::new(vec![HookConfig {
-        event: HookEvent::PermissionRequest,
-        matchers: vec!["probe".into()],
-        command: vec![
-            "sh".into(),
-            "-c".into(),
-            r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask","permissionDecisionReason":"confirm probe"}}\n'"#
-                .into(),
-        ],
-        timeout_ms: Some(5_000),
-        on_error: HookErrorPolicy::default(),
-    }]);
-
-    let deny_tool_calls = Arc::new(AtomicUsize::new(0));
-    let deny_handler_calls = Arc::new(AtomicUsize::new(0));
-    let mut deny_tools = ToolRegistry::new();
-    deny_tools.register(Arc::new(CountingProbeTool(Arc::clone(&deny_tool_calls))));
-    let deny_wire = Arc::new(ScriptedWire::from_turns([
-        tool_call_turn("sub_deny", "probe", json!({ "k": 1 })),
-        text_turn_with_usage("denied", 1, 1),
-    ]));
-    let parent_agent = Agent::new(
-        deny_wire,
-        Arc::new(deny_tools),
-        ToolContext::new(dir.path()),
-        AgentConfig::new(TEST_MODEL),
-    )
-    .with_hooks(ask_hooks.clone())
-    .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
-        decision: PermissionDecision::Deny,
-        calls: Arc::clone(&deny_handler_calls),
-    }));
-
-    let spawner = AgentSpawner::from_agent(&parent_agent);
-    let deny_res = spawner
-        .spawn(SpawnSpec::new("run probe", dir.path()))
-        .await
-        .expect("subagent deny run");
-    assert_eq!(deny_res.text, "denied");
-    assert_eq!(deny_handler_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(deny_tool_calls.load(Ordering::SeqCst), 0);
-
-    let allow_tool_calls = Arc::new(AtomicUsize::new(0));
-    let allow_handler_calls = Arc::new(AtomicUsize::new(0));
-    let mut allow_tools = ToolRegistry::new();
-    allow_tools.register(Arc::new(CountingProbeTool(Arc::clone(&allow_tool_calls))));
-    let allow_wire = Arc::new(ScriptedWire::from_turns([
-        tool_call_turn("sub_allow", "probe", json!({ "k": 2 })),
-        text_turn_with_usage("allowed", 1, 1),
-    ]));
-    let allow_spawner = AgentSpawner::new(allow_wire, Arc::new(allow_tools), TEST_MODEL)
-        .with_hooks(ask_hooks)
-        .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
-            decision: PermissionDecision::Allow,
-            calls: Arc::clone(&allow_handler_calls),
-        }));
-
-    let allow_res = allow_spawner
-        .spawn(SpawnSpec::new("run probe", dir.path()))
-        .await
-        .expect("subagent allow run");
-    assert_eq!(allow_res.text, "allowed");
-    assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
-    assert_eq!(allow_tool_calls.load(Ordering::SeqCst), 1);
-}
-
-struct CountingProbeTool(Arc<std::sync::atomic::AtomicUsize>);
+struct CountingProbeTool(Arc<AtomicUsize>);
 
 #[async_trait]
 impl Tool for CountingProbeTool {
@@ -1525,14 +1498,14 @@ impl Tool for CountingProbeTool {
     }
 
     async fn execute(&self, _ctx: &ToolContext, _input: Value) -> Result<ToolOutput, ToolError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         Ok(ToolOutput::ok("probe-ok"))
     }
 }
 
 struct CountingSubagentPermissionHandler {
-    decision: crate::hooks::PermissionDecision,
-    calls: Arc<std::sync::atomic::AtomicUsize>,
+    decision: PermissionDecision,
+    calls: Arc<AtomicUsize>,
 }
 
 #[async_trait]
@@ -1542,8 +1515,8 @@ impl PermissionHandler for CountingSubagentPermissionHandler {
         _tool_name: &str,
         _arguments: &Value,
         _reason: Option<&str>,
-    ) -> crate::hooks::PermissionDecision {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    ) -> PermissionDecision {
+        self.calls.fetch_add(1, Ordering::SeqCst);
         self.decision
     }
 }

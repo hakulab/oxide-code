@@ -161,21 +161,16 @@ impl Tool for ListPeersTool {
         let mut lines = Vec::with_capacity(peer_list.local.len() + peer_list.sessions.len());
         lines.extend(peer_list.local);
         for session in peer_list.sessions {
-            let repo = session
-                .repo_name()
-                .map(|name| format!("repo: {name}, "))
-                .unwrap_or_default();
-            let title = session
-                .title
-                .as_deref()
-                .map(|title| format!(", title: {title}"))
-                .unwrap_or_default();
-            lines.push(format!(
-                "{} ({repo}cwd: {}, pid: {}{title})",
-                session.peer_id(),
-                session.cwd.display(),
-                session.pid
-            ));
+            let mut details = Vec::with_capacity(4);
+            if let Some(name) = session.repo_name() {
+                details.push(format!("repo: {name}"));
+            }
+            details.push(format!("cwd: {}", session.cwd.display()));
+            details.push(format!("pid: {}", session.pid));
+            if let Some(title) = session.title.as_deref() {
+                details.push(format!("title: {title}"));
+            }
+            lines.push(format!("{} ({})", session.peer_id(), details.join(", ")));
         }
         Ok(ToolOutput::ok(lines.join("\n")))
     }

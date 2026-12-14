@@ -702,7 +702,6 @@ async fn compact_messages_forwards_prompt_append_and_deterministically_inserts_m
     write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
     let skills = SkillRegistry::discover(&[skills_dir]);
 
-    // Plugin omits both `<active-skills>` and `<subagent-outputs>` from its returned summary.
     let (plugins, captured) = capturing_compactor_plugin("## Goal\nMinimal summary").await;
     let cfg = CompactionConfig {
         keep_recent_tokens: 0,

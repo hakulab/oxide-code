@@ -207,31 +207,6 @@ impl CredentialCache {
     }
 }
 
-pub(crate) async fn resolve_with_env_fallback(
-    config: &ProviderConfig,
-    env_var: &str,
-) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
-    if let Some(resolved) = config.resolve_credential_with_source().await? {
-        return Ok(Some(resolved));
-    }
-
-    if let Ok(env_key) = std::env::var(env_var) {
-        let trimmed = env_key.trim();
-        if !trimmed.is_empty() {
-            return Ok(Some((
-                ResolvedCredential {
-                    token: Some(trimmed.to_owned()),
-                    headers: BTreeMap::new(),
-                    expires_at: None,
-                },
-                false,
-            )));
-        }
-    }
-
-    Ok(None)
-}
-
 /// Builds per-request headers enforcing strict precedence:
 /// `config.extra_headers` > `credential.headers` > `credential.token` > `spec.default_headers`.
 ///
@@ -298,6 +273,39 @@ fn has_header_ci(headers: &[(HeaderName, HeaderValue)], name: &str) -> bool {
         .any(|(existing, _)| existing.as_str().eq_ignore_ascii_case(name))
 }
 
+pub(crate) async fn resolve_with_env_fallback(
+    config: &ProviderConfig,
+    env_var: &str,
+) -> Result<Option<(ResolvedCredential, bool)>, ClientError> {
+    if let Some(resolved) = config.resolve_credential_with_source().await? {
+        return Ok(Some(resolved));
+    }
+
+    if let Ok(env_key) = std::env::var(env_var) {
+        let trimmed = env_key.trim();
+        if !trimmed.is_empty() {
+            return Ok(Some((
+                ResolvedCredential {
+                    token: Some(trimmed.to_owned()),
+                    headers: BTreeMap::new(),
+                    expires_at: None,
+                },
+                false,
+            )));
+        }
+    }
+
+    Ok(None)
+}
+
+#[cfg(test)]
+pub(super) fn read_counter(path: &std::path::Path) -> usize {
+    std::fs::read_to_string(path)
+        .expect("counter file should exist")
+        .lines()
+        .count()
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -326,54 +334,6 @@ mod tests {
         default_headers: &[],
     };
 
-    fn counter_config(
-        counter_file: &Path,
-        sleep_secs: Option<&str>,
-        expires_at: Option<u64>,
-    ) -> ProviderConfig {
-        let mut cmd = vec![
-            "sh".into(),
-            fixture_script("auth_counter.sh")
-                .to_string_lossy()
-                .into_owned(),
-            counter_file.to_string_lossy().into_owned(),
-        ];
-        if let Some(secs) = sleep_secs {
-            cmd.push("--sleep".into());
-            cmd.push(secs.into());
-        }
-        if let Some(exp) = expires_at {
-            cmd.push("--expires-at".into());
-            cmd.push(exp.to_string());
-        }
-        ProviderConfig {
-            auth_command: Some(cmd),
-            ..test_provider_config(ProviderWire::OpenAi)
-        }
-    }
-
-    fn read_counter(path: &Path) -> usize {
-        std::fs::read_to_string(path)
-            .expect("counter file should exist")
-            .lines()
-            .count()
-    }
-
-    fn header_map(auth: &ResolvedRequestAuth) -> BTreeMap<String, String> {
-        auth.headers
-            .iter()
-            .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
-            .collect()
-    }
-
-    fn cache_with_clock(clock_secs: &Arc<AtomicU64>) -> CredentialCache {
-        let clock = Arc::clone(clock_secs);
-        let mut cache = CredentialCache::new();
-        cache.now =
-            Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)));
-        cache
-    }
-
     #[tokio::test]
     async fn cache_reuses_credential_for_lifetime_when_expires_at_omitted() {
         let dir = tempdir().unwrap();
@@ -386,7 +346,9 @@ mod tests {
         assert!(first.from_auth_command);
         assert_eq!(first.generation, 1);
         assert_eq!(
-            header_map(&first).get("authorization").map(String::as_str),
+            header_map(&first.headers)
+                .get("authorization")
+                .map(String::as_str),
             Some("Bearer tok-1")
         );
 
@@ -394,7 +356,9 @@ mod tests {
         let second = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
         assert_eq!(second.generation, 1);
         assert_eq!(
-            header_map(&second).get("authorization").map(String::as_str),
+            header_map(&second.headers)
+                .get("authorization")
+                .map(String::as_str),
             Some("Bearer tok-1")
         );
         assert_eq!(read_counter(&counter), 1);
@@ -411,7 +375,7 @@ mod tests {
 
         let initial = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
         assert_eq!(
-            header_map(&initial)
+            header_map(&initial.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-1")
@@ -422,7 +386,7 @@ mod tests {
         let still_fresh = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
         assert_eq!(still_fresh.generation, 1);
         assert_eq!(
-            header_map(&still_fresh)
+            header_map(&still_fresh.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-1")
@@ -433,7 +397,7 @@ mod tests {
         let refreshed = cache.resolve(&cfg, OPENAI_SPEC).await.unwrap();
         assert_eq!(refreshed.generation, 2);
         assert_eq!(
-            header_map(&refreshed)
+            header_map(&refreshed.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-2")
@@ -482,10 +446,7 @@ mod tests {
 
         // Entries in extra_headers are omitted so reqwest's default_headers take effect.
         let built = build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&cred)).unwrap();
-        let map: BTreeMap<String, String> = built
-            .iter()
-            .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
-            .collect();
+        let map = header_map(&built);
         assert_eq!(map.get("x-custom"), None);
         assert_eq!(map.get("anthropic-version"), None);
         assert_eq!(map.get("x-tenant").map(String::as_str), Some("acme"));
@@ -502,10 +463,7 @@ mod tests {
         };
         let built_override =
             build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&cred_override)).unwrap();
-        let map_override: BTreeMap<String, String> = built_override
-            .iter()
-            .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
-            .collect();
+        let map_override = header_map(&built_override);
         assert_eq!(
             map_override.get("authorization").map(String::as_str),
             Some("Bearer from-cred-header")
@@ -523,10 +481,7 @@ mod tests {
         };
         let built_default =
             build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&token_only)).unwrap();
-        let map_default: BTreeMap<String, String> = built_default
-            .iter()
-            .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
-            .collect();
+        let map_default = header_map(&built_default);
         assert_eq!(
             map_default.get("x-api-key").map(String::as_str),
             Some("tok-only")
@@ -561,11 +516,15 @@ mod tests {
         assert_eq!(r1.generation, 2);
         assert_eq!(r2.generation, 2);
         assert_eq!(
-            header_map(&r1).get("authorization").map(String::as_str),
+            header_map(&r1.headers)
+                .get("authorization")
+                .map(String::as_str),
             Some("Bearer tok-2")
         );
         assert_eq!(
-            header_map(&r2).get("authorization").map(String::as_str),
+            header_map(&r2.headers)
+                .get("authorization")
+                .map(String::as_str),
             Some("Bearer tok-2")
         );
         assert_eq!(read_counter(&counter), 2);
@@ -595,15 +554,58 @@ mod tests {
             .expect("subsequent resolve should re-run auth_command and succeed");
         assert_eq!(recovered.generation, 1);
         assert_eq!(
-            header_map(&recovered)
+            header_map(&recovered.headers)
                 .get("authorization")
                 .map(String::as_str),
             Some("Bearer tok-2")
         );
         assert_eq!(
-            header_map(&recovered).get("x-tenant").map(String::as_str),
+            header_map(&recovered.headers)
+                .get("x-tenant")
+                .map(String::as_str),
             Some("tenant-1")
         );
         assert_eq!(read_counter(&counter), 2);
+    }
+
+    fn counter_config(
+        counter_file: &Path,
+        sleep_secs: Option<&str>,
+        expires_at: Option<u64>,
+    ) -> ProviderConfig {
+        let mut cmd = vec![
+            "sh".into(),
+            fixture_script("auth_counter.sh")
+                .to_string_lossy()
+                .into_owned(),
+            counter_file.to_string_lossy().into_owned(),
+        ];
+        if let Some(secs) = sleep_secs {
+            cmd.push("--sleep".into());
+            cmd.push(secs.into());
+        }
+        if let Some(exp) = expires_at {
+            cmd.push("--expires-at".into());
+            cmd.push(exp.to_string());
+        }
+        ProviderConfig {
+            auth_command: Some(cmd),
+            ..test_provider_config(ProviderWire::OpenAi)
+        }
+    }
+
+    fn cache_with_clock(clock_secs: &Arc<AtomicU64>) -> CredentialCache {
+        let clock = Arc::clone(clock_secs);
+        let mut cache = CredentialCache::new();
+        cache.now =
+            Arc::new(move || UNIX_EPOCH + Duration::from_secs(clock.load(Ordering::SeqCst)));
+        cache
+    }
+
+    fn header_map(headers: &[(HeaderName, HeaderValue)]) -> BTreeMap<String, String> {
+        headers
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
+            .collect()
     }
 }

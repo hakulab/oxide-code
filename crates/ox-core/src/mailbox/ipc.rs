@@ -580,7 +580,7 @@ async fn handle_connection(
     match stream.peer_cred() {
         Ok(cred) if cred.uid() == expected_uid => {}
         Ok(_) => {
-            _ = write_wire_response(
+            _ = write_wire_frame(
                 &mut stream,
                 &PeerWireResponse::Error {
                     code: "unauthorized".to_owned(),
@@ -591,7 +591,7 @@ async fn handle_connection(
             return;
         }
         Err(err) => {
-            _ = write_wire_response(
+            _ = write_wire_frame(
                 &mut stream,
                 &PeerWireResponse::Error {
                     code: "unauthorized".to_owned(),
@@ -608,7 +608,7 @@ async fn handle_connection(
         Ok(Ok(Some(line))) => line,
         Ok(Ok(None)) => return,
         Ok(Err(err)) => {
-            _ = write_wire_response(
+            _ = write_wire_frame(
                 &mut write_half,
                 &PeerWireResponse::Error {
                     code: "bad_request".to_owned(),
@@ -619,7 +619,7 @@ async fn handle_connection(
             return;
         }
         Err(_) => {
-            _ = write_wire_response(
+            _ = write_wire_frame(
                 &mut write_half,
                 &PeerWireResponse::Error {
                     code: "timeout".to_owned(),
@@ -648,7 +648,7 @@ async fn handle_connection(
         },
     };
 
-    _ = write_wire_response(&mut write_half, &response).await;
+    _ = write_wire_frame(&mut write_half, &response).await;
 }
 
 async fn ping_socket(socket_path: &Path, timeout: Duration) -> io::Result<()> {
@@ -668,11 +668,7 @@ async fn send_wire_request(
 ) -> io::Result<PeerWireResponse> {
     tokio::time::timeout(timeout, async {
         let mut stream = UnixStream::connect(socket_path).await?;
-        let mut payload = serde_json::to_vec(request)
-            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-        payload.push(b'\n');
-        stream.write_all(&payload).await?;
-        stream.flush().await?;
+        write_wire_frame(&mut stream, request).await?;
 
         let (read_half, _write_half) = stream.split();
         let line = read_capped_line(read_half).await?.ok_or_else(|| {
@@ -687,12 +683,12 @@ async fn send_wire_request(
     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "peer IPC request timed out"))?
 }
 
-async fn write_wire_response<W: tokio::io::AsyncWrite + Unpin>(
+async fn write_wire_frame<W: tokio::io::AsyncWrite + Unpin, T: Serialize>(
     writer: &mut W,
-    response: &PeerWireResponse,
+    frame: &T,
 ) -> io::Result<()> {
     let mut payload =
-        serde_json::to_vec(response).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+        serde_json::to_vec(frame).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
     payload.push(b'\n');
     writer.write_all(&payload).await?;
     writer.flush().await

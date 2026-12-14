@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use futures_util::StreamExt as _;
 use indoc::formatdoc;
@@ -688,8 +689,6 @@ async fn headless_agent_run_never_fires_prompt_wait_hook() {
 
 #[tokio::test]
 async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_or_execution() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
     let dir = tempdir().expect("create tempdir");
     let perm_hook_marker = dir.path().join("perm-hook.ran");
     let perm_marker_path = perm_hook_marker.display();
@@ -770,7 +769,7 @@ async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_o
     );
 }
 
-struct CountingWriteTool(Arc<std::sync::atomic::AtomicUsize>);
+struct CountingWriteTool(Arc<AtomicUsize>);
 
 #[async_trait::async_trait]
 impl crate::tools::Tool for CountingWriteTool {
@@ -789,12 +788,12 @@ impl crate::tools::Tool for CountingWriteTool {
         _ctx: &ToolContext,
         _input: serde_json::Value,
     ) -> Result<crate::tools::ToolOutput, crate::tools::ToolError> {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         Ok(crate::tools::ToolOutput::ok("ran"))
     }
 }
 
-struct CountingPermissionHandler(Arc<std::sync::atomic::AtomicUsize>);
+struct CountingPermissionHandler(Arc<AtomicUsize>);
 
 #[async_trait::async_trait]
 impl super::super::PermissionHandler for CountingPermissionHandler {
@@ -804,7 +803,7 @@ impl super::super::PermissionHandler for CountingPermissionHandler {
         _arguments: &serde_json::Value,
         _reason: Option<&str>,
     ) -> PermissionDecision {
-        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.0.fetch_add(1, Ordering::SeqCst);
         PermissionDecision::Allow
     }
 }

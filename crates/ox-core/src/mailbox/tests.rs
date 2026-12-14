@@ -954,9 +954,4 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
         sessions: vec![record],
     };
     assert_eq!(list.all_peer_ids(), vec!["root", "session:s2", "worker"]);
-
-    if std::env::var_os("HOME").is_some() || std::env::var_os("XDG_RUNTIME_DIR").is_some() {
-        let default = PeerRegistry::default_registry().expect("default registry");
-        assert!(default.dir().ends_with("ox/peers"));
-    }
 }

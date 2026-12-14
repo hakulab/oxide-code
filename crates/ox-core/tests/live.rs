@@ -2,13 +2,12 @@
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use futures_util::StreamExt as _;
-use ox_core::client::anthropic::AnthropicWire;
-use ox_core::client::google::GoogleWire;
-use ox_core::client::openai::OpenAiWire;
-use ox_core::client::{EventStream, Request, ResponseEvent, Usage, Wire};
-use ox_core::config::{Config, ProviderWire};
+use indoc::indoc;
+use ox_core::client::{EventStream, Request, ResponseEvent, Usage, Wire, build_wire};
+use ox_core::config::Config;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role, ToolSpec};
 use serde_json::json;
 
@@ -246,7 +245,7 @@ async fn live_usage_and_prompt_cache() {
 }
 
 struct LiveTarget {
-    wire: Box<dyn Wire>,
+    wire: Arc<dyn Wire>,
     model: String,
 }
 
@@ -274,41 +273,13 @@ fn load_live_target() -> LiveTarget {
         .get(&model_cfg.provider)
         .unwrap_or_else(|| panic!("provider `{}` not found in config", model_cfg.provider));
 
-    let wire: Box<dyn Wire> = match provider_cfg.wire {
-        ProviderWire::Anthropic => Box::new(
-            AnthropicWire::new(provider_cfg.clone())
-                .unwrap_or_else(|err| panic!("failed to build AnthropicWire: {err}")),
-        ),
-        ProviderWire::Google => Box::new(
-            GoogleWire::new(provider_cfg.clone())
-                .unwrap_or_else(|err| panic!("failed to build GoogleWire: {err}")),
-        ),
-        ProviderWire::OpenAi => Box::new(
-            OpenAiWire::new(provider_cfg.clone())
-                .unwrap_or_else(|err| panic!("failed to build OpenAiWire: {err}")),
-        ),
-    };
+    let wire = build_wire(provider_cfg.clone())
+        .unwrap_or_else(|err| panic!("failed to build wire for `{}`: {err}", model_cfg.provider));
 
     LiveTarget {
         wire,
         model: model_cfg.model.clone(),
     }
-}
-
-fn build_cacheable_system_prompt() -> String {
-    let mut prompt = String::from(
-        "You are a concise assistant participating in a prompt-cache and token-usage smoke test. \
-         Follow user instructions exactly.\n\nReference handbook:\n",
-    );
-    for idx in 1..=70 {
-        _ = writeln!(
-            prompt,
-            "Section {idx:02}: When handling workspace automation, keep state deterministic, \
-             validate inputs before mutating files, and report concise outcomes without extraneous \
-             commentary or formatting."
-        );
-    }
-    prompt
 }
 
 async fn collect_text_response(stream: EventStream, label: &str) -> String {
@@ -389,4 +360,21 @@ fn push_coalesced_event(
 
         ResponseEvent::Usage(_) | ResponseEvent::Done(_) => {}
     }
+}
+
+fn build_cacheable_system_prompt() -> String {
+    let mut prompt = String::from(indoc! {"
+        You are a concise assistant participating in a prompt-cache and token-usage smoke test. Follow user instructions exactly.
+
+        Reference handbook:
+    "});
+    for idx in 1..=70 {
+        _ = writeln!(
+            prompt,
+            "Section {idx:02}: When handling workspace automation, keep state deterministic, \
+             validate inputs before mutating files, and report concise outcomes without extraneous \
+             commentary or formatting."
+        );
+    }
+    prompt
 }

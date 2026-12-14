@@ -13,7 +13,7 @@ use tempfile::tempdir;
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, Request as WiremockRequest, Respond, ResponseTemplate};
 
-use super::auth::resolve_with_env_fallback;
+use super::auth::{read_counter, resolve_with_env_fallback};
 use super::{
     ClientError, MAX_RETRY_DELAY, MAX_SSE_LINE_BYTES, ReasoningEffort, Request, ResponseEvent,
     SseParser, StopReason, build_http_client, build_wire, collect_sse_chunks, map_sse_error,
@@ -500,16 +500,8 @@ impl WireFixture {
         }
     }
 
-    fn format_cmd_token(self, token: &str) -> String {
-        if self.cmd_bearer {
-            format!("Bearer {token}")
-        } else {
-            token.to_owned()
-        }
-    }
-
-    fn format_key_token(self, token: &str) -> String {
-        if self.key_bearer {
+    fn format_token(token: &str, bearer: bool) -> String {
+        if bearer {
             format!("Bearer {token}")
         } else {
             token.to_owned()
@@ -594,13 +586,6 @@ fn auth_counter_config(
     }
 }
 
-fn read_counter(path: &Path) -> usize {
-    std::fs::read_to_string(path)
-        .expect("counter file should exist")
-        .lines()
-        .count()
-}
-
 #[tokio::test]
 async fn json_auth_command_injects_headers_and_caches_across_streams() {
     for fixture in WIRE_FIXTURES {
@@ -612,7 +597,7 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
         Mock::given(method("POST"))
             .and(header(
                 fixture.cmd_auth_header,
-                fixture.format_cmd_token("tok-1"),
+                WireFixture::format_token("tok-1", fixture.cmd_bearer),
             ))
             .and(header("x-tenant", "tenant-1"))
             .and(header("x-override", "from-extra"))
@@ -671,7 +656,7 @@ async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
         Mock::given(method("POST"))
             .and(header(
                 fixture.cmd_auth_header,
-                fixture.format_cmd_token("tok-1"),
+                WireFixture::format_token("tok-1", fixture.cmd_bearer),
             ))
             .and(header("x-attempt", "1"))
             .respond_with(ResponseTemplate::new(401).set_body_string("expired"))
@@ -682,7 +667,7 @@ async fn auth_command_refreshes_on_401_and_succeeds_across_all_wires() {
         Mock::given(method("POST"))
             .and(header(
                 fixture.cmd_auth_header,
-                fixture.format_cmd_token("tok-2"),
+                WireFixture::format_token("tok-2", fixture.cmd_bearer),
             ))
             .and(header("x-attempt", "2"))
             .respond_with(
@@ -779,7 +764,7 @@ async fn static_api_key_does_not_retry_on_401() {
         Mock::given(method("POST"))
             .and(header(
                 fixture.key_auth_header,
-                fixture.format_key_token("static-key"),
+                WireFixture::format_token("static-key", fixture.key_bearer),
             ))
             .respond_with(SequenceResponder {
                 responses: vec![ResponseTemplate::new(401).set_body_string("invalid key")],
