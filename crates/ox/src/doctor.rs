@@ -107,7 +107,7 @@ pub(crate) struct DiagnosticCheck {
     pub(crate) details: Vec<String>,
 }
 
-/// Aggregate pass/warn/fail counts across all diagnostic checks.
+/// Aggregate pass / warn / fail counts across all diagnostic checks.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct DoctorSummary {
     /// Number of passing checks.
@@ -330,7 +330,7 @@ fn check_config(
                 name: "config".to_owned(),
                 status: CheckStatus::Fail,
                 summary: format!(
-                    "configuration has invalid model/provider references ({})",
+                    "configuration has invalid model / provider references ({})",
                     display_path.display()
                 ),
                 details,
@@ -693,6 +693,41 @@ fn check_hooks(
     }
 }
 
+fn executable_exists(program: &str, workdir: &Path, path_env: Option<&OsStr>) -> bool {
+    let candidate = Path::new(program);
+    if is_path_qualified(program) {
+        let resolved = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            workdir.join(candidate)
+        };
+        return is_executable_file(&resolved);
+    }
+
+    let Some(paths) = path_env else {
+        return false;
+    };
+    for dir in env::split_paths(paths) {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        if is_executable_file(&dir.join(program)) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_path_qualified(program: &str) -> bool {
+    let candidate = Path::new(program);
+    candidate.is_absolute() || candidate.components().count() > 1
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
+}
+
 fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
     let path = match resolve_session_db_path(override_path) {
         Ok(path) => path,
@@ -921,41 +956,6 @@ pub(crate) fn redact_proxy_url(raw: &str) -> String {
     }
 }
 
-fn is_path_qualified(program: &str) -> bool {
-    let candidate = Path::new(program);
-    candidate.is_absolute() || candidate.components().count() > 1
-}
-
-fn executable_exists(program: &str, workdir: &Path, path_env: Option<&OsStr>) -> bool {
-    let candidate = Path::new(program);
-    if is_path_qualified(program) {
-        let resolved = if candidate.is_absolute() {
-            candidate.to_path_buf()
-        } else {
-            workdir.join(candidate)
-        };
-        return is_executable_file(&resolved);
-    }
-
-    let Some(paths) = path_env else {
-        return false;
-    };
-    for dir in env::split_paths(paths) {
-        if dir.as_os_str().is_empty() {
-            continue;
-        }
-        if is_executable_file(&dir.join(program)) {
-            return true;
-        }
-    }
-    false
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .is_ok_and(|meta| meta.is_file() && (meta.permissions().mode() & 0o111) != 0)
-}
-
 fn write_report(report: &DoctorReport, json: bool, mut out: impl Write) -> Result<()> {
     if json {
         let serialized = serde_json::to_string_pretty(report)?;
@@ -1056,206 +1056,10 @@ mod tests {
         enabled = false
     "#};
 
-    #[test]
-    fn redact_proxy_url_masks_credentials_and_preserves_plain_urls() {
-        assert_eq!(
-            redact_proxy_url("http://user:s3cr3t@proxy.example.com:8080/path"),
-            "http://[REDACTED]@proxy.example.com:8080/path"
-        );
-        assert_eq!(
-            redact_proxy_url("https://user:p@ss@proxy.example.com:8443"),
-            "https://[REDACTED]@proxy.example.com:8443"
-        );
-        assert_eq!(
-            redact_proxy_url("http://proxy.example.com:8080"),
-            "http://proxy.example.com:8080"
-        );
-        assert_eq!(
-            redact_proxy_url("socks5://user@127.0.0.1:1080"),
-            "socks5://[REDACTED]@127.0.0.1:1080"
-        );
-    }
-
-    #[test]
-    fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema() {
-        let missing = SqliteInspection {
-            path: PathBuf::from("/tmp/missing.db"),
-            exists: false,
-            size_bytes: 0,
-            wal_size_bytes: 0,
-            schema_version: None,
-            max_supported_version: 1,
-            integrity_ok: false,
-            error: None,
-        };
-        assert_eq!(
-            storage_check_from_inspection("storage:state.db", &missing).status,
-            CheckStatus::Pass
-        );
-
-        let ok = SqliteInspection {
-            exists: true,
-            size_bytes: 4096,
-            wal_size_bytes: 512,
-            schema_version: Some(1),
-            integrity_ok: true,
-            ..missing.clone()
-        };
-        let ok_check = storage_check_from_inspection("storage:state.db", &ok);
-        assert_eq!(ok_check.status, CheckStatus::Pass);
-        assert!(ok_check.summary.contains("v1"));
-
-        let future = SqliteInspection {
-            schema_version: Some(99),
-            ..ok.clone()
-        };
-        assert_eq!(
-            storage_check_from_inspection("storage:state.db", &future).status,
-            CheckStatus::Fail
-        );
-
-        let corrupt = SqliteInspection {
-            integrity_ok: false,
-            error: Some("file is not a database".into()),
-            ..ok
-        };
-        assert_eq!(
-            storage_check_from_inspection("storage:state.db", &corrupt).status,
-            CheckStatus::Fail
-        );
-    }
-
-    #[test]
-    fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
-        let dir = TempDir::new().expect("tempdir");
-        let workdir = dir.path().join("repo");
-        let scripts_dir = workdir.join("scripts");
-        std::fs::create_dir_all(&scripts_dir).expect("create scripts dir");
-
-        let bin = dir.path().join("my-hook");
-        std::fs::write(&bin, "#!/bin/sh\nexit 0\n").expect("write bin");
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
-
-        let rel_hook = scripts_dir.join("local-hook.sh");
-        std::fs::write(&rel_hook, "#!/bin/sh\nexit 0\n").expect("write rel hook");
-        std::fs::set_permissions(&rel_hook, std::fs::Permissions::from_mode(0o755))
-            .expect("chmod rel hook");
-
-        let valid = check_hooks(
-            &[
-                HookConfig {
-                    event: HookEvent::PreToolUse,
-                    matchers: vec!["bash".into(), "mcp__*".into()],
-                    command: vec!["my-hook".into()],
-                    timeout_ms: None,
-                    on_error: HookErrorPolicy::Allow,
-                },
-                HookConfig {
-                    event: HookEvent::PostToolUse,
-                    matchers: Vec::new(),
-                    command: vec!["./scripts/local-hook.sh".into()],
-                    timeout_ms: None,
-                    on_error: HookErrorPolicy::Allow,
-                },
-            ],
-            2,
-            &workdir,
-            Some(OsStr::new(dir.path())),
-        );
-        assert_eq!(valid.status, CheckStatus::Pass);
-        assert!(valid.summary.contains("2 command hook(s), 2 plugin hook"));
-
-        let missing_bin = check_hooks(
-            &[HookConfig {
-                event: HookEvent::PreToolUse,
-                matchers: Vec::new(),
-                command: vec!["nonexistent-hook-bin".into()],
-                timeout_ms: None,
-                on_error: HookErrorPolicy::Allow,
-            }],
-            0,
-            &workdir,
-            Some(OsStr::new(dir.path())),
-        );
-        assert_eq!(missing_bin.status, CheckStatus::Warn);
-        assert!(
-            missing_bin
-                .details
-                .iter()
-                .any(|d| d.contains("not found on PATH"))
-        );
-
-        let missing_rel = check_hooks(
-            &[HookConfig {
-                event: HookEvent::PreToolUse,
-                matchers: Vec::new(),
-                command: vec!["./scripts/missing.sh".into()],
-                timeout_ms: None,
-                on_error: HookErrorPolicy::Allow,
-            }],
-            0,
-            &workdir,
-            Some(OsStr::new(dir.path())),
-        );
-        assert_eq!(missing_rel.status, CheckStatus::Warn);
-        assert!(
-            missing_rel
-                .details
-                .iter()
-                .any(|d| d.contains("not found or not executable"))
-        );
-
-        let bad_glob = check_hooks(
-            &[HookConfig {
-                event: HookEvent::PreToolUse,
-                matchers: vec!["[unclosed".into()],
-                command: vec!["my-hook".into()],
-                timeout_ms: None,
-                on_error: HookErrorPolicy::Allow,
-            }],
-            0,
-            &workdir,
-            Some(OsStr::new(dir.path())),
-        );
-        assert_eq!(bad_glob.status, CheckStatus::Fail);
-
-        let empty_cmd = check_hooks(
-            &[HookConfig {
-                event: HookEvent::Stop,
-                matchers: Vec::new(),
-                command: Vec::new(),
-                timeout_ms: None,
-                on_error: HookErrorPolicy::Allow,
-            }],
-            0,
-            &workdir,
-            None,
-        );
-        assert_eq!(empty_cmd.status, CheckStatus::Fail);
-    }
-
-    #[test]
-    fn check_state_storage_downgrades_to_warn_when_hook_traces_query_fails() {
-        let dir = TempDir::new().expect("tempdir");
-        let db_path = dir.path().join("broken-traces.db");
-        let store = StateStore::open(&db_path).expect("open state store");
-        execute_state_sql(
-            &store,
-            "DROP TABLE hook_traces; CREATE TABLE hook_traces (wrong_col TEXT);",
-        );
-        drop(store);
-
-        let (check, traces) = check_state_storage(Some(db_path), 10);
-        assert_eq!(check.status, CheckStatus::Warn);
-        assert_eq!(traces.total, 0);
-        assert_eq!(traces.entries, Vec::new());
-        assert!(
-            check
-                .details
-                .iter()
-                .any(|d| d.contains("failed to read hook traces"))
-        );
-    }
+    const NOOP_HOOK_SCRIPT: &str = indoc! {"
+        #!/bin/sh
+        exit 0
+    "};
 
     #[tokio::test]
     async fn run_doctor_reports_plugin_hook_traces_and_json_without_creating_missing_session_db() {
@@ -1291,6 +1095,9 @@ mod tests {
         let shutdown_marker = dir.path().join("doctor-shutdown");
         let config_path = dir.path().join("config.toml");
         let plugin_script = mock_plugin_script();
+        let key_file = key_file.display();
+        let plugin_script = plugin_script.display();
+        let shutdown_marker_path = shutdown_marker.display();
         std::fs::write(
             &config_path,
             formatdoc! {r#"
@@ -1306,14 +1113,10 @@ mod tests {
 
                 [[plugins]]
                 name = "demo"
-                command = ["sh", "{plugin_script}", "echo_shutdown", "{shutdown_marker}"]
+                command = ["sh", "{plugin_script}", "echo_shutdown", "{shutdown_marker_path}"]
 
                 {DISABLE_OFFICIAL_PLUGINS_TOML}
-            "#,
-                key_file = key_file.display(),
-                plugin_script = plugin_script.display(),
-                shutdown_marker = shutdown_marker.display(),
-            },
+            "#},
         )
         .expect("write config");
 
@@ -1376,9 +1179,10 @@ mod tests {
         let workdir = dir.path().join("work");
         std::fs::create_dir_all(&workdir).expect("create workdir");
         let bad_ca = dir.path().join("bad-ca.pem");
-        std::fs::write(&bad_ca, indoc! {"not a valid pem certificate\n"}).expect("write bad ca");
+        std::fs::write(&bad_ca, "not a valid pem certificate\n").expect("write bad ca");
 
         let config_path = dir.path().join("config.toml");
+        let bad_ca = bad_ca.display();
         std::fs::write(
             &config_path,
             formatdoc! {r#"
@@ -1394,9 +1198,7 @@ mod tests {
                 model = "{TEST_MODEL}"
 
                 {DISABLE_OFFICIAL_PLUGINS_TOML}
-            "#,
-                bad_ca = bad_ca.display(),
-            },
+            "#},
         )
         .expect("write config");
 
@@ -1531,5 +1333,206 @@ mod tests {
         .await
         .expect_err("doctor should fail on broken plugin and malformed models.toml");
         assert!(err.to_string().contains("failure(s)"));
+    }
+
+    #[test]
+    fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let scripts_dir = workdir.join("scripts");
+        std::fs::create_dir_all(&scripts_dir).expect("create scripts dir");
+
+        let bin = dir.path().join("my-hook");
+        std::fs::write(&bin, NOOP_HOOK_SCRIPT).expect("write bin");
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let rel_hook = scripts_dir.join("local-hook.sh");
+        std::fs::write(&rel_hook, NOOP_HOOK_SCRIPT).expect("write rel hook");
+        std::fs::set_permissions(&rel_hook, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod rel hook");
+
+        let valid = check_hooks(
+            &[
+                HookConfig {
+                    event: HookEvent::PreToolUse,
+                    matchers: vec!["bash".into(), "mcp__*".into()],
+                    command: vec!["my-hook".into()],
+                    timeout_ms: None,
+                    on_error: HookErrorPolicy::Allow,
+                },
+                HookConfig {
+                    event: HookEvent::PostToolUse,
+                    matchers: Vec::new(),
+                    command: vec!["./scripts/local-hook.sh".into()],
+                    timeout_ms: None,
+                    on_error: HookErrorPolicy::Allow,
+                },
+            ],
+            2,
+            &workdir,
+            Some(OsStr::new(dir.path())),
+        );
+        assert_eq!(valid.status, CheckStatus::Pass);
+        assert!(valid.summary.contains("2 command hook(s), 2 plugin hook"));
+
+        let missing_bin = check_hooks(
+            &[HookConfig {
+                event: HookEvent::PreToolUse,
+                matchers: Vec::new(),
+                command: vec!["nonexistent-hook-bin".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            }],
+            0,
+            &workdir,
+            Some(OsStr::new(dir.path())),
+        );
+        assert_eq!(missing_bin.status, CheckStatus::Warn);
+        assert!(
+            missing_bin
+                .details
+                .iter()
+                .any(|d| d.contains("not found on PATH"))
+        );
+
+        let missing_rel = check_hooks(
+            &[HookConfig {
+                event: HookEvent::PreToolUse,
+                matchers: Vec::new(),
+                command: vec!["./scripts/missing.sh".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            }],
+            0,
+            &workdir,
+            Some(OsStr::new(dir.path())),
+        );
+        assert_eq!(missing_rel.status, CheckStatus::Warn);
+        assert!(
+            missing_rel
+                .details
+                .iter()
+                .any(|d| d.contains("not found or not executable"))
+        );
+
+        let bad_glob = check_hooks(
+            &[HookConfig {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["[unclosed".into()],
+                command: vec!["my-hook".into()],
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            }],
+            0,
+            &workdir,
+            Some(OsStr::new(dir.path())),
+        );
+        assert_eq!(bad_glob.status, CheckStatus::Fail);
+
+        let empty_cmd = check_hooks(
+            &[HookConfig {
+                event: HookEvent::Stop,
+                matchers: Vec::new(),
+                command: Vec::new(),
+                timeout_ms: None,
+                on_error: HookErrorPolicy::Allow,
+            }],
+            0,
+            &workdir,
+            None,
+        );
+        assert_eq!(empty_cmd.status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn check_state_storage_downgrades_to_warn_when_hook_traces_query_fails() {
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("broken-traces.db");
+        let store = StateStore::open(&db_path).expect("open state store");
+        execute_state_sql(
+            &store,
+            "DROP TABLE hook_traces; CREATE TABLE hook_traces (wrong_col TEXT);",
+        );
+        drop(store);
+
+        let (check, traces) = check_state_storage(Some(db_path), 10);
+        assert_eq!(check.status, CheckStatus::Warn);
+        assert_eq!(traces.total, 0);
+        assert_eq!(traces.entries, Vec::new());
+        assert!(
+            check
+                .details
+                .iter()
+                .any(|d| d.contains("failed to read hook traces"))
+        );
+    }
+
+    #[test]
+    fn storage_check_from_inspection_classifies_missing_ok_corrupt_and_future_schema() {
+        let missing = SqliteInspection {
+            path: PathBuf::from("/tmp/missing.db"),
+            exists: false,
+            size_bytes: 0,
+            wal_size_bytes: 0,
+            schema_version: None,
+            max_supported_version: 1,
+            integrity_ok: false,
+            error: None,
+        };
+        assert_eq!(
+            storage_check_from_inspection("storage:state.db", &missing).status,
+            CheckStatus::Pass
+        );
+
+        let ok = SqliteInspection {
+            exists: true,
+            size_bytes: 4096,
+            wal_size_bytes: 512,
+            schema_version: Some(1),
+            integrity_ok: true,
+            ..missing.clone()
+        };
+        let ok_check = storage_check_from_inspection("storage:state.db", &ok);
+        assert_eq!(ok_check.status, CheckStatus::Pass);
+        assert!(ok_check.summary.contains("v1"));
+
+        let future = SqliteInspection {
+            schema_version: Some(99),
+            ..ok.clone()
+        };
+        assert_eq!(
+            storage_check_from_inspection("storage:state.db", &future).status,
+            CheckStatus::Fail
+        );
+
+        let corrupt = SqliteInspection {
+            integrity_ok: false,
+            error: Some("file is not a database".into()),
+            ..ok
+        };
+        assert_eq!(
+            storage_check_from_inspection("storage:state.db", &corrupt).status,
+            CheckStatus::Fail
+        );
+    }
+
+    #[test]
+    fn redact_proxy_url_masks_credentials_and_preserves_plain_urls() {
+        assert_eq!(
+            redact_proxy_url("http://user:s3cr3t@proxy.example.com:8080/path"),
+            "http://[REDACTED]@proxy.example.com:8080/path"
+        );
+        assert_eq!(
+            redact_proxy_url("https://user:p@ss@proxy.example.com:8443"),
+            "https://[REDACTED]@proxy.example.com:8443"
+        );
+        assert_eq!(
+            redact_proxy_url("http://proxy.example.com:8080"),
+            "http://proxy.example.com:8080"
+        );
+        assert_eq!(
+            redact_proxy_url("socks5://user@127.0.0.1:1080"),
+            "socks5://[REDACTED]@127.0.0.1:1080"
+        );
     }
 }

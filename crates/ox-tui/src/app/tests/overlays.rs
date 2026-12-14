@@ -258,7 +258,6 @@ async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
 
     let mut app = test_app();
 
-    // 1. Default selection is `No`, pressing `y` approves.
     let h1 = Arc::clone(&handler);
     let c1 = ctx.clone();
     let ask1 = tokio::spawn(async move { h1.confirm(&c1).await });
@@ -273,7 +272,6 @@ async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
         }) if title == "Compact Context?"
     ));
 
-    // Queue a second request while the first overlay is open.
     let h2 = Arc::clone(&handler);
     let c2 = ctx.clone();
     let ask2 = tokio::spawn(async move { h2.confirm(&c2).await });
@@ -283,7 +281,6 @@ async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
     assert_eq!(app.handle_key(key(KeyCode::Char('y'))), None);
     assert!(ask1.await.expect("join ask1"));
 
-    // Second request is promoted automatically. Pressing Enter accepts default `No` and pushes notice.
     assert!(matches!(
         app.overlay(),
         Some(Overlay::Confirm {
@@ -299,7 +296,6 @@ async fn compaction_confirm_overlay_approves_declines_queues_and_cancels() {
         Some(TranscriptEntry::System(msg)) if msg == "Skipped automatic compaction."
     ));
 
-    // 3. Cancel pending compaction confirms declines and closes the overlay.
     let h3 = Arc::clone(&handler);
     let ask3 = tokio::spawn(async move { h3.confirm(&ctx).await });
     let req3 = rx.recv().await.expect("receive confirm 3");

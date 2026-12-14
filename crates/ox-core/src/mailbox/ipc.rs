@@ -64,10 +64,7 @@ impl PeerSenderMeta {
     /// Returns the basename of [`Self::repo_root`] as UTF-8, if detected.
     #[must_use]
     pub fn repo_name(&self) -> Option<&str> {
-        self.repo_root
-            .as_deref()
-            .and_then(Path::file_name)
-            .and_then(std::ffi::OsStr::to_str)
+        repo_name(self.repo_root.as_deref())
     }
 }
 
@@ -102,10 +99,7 @@ impl PeerSessionRecord {
     /// Returns the basename of [`Self::repo_root`] as UTF-8, if detected.
     #[must_use]
     pub fn repo_name(&self) -> Option<&str> {
-        self.repo_root
-            .as_deref()
-            .and_then(Path::file_name)
-            .and_then(std::ffi::OsStr::to_str)
+        repo_name(self.repo_root.as_deref())
     }
 
     /// Converts this registry record into the plugin protocol [`PeerSessionInfo`] DTO.
@@ -120,6 +114,12 @@ impl PeerSessionRecord {
             title: self.title.clone(),
         }
     }
+}
+
+fn repo_name(repo_root: Option<&Path>) -> Option<&str> {
+    repo_root
+        .and_then(Path::file_name)
+        .and_then(std::ffi::OsStr::to_str)
 }
 
 /// Combined snapshot of in-process mailbox peers and live cross-process `ox` sessions.

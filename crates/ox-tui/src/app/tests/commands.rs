@@ -474,10 +474,10 @@ async fn with_plugins_surfaces_collision_warnings_and_preserves_them_across_with
 
     let app = test_app().with_plugins(vec![alpha, beta]);
     let expected_deploy = TranscriptEntry::System(
-        "Plugin command collision on `/deploy` between `alpha`, `beta`; bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).".into(),
+        "Plugin command collision on `/deploy` between `alpha`, `beta`. Bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).".into(),
     );
     let expected_help = TranscriptEntry::System(
-        "Plugin `alpha` command `/help` collides with built-in command `/help`; use `/alpha:help` instead.".into(),
+        "Plugin `alpha` command `/help` collides with built-in command `/help`. Use `/alpha:help` instead.".into(),
     );
 
     assert!(app.entries().contains(&expected_deploy));

@@ -31,12 +31,12 @@ pub(super) struct AutoCompactionGuard {
     last_attempt_turn: Option<usize>,
     awaiting_post_compaction_usage: bool,
     high_water_locked: bool,
-    declined_in_run: bool,
+    locked_for_run: bool,
 }
 
 impl AutoCompactionGuard {
     pub(super) fn can_attempt(&self, current_turn: usize) -> bool {
-        if self.declined_in_run || self.high_water_locked {
+        if self.locked_for_run || self.high_water_locked {
             return false;
         }
         if let Some(last_turn) = self.last_attempt_turn
@@ -56,12 +56,8 @@ impl AutoCompactionGuard {
         self.last_attempt_turn = Some(current_turn);
     }
 
-    pub(super) const fn record_declined(&mut self) {
-        self.declined_in_run = true;
-    }
-
     pub(super) const fn lock_for_run(&mut self) {
-        self.declined_in_run = true;
+        self.locked_for_run = true;
     }
 
     pub(super) const fn observe_turn_usage(&mut self, context_fill: u64, threshold: u64) {
@@ -246,9 +242,9 @@ async fn confirm_auto_compaction(
 ) -> bool {
     let Some(handler) = &ctx.runtime.compaction_confirm_handler else {
         tracing::warn!(
-            "auto-compaction confirmation required but no handler is attached; skipping"
+            "auto-compaction confirmation required but no handler is attached, skipping"
         );
-        guard.record_declined();
+        guard.lock_for_run();
         return false;
     };
     let confirmed = match cancel {
@@ -259,7 +255,7 @@ async fn confirm_auto_compaction(
         None => handler.confirm(confirm_ctx).await,
     };
     if !confirmed {
-        guard.record_declined();
+        guard.lock_for_run();
     }
     confirmed
 }

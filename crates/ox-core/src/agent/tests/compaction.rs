@@ -636,7 +636,6 @@ async fn auto_compact_confirm_mode_handles_approve_and_decline() {
 
 #[tokio::test]
 async fn auto_compact_confirm_mode_handles_no_handler_and_cancel() {
-    // 1. No handler attached: skips without compacting.
     {
         let dir = tempdir().expect("create tempdir");
         let wire = Arc::new(ScriptedWire::from_turns([
@@ -672,7 +671,6 @@ async fn auto_compact_confirm_mode_handles_no_handler_and_cancel() {
         );
     }
 
-    // 2. Cancellation while awaiting confirmation aborts cleanly without compacting.
     {
         let dir = tempdir().expect("create tempdir");
         let started = Arc::new(Notify::new());
@@ -741,8 +739,8 @@ fn auto_compaction_guard_enforces_cooldown_and_high_water_lock() {
     guard.observe_turn_usage(5_000, 8_000);
     assert!(guard.can_attempt(10));
 
-    // Decline locks for the remainder of the run.
-    guard.record_declined();
+    // Locking for the run prevents further attempts.
+    guard.lock_for_run();
     assert!(!guard.can_attempt(100));
 }
 
