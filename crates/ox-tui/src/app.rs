@@ -78,6 +78,7 @@ pub struct App {
     pending_chord: Option<PendingChord>,
     pending_quit: Option<PendingQuit>,
     commands: CommandRegistry,
+    startup_warnings: Vec<String>,
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
     side_chat: Option<SideChatState>,
@@ -114,6 +115,7 @@ impl App {
             pending_chord: None,
             pending_quit: None,
             commands: CommandRegistry::with_builtins(),
+            startup_warnings: Vec::new(),
             overlay: None,
             fullscreen: None,
             side_chat: None,
@@ -181,7 +183,11 @@ impl App {
     /// Attaches active [`PluginClient`]s and registers their advertised slash commands and hints.
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
-        _ = self.commands.register_plugin_commands(&plugins);
+        let registration = self.commands.register_plugin_commands(&plugins);
+        for warning in registration.warnings {
+            self.startup_warnings.push(warning.clone());
+            self.push_system_message(warning);
+        }
         for client in &plugins {
             let manifest = client.manifest();
             for hint in &manifest.hints {
@@ -236,6 +242,9 @@ impl App {
     #[must_use]
     pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
         self.replace_messages(messages);
+        for warning in &self.startup_warnings {
+            self.transcript.push_system_message(warning.clone());
+        }
         self
     }
 

@@ -12,6 +12,7 @@ use super::super::{AppAction, TranscriptEntry};
 use super::{key, test_app, type_text};
 use crate::input::overlay::Overlay;
 use crate::style::config::TuiConfig;
+use crate::test_support::{mock_plugin, plugin_cmd};
 
 #[test]
 fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
@@ -457,4 +458,32 @@ fn context_command_opens_context_breakdown_info_overlay() {
         }
         other => panic!("expected Context Breakdown info overlay, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn with_plugins_surfaces_collision_warnings_and_preserves_them_across_with_messages() {
+    let alpha = mock_plugin(
+        "alpha",
+        vec![
+            plugin_cmd("deploy", "alpha deploy"),
+            plugin_cmd("help", "alpha help"),
+        ],
+    )
+    .await;
+    let beta = mock_plugin("beta", vec![plugin_cmd("deploy", "beta deploy")]).await;
+
+    let app = test_app().with_plugins(vec![alpha, beta]);
+    let expected_deploy = TranscriptEntry::System(
+        "Plugin command collision on `/deploy` between `alpha`, `beta`; bare `/deploy` disabled (use `/alpha:deploy`, `/beta:deploy`).".into(),
+    );
+    let expected_help = TranscriptEntry::System(
+        "Plugin `alpha` command `/help` collides with built-in command `/help`; use `/alpha:help` instead.".into(),
+    );
+
+    assert!(app.entries().contains(&expected_deploy));
+    assert!(app.entries().contains(&expected_help));
+
+    let resumed = app.with_messages(vec![Message::user("hello"), Message::assistant("hi")]);
+    assert!(resumed.entries().contains(&expected_deploy));
+    assert!(resumed.entries().contains(&expected_help));
 }

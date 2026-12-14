@@ -27,7 +27,7 @@ pub use hints::{
 };
 pub use input::command::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PermissionsCmd,
-    SideChatCmd,
+    PluginCommandRegistration, SideChatCmd,
 };
 pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,

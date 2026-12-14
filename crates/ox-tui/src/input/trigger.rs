@@ -203,11 +203,18 @@ fn command_candidates(
         .commands
         .specs()
         .into_iter()
-        .filter(|spec| spec.name.to_ascii_lowercase().contains(&needle))
-        .map(|spec| TriggerCandidate {
-            label: spec.name.clone(),
-            insert_text: format!("{prefix}{}", spec.name),
-            description: spec.description.clone(),
+        .map(|spec| (spec.name.as_str(), spec.description.as_str()))
+        .chain(
+            ctx.commands
+                .plugin_aliases()
+                .into_iter()
+                .map(|(alias, spec)| (alias, spec.description.as_str())),
+        )
+        .filter(|(name, _)| name.to_ascii_lowercase().contains(&needle))
+        .map(|(name, description)| TriggerCandidate {
+            label: name.to_owned(),
+            insert_text: format!("{prefix}{name}"),
+            description: description.to_owned(),
             source_tag: "[cmd]",
         })
         .collect();
@@ -373,6 +380,7 @@ mod tests {
     use super::{TriggerContext, TriggerRouter, expand_inline_skills};
     use crate::input::command::CommandRegistry;
     use crate::style::config::TuiTriggerConfig;
+    use crate::test_support::{mock_plugin, plugin_cmd};
 
     #[test]
     fn shared_prefix_merges_commands_and_skills_at_line_start_and_skills_only_inline() {
@@ -519,6 +527,54 @@ mod tests {
                 "{name}: `{input}` must not activate a trigger"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn slash_completion_includes_qualified_plugin_commands_and_uncontested_bare_aliases() {
+        let metrics = mock_plugin(
+            "ox-metrics",
+            vec![
+                plugin_cmd("stats", "Usage statistics"),
+                plugin_cmd("deploy", "Metrics deploy"),
+            ],
+        )
+        .await;
+        let ops = mock_plugin("ox-ops", vec![plugin_cmd("deploy", "Ops deploy")]).await;
+        let mut commands = CommandRegistry::with_builtins();
+        _ = commands.register_plugin_commands(&[metrics, ops]);
+        let router = TriggerRouter::from_config(&TuiTriggerConfig::default());
+        let ctx = TriggerContext {
+            commands: &commands,
+            skills: None,
+            cwd: None,
+            cached_files: None,
+        };
+
+        let stats_trigger = router
+            .detect("/stat", "/stat".len(), &ctx)
+            .expect("stats trigger");
+        let stats_labels: Vec<(&str, &str, &str)> = stats_trigger
+            .candidates
+            .iter()
+            .map(|c| (c.label.as_str(), c.insert_text.as_str(), c.source_tag))
+            .collect();
+        assert_eq!(
+            stats_labels,
+            vec![
+                ("stats", "/stats", "[cmd]"),
+                ("ox-metrics:stats", "/ox-metrics:stats", "[cmd]"),
+            ]
+        );
+
+        let deploy_trigger = router
+            .detect("/deploy", "/deploy".len(), &ctx)
+            .expect("deploy trigger");
+        let deploy_labels: Vec<&str> = deploy_trigger
+            .candidates
+            .iter()
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(deploy_labels, vec!["ox-metrics:deploy", "ox-ops:deploy"]);
     }
 
     fn write_skill(root: &std::path::Path, dir: &str, content: &str) {

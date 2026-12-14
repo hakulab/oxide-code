@@ -1,8 +1,9 @@
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use ox_core::plugin::{PluginClient, PluginCommand, PluginManifest};
 use ox_core::session::SessionStore;
-use ox_core::test_support::{SessionSeed, TEST_MODEL};
+use ox_core::test_support::{ScriptedPlugin, SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use ratatui::text::Line;
 
@@ -64,6 +65,35 @@ pub(crate) fn type_text(app: &mut App, text: &str) {
 
 pub(crate) fn test_app() -> App {
     App::new(TEST_MODEL)
+}
+
+pub(crate) fn plugin_cmd(name: &str, description: &str) -> PluginCommand {
+    PluginCommand {
+        name: name.into(),
+        description: description.into(),
+        default_keybinding: None,
+        arguments: Vec::new(),
+    }
+}
+
+pub(crate) async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc<PluginClient> {
+    let manifest = PluginManifest {
+        name: name.into(),
+        version: "0.1.0".into(),
+        tools: Vec::new(),
+        commands,
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+    };
+    Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect mock plugin"),
+    )
 }
 
 pub(crate) fn test_app_with_sessions(
