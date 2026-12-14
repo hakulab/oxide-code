@@ -3,7 +3,7 @@ title: Permissions
 description: Unified tool permission gate, post-PreToolUse display ordering, interactive approval, and sandbox control-surface invariants.
 ---
 
-Every tool invocation in `oxide-code` — whether issued by the root agent, a spawned subagent, or a plugin via `host/invoke_tool` — passes through the same unified permission gate before executing.
+Every tool invocation in `oxide-code`, whether issued by the root agent, a spawned subagent, or a plugin via `host/invoke_tool`, passes through the same unified permission gate before executing.
 
 ## Evaluation Precedence
 

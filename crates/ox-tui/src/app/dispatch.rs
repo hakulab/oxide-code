@@ -357,7 +357,6 @@ impl App {
             (OverlayKind::PermissionConfirm, outcome) => {
                 let choice = match outcome {
                     OverlayOutcome::Permission(choice) => *choice,
-                    OverlayOutcome::Confirmed(true) => PermissionChoice::Allow,
                     _ => PermissionChoice::Deny,
                 };
                 self.resolve_active_permission_choice(choice);
