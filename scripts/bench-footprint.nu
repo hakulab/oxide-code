@@ -9,7 +9,16 @@ const SCRIPT_DIR = path self "."
 const BYTES_PER_MIB = 1048576.0
 const KIB_PER_MIB = 1024.0
 const COMPARE_TARGETS = ["claude" "codex" "omp"]
-const OX_IDLE_ARGS = ["--no-session" "--model" "claude-sonnet-5-5" "--trust"]
+const OX_IDLE_CONFIG = 'default_model = "bench"
+
+[providers.anthropic]
+wire = "anthropic"
+api_key = "bench-dummy"
+
+[models.bench]
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+'
 
 # Run a cargo command inside `cwd` and fail with its stderr if it exits nonzero.
 def run-cargo [
@@ -411,7 +420,17 @@ def main [
     run-cargo ["build" "--release" "-p" "ox"] $repo_root
   }
 
-  mut targets = [(measure-cli "ox" $ox_bin $runs $OX_IDLE_ARGS)]
+  let idle_config = (mktemp --tmpdir --suffix ".toml" "ox-bench-XXXXXX")
+  $OX_IDLE_CONFIG | save --force $idle_config
+  let ox_idle_args = ["--config" $idle_config "--no-session" "--trust"]
+
+  mut targets = try {
+    [(measure-cli "ox" $ox_bin $runs $ox_idle_args)]
+  } catch {|err|
+    rm --force $idle_config
+    error make $err
+  }
+  rm --force $idle_config
   if $compare {
     for name in $COMPARE_TARGETS {
       let resolved = (resolve-binary $name)
