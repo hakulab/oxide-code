@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
 
-use crate::{FileTracker, ToolContext, ToolError, ToolOutput, bash, edit, read, write};
+use crate::{FileTracker, ToolContext, ToolError, ToolOutput, bash, edit, glob, grep, read, write};
 
 const PLUGIN_NAME: &str = "ox-plugin-tools";
 const SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -129,6 +129,8 @@ fn plugin_manifest_json() -> Value {
             read::spec(),
             write::spec(),
             edit::spec(),
+            glob::spec(),
+            grep::spec(),
             bash::spec(),
         ],
         "commands": []
@@ -136,7 +138,7 @@ fn plugin_manifest_json() -> Value {
 }
 
 fn is_known_tool(name: &str) -> bool {
-    matches!(name, "read" | "write" | "edit" | "bash")
+    matches!(name, "read" | "write" | "edit" | "glob" | "grep" | "bash")
 }
 
 async fn dispatch_tool(
@@ -148,6 +150,8 @@ async fn dispatch_tool(
         "read" => read::execute(ctx, args).await,
         "write" => write::execute(ctx, args).await,
         "edit" => edit::execute(ctx, args).await,
+        "glob" => glob::execute(ctx, args).await,
+        "grep" => grep::execute(ctx, args).await,
         "bash" => bash::execute(ctx, args).await,
         other => Err(ToolError::InvalidArgs(format!("unknown tool: {other}"))),
     }
@@ -211,21 +215,33 @@ mod tests {
         )
     }
 
+    fn assert_manifest_contract(manifest: &ox_protocol::plugin::PluginManifest) {
+        assert_eq!(manifest.name, "ox-plugin-tools");
+        assert!(manifest.tools.iter().all(|t| !t.deferred));
+
+        let actual: Vec<(&str, bool, Option<&str>)> = manifest
+            .tools
+            .iter()
+            .map(|t| (t.name.as_str(), t.read_only, t.display_arg.as_deref()))
+            .collect();
+        assert_eq!(
+            actual,
+            vec![
+                ("read", true, Some("path")),
+                ("write", false, Some("path")),
+                ("edit", false, Some("path")),
+                ("glob", true, Some("pattern")),
+                ("grep", true, Some("pattern")),
+                ("bash", false, Some("command")),
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn initialize_round_trip_and_cross_call_file_tracker_with_per_request_cwd() {
         let (client, server_task) = connect_client().await;
 
-        let manifest = client.manifest();
-        assert_eq!(manifest.name, "ox-plugin-tools");
-        let tool_names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
-        assert_eq!(tool_names, vec!["read", "write", "edit", "bash"]);
-        assert!(manifest.tools.iter().all(|t| !t.deferred));
-        assert!(manifest.tools[0].read_only);
-        assert!(manifest.tools[1..].iter().all(|t| !t.read_only));
-        assert_eq!(manifest.tools[0].display_arg.as_deref(), Some("path"));
-        assert_eq!(manifest.tools[1].display_arg.as_deref(), Some("path"));
-        assert_eq!(manifest.tools[2].display_arg.as_deref(), Some("path"));
-        assert_eq!(manifest.tools[3].display_arg.as_deref(), Some("command"));
+        assert_manifest_contract(client.manifest());
 
         let dir_a = tempdir().expect("dir_a");
         let dir_b = tempdir().expect("dir_b");
@@ -284,6 +300,28 @@ mod tests {
             .expect("read dir_b");
         assert!(!read_b.is_error);
         assert_eq!(read_b.content, "1\tfrom b");
+
+        let glob_a = client
+            .call_tool(
+                "glob",
+                json!({ "pattern": "*.txt" }),
+                ToolCallOptions::default().with_cwd(dir_a.path()),
+            )
+            .await
+            .expect("glob dir_a");
+        assert!(!glob_a.is_error);
+        assert_eq!(glob_a.content, "note.txt");
+
+        let grep_a = client
+            .call_tool(
+                "grep",
+                json!({ "pattern": "rust" }),
+                ToolCallOptions::default().with_cwd(dir_a.path()),
+            )
+            .await
+            .expect("grep dir_a");
+        assert!(!grep_a.is_error);
+        assert_eq!(grep_a.content, "note.txt:1:hello rust");
 
         let err = client
             .call_tool("nonexistent", json!({}), ToolCallOptions::default())

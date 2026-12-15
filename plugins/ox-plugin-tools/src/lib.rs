@@ -1,4 +1,5 @@
-//! Out-of-process core tools (`read`, `write`, `edit`, `bash`) plugin for `oxide-code`.
+//! Out-of-process core tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`) plugin for
+//! `oxide-code`.
 //!
 //! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared `FileTracker`
 //! and `$/cancelRequest` process-group cancellation.
@@ -7,6 +8,8 @@ mod bash;
 mod display;
 mod edit;
 mod file_tracker;
+mod glob;
+mod grep;
 mod read;
 mod server;
 #[cfg(test)]
@@ -130,6 +133,54 @@ pub(crate) fn resolve_non_empty_path(ctx: &ToolContext, path: &str) -> Result<Pa
         return Err(ToolError::InvalidArgs("path must not be empty".into()));
     }
     Ok(ctx.resolve_path(path))
+}
+
+/// Resolves an optional search root path against `ctx.cwd`, returning the resolved filesystem
+/// path and an optional display prefix (omitted when searching `.`).
+pub(crate) fn resolve_optional_path(
+    ctx: &ToolContext,
+    path: Option<&str>,
+) -> Result<(PathBuf, Option<String>), ToolError> {
+    let Some(raw) = path else {
+        return Ok((ctx.cwd.clone(), None));
+    };
+    if raw.trim().is_empty() {
+        return Err(ToolError::InvalidArgs("path must not be empty".into()));
+    }
+    if raw == "." || raw == "./" {
+        return Ok((ctx.cwd.clone(), None));
+    }
+    Ok((ctx.resolve_path(raw), Some(raw.to_owned())))
+}
+
+/// Formats a path relative to a search root, prepending `base_prefix` when present and
+/// normalizing separators to `/`.
+pub(crate) fn format_relative_display_path(base_prefix: Option<&str>, rel: &Path) -> String {
+    let path = match base_prefix {
+        Some(prefix) => Path::new(prefix).join(rel),
+        None => rel.to_path_buf(),
+    };
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Builds a deterministic `.gitignore` / `.ignore`-aware directory walker that always skips
+/// `.git` directories.
+pub(crate) fn build_file_walker(root: &Path, include_hidden: bool) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .hidden(!include_hidden)
+        .require_git(false)
+        .sort_by_file_path(Ord::cmp)
+        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
+    builder
+}
+
+/// Formats a single-line display summary for search tools (`pattern` or `pattern in path`).
+pub(crate) fn format_search_summary(pattern: &str, path: Option<&str>) -> Option<String> {
+    match path {
+        Some(dir) => sanitize_single_line(&format!("{pattern} in {dir}")),
+        None => sanitize_single_line(pattern),
+    }
 }
 
 /// Atomically writes `content` to `write_path` on a blocking thread and records the updated

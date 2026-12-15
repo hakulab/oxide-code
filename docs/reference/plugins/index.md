@@ -5,15 +5,15 @@ description: Shipped official plugins, auto-enable rules, and configuration for 
 
 The `oxide-code` workspace ships official plugins under `plugins/` alongside the external official memory plugin [`ox-plugin-memory`][ox-plugin-memory], each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol], while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
 
-| Plugin / Nix Package                           | Capabilities                                                                                             |
-| ---------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| [`ox-plugin-compaction`][ox-plugin-compaction] | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`      |
-| [`ox-plugin-guard`][ox-plugin-guard]           | Evaluates declarative TOML prompt (`host/complete`) and agent (`invoke_subagent`) lifecycle guard hooks  |
-| [`ox-plugin-mcp`][ox-plugin-mcp]               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool indexes |
-| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin from [`hakulab/agent-memory`][ox-plugin-memory]          |
-| [`ox-plugin-stats`][ox-plugin-stats]           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                |
-| [`ox-plugin-statusline`][ox-plugin-statusline] | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio                         |
-| [`ox-plugin-tools`][ox-plugin-tools]           | Provides core `read`, `write`, `edit`, and `bash` tools with drift tracking and `$/cancelRequest`        |
+| Plugin / Nix Package                           | Capabilities                                                                                                      |
+| ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| [`ox-plugin-compaction`][ox-plugin-compaction] | Handles `compaction/compact` by delegating initial and incremental summarization to `host/complete`               |
+| [`ox-plugin-guard`][ox-plugin-guard]           | Evaluates declarative TOML prompt (`host/complete`) and agent (`invoke_subagent`) lifecycle guard hooks           |
+| [`ox-plugin-mcp`][ox-plugin-mcp]               | Bridges stdio and Streamable HTTP MCP servers as plugin tools, slash commands, and deferred tool indexes          |
+| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin from [`hakulab/agent-memory`][ox-plugin-memory]                   |
+| [`ox-plugin-stats`][ox-plugin-stats]           | Provides `/stats` with SQLite usage and cost reports and advertises a contextual TUI hint                         |
+| [`ox-plugin-statusline`][ox-plugin-statusline] | Renders ANSI SGR-styled TUI statuslines via a shared Unix-socket daemon or stdio                                  |
+| [`ox-plugin-tools`][ox-plugin-tools]           | Provides core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools with drift tracking and `$/cancelRequest` |
 
 ## Installing and Locating Binaries
 

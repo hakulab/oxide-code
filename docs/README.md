@@ -55,16 +55,16 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ### Official Plugins
 
-| Document                                       | Topic                                                                    |
-| ---------------------------------------------- | ------------------------------------------------------------------------ |
-| [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules            |
-| [`ox-plugin-compaction`][ox-plugin-compaction] | `ox-plugin-compaction` summarization, file tracking, and prompt config   |
-| [`ox-plugin-guard`][ox-plugin-guard]           | `ox-plugin-guard` declarative TOML prompt and agent lifecycle hooks      |
-| [`ox-plugin-mcp`][ox-plugin-mcp]               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration       |
-| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`) |
-| [`ox-plugin-stats`][ox-plugin-stats]           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports    |
-| [`ox-plugin-statusline`][ox-plugin-statusline] | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC    |
-| [`ox-plugin-tools`][ox-plugin-tools]           | `ox-plugin-tools` core `read`, `write`, `edit`, and `bash` tools         |
+| Document                                       | Topic                                                                            |
+| ---------------------------------------------- | -------------------------------------------------------------------------------- |
+| [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules                    |
+| [`ox-plugin-compaction`][ox-plugin-compaction] | `ox-plugin-compaction` summarization, file tracking, and prompt config           |
+| [`ox-plugin-guard`][ox-plugin-guard]           | `ox-plugin-guard` declarative TOML prompt and agent lifecycle hooks              |
+| [`ox-plugin-mcp`][ox-plugin-mcp]               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration               |
+| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`)         |
+| [`ox-plugin-stats`][ox-plugin-stats]           | `ox-plugin-stats` `/stats` command and read-only SQLite usage reports            |
+| [`ox-plugin-statusline`][ox-plugin-statusline] | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC            |
+| [`ox-plugin-tools`][ox-plugin-tools]           | `ox-plugin-tools` core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools |
 
 ## Architecture
 
