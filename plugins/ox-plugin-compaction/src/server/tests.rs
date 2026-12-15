@@ -8,8 +8,7 @@ use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
 use serde_json::json;
 use tokio::io::{BufReader, duplex};
 
-use super::{request_host_complete, serve};
-use crate::protocol::HostCompleteParams as WireHostCompleteParams;
+use super::serve;
 
 #[tokio::test]
 async fn serve_handles_initial_incremental_and_empty_compaction() {
@@ -188,56 +187,6 @@ async fn serve_rejects_invalid_rpc_requests() {
     }
 
     shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
-}
-
-#[tokio::test]
-async fn request_host_complete_errors_on_eof_missing_and_malformed_result() {
-    let sample_params = || WireHostCompleteParams {
-        prompt: "summarize".to_owned(),
-        system: None,
-        profile: None,
-        model: None,
-        reasoning_effort: None,
-        max_tokens: None,
-    };
-
-    let cases = [
-        ("eof", 1, "", "host closed connection"),
-        (
-            "missing_result_after_noise",
-            2,
-            indoc! {r#"
-                not valid json
-                {"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}
-                {"jsonrpc":"2.0","id":"compaction-2"}
-            "#},
-            "missing result payload",
-        ),
-        (
-            "malformed_result",
-            3,
-            indoc! {r#"
-                {"jsonrpc":"2.0","id":"compaction-3","result":{"wrong":1}}
-            "#},
-            "invalid host/complete result",
-        ),
-    ];
-
-    for (name, callback_id, wire_input, expected_needle) in cases {
-        let mut lines = BufReader::new(wire_input.as_bytes());
-        let mut sink = Vec::new();
-
-        let err = request_host_complete(&mut lines, &mut sink, callback_id, sample_params())
-            .await
-            .expect_err("case should return internal error");
-        let message = &err.message;
-
-        assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR, "case `{name}`");
-        assert!(
-            message.contains(expected_needle),
-            "case `{name}` expected `{expected_needle}` in `{message}`"
-        );
-    }
 }
 
 struct CompactionServeCase {

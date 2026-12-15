@@ -16,7 +16,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, Notification, Request, Response,
-    RpcError, parse_request, read_line, write_message,
+    RpcError, is_response_frame, parse_request, read_line, write_message,
 };
 
 /// Action returned by a [`serve_ndjson`] request handler.
@@ -34,7 +34,8 @@ pub enum DispatchAction {
 /// [`DispatchAction::Shutdown`].
 ///
 /// Parse and protocol-version errors are answered automatically with JSON-RPC error responses.
-/// Notifications (requests without an `id`) are ignored without invoking `handler`.
+/// Notifications (requests without an `id`) and stray JSON-RPC response frames (such as late
+/// replies to timed-out peer calls) are ignored without invoking `handler`.
 pub async fn serve_ndjson<R, W, F>(reader: R, mut writer: W, mut handler: F) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
@@ -44,6 +45,10 @@ where
     let mut lines = BufReader::new(reader);
 
     while let Some(line) = read_line(&mut lines).await? {
+        if is_response_frame(&line) {
+            continue;
+        }
+
         let req = match parse_request(&line) {
             Ok(req) => req,
             Err(err_resp) => {
@@ -156,11 +161,11 @@ impl Drop for InFlightGuard {
 /// Runs a concurrent NDJSON-RPC 2.0 server loop over `reader` and `writer` with per-request
 /// `$/cancelRequest` cancellation, out-of-band notifications, and graceful shutdown draining.
 ///
-/// Parse and protocol-version errors are answered automatically. `$/cancelRequest` notifications
-/// cancel the [`CancellationToken`] associated with the matching in-flight request ID, while other
-/// notifications are ignored. Each request invocation receives a shared [`NotificationSender`]
-/// that handlers or spawned tasks can clone to emit out-of-band JSON-RPC 2.0 notifications on the
-/// server's writer stream.
+/// Parse and protocol-version errors are answered automatically, while stray JSON-RPC response
+/// frames are ignored. `$/cancelRequest` notifications cancel the [`CancellationToken`] associated
+/// with the matching in-flight request ID, while other notifications are ignored. Each request
+/// invocation receives a shared [`NotificationSender`] that handlers or spawned tasks can clone to
+/// emit out-of-band JSON-RPC 2.0 notifications on the server's writer stream.
 ///
 /// On EOF, read error, or [`ConcurrentAction::Shutdown`], all in-flight request tokens are
 /// cancelled and tasks are drained up to `drain_timeout` before aborting stragglers, closing the
@@ -198,6 +203,10 @@ where
                 break;
             }
         };
+
+        if is_response_frame(&line) {
+            continue;
+        }
 
         let req = match parse_request(&line) {
             Ok(req) => req,
@@ -389,6 +398,8 @@ mod tests {
     async fn serve_ndjson_handles_parse_error_notifications_reply_ignore_and_shutdown() {
         let input = indoc! {r#"
             not valid json
+            {"jsonrpc":"2.0","id":"late-cb","result":{"ignored":true}}
+            {"jsonrpc":"2.0","id":"late-err","error":{"code":-32603,"message":"late"}}
             {"jsonrpc":"2.0","method":"notify","params":{}}
             {"jsonrpc":"2.0","id":1,"method":"ignore","params":{}}
             {"jsonrpc":"2.0","id":2,"method":"echo","params":{"x":42}}
