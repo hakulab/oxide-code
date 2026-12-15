@@ -11,7 +11,7 @@ mod state;
 mod tasks;
 mod types;
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::mem;
@@ -44,6 +44,7 @@ pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 pub use self::resume::ResumeRow;
 pub use self::side_chat::SideChatState;
+pub use self::state::ScrollState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
@@ -57,9 +58,10 @@ use self::types::{
     ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
 };
 pub use self::types::{
-    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
-    PendingSubmit, PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget,
-    ResumeState, RewindState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, NormalFocus,
+    PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW,
+    ResumePreviewTarget, ResumeState, RewindState, TaskId, TaskPreviewState, TaskState,
+    ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
@@ -115,6 +117,7 @@ pub struct App {
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
     side_chat: Option<SideChatState>,
+    normal_focus: NormalFocus,
     plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
     tasks: BackgroundTaskStripState,
@@ -165,6 +168,7 @@ impl App {
             overlay: None,
             fullscreen: None,
             side_chat: None,
+            normal_focus: NormalFocus::Composer,
             plugin_view_generation: 0,
             last_overlay_outcome: None,
             tasks: BackgroundTaskStripState::default(),
@@ -851,7 +855,7 @@ impl App {
             self.notices.remove(PLUGIN_UNAVAILABLE_NOTICE_KEY);
             return;
         }
-        let noun = if count == 1 { "plugin" } else { "plugins" };
+        let noun = crate::pluralize(count, "plugin", "plugins");
         self.notices.upsert(
             Notice::new(
                 PLUGIN_UNAVAILABLE_NOTICE_KEY,
@@ -991,23 +995,52 @@ impl App {
         &self.transcript.messages
     }
 
+    /// Returns the active keyboard focus target (`Fullscreen > Overlay > NormalFocus`).
+    #[must_use]
+    pub fn focus_target(&self) -> FocusTarget {
+        if self.fullscreen.is_some() {
+            FocusTarget::Fullscreen
+        } else if self.overlay.is_some() {
+            FocusTarget::Overlay
+        } else {
+            let normal = match self.normal_focus {
+                NormalFocus::SideChat
+                    if self.side_chat.as_ref().is_some_and(|side| side.visible) =>
+                {
+                    NormalFocus::SideChat
+                }
+                NormalFocus::TaskStrip if !self.tasks.records().is_empty() => {
+                    NormalFocus::TaskStrip
+                }
+                NormalFocus::Composer | NormalFocus::SideChat | NormalFocus::TaskStrip => {
+                    NormalFocus::Composer
+                }
+            };
+            FocusTarget::Normal(normal)
+        }
+    }
+
+    pub(crate) const fn focus_composer(&mut self) {
+        self.normal_focus = NormalFocus::Composer;
+    }
+
     /// Returns the scroll offset in lines from the bottom of the transcript.
-    pub const fn scroll(&self) -> u16 {
-        self.transcript.scroll
+    pub fn scroll(&self) -> u16 {
+        self.transcript.scroll.offset()
     }
 
     /// Returns the inner height in lines of the last rendered transcript viewport, or `0` before
     /// the first frame.
     pub fn viewport_height(&self) -> u16 {
-        self.transcript.viewport_height.get()
+        self.transcript.scroll.viewport_height()
     }
 
     pub(crate) fn set_viewport_height(&self, height: u16) {
-        self.transcript.viewport_height.set(height);
+        self.transcript.scroll.set_viewport_height(height);
     }
 
-    pub(crate) const fn viewport_height_cell(&self) -> &Cell<u16> {
-        &self.transcript.viewport_height
+    pub(crate) const fn scroll_state(&self) -> &ScrollState {
+        &self.transcript.scroll
     }
 
     pub(crate) fn page_scroll_step(&self) -> u16 {
@@ -1436,11 +1469,7 @@ impl App {
             } else {
                 session.title.as_str()
             };
-            let msg_word = if session.message_count == 1 {
-                "msg"
-            } else {
-                "msgs"
-            };
+            let msg_word = crate::pluralize(session.message_count, "msg", "msgs");
             let count = session.message_count;
             let id = &session.id;
             items.push(format!("{title} ({count} {msg_word}) [{id}]"));
@@ -1454,7 +1483,7 @@ impl App {
 
     fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
         self.last_click = None;
-        self.tasks.unfocus();
+        self.unfocus_task_strip();
         self.overlay = Some(ActiveOverlay { overlay, kind });
     }
 

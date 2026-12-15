@@ -96,7 +96,7 @@ impl App {
         let display = message_text(&message);
         self.transcript.entries.push(TranscriptEntry::User(display));
         self.transcript.messages.push(message);
-        self.transcript.scroll = 0;
+        self.transcript.scroll.reset();
     }
 
     fn apply_compacted(
@@ -119,7 +119,11 @@ impl App {
         if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
             self.activity.set_busy(AppStatus::Thinking);
         }
-        let unit = if attempts == 1 { "attempt" } else { "attempts" };
+        let unit = crate::pluralize(
+            usize::try_from(attempts).unwrap_or(usize::MAX),
+            "attempt",
+            "attempts",
+        );
         self.transcript.push_system_message(format!(
             "Automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold or you run /compact."
         ));

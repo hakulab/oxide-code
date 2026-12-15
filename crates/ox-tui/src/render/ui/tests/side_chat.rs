@@ -100,7 +100,8 @@ fn wide_terminal_drops_side_chat_focus_border_and_title_while_overlay_is_open() 
         "Permission Required",
         "Allow tool `bash` to run?",
     ));
-    assert!(app.is_side_chat_focused());
+    assert_eq!(app.focus_target(), crate::app::FocusTarget::Overlay);
+    assert!(!app.is_side_chat_focused());
     let overlay_buf = render_buffer(&app, 120, 24);
 
     assert_eq!(
@@ -252,7 +253,7 @@ fn mouse_clicks_switch_focus_and_wheel_scrolls_side_chat_pane() {
 
     app.handle_mouse(mouse_event(MouseEventKind::ScrollUp, 90, 10));
     assert!(
-        app.side_chat().expect("side chat").scroll > 0,
+        app.side_chat().expect("side chat").scroll.offset() > 0,
         "wheel up over SideChatPane must scroll side transcript"
     );
 

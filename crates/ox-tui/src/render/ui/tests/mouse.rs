@@ -974,7 +974,7 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
         None
     );
     match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => assert!(state.scroll.get() > 0),
+        Some(FullscreenMode::TaskPreview(state)) => assert!(state.scroll.offset() > 0),
         other => panic!("expected TaskPreview after wheel scroll, got {other:?}"),
     }
     assert_eq!(
@@ -982,7 +982,7 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
         None
     );
     match app.fullscreen() {
-        Some(FullscreenMode::TaskPreview(state)) => assert_eq!(state.scroll.get(), 0),
+        Some(FullscreenMode::TaskPreview(state)) => assert_eq!(state.scroll.offset(), 0),
         other => panic!("expected TaskPreview after wheel down, got {other:?}"),
     }
 

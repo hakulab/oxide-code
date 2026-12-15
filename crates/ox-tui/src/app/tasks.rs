@@ -1,7 +1,7 @@
 //! Unified background task state (subagents, teammates, and plugin tasks), bounded preview
 //! buffers, and strip focus.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -14,13 +14,17 @@ use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
 use super::{
-    App, AppAction, FullscreenMode, TaskId, TaskPreviewState, TaskState, ToolCallStatus,
-    TranscriptEntry,
+    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, ScrollState, TaskId,
+    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::sanitize_single_line_text;
 use crate::input::keymap::CommandId;
 use crate::input::overlay::handle_text_cursor_key;
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::MarkdownCache;
+
+const TASK_CANCEL_ERROR_NOTICE_KEY: &str = "task.cancel.error";
+const TASK_CANCEL_ERROR_TTL: Duration = Duration::from_secs(5);
 
 /// Maximum number of transcript entries retained in a background task's live preview buffer.
 pub const MAX_TASK_PREVIEW_ENTRIES: usize = 128;
@@ -416,11 +420,10 @@ pub fn format_elapsed_compact(duration: Duration) -> String {
     }
 }
 
-/// Collection of background task records and strip focus state.
+/// Collection of background task records and strip selection state.
 #[derive(Debug, Default)]
 pub(super) struct BackgroundTaskStripState {
     records: Vec<BackgroundTaskRecord>,
-    focused: bool,
     selected: usize,
     next_finished_seq: u64,
     preview_markdown_caches: RefCell<Vec<MarkdownCache>>,
@@ -449,10 +452,6 @@ impl BackgroundTaskStripState {
             .any(|r| matches!(r.state, TaskState::Running(_)))
     }
 
-    pub(super) const fn is_focused(&self) -> bool {
-        self.focused
-    }
-
     pub(super) fn selected_index(&self) -> Option<usize> {
         (!self.records.is_empty()).then(|| self.selected.min(self.records.len() - 1))
     }
@@ -461,33 +460,26 @@ impl BackgroundTaskStripState {
         self.selected_index().and_then(|idx| self.records.get(idx))
     }
 
-    pub(super) fn focus(&mut self) -> bool {
+    pub(super) fn ensure_valid_selection(&mut self) -> bool {
         if self.records.is_empty() {
-            self.focused = false;
+            self.selected = 0;
             return false;
         }
         self.selected = self.selected.min(self.records.len() - 1);
-        self.focused = true;
         true
     }
 
-    pub(super) fn focus_at(&mut self, index: usize) -> bool {
+    pub(super) fn select_at(&mut self, index: usize) -> bool {
         if index >= self.records.len() {
             return false;
         }
         self.selected = index;
-        self.focused = true;
         true
-    }
-
-    pub(super) const fn unfocus(&mut self) {
-        self.focused = false;
     }
 
     pub(super) fn select_prev(&mut self) {
         let len = self.records.len();
         if len == 0 {
-            self.focused = false;
             return;
         }
         self.selected = if self.selected == 0 {
@@ -500,7 +492,6 @@ impl BackgroundTaskStripState {
     pub(super) fn select_next(&mut self) {
         let len = self.records.len();
         if len == 0 {
-            self.focused = false;
             return;
         }
         self.selected = (self.selected + 1) % len;
@@ -508,7 +499,6 @@ impl BackgroundTaskStripState {
 
     pub(super) fn dismiss_selected(&mut self) -> bool {
         let Some(idx) = self.selected_index() else {
-            self.focused = false;
             return false;
         };
         if !self.records[idx].is_finished() {
@@ -638,7 +628,6 @@ impl BackgroundTaskStripState {
     fn clamp_selection_after_remove(&mut self, removed_idx: usize) {
         if self.records.is_empty() {
             self.selected = 0;
-            self.focused = false;
             return;
         }
         if removed_idx < self.selected {
@@ -655,8 +644,7 @@ impl TaskPreviewState {
     pub const fn new(task_id: TaskId, expanded: bool) -> Self {
         Self {
             task_id,
-            scroll: Cell::new(0),
-            viewport_height: Cell::new(0),
+            scroll: ScrollState::new(),
             expanded,
             message_draft: None,
             notice: None,
@@ -665,19 +653,13 @@ impl TaskPreviewState {
 
     /// Adjusts the preview transcript scroll offset (`up = true` scrolls toward older lines).
     pub fn scroll_by(&self, lines: u16, up: bool) {
-        let current = self.scroll.get();
-        let next = if up {
-            current.saturating_add(lines)
-        } else {
-            current.saturating_sub(lines)
-        };
-        self.scroll.set(next);
+        self.scroll.scroll_by(lines, up);
     }
 
     /// Returns the page scroll step derived from the last rendered body viewport height.
     #[must_use]
     pub fn page_scroll_step(&self) -> u16 {
-        self.viewport_height.get().saturating_sub(2).max(1)
+        self.scroll.page_scroll_step()
     }
 }
 
@@ -714,8 +696,8 @@ impl App {
 
     /// Returns `true` when keyboard focus is currently on the bottom background task strip.
     #[must_use]
-    pub const fn is_task_strip_focused(&self) -> bool {
-        self.tasks.is_focused()
+    pub fn is_task_strip_focused(&self) -> bool {
+        self.focus_target() == FocusTarget::Normal(NormalFocus::TaskStrip)
     }
 
     /// Returns the currently selected chip index in the background task strip, if any.
@@ -732,17 +714,30 @@ impl App {
 
     /// Moves keyboard focus from the composer into the background task strip when non-empty.
     pub fn focus_task_strip(&mut self) -> bool {
-        self.tasks.focus()
+        if self.tasks.ensure_valid_selection() {
+            self.normal_focus = NormalFocus::TaskStrip;
+            true
+        } else {
+            self.unfocus_task_strip();
+            false
+        }
     }
 
     /// Moves keyboard focus to a specific chip `index` in the background task strip.
     pub fn focus_task_strip_at(&mut self, index: usize) -> bool {
-        self.tasks.focus_at(index)
+        if self.tasks.select_at(index) {
+            self.normal_focus = NormalFocus::TaskStrip;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns keyboard focus from the background task strip back to the composer.
     pub const fn unfocus_task_strip(&mut self) {
-        self.tasks.unfocus();
+        if matches!(self.normal_focus, NormalFocus::TaskStrip) {
+            self.normal_focus = NormalFocus::Composer;
+        }
     }
 
     /// Applies a live [`TeamEvent`] from the attached [`ox_core::subagent::TeamHandle`].
@@ -753,6 +748,9 @@ impl App {
     /// Applies a live [`TeamEvent`] at an explicit monotonic timestamp `now`.
     pub fn apply_team_event_at(&mut self, event: TeamEvent, now: Instant) {
         self.tasks.apply_team_event_at(event, now);
+        if self.tasks.records().is_empty() {
+            self.unfocus_task_strip();
+        }
         self.sync_task_preview_target();
     }
 
@@ -764,6 +762,9 @@ impl App {
     /// Applies a live [`PluginTaskEvent`] at an explicit monotonic timestamp `now`.
     pub fn apply_plugin_task_event_at(&mut self, event: PluginTaskEvent, now: Instant) {
         self.tasks.apply_plugin_task_event_at(event, now);
+        if self.tasks.records().is_empty() {
+            self.unfocus_task_strip();
+        }
         self.sync_task_preview_target();
     }
 
@@ -778,8 +779,8 @@ impl App {
         else {
             return false;
         };
-        _ = self.tasks.focus_at(index);
-        self.tasks.unfocus();
+        _ = self.tasks.select_at(index);
+        self.unfocus_task_strip();
         self.tasks.clear_preview_markdown_caches();
         self.fullscreen = Some(FullscreenMode::TaskPreview(TaskPreviewState::new(
             id,
@@ -813,6 +814,20 @@ impl App {
         }
     }
 
+    /// Surfaces a task cancellation error in the active [`TaskPreviewState`] footer when open, or
+    /// as a transient error pill in [`crate::notices::NoticeCenter`] otherwise.
+    pub fn report_task_cancel_error(&mut self, message: impl Into<String>) {
+        let message = message.into();
+        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
+            state.notice = Some(message);
+        } else {
+            self.notices.upsert(
+                Notice::new(TASK_CANCEL_ERROR_NOTICE_KEY, NoticeSeverity::Error, message)
+                    .transient_for(Instant::now(), TASK_CANCEL_ERROR_TTL),
+            );
+        }
+    }
+
     pub(super) fn switch_task_preview(&mut self, delta: isize) {
         let records = self.tasks.records();
         let len = records.len();
@@ -835,11 +850,11 @@ impl App {
         if next != current {
             state.task_id.clone_from(&records[next].id);
             state.expanded = self.transcript.expanded || !records[next].is_subagent();
-            state.scroll.set(0);
+            state.scroll.reset();
             state.message_draft = None;
             state.notice = None;
-            _ = self.tasks.focus_at(next);
-            self.tasks.unfocus();
+            _ = self.tasks.select_at(next);
+            self.unfocus_task_strip();
             self.tasks.clear_preview_markdown_caches();
         }
     }
@@ -858,7 +873,7 @@ impl App {
         {
             state.task_id.clone_from(&fallback.id);
             state.expanded = self.transcript.expanded || !fallback.is_subagent();
-            state.scroll.set(0);
+            state.scroll.reset();
             state.message_draft = None;
             state.notice = None;
             self.tasks.clear_preview_markdown_caches();
@@ -869,7 +884,7 @@ impl App {
 
     pub(super) fn handle_task_strip_key(&mut self, key: KeyEvent) -> Option<AppAction> {
         if self.tasks.records().is_empty() {
-            self.tasks.unfocus();
+            self.unfocus_task_strip();
             return None;
         }
         let no_ctrl_alt = !key
@@ -889,11 +904,13 @@ impl App {
                 None
             }
             KeyCode::Up | KeyCode::Esc if no_ctrl_alt => {
-                self.tasks.unfocus();
+                self.unfocus_task_strip();
                 None
             }
             KeyCode::Char('x') if no_ctrl_alt => {
-                _ = self.tasks.dismiss_selected();
+                if self.tasks.dismiss_selected() && self.tasks.records().is_empty() {
+                    self.unfocus_task_strip();
+                }
                 None
             }
             KeyCode::Char('k') if no_ctrl_alt => self.tasks.selected().and_then(|record| {
@@ -972,13 +989,13 @@ impl App {
             }
             KeyCode::Home if no_ctrl_alt => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
-                    state.scroll.set(u16::MAX);
+                    state.scroll.set_offset(u16::MAX);
                 }
                 None
             }
             KeyCode::End if no_ctrl_alt => {
                 if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
-                    state.scroll.set(0);
+                    state.scroll.reset();
                 }
                 None
             }

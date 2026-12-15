@@ -6,12 +6,14 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
-use super::input::{CursorLayout, place_input_cursor};
+use super::input::{
+    CursorLayout, build_prompted_input_lines, count_prompted_visual_lines, place_input_cursor,
+};
 use super::transcript::{EntriesView, render_entries};
 use super::{bordered_block, render_divider};
-use crate::app::{App, SideChatState};
+use crate::app::{App, FocusTarget, NormalFocus, SideChatState};
 use crate::render::hit_map::{HitMap, HitTarget};
-use crate::render::wrapping::{truncate_to_width, wrap_lines, wrap_raw_line_ranges};
+use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -49,7 +51,7 @@ pub(super) fn render_side_chat(
     hits.push(area, HitTarget::SideChatPane);
 
     let ascii = config.glyphs.is_ascii();
-    let focused = side.focused && app.overlay().is_none();
+    let focused = app.focus_target() == FocusTarget::Normal(NormalFocus::SideChat);
     let border_style = if focused {
         ctx.theme.chrome.border_focused
     } else {
@@ -120,21 +122,7 @@ fn compute_side_composer_height(
     inner_height: u16,
 ) -> u16 {
     let max_rows = SIDE_COMPOSER_MAX_ROWS.min(inner_height.saturating_sub(2).max(1));
-    let width = usize::from(content_width);
-    let prompt_pad = " ".repeat(prompt.width());
-    let visual_lines: usize = input
-        .split('\n')
-        .enumerate()
-        .map(|(idx, line)| {
-            let prefix = if idx == 0 {
-                prompt
-            } else {
-                prompt_pad.as_str()
-            };
-            let prefixed = format!("{prefix}{line}");
-            wrap_raw_line_ranges(&prefixed, width).len()
-        })
-        .sum();
+    let visual_lines = count_prompted_visual_lines(input, prompt, usize::from(content_width));
     u16::try_from(visual_lines)
         .unwrap_or(max_rows)
         .clamp(1, max_rows)
@@ -214,15 +202,14 @@ fn render_side_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    _ = render_entries(
+    render_entries(
         EntriesView {
             entries: &side.entries,
             hidden_turns: 0,
-            scroll: side.scroll,
-            viewport_height: &side.viewport_height,
+            scroll: &side.scroll,
             markdown_caches: side.markdown_caches(),
             spinner_tick: app.spinner_tick(),
-            pane_target: HitTarget::SideChatPane,
+            pane_target: Some(HitTarget::SideChatPane),
         },
         ctx,
         config,
@@ -249,30 +236,20 @@ fn render_side_composer(
     let prompt_width = u16::try_from(prompt.width()).unwrap_or(0);
     let continuation_pad = " ".repeat(usize::from(prompt_width));
 
-    let mut raw_lines = Vec::new();
-    if side.input().is_empty() {
-        let placeholder = if side.streaming {
-            "Thinking..."
-        } else {
-            "Ask a side question..."
-        };
-        raw_lines.push(Line::from(vec![
-            Span::styled(prompt.clone(), prompt_style),
-            Span::styled(placeholder.to_owned(), ctx.theme.chrome.muted),
-        ]));
+    let placeholder = if side.streaming {
+        "Thinking..."
     } else {
-        raw_lines.extend(side.input().split('\n').enumerate().map(|(idx, line)| {
-            let prefix = if idx == 0 {
-                Span::styled(prompt.clone(), prompt_style)
-            } else {
-                Span::raw(continuation_pad.clone())
-            };
-            Line::from(vec![
-                prefix,
-                Span::styled(line.to_owned(), ctx.theme.message.user_body),
-            ])
-        }));
-    }
+        "Ask a side question..."
+    };
+    let raw_lines = build_prompted_input_lines(
+        side.input(),
+        prompt,
+        &continuation_pad,
+        placeholder,
+        prompt_style,
+        ctx.theme.message.user_body,
+        ctx.theme.chrome.muted,
+    );
 
     let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
     frame.render_widget(Paragraph::new(wrapped), area);

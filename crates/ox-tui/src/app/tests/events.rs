@@ -497,17 +497,17 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
     let state = expect_task_preview(&app);
     assert_eq!(state.task_id, TaskId::Subagent("worker-1".into()));
     assert!(!state.expanded);
-    assert_eq!(state.scroll.get(), 0);
+    assert_eq!(state.scroll.offset(), 0);
 
-    state.viewport_height.set(10);
+    state.scroll.set_viewport_height(10);
     app.handle_key(key(KeyCode::Up));
     app.handle_key(key(KeyCode::PageUp));
     app.handle_key(key(KeyCode::Down));
-    assert_eq!(expect_task_preview(&app).scroll.get(), 8);
+    assert_eq!(expect_task_preview(&app).scroll.offset(), 8);
     app.handle_key(key(KeyCode::Home));
-    assert_eq!(expect_task_preview(&app).scroll.get(), u16::MAX);
+    assert_eq!(expect_task_preview(&app).scroll.offset(), u16::MAX);
     app.handle_key(key(KeyCode::End));
-    assert_eq!(expect_task_preview(&app).scroll.get(), 0);
+    assert_eq!(expect_task_preview(&app).scroll.offset(), 0);
 
     app.handle_key(ctrl('o'));
     assert!(expect_task_preview(&app).expanded);
@@ -576,7 +576,7 @@ fn task_preview_syncs_target_on_eviction() {
         TeammateState::Completed,
     )));
     assert!(app.open_task_preview(0));
-    expect_task_preview(&app).scroll.set(5);
+    expect_task_preview(&app).scroll.set_offset(5);
     app.set_task_preview_notice("temporary notice");
 
     for idx in 2..=(MAX_FINISHED_TASKS + 1) {
@@ -588,7 +588,7 @@ fn task_preview_syncs_target_on_eviction() {
     }
     let state = expect_task_preview(&app);
     assert_ne!(state.task_id, TaskId::Subagent("worker-1".into()));
-    assert_eq!(state.scroll.get(), 0);
+    assert_eq!(state.scroll.offset(), 0);
     assert_eq!(state.message_draft, None);
     assert_eq!(state.notice, None);
 }
@@ -943,4 +943,30 @@ fn apply_agent_event_ignores_invalid_tool_display_payload() {
             ..
         } if id == "invalid"
     ));
+}
+
+#[test]
+fn report_task_cancel_error_surfaces_in_notice_center_or_task_preview() {
+    use crate::notices::NoticeSeverity;
+
+    let mut app = test_app();
+    app.report_task_cancel_error("team unavailable");
+    let primary = app
+        .notices()
+        .primary()
+        .expect("expected transient error notice when TaskPreview is closed");
+    assert_eq!(primary.severity, NoticeSeverity::Error);
+    assert_eq!(primary.message, "team unavailable");
+
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-1",
+        "working",
+        TeammateState::Running,
+    )));
+    assert!(app.open_task_preview(0));
+    app.report_task_cancel_error("cancel failed");
+    assert_eq!(
+        expect_task_preview(&app).notice.as_deref(),
+        Some("cancel failed")
+    );
 }

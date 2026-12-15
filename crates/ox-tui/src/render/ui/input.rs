@@ -8,7 +8,7 @@ use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
 use super::bordered_block;
-use crate::app::{App, PendingAttachment};
+use crate::app::{App, FocusTarget, NormalFocus, PendingAttachment};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
 use crate::style::config::{InputBorderStyle, TuiConfig, TuiInputConfig};
@@ -24,6 +24,56 @@ pub(super) struct CursorLayout<'a> {
     pub(super) content_area: Rect,
 }
 
+pub(super) fn count_prompted_visual_lines(
+    input: &str,
+    prompt: &str,
+    content_width: usize,
+) -> usize {
+    let prompt_pad = " ".repeat(prompt.width());
+    input
+        .split('\n')
+        .enumerate()
+        .map(|(idx, line)| {
+            let prefix = if idx == 0 {
+                prompt
+            } else {
+                prompt_pad.as_str()
+            };
+            let prefixed = format!("{prefix}{line}");
+            wrap_raw_line_ranges(&prefixed, content_width).len()
+        })
+        .sum()
+}
+
+pub(super) fn build_prompted_input_lines(
+    input: &str,
+    prompt: &str,
+    continuation_pad: &str,
+    placeholder: &str,
+    prompt_style: Style,
+    body_style: Style,
+    placeholder_style: Style,
+) -> Vec<Line<'static>> {
+    if input.is_empty() {
+        return vec![Line::from(vec![
+            Span::styled(prompt.to_owned(), prompt_style),
+            Span::styled(placeholder.to_owned(), placeholder_style),
+        ])];
+    }
+    input
+        .split('\n')
+        .enumerate()
+        .map(|(idx, line)| {
+            let prefix = if idx == 0 {
+                Span::styled(prompt.to_owned(), prompt_style)
+            } else {
+                Span::raw(continuation_pad.to_owned())
+            };
+            Line::from(vec![prefix, Span::styled(line.to_owned(), body_style)])
+        })
+        .collect()
+}
+
 pub(super) fn compute_input_height(
     input: &str,
     pending_attachments: &[PendingAttachment],
@@ -34,20 +84,7 @@ pub(super) fn compute_input_height(
     let min_rows = cfg.min_height.max(1);
     let max_rows = cfg.max_height.max(min_rows);
     let content_width = input_content_width(cfg, area_width);
-    let prompt_pad = " ".repeat(cfg.prompt.width());
-    let visual_lines: usize = input
-        .split('\n')
-        .enumerate()
-        .map(|(idx, line)| {
-            let line_prefix = if idx == 0 {
-                cfg.prompt.as_str()
-            } else {
-                prompt_pad.as_str()
-            };
-            let prefixed = format!("{line_prefix}{line}");
-            wrap_raw_line_ranges(&prefixed, content_width).len()
-        })
-        .sum();
+    let visual_lines = count_prompted_visual_lines(input, &cfg.prompt, content_width);
     let content_lines = u16::try_from(visual_lines)
         .unwrap_or(max_rows)
         .clamp(min_rows, max_rows);
@@ -96,10 +133,8 @@ pub(super) fn render_input(
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
-    let focused = app.overlay().is_none()
-        && !app.is_busy()
-        && !app.is_side_chat_focused()
-        && !app.is_task_strip_focused();
+    let focused =
+        !app.is_busy() && app.focus_target() == FocusTarget::Normal(NormalFocus::Composer);
     let border_style = if focused {
         ctx.theme.chrome.border_focused
     } else {
@@ -197,30 +232,20 @@ fn build_input_lines(
         wrapped_ranges.len()
     };
 
-    let mut raw_input_lines = Vec::new();
-    if app.input().is_empty() {
-        let placeholder = if app.is_busy() {
-            "Working..."
-        } else {
-            cfg.placeholder.as_str()
-        };
-        raw_input_lines.push(Line::from(vec![
-            Span::styled(cfg.prompt.clone(), prompt_style),
-            Span::styled(placeholder.to_owned(), ctx.theme.chrome.muted),
-        ]));
+    let placeholder = if app.is_busy() {
+        "Working..."
     } else {
-        raw_input_lines.extend(app.input().split('\n').enumerate().map(|(idx, line)| {
-            let prefix = if idx == 0 {
-                Span::styled(cfg.prompt.clone(), prompt_style)
-            } else {
-                Span::raw(continuation_pad.to_owned())
-            };
-            Line::from(vec![
-                prefix,
-                Span::styled(line.to_owned(), ctx.theme.message.user_body),
-            ])
-        }));
-    }
+        cfg.placeholder.as_str()
+    };
+    let raw_input_lines = build_prompted_input_lines(
+        app.input(),
+        &cfg.prompt,
+        continuation_pad,
+        placeholder,
+        prompt_style,
+        ctx.theme.message.user_body,
+        ctx.theme.chrome.muted,
+    );
 
     lines.extend(wrap_lines(&raw_input_lines, content_width));
     (lines, chip_rows)

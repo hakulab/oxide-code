@@ -11,6 +11,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
+use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
 use crate::app::{App, PluginLoadKind, first_line_compact};
 use crate::input::overlay::{Overlay, PaletteEntry};
@@ -60,7 +61,6 @@ pub(super) fn overlay_height(
                 confirm_button_rows(confirm_label, cancel_label, content_width).len(),
             )
             .unwrap_or(1);
-            // Borders (2) + message lines + blank separator (1) + button rows
             message_rows.saturating_add(3).saturating_add(button_rows)
         }
 
@@ -72,27 +72,24 @@ pub(super) fn overlay_height(
             body, streaming, ..
         } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let max_body = viewport_height.saturating_sub(10).max(MIN_INFO_BODY_LINES);
-            let body_rows = u16::try_from(
-                info_body_lines(body, *streaming, "", content_width, ctx, ascii).len(),
-            )
-            .unwrap_or(max_body)
-            .clamp(1, max_body);
-            // Borders (2) + body lines
-            body_rows.saturating_add(2)
+            let lines = info_body_lines(body, *streaming, "", content_width, ctx, ascii).len();
+            scrollable_overlay_height(lines, viewport_height)
         }
 
         Overlay::PluginStatus { .. } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let max_body = viewport_height.saturating_sub(10).max(MIN_INFO_BODY_LINES);
-            let body_rows =
-                u16::try_from(plugin_status_lines(app, ctx, "", ascii, content_width).len())
-                    .unwrap_or(max_body)
-                    .clamp(1, max_body);
-            // Borders (2) + body lines
-            body_rows.saturating_add(2)
+            let lines = plugin_status_lines(app, ctx, "", ascii, content_width).len();
+            scrollable_overlay_height(lines, viewport_height)
         }
     }
+}
+
+fn scrollable_overlay_height(line_count: usize, viewport_height: u16) -> u16 {
+    let max_body = viewport_height.saturating_sub(10).max(MIN_INFO_BODY_LINES);
+    let body_rows = u16::try_from(line_count)
+        .unwrap_or(max_body)
+        .clamp(1, max_body);
+    body_rows.saturating_add(2)
 }
 
 #[derive(Clone, Copy)]
@@ -106,7 +103,6 @@ fn searchable_list_height(count: usize) -> u16 {
     let rows = u16::try_from(count)
         .unwrap_or(MAX_OVERLAY_ITEMS)
         .clamp(1, MAX_OVERLAY_ITEMS);
-    // Borders (2) + search line (1) + divider (1) + items
     rows.saturating_add(4)
 }
 
@@ -530,55 +526,34 @@ fn render_info_overlay(
         ctx,
         ascii,
     );
-    let total_lines = lines.len();
-    let visible_lines = usize::from(area.height.saturating_sub(2));
-    let max_scroll = total_lines.saturating_sub(visible_lines);
-    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
-    let clamped_scroll = view.scroll.get().min(max_scroll_u16);
-    view.scroll.set(clamped_scroll);
-    let scrollable = total_lines > visible_lines;
-
-    let streaming_hint;
-    let hint = if view.streaming {
-        streaming_hint = if view.spinner.is_empty() {
-            "streaming... Esc cancel".to_owned()
-        } else {
-            format!("{} streaming... Esc cancel", view.spinner)
-        };
-        streaming_hint.as_str()
-    } else if view.body.is_empty() {
-        "Esc close"
-    } else if !scrollable {
-        "c copy, Esc close"
-    } else if ascii {
-        "Up/Down scroll, c copy, Esc close"
-    } else {
-        "↑/↓ scroll, c copy, Esc close"
-    };
-    let block_title = format_overlay_title(
-        view.title,
-        hint,
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
-    if scrollable && visible_lines > 0 {
-        let indicator = scroll_position_indicator(
-            clamped_scroll,
-            max_scroll_u16,
-            visible_lines,
-            total_lines,
+    let sep = hint_separator(ascii);
+    render_scrollable_overlay(
+        ScrollableOverlay {
+            title: view.title,
+            lines,
+            scroll: view.scroll,
+            ctx,
             ascii,
-        );
-        block = block.title_bottom(
-            Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned(),
-        );
-    }
-
-    let widget = Paragraph::new(lines)
-        .scroll((clamped_scroll, 0))
-        .block(block);
-    frame.render_widget(widget, area);
+        },
+        |scrollable| {
+            if view.streaming {
+                if view.spinner.is_empty() {
+                    format!("streaming...{sep}Esc cancel")
+                } else {
+                    format!("{} streaming...{sep}Esc cancel", view.spinner)
+                }
+            } else if view.body.is_empty() {
+                "Esc close".to_owned()
+            } else if !scrollable {
+                format!("c copy{sep}Esc close")
+            } else {
+                let scroll_key = if ascii { "Up/Down" } else { "↑/↓" };
+                format!("{scroll_key} scroll{sep}c copy{sep}Esc close")
+            }
+        },
+        frame,
+        area,
+    );
 }
 
 fn scroll_position_indicator(
@@ -612,6 +587,49 @@ fn render_plugin_status_overlay(
 ) {
     let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
     let lines = plugin_status_lines(app, ctx, chrome.spinner, chrome.ascii, content_width);
+    let sep = hint_separator(chrome.ascii);
+    render_scrollable_overlay(
+        ScrollableOverlay {
+            title: "Plugins",
+            lines,
+            scroll,
+            ctx,
+            ascii: chrome.ascii,
+        },
+        |scrollable| {
+            if scrollable {
+                let scroll_key = if chrome.ascii { "Up/Down" } else { "↑/↓" };
+                format!("{scroll_key} scroll{sep}r reload{sep}Esc close")
+            } else {
+                format!("r reload{sep}Esc close")
+            }
+        },
+        frame,
+        area,
+    );
+}
+
+struct ScrollableOverlay<'a> {
+    title: &'a str,
+    lines: Vec<Line<'static>>,
+    scroll: &'a Cell<u16>,
+    ctx: RenderCtx<'a>,
+    ascii: bool,
+}
+
+fn render_scrollable_overlay(
+    overlay: ScrollableOverlay<'_>,
+    footer_hint: impl FnOnce(bool) -> String,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let ScrollableOverlay {
+        title,
+        lines,
+        scroll,
+        ctx,
+        ascii,
+    } = overlay;
     let total_lines = lines.len();
     let visible_lines = usize::from(area.height.saturating_sub(2));
     let max_scroll = total_lines.saturating_sub(visible_lines);
@@ -621,32 +639,25 @@ fn render_plugin_status_overlay(
     let scrollable = total_lines > visible_lines;
 
     let border_budget = usize::from(area.width.saturating_sub(2));
-    let block_title = format_overlay_title("Plugins", "", border_budget, chrome.ascii);
-    let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, chrome.ascii);
+    let block_title = format_overlay_title(title, "", border_budget, ascii);
+    let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
 
-    let footer_hint = if !scrollable {
-        if chrome.ascii {
-            " r reload | Esc close "
-        } else {
-            " r reload · Esc close "
-        }
-    } else if chrome.ascii {
-        " Up/Down scroll | r reload | Esc close "
-    } else {
-        " ↑/↓ scroll · r reload · Esc close "
-    };
+    let hint_body = footer_hint(scrollable);
+    let hint = (!hint_body.is_empty()).then(|| format!(" {hint_body} "));
     if scrollable && visible_lines > 0 {
         let indicator = scroll_position_indicator(
             clamped_scroll,
             max_scroll_u16,
             visible_lines,
             total_lines,
-            chrome.ascii,
+            ascii,
         );
         let hint_budget = border_budget.saturating_sub(indicator.width());
-        if hint_budget >= 4 {
+        if let Some(hint) = hint.as_deref()
+            && hint_budget >= 4
+        {
             block = block.title_bottom(Line::from(Span::styled(
-                truncate_to_width(footer_hint, hint_budget, chrome.ascii),
+                truncate_to_width(hint, hint_budget, ascii),
                 ctx.theme.chrome.muted,
             )));
         }
@@ -655,9 +666,11 @@ fn render_plugin_status_overlay(
                 Line::from(Span::styled(indicator, ctx.theme.chrome.muted)).right_aligned(),
             );
         }
-    } else if border_budget > 0 {
+    } else if let Some(hint) = hint.as_deref()
+        && border_budget > 0
+    {
         block = block.title_bottom(Line::from(Span::styled(
-            truncate_to_width(footer_hint, border_budget, chrome.ascii),
+            truncate_to_width(hint, border_budget, ascii),
             ctx.theme.chrome.muted,
         )));
     }
@@ -808,6 +821,10 @@ fn push_plugin_client_rows(
         .iter()
         .find(|entry| entry.plugin == name);
     let unavailable = client.is_unavailable() || app.unavailable_plugins().contains(name);
+    let has_service_issues = manifest
+        .services
+        .iter()
+        .any(|service| service.state != PluginServiceState::Ready);
 
     let (icon, icon_style, name_style, detail, detail_style) = if let Some(restart) = restarting {
         (
@@ -827,6 +844,14 @@ fn push_plugin_client_rows(
             ctx.theme.tool.error,
             format_unavailable_detail(app.unavailable_plugin_reason(name)),
             ctx.theme.tool.error,
+        )
+    } else if has_service_issues {
+        (
+            glyphs.warn,
+            ctx.theme.tool.running,
+            ctx.theme.overlay.title,
+            summarize_plugin_manifest(manifest),
+            ctx.theme.chrome.muted,
         )
     } else {
         (
@@ -961,11 +986,7 @@ fn statusline_health_row(
 fn summarize_plugin_manifest(manifest: &PluginManifest) -> String {
     let mut parts = Vec::new();
     let count_part = |count: usize, singular: &str, plural: &str| {
-        if count == 1 {
-            format!("1 {singular}")
-        } else {
-            format!("{count} {plural}")
-        }
+        format!("{count} {}", crate::pluralize(count, singular, plural))
     };
     if !manifest.tools.is_empty() {
         parts.push(count_part(manifest.tools.len(), "tool", "tools"));
@@ -1286,19 +1307,12 @@ mod tests {
             text
         };
 
-        // Full row: ">  /clear        Clear transcript  [Ctrl+L]" = 3 + 12 + 2 + 16 + 10 = 43.
         assert_eq!(render(43), ">  /clear        Clear transcript  [Ctrl+L]");
-        // Drops [shortcut], keeps aligned name column and full description.
         assert_eq!(render(42), ">  /clear        Clear transcript");
-        // Truncates description while preserving name column alignment.
         assert_eq!(render(25), ">  /clear        Clear t…");
-        // Drops description when name column leaves no room for it (3 + 12 + 2 = 17).
         assert_eq!(render(17), ">  /clear");
-        // Keeps full name when name alone fits in inner_width - prefix_w.
         assert_eq!(render(9), ">  /clear");
-        // Truncates name when name alone overflows inner_width - prefix_w.
         assert_eq!(render(7), ">  /cl…");
-        // Prefix-only guard and zero width
         assert_eq!(render(3), ">  ");
         assert_eq!(render(2), ">…");
         assert_eq!(render(0), "");
@@ -1363,7 +1377,7 @@ mod tests {
         assert_eq!(overlay_height(&app, &loaded, ctx, 12, false), 6);
 
         let text = draw_overlay_text(&app, &loaded, ctx, 60, h);
-        assert!(text.contains("↑/↓ scroll, c copy, Esc close"));
+        assert!(text.contains("↑/↓ scroll · c copy · Esc close"));
         assert!(text.contains("↓ 1-12/29"));
 
         loaded.scroll_info(4, false);
@@ -1397,28 +1411,8 @@ mod tests {
         let short = Overlay::info("btw: quick", "Short answer", false);
         let h = overlay_height(&app, &short, ctx, 24, false);
         assert_eq!(h, 3);
-        let mut terminal = Terminal::new(TestBackend::new(60, h)).expect("test terminal");
-        let mut hits = HitMap::default();
-        let chrome = OverlayChrome {
-            search_icon: "?",
-            spinner: "⠋",
-            ascii: false,
-        };
-        terminal
-            .draw(|frame| {
-                render_overlay(
-                    &app,
-                    &short,
-                    ctx,
-                    chrome,
-                    frame,
-                    Rect::new(0, 0, 60, h),
-                    &mut hits,
-                );
-            })
-            .expect("draw short info");
-        let text = buffer_text(terminal.backend().buffer());
-        assert!(text.contains("(c copy, Esc close)"));
+        let text = draw_overlay_text(&app, &short, ctx, 60, h);
+        assert!(text.contains("c copy · Esc close"));
         assert!(!text.contains("scroll"));
         assert!(!text.contains("1-1/1"));
     }
@@ -1594,7 +1588,7 @@ mod tests {
         assert!(text.contains("Plugins"));
         assert!(text.contains("⠋ Reloading plugins..."));
         assert!(text.contains("✓ tools v1.2.0  1 tool"));
-        assert!(text.contains("✓ bridge v0.4.0  ready"));
+        assert!(text.contains("⚠ bridge v0.4.0  ready"));
         assert!(text.contains("  ✓ docs  3 tools"));
         assert!(text.contains("  ⚠ search  slow index"));
         assert!(text.contains("  ✗ remote  connection refused"));

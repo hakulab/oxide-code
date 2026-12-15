@@ -197,7 +197,6 @@ fn render_session_list(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    hits.push(area, HitTarget::ResumeListPane);
     let inner_width = usize::from(area.width.saturating_sub(u16::from(has_right_divider)));
     let ascii = view.config.glyphs.is_ascii();
     let max_rows = (usize::from(area.height) / 2).max(1);
@@ -461,27 +460,15 @@ fn build_session_meta_line(
     let ascii = view.config.glyphs.is_ascii();
     let sep = layout.sep;
     let age = format_relative_age(layout.now, summary.updated_at);
-    let msg_word = if summary.message_count == 1 {
-        "msg"
-    } else {
-        "msgs"
-    };
+    let msg_word = crate::pluralize(summary.message_count, "msg", "msgs");
     let branches_part = if descendant_count > 0 {
-        let word = if descendant_count == 1 {
-            "branch"
-        } else {
-            "branches"
-        };
+        let word = crate::pluralize(descendant_count, "branch", "branches");
         format!("{sep}{descendant_count} {word}")
     } else {
         String::new()
     };
     let compactions_part = if summary.compaction_count > 0 {
-        let word = if summary.compaction_count == 1 {
-            "compaction"
-        } else {
-            "compactions"
-        };
+        let word = crate::pluralize(summary.compaction_count, "compaction", "compactions");
         format!("{sep}{} {word}", summary.compaction_count)
     } else {
         String::new()
@@ -511,11 +498,7 @@ fn build_epoch_lines(
     let marker = list_item_prefix(is_selected, layout.gutter_width);
     let tree_prefix = tree_row_prefix(depth, ancestor_continuations, is_last_sibling, ascii);
     let icon = if ascii { "" } else { "⏱ " };
-    let msg_word = if epoch.message_count == 1 {
-        "msg"
-    } else {
-        "msgs"
-    };
+    let msg_word = crate::pluralize(epoch.message_count, "msg", "msgs");
     let label = format!(
         "{marker}{tree_prefix}{icon}Epoch {}{sep}{} {msg_word}",
         epoch.epoch_index, epoch.message_count
@@ -684,11 +667,7 @@ fn build_preview_header(
                 Line::default(),
             ];
             if !expanded && summary.compaction_count > 0 {
-                let word = if summary.compaction_count == 1 {
-                    "epoch"
-                } else {
-                    "epochs"
-                };
+                let word = crate::pluralize(summary.compaction_count, "epoch", "epochs");
                 let banner = if ascii {
                     format!(
                         "^ {} compacted {word} (press -> to expand)",
@@ -710,11 +689,7 @@ fn build_preview_header(
         }
 
         ResumeRow::Epoch { session, epoch, .. } => {
-            let msg_word = if epoch.message_count == 1 {
-                "msg"
-            } else {
-                "msgs"
-            };
+            let msg_word = crate::pluralize(epoch.message_count, "msg", "msgs");
             let mut header = vec![Line::from(vec![
                 Span::styled(
                     format!(

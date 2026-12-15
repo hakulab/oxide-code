@@ -39,6 +39,21 @@ impl<'a> WrapOptions<'a> {
     }
 }
 
+/// Returns the ellipsis marker that fits within `max_width` display columns.
+pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'static str {
+    if max_width == 0 {
+        ""
+    } else if ascii {
+        match max_width {
+            1 => ".",
+            2 => "..",
+            _ => "...",
+        }
+    } else {
+        "…"
+    }
+}
+
 /// Truncates `text` to at most `max_width` display columns, appending an ellipsis (`…` or `...`
 /// when `ascii` is true) if truncation occurs.
 pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
@@ -49,14 +64,7 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> St
         return String::new();
     }
 
-    let ellipsis = if ascii {
-        if max_width < 3 {
-            return ".".repeat(max_width);
-        }
-        "..."
-    } else {
-        "…"
-    };
+    let ellipsis = ellipsis_for_width(max_width, ascii);
     let ellipsis_width = ellipsis.width();
     let target = max_width.saturating_sub(ellipsis_width);
     if target == 0 {
@@ -75,6 +83,64 @@ pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> St
     }
     out.push_str(ellipsis);
     out
+}
+
+/// Truncates styled `spans` to at most `visible_limit` display columns and appends `ellipsis`
+/// styled with `ellipsis_style`.
+pub(crate) fn truncate_styled_spans(
+    spans: Vec<Span<'static>>,
+    visible_limit: usize,
+    ellipsis: &str,
+    ellipsis_style: Style,
+) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0usize;
+    for span in spans {
+        if used >= visible_limit {
+            break;
+        }
+        let span_w = span.width();
+        if used + span_w <= visible_limit {
+            used += span_w;
+            out.push(span);
+            continue;
+        }
+        let mut fitted = String::new();
+        for ch in span.content.chars() {
+            let ch_w = ch.width().unwrap_or(0);
+            if used + ch_w > visible_limit {
+                break;
+            }
+            fitted.push(ch);
+            used += ch_w;
+        }
+        if !fitted.is_empty() {
+            out.push(Span::styled(fitted, span.style));
+        }
+        break;
+    }
+    if !ellipsis.is_empty() {
+        out.push(Span::styled(ellipsis.to_owned(), ellipsis_style));
+    }
+    out
+}
+
+/// Returns the rightmost suffix of `text` fitting within `max_width` display columns.
+pub(crate) fn tail_to_width(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    let mut used = 0usize;
+    let mut start = text.len();
+    for (idx, ch) in text.char_indices().rev() {
+        let ch_w = ch.width().unwrap_or(0);
+        if used + ch_w > max_width {
+            break;
+        }
+        used += ch_w;
+        start = idx;
+    }
+    text[start..].to_owned()
 }
 
 /// Wraps a single raw line and returns `(start, end)` byte ranges into `raw_line`.

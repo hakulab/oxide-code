@@ -8,7 +8,10 @@ use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;
 
-use super::{App, AppAction, FullscreenMode, OverlayKind, PendingChord, QuitConfirmKey};
+use super::{
+    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, OverlayKind, PendingChord,
+    QuitConfirmKey,
+};
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, PluginCmd, SideChatCmd};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -23,9 +26,10 @@ use crate::input::trigger::{
     expand_inline_skills,
 };
 use crate::render::markdown::CodeBlockSnippet;
+use crate::render::wrapping::truncate_to_width;
 
-/// Maximum character length of a code preview line in the `/copy code` picker.
-const CODE_PREVIEW_MAX_CHARS: usize = 50;
+/// Maximum display width in columns of a code preview line in the `/copy code` picker.
+const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
 /// Outcome of matching a key event against the active chord sequence or keymap.
 enum ChordDispatch {
@@ -46,19 +50,22 @@ impl App {
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
         self.clear_pending_quit();
-        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
-            && let Some(draft) = state.message_draft.as_mut()
-        {
-            let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-            draft.push_str(&flattened);
-            return;
-        }
-        if self.fullscreen.is_some() || self.overlay.is_some() || self.is_task_strip_focused() {
-            return;
-        }
-        if self.is_side_chat_focused() {
-            self.handle_side_chat_paste(&text);
-            return;
+        match self.focus_target() {
+            FocusTarget::Fullscreen => {
+                if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
+                    && let Some(draft) = state.message_draft.as_mut()
+                {
+                    let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+                    draft.push_str(&flattened);
+                }
+                return;
+            }
+            FocusTarget::Overlay | FocusTarget::Normal(NormalFocus::TaskStrip) => return,
+            FocusTarget::Normal(NormalFocus::SideChat) => {
+                self.handle_side_chat_paste(&text);
+                return;
+            }
+            FocusTarget::Normal(NormalFocus::Composer) => {}
         }
         if let Some(parsed) = parse_pasted_data_uri(&text, self.composer.attachment_max_bytes) {
             match parsed {
@@ -168,28 +175,28 @@ impl App {
             _ => {}
         }
 
-        if self.fullscreen.is_some() {
-            self.pending_chord = None;
-            self.clear_pending_quit();
-            return self.handle_fullscreen_key(key);
-        }
-
-        if self.overlay.is_some() {
-            self.pending_chord = None;
-            self.clear_pending_quit();
-            return self.handle_overlay_key(key, now);
-        }
-
-        if self.is_side_chat_focused() {
-            self.pending_chord = None;
-            self.clear_pending_quit();
-            return self.handle_side_chat_key(key);
-        }
-
-        if self.is_task_strip_focused() {
-            self.pending_chord = None;
-            self.clear_pending_quit();
-            return self.handle_task_strip_key(key);
+        match self.focus_target() {
+            FocusTarget::Fullscreen => {
+                self.pending_chord = None;
+                self.clear_pending_quit();
+                return self.handle_fullscreen_key(key);
+            }
+            FocusTarget::Overlay => {
+                self.pending_chord = None;
+                self.clear_pending_quit();
+                return self.handle_overlay_key(key, now);
+            }
+            FocusTarget::Normal(NormalFocus::SideChat) => {
+                self.pending_chord = None;
+                self.clear_pending_quit();
+                return self.handle_side_chat_key(key);
+            }
+            FocusTarget::Normal(NormalFocus::TaskStrip) => {
+                self.pending_chord = None;
+                self.clear_pending_quit();
+                return self.handle_task_strip_key(key);
+            }
+            FocusTarget::Normal(NormalFocus::Composer) => {}
         }
 
         if self.composer.active_trigger.is_some() {
@@ -210,40 +217,40 @@ impl App {
     }
 
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
-        if self.fullscreen.is_some() {
-            self.clear_pending_quit();
-            match self.fullscreen.as_mut() {
-                Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
-                Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
-                    self.fullscreen = None;
-                    self.last_click = None;
-                }
-                Some(FullscreenMode::TaskPreview(state)) => {
-                    if state.message_draft.is_some() {
-                        state.message_draft = None;
-                    } else {
-                        self.close_task_preview();
+        match self.focus_target() {
+            FocusTarget::Fullscreen => {
+                self.clear_pending_quit();
+                match self.fullscreen.as_mut() {
+                    Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+                    Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+                        self.fullscreen = None;
+                        self.last_click = None;
                     }
+                    Some(FullscreenMode::TaskPreview(state)) => {
+                        if state.message_draft.is_some() {
+                            state.message_draft = None;
+                        } else {
+                            self.close_task_preview();
+                        }
+                    }
+                    None => {}
                 }
-                None => {}
+                return None;
             }
-            return None;
-        }
-
-        if self.overlay.is_some() {
-            self.clear_pending_quit();
-            return self.complete_overlay(OverlayOutcome::Dismissed, now);
-        }
-
-        if self.is_side_chat_focused() {
-            self.clear_pending_quit();
-            return self.handle_side_chat_interrupt();
-        }
-
-        if self.is_task_strip_focused() {
-            self.clear_pending_quit();
-            self.unfocus_task_strip();
-            return None;
+            FocusTarget::Overlay => {
+                self.clear_pending_quit();
+                return self.complete_overlay(OverlayOutcome::Dismissed, now);
+            }
+            FocusTarget::Normal(NormalFocus::SideChat) => {
+                self.clear_pending_quit();
+                return self.handle_side_chat_interrupt();
+            }
+            FocusTarget::Normal(NormalFocus::TaskStrip) => {
+                self.clear_pending_quit();
+                self.unfocus_task_strip();
+                return None;
+            }
+            FocusTarget::Normal(NormalFocus::Composer) => {}
         }
 
         if self.composer.active_trigger.is_some() {
@@ -987,10 +994,11 @@ impl App {
     }
 
     fn open_code_block_picker(&mut self, blocks: Vec<CodeBlockSnippet>) {
+        let ascii = self.tui_config.glyphs.is_ascii();
         let items: Vec<String> = blocks
             .iter()
             .enumerate()
-            .map(|(idx, block)| format_code_block_picker_item(idx + 1, block))
+            .map(|(idx, block)| format_code_block_picker_item(idx + 1, block, ascii))
             .collect();
         self.open_overlay_with_kind(
             Overlay::select("Copy code block", items),
@@ -1080,7 +1088,11 @@ fn current_token_prefix(text: &str, cursor: usize) -> Option<char> {
     text[start..end].chars().next()
 }
 
-fn format_code_block_picker_item(one_based: usize, block: &CodeBlockSnippet) -> String {
+fn format_code_block_picker_item(
+    one_based: usize,
+    block: &CodeBlockSnippet,
+    ascii: bool,
+) -> String {
     let lang = if block.lang.is_empty() {
         "text"
     } else {
@@ -1093,22 +1105,16 @@ fn format_code_block_picker_item(one_based: usize, block: &CodeBlockSnippet) -> 
         .find(|line| !line.is_empty())
         .map_or_else(
             || "<empty>".to_owned(),
-            |line| truncate_preview(line, CODE_PREVIEW_MAX_CHARS),
+            |line| truncate_preview(line, CODE_PREVIEW_MAX_WIDTH, ascii),
         );
     let line_count = block.code.lines().count();
-    let line_word = if line_count == 1 { "line" } else { "lines" };
+    let line_word = crate::pluralize(line_count, "line", "lines");
     format!("#{one_based}: [{lang}] {preview} ({line_count} {line_word})")
 }
 
-fn truncate_preview(text: &str, max_chars: usize) -> String {
+fn truncate_preview(text: &str, max_width: usize, ascii: bool) -> String {
     let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = collapsed.chars();
-    let prefix: String = chars.by_ref().take(max_chars).collect();
-    if chars.next().is_some() {
-        format!("{prefix}…")
-    } else {
-        prefix
-    }
+    truncate_to_width(&collapsed, max_width, ascii)
 }
 
 fn default_pasted_filename(media_type: &str) -> &'static str {

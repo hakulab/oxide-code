@@ -288,7 +288,10 @@ async fn side_chat_streams_concurrently_while_main_is_busy_and_persists_turns() 
     assert_eq!(side.title, "cache design");
     assert!(!side.streaming);
     assert!(side.visible);
-    assert!(!side.focused, "Esc should have unfocused back to main");
+    assert!(
+        !app.is_side_chat_focused(),
+        "Esc should have unfocused back to main"
+    );
     assert_eq!(side.messages.len(), 6);
 
     assert_eq!(
@@ -460,7 +463,7 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
     assert_eq!(side.title, "Side chat");
     assert!(!side.streaming);
     assert!(!side.visible);
-    assert!(!side.focused);
+    assert!(!app.is_side_chat_focused());
     assert_eq!(side.input(), "");
 
     assert!(
@@ -472,12 +475,12 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
     assert_eq!(app.handle_key(alt('s')), None);
     let side = app.side_chat().expect("side chat reopened");
     assert!(side.visible);
-    assert!(side.focused);
+    assert!(app.is_side_chat_focused());
 
     assert_eq!(app.handle_key(alt('s')), None);
     let side = app.side_chat().expect("side chat unfocused");
     assert!(side.visible);
-    assert!(!side.focused);
+    assert!(!app.is_side_chat_focused());
 
     assert_eq!(app.handle_key(alt('s')), None);
     assert!(app.is_side_chat_focused());
@@ -567,7 +570,7 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
 
     let side = app.side_chat().expect("side chat should be open");
     assert!(
-        side.focused,
+        app.is_side_chat_focused(),
         "/side with no args must refocus existing pane"
     );
     assert!(!side.streaming);

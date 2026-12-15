@@ -298,6 +298,9 @@ async fn run_loop_forwards_mouse_wheel_events_to_app() {
     let backend = TestBackend::new(80, 12);
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let mut app = test_app();
+    for idx in 0..20 {
+        app.push_system_message(format!("line {idx}"));
+    }
 
     let mut events = Box::pin(stream::iter(vec![
         Ok(Event::Key(key('h'))),
