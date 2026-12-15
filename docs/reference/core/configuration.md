@@ -180,7 +180,7 @@ When `auth_command` stdout starts with `{`, it is parsed as a JSON object requir
 
 Caching and precedence behavior:
 
-- **Header precedence**: `auth_command` `headers` override `token` (when `headers` does not already supply an authentication header), which overrides `extra_headers`, which overrides wire default headers.
+- **Header precedence**: Resolved credential `headers` > `token` (omitted when `headers` already supplies an authentication header) > `extra_headers` > wire default headers. When `auth_command` is unset and `extra_headers` already supplies an authentication header, static / environment credential resolution is skipped.
 - **TTL caching**: `auth_command` credentials are cached per provider client and refreshed proactively once the clock reaches `expires_at - 60s`.
 - **HTTP 401 refresh**: When a request authenticated by `auth_command` receives HTTP 401, the client refreshes the credential once and retries the request a single time.
 

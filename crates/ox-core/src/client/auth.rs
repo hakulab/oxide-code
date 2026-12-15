@@ -61,14 +61,8 @@ pub(crate) struct CredentialCache {
 
 #[derive(Default)]
 struct CacheState {
-    entry: Option<CachedCredential>,
+    entry: Option<ResolvedCredential>,
     generation: u64,
-}
-
-#[derive(Clone)]
-struct CachedCredential {
-    credential: ResolvedCredential,
-    from_auth_command: bool,
 }
 
 impl Default for CredentialCache {
@@ -103,7 +97,7 @@ impl CredentialCache {
         if config.auth_command.is_none()
             && has_existing_auth_header(config, spec.existing_auth_headers)
         {
-            let headers = build_request_headers(config, spec, None, false)?;
+            let headers = build_request_headers(config, spec, None)?;
             return Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command: false,
@@ -114,17 +108,15 @@ impl CredentialCache {
         let mut guard = self.state.lock().await;
         let now = self.current_time();
         if let Some(cached) = &guard.entry
-            && cached.credential.is_fresh_at(now, EARLY_REFRESH_WINDOW)
+            && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
-            let from_auth_command = cached.from_auth_command;
             let generation = guard.generation;
-            let credential = cached.credential.clone();
+            let credential = cached.clone();
             drop(guard);
-            let headers =
-                build_request_headers(config, spec, Some(&credential), from_auth_command)?;
+            let headers = build_request_headers(config, spec, Some(&credential))?;
             return Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command,
+                from_auth_command: true,
                 generation,
             });
         }
@@ -144,17 +136,15 @@ impl CredentialCache {
         let now = self.current_time();
         if guard.generation != failed_generation
             && let Some(cached) = &guard.entry
-            && cached.credential.is_fresh_at(now, EARLY_REFRESH_WINDOW)
+            && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
-            let from_auth_command = cached.from_auth_command;
             let generation = guard.generation;
-            let credential = cached.credential.clone();
+            let credential = cached.clone();
             drop(guard);
-            let headers =
-                build_request_headers(config, spec, Some(&credential), from_auth_command)?;
+            let headers = build_request_headers(config, spec, Some(&credential))?;
             return Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command,
+                from_auth_command: true,
                 generation,
             });
         }
@@ -171,21 +161,17 @@ impl CredentialCache {
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let resolved = resolve_with_env_fallback(config, spec.env_var).await?;
         if let Some((credential, from_auth_command)) = resolved {
-            let headers =
-                build_request_headers(config, spec, Some(&credential), from_auth_command)?;
+            let headers = build_request_headers(config, spec, Some(&credential))?;
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
-            guard.entry = from_auth_command.then_some(CachedCredential {
-                credential,
-                from_auth_command,
-            });
+            guard.entry = from_auth_command.then_some(credential);
             Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command,
                 generation,
             })
         } else {
-            let headers = build_request_headers(config, spec, None, false)?;
+            let headers = build_request_headers(config, spec, None)?;
             guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
@@ -210,20 +196,19 @@ impl CredentialCache {
     }
 }
 
-/// Builds per-request headers enforcing strict precedence:
-/// - Dynamic `auth_command` credentials:
-///   `credential.headers` > `credential.token` > `config.extra_headers` > `spec.default_headers`
-/// - Static credentials (`api_key`, `api_key_file`, environment variable):
-///   `config.extra_headers` > `credential.token` > `spec.default_headers`
+/// Builds per-request headers in unified precedence order:
+/// `credential.headers` > `credential.token` > `config.extra_headers` > `spec.default_headers`.
 ///
 /// Static `config.extra_headers` are attached via `reqwest::Client::default_headers`, which only
 /// fills headers absent from the per-request [`HeaderMap`]. Any header present in the returned map
-/// therefore replaces a matching static `extra_headers` entry case-insensitively.
+/// therefore replaces a matching `extra_headers` entry case-insensitively. When
+/// `config.auth_command` is absent and `config.extra_headers` already supplies an authentication
+/// header, [`CredentialCache::resolve`] skips static / env credential resolution and passes
+/// `credential = None`.
 fn build_request_headers(
     config: &ProviderConfig,
     spec: WireAuthSpec,
     credential: Option<&ResolvedCredential>,
-    from_auth_command: bool,
 ) -> Result<HeaderMap, ClientError> {
     let mut headers = HeaderMap::new();
 
@@ -239,14 +224,8 @@ fn build_request_headers(
                 .keys()
                 .any(|key| key.eq_ignore_ascii_case(existing))
         });
-        let static_extra_supplies_auth =
-            !from_auth_command && has_existing_auth_header(config, spec.existing_auth_headers);
 
-        if !cred_supplies_auth
-            && !static_extra_supplies_auth
-            && let Some(token) = &cred.token
-            && (from_auth_command || !has_extra_header(config, spec.token_header))
-        {
+        if !cred_supplies_auth && let Some(token) = &cred.token {
             let raw = if spec.bearer {
                 format!("Bearer {token}")
             } else {
@@ -259,11 +238,7 @@ fn build_request_headers(
         }
 
         for (name, value) in &cred.headers {
-            let parsed_name = header_name(name)?;
-            let parsed_value = header_value(name, value)?;
-            if from_auth_command || !has_extra_header(config, name) {
-                headers.insert(parsed_name, parsed_value);
-            }
+            headers.insert(header_name(name)?, header_value(name, value)?);
         }
     }
 
@@ -449,7 +424,7 @@ mod tests {
             expires_at: None,
         };
 
-        let built = build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&cred), true).unwrap();
+        let built = build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&cred)).unwrap();
         let map = header_map(&built);
         assert_eq!(map.get("x-custom").map(String::as_str), Some("from-cred"));
         assert_eq!(
@@ -466,7 +441,7 @@ mod tests {
             expires_at: None,
         };
         let built_extra_default =
-            build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&token_only), true).unwrap();
+            build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&token_only)).unwrap();
         let map_extra_default = header_map(&built_extra_default);
         assert_eq!(
             map_extra_default.get("x-api-key").map(String::as_str),
@@ -484,7 +459,7 @@ mod tests {
             expires_at: None,
         };
         let built_override =
-            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&cred_override), true).unwrap();
+            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&cred_override)).unwrap();
         let map_override = header_map(&built_override);
         assert_eq!(
             map_override.get("authorization").map(String::as_str),
@@ -497,7 +472,7 @@ mod tests {
         );
 
         let built_default =
-            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&token_only), true).unwrap();
+            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&token_only)).unwrap();
         let map_default = header_map(&built_default);
         assert_eq!(
             map_default.get("x-api-key").map(String::as_str),
@@ -508,11 +483,54 @@ mod tests {
             Some("2023-06-01")
         );
 
-        let built_static =
-            build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&token_only), false).unwrap();
-        let map_static = header_map(&built_static);
-        assert_eq!(map_static.get("x-api-key"), None);
-        assert_eq!(map_static.get("anthropic-version"), None);
+        let built_none = build_request_headers(&cfg, ANTHROPIC_SPEC, None).unwrap();
+        let map_none = header_map(&built_none);
+        assert_eq!(map_none.get("x-api-key"), None);
+        assert_eq!(map_none.get("anthropic-version"), None);
+    }
+
+    #[tokio::test]
+    async fn resolve_skips_static_fallback_for_extra_auth_headers_unless_auth_command_set() {
+        let mut extra_headers = BTreeMap::new();
+        extra_headers.insert("X-Api-Key".into(), "static-extra-key".into());
+        let static_cfg = ProviderConfig {
+            api_key: Some("ignored-static-key".into()),
+            extra_headers,
+            ..test_provider_config(ProviderWire::Anthropic)
+        };
+        let cache = CredentialCache::new();
+
+        let static_resolved = cache.resolve(&static_cfg, ANTHROPIC_SPEC).await.unwrap();
+        let static_map = header_map(&static_resolved.headers);
+        assert!(!static_resolved.from_auth_command);
+        assert_eq!(static_resolved.generation, 0);
+        assert_eq!(static_map.get("x-api-key"), None);
+        assert_eq!(
+            static_map.get("anthropic-version").map(String::as_str),
+            Some("2023-06-01")
+        );
+
+        let dir = tempdir().unwrap();
+        let counter = dir.path().join("count");
+        let mut cmd_cfg = counter_config(&counter, None, None);
+        cmd_cfg
+            .extra_headers
+            .insert("Authorization".into(), "Bearer stale-extra-token".into());
+        let cmd_cache = CredentialCache::new();
+
+        let cmd_resolved = cmd_cache.resolve(&cmd_cfg, OPENAI_SPEC).await.unwrap();
+        let cmd_map = header_map(&cmd_resolved.headers);
+        assert!(cmd_resolved.from_auth_command);
+        assert_eq!(cmd_resolved.generation, 1);
+        assert_eq!(
+            cmd_map.get("authorization").map(String::as_str),
+            Some("Bearer tok-1")
+        );
+        assert_eq!(
+            cmd_map.get("x-tenant").map(String::as_str),
+            Some("tenant-1")
+        );
+        assert_eq!(read_counter(&counter), 1);
     }
 
     #[tokio::test]
