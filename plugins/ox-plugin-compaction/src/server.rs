@@ -2,10 +2,10 @@
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    DispatchAction, Response, RpcError, call_peer, parse_optional_params, serve_ndjson,
+    DispatchAction, LineReader, Response, RpcError, call_peer, parse_optional_params, serve_ndjson,
 };
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::prompt::resolve_compaction_prompt;
 use crate::protocol::{
@@ -91,12 +91,12 @@ fn serialize_rpc_value<T: serde::Serialize>(
 async fn handle_compaction<R, W>(
     params: Value,
     max_tokens: Option<u32>,
-    lines: &mut R,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
 ) -> std::result::Result<Value, RpcError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let compact: CompactionParams = serde_json::from_value(params).map_err(|err| {

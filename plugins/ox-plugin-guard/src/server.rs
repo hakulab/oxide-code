@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_jsonrpc::{
-    DispatchAction, Request, Response, RpcError, call_peer, parse_optional_params, serve_ndjson,
-    write_message,
+    DispatchAction, LineReader, Request, Response, RpcError, call_peer, parse_optional_params,
+    serve_ndjson, write_message,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
@@ -14,7 +14,7 @@ use ox_protocol::plugin::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::config::{DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardKind, GuardRule};
 use crate::render::{DEFAULT_SYSTEM_PROMPT, render_template};
@@ -114,12 +114,12 @@ fn handle_initialize(
 async fn handle_hook_invoke<R, W>(
     params: Value,
     config: &GuardConfig,
-    lines: &mut R,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
 ) -> std::result::Result<Value, RpcError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let meta: HookInvokeMeta = serde_json::from_value(params.clone())
@@ -184,12 +184,12 @@ where
 async fn evaluate_rule<R, W>(
     rule: &GuardRule,
     hook_input: &Value,
-    lines: &mut R,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
 ) -> Result<PluginHookResult>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let prompt = render_template(&rule.prompt, hook_input);
@@ -280,14 +280,14 @@ fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) ->
 }
 
 async fn request_host<R, W, P, T>(
-    lines: &mut R,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     callback_id: u64,
     method: &str,
     params: &P,
 ) -> Result<T>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
     P: serde::Serialize + ?Sized,
     T: serde::de::DeserializeOwned,

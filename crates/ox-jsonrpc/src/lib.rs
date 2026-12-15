@@ -8,7 +8,9 @@ use std::io;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
+use tokio::io::{
+    AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader,
+};
 
 pub use server::{
     ConcurrentAction, DispatchAction, NotificationSender, parse_optional_params, serve_ndjson,
@@ -345,21 +347,61 @@ where
     Ok(response)
 }
 
+/// Cancel-safe NDJSON line reader that preserves partial bytes across future cancellation.
+///
+/// Wraps a [`BufReader`] alongside a persistent byte buffer so callers can cancel
+/// [`Self::read_line`] (for example inside `tokio::time::timeout` or `tokio::select!`) and resume
+/// reading on the same `LineReader` without losing bytes already consumed from the stream.
+#[derive(Debug)]
+pub struct LineReader<R> {
+    reader: BufReader<R>,
+    buf: Vec<u8>,
+}
+
+impl<R> LineReader<R>
+where
+    R: AsyncRead + Unpin,
+{
+    /// Creates a new `LineReader` wrapping `reader`.
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::new(reader),
+            buf: Vec::new(),
+        }
+    }
+
+    /// Reads the next non-empty NDJSON line, returning `Ok(None)` on EOF.
+    ///
+    /// # Cancel safety
+    ///
+    /// Partial bytes already consumed from the stream remain buffered inside `self` and are
+    /// completed on the next call.
+    pub async fn read_line(&mut self) -> io::Result<Option<String>> {
+        read_line_into(&mut self.reader, &mut self.buf).await
+    }
+}
+
 /// Sends a JSON-RPC 2.0 request to the peer over NDJSON and awaits the matching [`Response`],
 /// skipping unrelated frames (invalid lines, interleaved requests or notifications, and responses
 /// for other request IDs) while waiting.
 ///
 /// Serialization, I/O, EOF, and result-deserialization failures are returned as
 /// [`RpcError::internal_error`], while peer RPC errors are propagated verbatim.
+///
+/// # Cancel safety
+///
+/// Because `reader` is a [`LineReader`], cancelling `call_peer` (for example with
+/// `tokio::time::timeout`) preserves any partial line bytes already read from the stream so
+/// subsequent reads on the same [`LineReader`] complete the frame intact.
 pub async fn call_peer<R, W, P, T>(
-    reader: &mut R,
+    reader: &mut LineReader<R>,
     writer: &mut W,
     id: impl Into<Value>,
     method: &str,
     params: &P,
 ) -> Result<T, RpcError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
     P: Serialize + ?Sized,
     T: DeserializeOwned,
@@ -375,7 +417,7 @@ where
     })?;
 
     loop {
-        let Some(line) = read_line(reader).await.map_err(|err| {
+        let Some(line) = reader.read_line().await.map_err(|err| {
             RpcError::internal_error(format!("failed to read `{method}` response: {err}"))
         })?
         else {
@@ -794,7 +836,7 @@ mod tests {
             {"jsonrpc":"2.0","id":"other-id","result":{"content":"ignore"}}
             {"jsonrpc":"2.0","id":"cb-1","result":{"content":"matched"}}
         "#};
-        let mut reader = BufReader::new(wire_input.as_bytes());
+        let mut reader = LineReader::new(wire_input.as_bytes());
         let mut writer = Vec::new();
 
         let reply: PeerReply = call_peer(
@@ -851,7 +893,7 @@ mod tests {
         ];
 
         for (name, wire_input, expected_code, expected_needle) in cases {
-            let mut reader = BufReader::new(wire_input.as_bytes());
+            let mut reader = LineReader::new(wire_input.as_bytes());
             let mut writer = Vec::new();
 
             let err = call_peer::<_, _, _, PeerReply>(
