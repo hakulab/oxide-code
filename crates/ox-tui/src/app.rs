@@ -578,14 +578,20 @@ impl App {
                 self.unavailable_plugins.remove(&plugin);
             }
 
+            PluginLifecycleEvent::RestartCancelled { plugin } => {
+                self.restarting_plugins
+                    .retain(|entry| entry.plugin != plugin);
+            }
+
             PluginLifecycleEvent::Unavailable { plugin, reason } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
-                self.unavailable_plugins.insert(plugin.clone());
-                let summary = summarize_plugin_error(&reason);
-                self.transcript.push_system_message(format!(
-                    "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, or run `ox doctor`."
-                ));
+                if self.unavailable_plugins.insert(plugin.clone()) {
+                    let summary = summarize_plugin_error(&reason);
+                    self.transcript.push_system_message(format!(
+                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, or run `ox doctor`."
+                    ));
+                }
             }
         }
     }

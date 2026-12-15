@@ -826,12 +826,27 @@ fn render_plugin_restart_and_unavailable_status_indicators() {
     );
     assert!(!restarting_screen.contains("unavailable"));
 
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::RestartCancelled {
+        plugin: "tools".into(),
+    });
+    assert!(!app.needs_spinner());
+    let cancelled_screen = render_to_string(&app, 80, 14);
+    assert!(
+        !cancelled_screen.contains("Restarting plugin tools"),
+        "expected cancelled restart indicator to clear in:\n{cancelled_screen}"
+    );
+
     app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
         plugin: "tools".into(),
         reason: "process exited with status 1\ndetails".into(),
     });
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
+        plugin: "tools".into(),
+        reason: "duplicate notice should be ignored".into(),
+    });
     assert!(!app.needs_spinner());
     assert_eq!(app.unavailable_plugin_count(), 1);
+    assert_eq!(app.entries().len(), 1);
     let unavailable_one = render_to_string(&app, 100, 14);
     assert!(
         !unavailable_one.contains("Restarting plugin tools"),

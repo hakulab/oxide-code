@@ -10,13 +10,11 @@ pub const DEFAULT_RETRY_ATTEMPTS: usize = 3;
 /// Saturates at `u64::MAX` seconds for large attempt indices.
 #[must_use]
 pub const fn exponential_backoff(attempt: usize) -> Duration {
-    let steps = if attempt < 64 { attempt } else { 64 };
-    let mut secs: u64 = 1;
-    let mut i = 0;
-    while i < steps {
-        secs = secs.saturating_mul(2);
-        i += 1;
-    }
+    let secs = if attempt < 64 {
+        1u64 << attempt
+    } else {
+        u64::MAX
+    };
     Duration::from_secs(secs)
 }
 

@@ -1765,6 +1765,32 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     client.shutdown().await.expect("shutdown");
 }
 
+fn assert_exhausted_lifecycle_events(
+    rx: &mut mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    expected_plugin: &str,
+) {
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(events.len(), MAX_PLUGIN_RESTART_ATTEMPTS + 1);
+    for attempt in 1..=MAX_PLUGIN_RESTART_ATTEMPTS {
+        assert_eq!(
+            events[attempt - 1],
+            PluginLifecycleEvent::Restarting {
+                plugin: expected_plugin.to_owned(),
+                attempt,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            }
+        );
+    }
+    assert!(matches!(
+        &events[MAX_PLUGIN_RESTART_ATTEMPTS],
+        PluginLifecycleEvent::Unavailable { plugin, reason }
+            if plugin == expected_plugin && !reason.is_empty()
+    ));
+}
+
 async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, count_file: &Path) {
     let fast_fail = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -1790,32 +1816,6 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
     assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
     assert!(cmd_err.to_string().contains("/plugin reload"));
     assert_eq!(read_spawn_count(count_file), "4");
-}
-
-fn assert_exhausted_lifecycle_events(
-    rx: &mut mpsc::UnboundedReceiver<PluginLifecycleEvent>,
-    expected_plugin: &str,
-) {
-    let mut events = Vec::new();
-    while let Ok(event) = rx.try_recv() {
-        events.push(event);
-    }
-    assert_eq!(events.len(), MAX_PLUGIN_RESTART_ATTEMPTS + 1);
-    for attempt in 1..=MAX_PLUGIN_RESTART_ATTEMPTS {
-        assert_eq!(
-            events[attempt - 1],
-            PluginLifecycleEvent::Restarting {
-                plugin: expected_plugin.to_owned(),
-                attempt,
-                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
-            }
-        );
-    }
-    assert!(matches!(
-        &events[MAX_PLUGIN_RESTART_ATTEMPTS],
-        PluginLifecycleEvent::Unavailable { plugin, reason }
-            if plugin == expected_plugin && !reason.is_empty()
-    ));
 }
 
 #[tokio::test]
@@ -1867,11 +1867,13 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
         false,
     );
 
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let cfg = script_plugin_config("cancel-backoff", &script);
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
-        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS]);
+        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
+        .with_lifecycle_sender(lifecycle_tx);
 
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
@@ -1897,6 +1899,23 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
     assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
     assert!(!client.is_unavailable());
     assert_eq!(read_spawn_count(&count_file), "1");
+    let mut cancel_events = Vec::new();
+    while let Ok(event) = lifecycle_rx.try_recv() {
+        cancel_events.push(event);
+    }
+    assert_eq!(
+        cancel_events,
+        vec![
+            PluginLifecycleEvent::Restarting {
+                plugin: "cancel-backoff".into(),
+                attempt: 1,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::RestartCancelled {
+                plugin: "cancel-backoff".into(),
+            },
+        ]
+    );
 
     let pre_cancelled = client
         .call_tool(
@@ -1913,6 +1932,7 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
         matches!(pre_cancelled, PluginError::Cancelled),
         "got {pre_cancelled:?}"
     );
+    assert_eq!(lifecycle_rx.try_recv().ok(), None);
     assert_eq!(read_spawn_count(&count_file), "1");
 
     client.shutdown().await.expect("shutdown");

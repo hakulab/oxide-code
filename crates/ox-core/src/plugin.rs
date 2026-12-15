@@ -136,6 +136,11 @@ pub enum PluginLifecycleEvent {
         /// Plugin manifest name.
         plugin: String,
     },
+    /// An in-progress automatic restart for `plugin` was cancelled or aborted before completing.
+    RestartCancelled {
+        /// Plugin manifest name.
+        plugin: String,
+    },
     /// `plugin` exhausted automatic restart attempts or failed manual reload and is unavailable.
     Unavailable {
         /// Plugin manifest name.
@@ -361,7 +366,7 @@ impl PluginClient {
                     HealthState::Unavailable { attempts, .. } => *attempts,
                     HealthState::Healthy | HealthState::ShutDown => 1,
                 };
-                self.mark_unavailable(attempts, err.to_string());
+                _ = self.mark_unavailable(attempts, err.to_string());
                 Err(err)
             }
         }
@@ -675,13 +680,22 @@ impl PluginClient {
 
         let mut last_error = String::new();
         let max_attempts = self.restart_backoffs.len();
+        let mut lifecycle_guard = RestartLifecycleGuard::new(self);
         for (idx, delay) in self.restart_backoffs.iter().copied().enumerate() {
+            if self.shutdown.is_cancelled() {
+                return Err(PluginError::Closed);
+            }
+            if cancel.is_some_and(CancellationToken::is_cancelled) {
+                return Err(PluginError::Cancelled);
+            }
+
             let attempt = idx + 1;
             self.emit_lifecycle(PluginLifecycleEvent::Restarting {
                 plugin: self.manifest.name.clone(),
                 attempt,
                 max_attempts,
             });
+            lifecycle_guard.arm();
             tracing::warn!(
                 plugin = %self.manifest.name,
                 attempt,
@@ -695,6 +709,7 @@ impl PluginClient {
             match self.spawn_and_init(source, Some(&self.shutdown)).await {
                 Ok(new_transport) => {
                     let installed = self.install_restarted_transport(new_transport).await?;
+                    lifecycle_guard.disarm();
                     self.emit_lifecycle(PluginLifecycleEvent::Restarted {
                         plugin: self.manifest.name.clone(),
                     });
@@ -723,7 +738,9 @@ impl PluginClient {
             }
         }
 
-        self.mark_unavailable(max_attempts, last_error.clone());
+        if self.mark_unavailable(max_attempts, last_error.clone()) {
+            lifecycle_guard.disarm();
+        }
 
         Err(PluginError::Unavailable {
             plugin: self.manifest.name.clone(),
@@ -753,7 +770,7 @@ impl PluginClient {
         }
     }
 
-    fn mark_unavailable(&self, attempts: usize, reason: String) {
+    fn mark_unavailable(&self, attempts: usize, reason: String) -> bool {
         let marked = {
             let mut slot = crate::lock_unpoisoned(&self.slot);
             if matches!(slot.health, HealthState::ShutDown) {
@@ -772,6 +789,7 @@ impl PluginClient {
                 reason,
             });
         }
+        marked
     }
 
     async fn install_restarted_transport(
@@ -816,6 +834,39 @@ impl PluginClient {
             Ok(_) => Ok(transport),
             Err(PluginError::Cancelled) if self.shutdown.is_cancelled() => Err(PluginError::Closed),
             Err(err) => Err(err),
+        }
+    }
+}
+
+struct RestartLifecycleGuard<'a> {
+    client: &'a PluginClient,
+    active: bool,
+}
+
+impl<'a> RestartLifecycleGuard<'a> {
+    const fn new(client: &'a PluginClient) -> Self {
+        Self {
+            client,
+            active: false,
+        }
+    }
+
+    const fn arm(&mut self) {
+        self.active = true;
+    }
+
+    const fn disarm(&mut self) {
+        self.active = false;
+    }
+}
+
+impl Drop for RestartLifecycleGuard<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            self.client
+                .emit_lifecycle(PluginLifecycleEvent::RestartCancelled {
+                    plugin: self.client.manifest.name.clone(),
+                });
         }
     }
 }

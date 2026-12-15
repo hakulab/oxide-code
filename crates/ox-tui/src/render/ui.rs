@@ -814,40 +814,6 @@ fn render_activity_indicator(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_plugin_unavailable_badge(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let count = app.unavailable_plugin_count();
-    let width = usize::from(area.width);
-    if count == 0 || width == 0 {
-        return;
-    }
-
-    let noun = if count == 1 { "plugin" } else { "plugins" };
-    let glyph = &config.glyphs.tool_error;
-    let badge = format!("{glyph} {count} {noun} unavailable");
-    let sep = &config.glyphs.status_separator;
-    let hint = format!("{sep}/plugin reload");
-
-    let spans = if badge.width() + hint.width() <= width {
-        vec![
-            Span::styled(badge, ctx.theme.tool.error),
-            Span::styled(hint, ctx.theme.chrome.muted),
-        ]
-    } else {
-        vec![Span::styled(
-            truncate_to_width(&badge, width, ascii),
-            ctx.theme.tool.error,
-        )]
-    };
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
-}
-
 fn pending_steering_height(queued: &[SteeringMessage]) -> u16 {
     u16::try_from(queued.len().min(MAX_PENDING_STEERING_ROWS)).unwrap_or(u16::MAX)
 }
@@ -914,6 +880,40 @@ fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
         (true, Some(tag)) => format!("{prefix}{tag}"),
         (true, None) => prefix.trim_end().to_owned(),
     }
+}
+
+fn render_plugin_unavailable_badge(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let count = app.unavailable_plugin_count();
+    let width = usize::from(area.width);
+    if count == 0 || width == 0 {
+        return;
+    }
+
+    let noun = if count == 1 { "plugin" } else { "plugins" };
+    let glyph = &config.glyphs.tool_error;
+    let badge = format!("{glyph} {count} {noun} unavailable");
+    let sep = &config.glyphs.status_separator;
+    let hint = format!("{sep}/plugin reload");
+
+    let spans = if badge.width() + hint.width() <= width {
+        vec![
+            Span::styled(badge, ctx.theme.tool.error),
+            Span::styled(hint, ctx.theme.chrome.muted),
+        ]
+    } else {
+        vec![Span::styled(
+            truncate_to_width(&badge, width, ascii),
+            ctx.theme.tool.error,
+        )]
+    };
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]
