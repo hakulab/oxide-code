@@ -1157,11 +1157,8 @@ impl Tool for InvokeSubagentTool {
         let mut spec = SpawnSpec::new(parsed.prompt, ctx.cwd.clone());
         spec.trusted = ctx.trusted;
         spec.session_id.clone_from(&ctx.session_id);
-        if let Some(model) = parsed.model {
-            spec.model = Some(model);
-        } else {
-            spec.profile = profile_name;
-        }
+        spec.profile = profile_name;
+        spec.model = parsed.model;
         spec.reasoning_effort = parsed
             .reasoning_effort
             .or_else(|| profile.and_then(|p| p.reasoning_effort));
@@ -1247,10 +1244,8 @@ fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentPro
         format!("unknown profile `{name}` (no profiles configured)")
     } else {
         let available: Vec<&str> = profiles.keys().map(String::as_str).collect();
-        format!(
-            "unknown profile `{name}` (available profiles: {})",
-            available.join(", ")
-        )
+        let available = available.join(", ");
+        format!("unknown profile `{name}` (available profiles: {available})")
     }
 }
 

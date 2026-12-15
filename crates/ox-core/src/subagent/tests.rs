@@ -445,6 +445,55 @@ async fn invoke_subagent_tool_applies_profiles_read_only_tool_intersection_and_p
 }
 
 #[tokio::test]
+async fn invoke_subagent_tool_preserves_profile_when_model_override_is_supplied() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "override background reply",
+        4,
+        2,
+    )]));
+    let profiles = BTreeMap::from([(
+        "explorer".to_owned(),
+        AgentProfile {
+            description: Some("Read-only explorer".to_owned()),
+            model: Some("fast-model".to_owned()),
+            read_only: true,
+            ..AgentProfile::default()
+        },
+    )]);
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_profiles(Arc::new(profiles));
+    let team = Arc::new(TeamHandle::new(spawner.clone()));
+    let tool = InvokeSubagentTool::with_team(spawner, Arc::clone(&team));
+    let ctx = ToolContext::new(dir.path());
+
+    let out = tool
+        .execute(
+            &ctx,
+            json!({
+                "prompt": "inspect with explicit model",
+                "profile": "explorer",
+                "model": TEST_MODEL_ALT,
+                "background": true,
+                "notify_on_complete": false
+            }),
+        )
+        .await
+        .unwrap();
+    let content = &out.content;
+    assert!(!out.is_error, "unexpected error: {content}");
+    assert!(out.content.contains("`explorer-1`"));
+
+    let done = team::tests::wait_for_snapshot(&team, "explorer-1", |s| {
+        s.state == TeammateState::Completed
+    })
+    .await;
+    assert_eq!(done.name, "explorer-1");
+    assert_eq!(done.profile.as_deref(), Some("explorer"));
+    assert_eq!(wire.recorded_requests()[0].model, TEST_MODEL_ALT);
+}
+
+#[tokio::test]
 async fn spawn_checks_depth_before_profile_resolution_and_rejects_profile_without_resolver() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::empty());

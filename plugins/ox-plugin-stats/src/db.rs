@@ -214,17 +214,7 @@ pub(crate) fn resolve_db_path(
 }
 
 fn default_state_db_path() -> Option<PathBuf> {
-    if let Some(dir) = std::env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        return Some(PathBuf::from(dir).join("ox").join("state.db"));
-    }
-    let home = std::env::var_os("HOME").filter(|v| !v.is_empty())?;
-    Some(
-        PathBuf::from(home)
-            .join(".local")
-            .join("state")
-            .join("ox")
-            .join("state.db"),
-    )
+    ox_sys::xdg::state_home().map(|dir| dir.join("ox").join("state.db"))
 }
 
 /// Queries the SQLite state database at `db_path` for a complete [`StatsReport`] over `range`.

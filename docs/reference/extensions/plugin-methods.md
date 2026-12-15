@@ -12,7 +12,7 @@ Invokes a tool declared in the plugin manifest. Optional context fields are omit
 - `cwd`: Active session working directory.
 - `trusted`: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted).
 - `session_id`: Active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session).
-- `agent_id`: Calling agent identifier (`"root"` for the top-level agent, `"subagent-<N>"` for spawned subagents, or `"teammate:<name>"` for team peers).
+- `agent_id`: Calling agent identifier (`"root"` for the top-level agent, `"subagent-<N>"` or `"subagent:<name>"` for spawned subagents, or `"teammate:<name>"` for team peers).
 
 Request:
 

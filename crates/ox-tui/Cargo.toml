@@ -37,6 +37,7 @@ toml.workspace = true
 tracing.workspace = true
 two-face.workspace = true
 unicode-width.workspace = true
+walkdir.workspace = true
 
 [dev-dependencies]
 criterion.workspace = true

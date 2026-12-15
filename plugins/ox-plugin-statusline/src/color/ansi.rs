@@ -3,73 +3,58 @@
 use std::fmt::Write as _;
 
 use anstyle::{Ansi256Color, AnsiColor, Color, Effects, Reset, RgbColor};
+use anstyle_parse::{Params, Parser, Perform};
 
 use super::{Style, StyledSpan};
 
 /// Parses an ANSI SGR-styled single line into [`StyledSpan`]s.
 ///
 /// Supports 16-color, 256-color, and 24-bit RGB foreground / background codes plus standard SGR
-/// effects and resets. Non-SGR CSI and OSC sequences are stripped cleanly.
+/// effects and resets. Non-SGR escape sequences are stripped cleanly.
 pub fn parse_ansi_spans(input: &str) -> Vec<StyledSpan> {
-    let mut spans = Vec::new();
-    let mut current_style = Style::default();
-    let mut buf = String::new();
-    let bytes = input.as_bytes();
-    let mut i = 0usize;
+    let mut parser: Parser = Parser::default();
+    let mut collector = SpanCollector::default();
+    for byte in input.bytes() {
+        parser.advance(&mut collector, byte);
+    }
+    collector.finish()
+}
 
-    while i < bytes.len() {
-        if bytes[i] == 0x1b && i + 1 < bytes.len() {
-            match bytes[i + 1] {
-                b'[' => {
-                    if !buf.is_empty() {
-                        spans.push(StyledSpan::styled(std::mem::take(&mut buf), current_style));
-                    }
-                    let start = i + 2;
-                    let mut end = start;
-                    while end < bytes.len() && !(0x40..=0x7e).contains(&bytes[end]) {
-                        end += 1;
-                    }
-                    if end < bytes.len() {
-                        if bytes[end] == b'm' {
-                            apply_sgr_params(&mut current_style, &input[start..end]);
-                        }
-                        i = end + 1;
-                        continue;
-                    }
-                    break;
-                }
-                b']' => {
-                    let mut end = i + 2;
-                    while end < bytes.len() {
-                        if bytes[end] == 0x07 {
-                            end += 1;
-                            break;
-                        }
-                        if bytes[end] == 0x1b && end + 1 < bytes.len() && bytes[end + 1] == b'\\' {
-                            end += 2;
-                            break;
-                        }
-                        end += 1;
-                    }
-                    i = end;
-                    continue;
-                }
-                _ => {}
-            }
+#[derive(Default)]
+struct SpanCollector {
+    spans: Vec<StyledSpan>,
+    current_style: Style,
+    buf: String,
+}
+
+impl SpanCollector {
+    fn flush(&mut self) {
+        if !self.buf.is_empty() {
+            self.spans.push(StyledSpan::styled(
+                std::mem::take(&mut self.buf),
+                self.current_style,
+            ));
         }
-
-        let Some(ch) = input[i..].chars().next() else {
-            break;
-        };
-        buf.push(ch);
-        i += ch.len_utf8();
     }
 
-    if !buf.is_empty() {
-        spans.push(StyledSpan::styled(buf, current_style));
+    fn finish(mut self) -> Vec<StyledSpan> {
+        self.flush();
+        self.spans
+    }
+}
+
+impl Perform for SpanCollector {
+    fn print(&mut self, c: char) {
+        self.buf.push(c);
     }
 
-    spans
+    fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: u8) {
+        if action == b'm' && intermediates.is_empty() && !ignore {
+            self.flush();
+            let flat: Vec<u16> = params.iter().flatten().copied().collect();
+            apply_sgr_params(&mut self.current_style, &flat);
+        }
+    }
 }
 
 /// Encodes `spans` into a single ANSI SGR-styled string terminated by `\x1b[0m` when styled.
@@ -101,16 +86,7 @@ pub fn render_ansi_line(spans: &[StyledSpan]) -> String {
     out
 }
 
-fn apply_sgr_params(style: &mut Style, raw: &str) {
-    if raw.is_empty() {
-        *style = Style::default();
-        return;
-    }
-
-    let params: Vec<u16> = raw
-        .split([';', ':'])
-        .map(|part| part.parse::<u16>().unwrap_or(0))
-        .collect();
+fn apply_sgr_params(style: &mut Style, params: &[u16]) {
     let mut idx = 0usize;
 
     while idx < params.len() {
@@ -298,7 +274,8 @@ mod tests {
                 "a \x1b]8;;https://example.com\x1b\\link\x1b]8;;\x1b\\",
                 "a link",
             ),
-            ("unknown ESC", "a\x1bXb", "a\x1bXb"),
+            ("non-sgr ESC", "a\x1bMb", "ab"),
+            ("SOS string", concat!("a\x1bX", "ignored", "\x1b\\b"), "ab"),
         ];
 
         for (label, input, expected) in cases {

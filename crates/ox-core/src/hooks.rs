@@ -2,6 +2,7 @@
 
 mod exec;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -430,76 +431,23 @@ impl HookRunner {
     /// [`HookEvent::PreToolUse`] hook returns `updated_input`, subsequent matching hooks receive
     /// the updated input.
     pub async fn run(&self, input: &HookInput) -> HookOutcome {
-        let mut acc = HookAccumulator::new(input);
-
-        for hook in &self.hooks {
-            if !hook.matches(acc.input.event, acc.input.tool_name.as_deref()) {
-                continue;
-            }
-
-            let started = Instant::now();
-            let raw = execute_hook(hook, &acc.input).await;
-            let duration_ms = elapsed_millis(started);
-            let exit_code = log_exit_code(&raw);
-            let executed = raw.map_err(|err| err.to_string());
-            let (decision, intervened, error) =
-                run_log_outcome(acc.input.event, &executed, hook.on_error);
-            log_hook_execution(
-                &acc.input,
-                &HookLogMeta {
-                    matchers: &hook.matchers,
-                    source_kind: "command",
-                    source: format_command_source(&hook.command),
-                    exit_code,
-                    error,
-                    duration_ms,
-                    on_error: hook.on_error,
+        let mut acc = HookAccumulator::default();
+        if let Some(short_circuit) = self
+            .dispatch_matching_hooks(Cow::Borrowed(input), |current_input, executed, on_error| {
+                let (decision, intervened, error) =
+                    run_log_outcome(current_input.event, &executed, on_error);
+                let short_circuit = acc.apply(current_input, executed, on_error);
+                HookDispatchOutcome {
                     decision,
                     intervened,
-                },
-            );
-
-            if let Some(short_circuit) = acc.apply(executed, hook.on_error) {
-                return short_circuit;
-            }
-        }
-
-        for plugin in &self.plugins {
-            for sub in &plugin.manifest().hooks {
-                if !subscription_matches(sub, acc.input.event, acc.input.tool_name.as_deref()) {
-                    continue;
+                    error,
+                    short_circuit,
                 }
-
-                let started = Instant::now();
-                let executed = plugin
-                    .invoke_hook(&acc.input)
-                    .await
-                    .map(executed_hook_from_plugin)
-                    .map_err(|err| err.to_string());
-                let duration_ms = elapsed_millis(started);
-                let (decision, intervened, error) =
-                    run_log_outcome(acc.input.event, &executed, sub.on_error);
-                log_hook_execution(
-                    &acc.input,
-                    &HookLogMeta {
-                        matchers: &sub.matchers,
-                        source_kind: "plugin",
-                        source: plugin.manifest().name.clone(),
-                        exit_code: None,
-                        error,
-                        duration_ms,
-                        on_error: sub.on_error,
-                        decision,
-                        intervened,
-                    },
-                );
-
-                if let Some(short_circuit) = acc.apply(executed, sub.on_error) {
-                    return short_circuit;
-                }
-            }
+            })
+            .await
+        {
+            return short_circuit;
         }
-
         acc.into_allow()
     }
 
@@ -518,36 +466,58 @@ impl HookRunner {
     ///
     /// Returns `None` when no matching hook renders a decision.
     pub async fn evaluate_permission(&self, input: &HookInput) -> Option<PermissionHookOutcome> {
+        self.dispatch_matching_hooks(Cow::Borrowed(input), |_, executed, on_error| {
+            let error = executed.as_ref().err().cloned();
+            let short_circuit = extract_permission_outcome(executed, on_error);
+            let (decision, intervened) =
+                permission_log_outcome(short_circuit.as_ref(), error.is_some());
+            HookDispatchOutcome {
+                decision,
+                intervened,
+                error,
+                short_circuit,
+            }
+        })
+        .await
+    }
+
+    async fn dispatch_matching_hooks<T>(
+        &self,
+        mut input: Cow<'_, HookInput>,
+        mut on_executed: impl FnMut(
+            &mut Cow<'_, HookInput>,
+            Result<ExecutedHook, String>,
+            HookErrorPolicy,
+        ) -> HookDispatchOutcome<T>,
+    ) -> Option<T> {
         for hook in &self.hooks {
             if !hook.matches(input.event, input.tool_name.as_deref()) {
                 continue;
             }
 
             let started = Instant::now();
-            let raw = execute_hook(hook, input).await;
+            let raw = execute_hook(hook, input.as_ref()).await;
             let duration_ms = elapsed_millis(started);
             let exit_code = log_exit_code(&raw);
             let executed = raw.map_err(|err| err.to_string());
-            let error = executed.as_ref().err().cloned();
-            let outcome = extract_permission_outcome(executed, hook.on_error);
-            let (decision, intervened) = permission_log_outcome(outcome.as_ref(), error.is_some());
+            let outcome = on_executed(&mut input, executed, hook.on_error);
             log_hook_execution(
-                input,
+                input.as_ref(),
                 &HookLogMeta {
                     matchers: &hook.matchers,
                     source_kind: "command",
                     source: format_command_source(&hook.command),
                     exit_code,
-                    error,
+                    error: outcome.error,
                     duration_ms,
                     on_error: hook.on_error,
-                    decision,
-                    intervened,
+                    decision: outcome.decision,
+                    intervened: outcome.intervened,
                 },
             );
 
-            if let Some(decision) = outcome {
-                return Some(decision);
+            if let Some(short_circuit) = outcome.short_circuit {
+                return Some(short_circuit);
             }
         }
 
@@ -559,38 +529,42 @@ impl HookRunner {
 
                 let started = Instant::now();
                 let executed = plugin
-                    .invoke_hook(input)
+                    .invoke_hook(input.as_ref())
                     .await
                     .map(executed_hook_from_plugin)
                     .map_err(|err| err.to_string());
                 let duration_ms = elapsed_millis(started);
-                let error = executed.as_ref().err().cloned();
-                let outcome = extract_permission_outcome(executed, sub.on_error);
-                let (decision, intervened) =
-                    permission_log_outcome(outcome.as_ref(), error.is_some());
+                let outcome = on_executed(&mut input, executed, sub.on_error);
                 log_hook_execution(
-                    input,
+                    input.as_ref(),
                     &HookLogMeta {
                         matchers: &sub.matchers,
                         source_kind: "plugin",
                         source: plugin.manifest().name.clone(),
                         exit_code: None,
-                        error,
+                        error: outcome.error,
                         duration_ms,
                         on_error: sub.on_error,
-                        decision,
-                        intervened,
+                        decision: outcome.decision,
+                        intervened: outcome.intervened,
                     },
                 );
 
-                if let Some(decision) = outcome {
-                    return Some(decision);
+                if let Some(short_circuit) = outcome.short_circuit {
+                    return Some(short_circuit);
                 }
             }
         }
 
         None
     }
+}
+
+struct HookDispatchOutcome<T> {
+    decision: &'static str,
+    intervened: bool,
+    error: Option<String>,
+    short_circuit: Option<T>,
 }
 
 struct HookLogMeta<'a> {
@@ -640,23 +614,16 @@ fn log_hook_execution(input: &HookInput, meta: &HookLogMeta<'_>) {
     }
 }
 
+#[derive(Default)]
 struct HookAccumulator {
-    input: HookInput,
     system_message: Option<String>,
     updated_input: Option<Value>,
 }
 
 impl HookAccumulator {
-    fn new(input: &HookInput) -> Self {
-        Self {
-            input: input.clone(),
-            system_message: None,
-            updated_input: None,
-        }
-    }
-
     fn apply(
         &mut self,
+        current_input: &mut Cow<'_, HookInput>,
         executed: Result<ExecutedHook, String>,
         on_error: HookErrorPolicy,
     ) -> Option<HookOutcome> {
@@ -669,10 +636,10 @@ impl HookAccumulator {
                     },
                 ..
             }) => {
-                if self.input.event == HookEvent::PreToolUse
+                if current_input.event == HookEvent::PreToolUse
                     && let Some(updated) = updated_input
                 {
-                    self.input.tool_input = Some(updated.clone());
+                    current_input.to_mut().tool_input = Some(updated.clone());
                     self.updated_input = Some(updated);
                 }
 
@@ -696,7 +663,7 @@ impl HookAccumulator {
             }) => Some(outcome),
 
             Err(message) => {
-                if on_error == HookErrorPolicy::Block && is_blocking_event(self.input.event) {
+                if on_error == HookErrorPolicy::Block && is_blocking_event(current_input.event) {
                     Some(HookOutcome::Block { reason: message })
                 } else {
                     Some(HookOutcome::Error { message })
