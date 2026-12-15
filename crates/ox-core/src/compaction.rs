@@ -740,33 +740,6 @@ pub(crate) async fn compact_messages(
     Ok((next_messages, outcome))
 }
 
-fn wrap_compaction_summary(
-    body: &str,
-    active_skills: Option<&str>,
-    subagent_outputs: Option<&str>,
-) -> String {
-    let mut sections = vec![body];
-    if let Some(skills) = active_skills
-        .map(str::trim)
-        .filter(|skills| !skills.is_empty())
-    {
-        sections.push(skills);
-    }
-    if let Some(outputs) = subagent_outputs
-        .map(str::trim)
-        .filter(|outputs| !outputs.is_empty())
-    {
-        sections.push(outputs);
-    }
-
-    let content = sections.join("\n\n");
-    formatdoc! {"
-        {SUMMARY_OPEN_TAG}
-        {content}
-        {SUMMARY_CLOSE_TAG}"
-    }
-}
-
 fn strip_envelope_blocks(text: &str) -> String {
     let mut cleaned = text.to_owned();
     for (open, close) in [
@@ -808,6 +781,33 @@ fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
     }
 
     out
+}
+
+fn wrap_compaction_summary(
+    body: &str,
+    active_skills: Option<&str>,
+    subagent_outputs: Option<&str>,
+) -> String {
+    let mut sections = vec![body];
+    if let Some(skills) = active_skills
+        .map(str::trim)
+        .filter(|skills| !skills.is_empty())
+    {
+        sections.push(skills);
+    }
+    if let Some(outputs) = subagent_outputs
+        .map(str::trim)
+        .filter(|outputs| !outputs.is_empty())
+    {
+        sections.push(outputs);
+    }
+
+    let content = sections.join("\n\n");
+    formatdoc! {"
+        {SUMMARY_OPEN_TAG}
+        {content}
+        {SUMMARY_CLOSE_TAG}"
+    }
 }
 
 /// Inserts an `<archived-transcript ... />` pointer inside a wrapped `<compaction-summary>` block.

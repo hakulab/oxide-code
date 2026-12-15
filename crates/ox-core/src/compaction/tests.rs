@@ -13,6 +13,7 @@ use super::{
     estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
     extract_active_skills_block_excluding, extract_subagent_outputs_block, find_cut_point,
     format_active_skills_block_with_budget, parse_compaction_summary, prune_deferred_tools,
+    strip_envelope_blocks,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -521,6 +522,10 @@ fn assert_incremental_rpc_params(sent: &Value, cwd: &Path) {
         1
     );
     assert_eq!(
+        sent["messages"][0]["content"][0]["text"],
+        "checked src/main.rs"
+    );
+    assert_eq!(
         sent["previous_summary"],
         indoc! {"
             ## Goal
@@ -584,6 +589,21 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     let err = compact_messages(&empty_req, &two_turns).await;
     assert!(matches!(err, Err(CompactionError::EmptySummary)));
 
+    let envelope_only_prior = vec![
+        Message::user(indoc! {r#"
+            <compaction-summary>
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>
+            </compaction-summary>"#
+        }),
+        Message::user("next turn"),
+    ];
+    let err = compact_messages(&empty_req, &envelope_only_prior).await;
+    assert!(matches!(err, Err(CompactionError::NothingToCompact)));
+
     let err_plugin = Arc::new(
         ScriptedPlugin::new(PluginManifest {
             compaction: true,
@@ -603,6 +623,105 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
     let err = compact_messages(&err_req, &two_turns).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
+}
+
+#[test]
+fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags() {
+    let cases = [
+        (
+            "interleaved_prose",
+            indoc! {r#"
+                ## Goal
+                First section.
+
+                <active-skills>
+                <skill name="rust">
+                Use indoc.
+                </skill>
+                </active-skills>
+
+                ## Progress
+                Middle section.
+
+                <subagent-outputs>
+                <subagent task="Audit">
+                Clean.
+                </subagent>
+                </subagent-outputs>
+
+                <archived-transcript session="s1" seq="0..=4" command="ox sessions show s1 --full" />
+
+                ## Remaining
+                Final section."#
+            },
+            indoc! {"
+                ## Goal
+                First section.
+
+                ## Progress
+                Middle section.
+
+                ## Remaining
+                Final section."
+            },
+        ),
+        (
+            "preserves_file_lists",
+            indoc! {r#"
+                ## Goal
+                Ship it.
+
+                <modified-files>
+                src/lib.rs
+                </modified-files>
+
+                <read-files>
+                Cargo.toml
+                </read-files>
+
+                <active-skills>
+                <skill name="rust">
+                Keep it clean.
+                </skill>
+                </active-skills>"#
+            },
+            indoc! {"
+                ## Goal
+                Ship it.
+
+                <modified-files>
+                src/lib.rs
+                </modified-files>
+
+                <read-files>
+                Cargo.toml
+                </read-files>"
+            },
+        ),
+        (
+            "unclosed_tag_left_intact",
+            indoc! {"
+                ## Goal
+                Keep going.
+
+                <active-skills>
+                unclosed body"
+            },
+            indoc! {"
+                ## Goal
+                Keep going.
+
+                <active-skills>
+                unclosed body"
+            },
+        ),
+    ];
+
+    for (name, input, expected) in cases {
+        let actual = strip_envelope_blocks(input);
+
+        assert_eq!(actual, expected, "case `{name}`");
+    }
 }
 
 #[test]
