@@ -24,7 +24,8 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Read-only  | Local model catalog and pricing overrides (project file requires workspace trust) |
 | `.ox/` and `.agents/skills/`                         | Read-only  | Project prompts, profiles, skills, guard, and MCP configs (requires trust)        |
 | `$XDG_DATA_HOME/ox/sessions.db`                      | Read-write | SQLite session transcripts, blobs, and compaction epochs (`--session-db`)         |
-| `$XDG_STATE_HOME/ox/state.db`                        | Read-write | SQLite usage events and plugin state database (forwarded as `OX_STATE_DB`)        |
+| `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by `ox-plugin-stats` (`OX_STATS_DB`)      |
+| `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts and permanent dismissals                       |
 | `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])    |
 | `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (5 MiB limit, 3 retained backups)               |
 

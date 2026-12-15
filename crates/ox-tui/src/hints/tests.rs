@@ -125,6 +125,27 @@ fn cooldown_max_shows_and_persistence_round_trip() {
 }
 
 #[test]
+fn hint_store_recovers_from_corrupt_json_on_load_and_update() {
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("tui-hints.json");
+    std::fs::write(&path, "{not valid json").expect("write corrupt hints file");
+
+    let mut store = HintStore::open(&path);
+    assert!(store.load().is_empty());
+
+    store.update(|map| {
+        map.entry("tip.recovered".to_owned()).or_default().dismissed = true;
+    });
+
+    let reloaded = HintStore::open(&path).load();
+    assert!(
+        reloaded
+            .get("tip.recovered")
+            .is_some_and(|record| record.dismissed)
+    );
+}
+
+#[test]
 fn dynamic_plugin_hint_takes_priority_and_respects_caps() {
     let mut engine = HintEngine::new(test_config());
     engine.push_dynamic("plugin.git", "Run /diff to review staged changes", 100);

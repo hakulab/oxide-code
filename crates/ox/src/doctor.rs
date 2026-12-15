@@ -717,7 +717,14 @@ fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
 }
 
 fn check_stats_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
-    let Some(path) = override_path.or_else(default_stats_db_path) else {
+    let Some(path) = override_path
+        .or_else(|| {
+            env::var_os("OX_STATS_DB")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(default_stats_db_path)
+    else {
         return DiagnosticCheck {
             name: "storage:stats.db".to_owned(),
             status: CheckStatus::Warn,

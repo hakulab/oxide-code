@@ -461,7 +461,7 @@ pub fn default_stats_db_path() -> Option<PathBuf> {
     xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
 }
 
-/// Queries the SQLite state database at `db_path` for a complete [`StatsReport`] over `range`.
+/// Queries the SQLite stats database at `db_path` for a complete [`StatsReport`] over `range`.
 ///
 /// Missing database files return an empty [`StatsReport`] without mutating the filesystem.
 pub fn query_stats_report(
@@ -477,6 +477,7 @@ pub fn query_stats_report(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
 
     let since_ms = range.since_ms(now_ms);
     let usage = query_usage_summary(&conn, since_ms)?;

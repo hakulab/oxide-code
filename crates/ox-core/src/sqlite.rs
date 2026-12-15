@@ -221,7 +221,7 @@ mod tests {
     fn open_sqlite_enforces_private_dir_and_file_permissions() {
         let dir = TempDir::new().expect("tempdir");
 
-        for db_name in ["state.db", "sessions.db"] {
+        for db_name in ["stats.db", "sessions.db"] {
             let parent = dir.path().join(format!("{db_name}-dir"));
             let db_path = parent.join(db_name);
 
