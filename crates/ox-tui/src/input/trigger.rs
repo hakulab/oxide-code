@@ -301,9 +301,10 @@ fn file_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<T
 #[must_use]
 pub(crate) fn collect_workspace_files(root: &Path) -> Vec<String> {
     WalkDir::new(root)
+        .min_depth(1)
         .sort_by_file_name()
         .into_iter()
-        .filter_entry(|entry| entry.depth() == 0 || !is_skipped_dir(entry))
+        .filter_entry(|entry| !is_skipped_dir(entry))
         .filter_map(Result::ok)
         .filter(|entry| !entry.file_type().is_dir())
         .filter_map(|entry| {
@@ -499,6 +500,20 @@ mod tests {
         let files = super::collect_workspace_files(temp.path());
 
         assert!(files.iter().any(|path| path == "src/main.rs"));
+    }
+
+    #[test]
+    fn collect_workspace_files_descends_into_symlink_root_without_empty_entry() {
+        let temp = TempDir::new().expect("tempdir");
+        let real_root = temp.path().join("workspace");
+        std::fs::create_dir_all(real_root.join("src")).unwrap();
+        std::fs::write(real_root.join("src/main.rs"), "fn main() {}").unwrap();
+        let symlink_root = temp.path().join("link-workspace");
+        std::os::unix::fs::symlink(&real_root, &symlink_root).unwrap();
+
+        let files = super::collect_workspace_files(&symlink_root);
+
+        assert_eq!(files, vec!["src/main.rs"]);
     }
 
     #[test]

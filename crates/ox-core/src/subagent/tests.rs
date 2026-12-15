@@ -480,7 +480,8 @@ async fn invoke_subagent_tool_preserves_profile_when_model_override_is_supplied(
         )
         .await
         .unwrap();
-    assert!(!out.is_error, "unexpected error: {}", out.content);
+    let content = &out.content;
+    assert!(!out.is_error, "unexpected error: {content}");
     assert!(out.content.contains("`explorer-1`"));
 
     let done = team::tests::wait_for_snapshot(&team, "explorer-1", |s| {

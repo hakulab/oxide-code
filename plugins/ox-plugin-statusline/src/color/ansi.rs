@@ -87,11 +87,6 @@ pub fn render_ansi_line(spans: &[StyledSpan]) -> String {
 }
 
 fn apply_sgr_params(style: &mut Style, params: &[u16]) {
-    if params.is_empty() {
-        *style = Style::default();
-        return;
-    }
-
     let mut idx = 0usize;
 
     while idx < params.len() {
