@@ -25,11 +25,21 @@ const TRANSIENT_ACCEPT_BACKOFF: Duration = Duration::from_millis(10);
 /// Standard error message returned when a Unix-socket client attempts `shutdown`.
 pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over Unix socket";
 
+#[derive(Debug)]
+struct LockGuard(File);
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
+        _ = self.0.unlock();
+    }
+}
+
 /// Removes a Unix domain socket file when dropped while holding its companion `.lock` file.
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
-    lock_file: File,
+    _lock_file: LockGuard,
 }
 
 impl SocketGuard {
@@ -42,8 +52,6 @@ impl SocketGuard {
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.socket_path);
-        // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
-        _ = self.lock_file.unlock();
     }
 }
 
@@ -98,10 +106,8 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
         Err(TryLockError::Error(err)) => return Err(err),
     }
 
-    let lock_guard = LockGuard(Some(lock_file));
-    lock_guard
-        .as_file()
-        .set_permissions(Permissions::from_mode(0o600))?;
+    let lock_file = LockGuard(lock_file);
+    lock_file.0.set_permissions(Permissions::from_mode(0o600))?;
 
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
@@ -123,34 +129,10 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let listener = UnixListener::bind(path)?;
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
-        lock_file: lock_guard.into_file(),
+        _lock_file: lock_file,
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
-}
-
-struct LockGuard(Option<File>);
-
-impl LockGuard {
-    fn as_file(&self) -> &File {
-        self.0
-            .as_ref()
-            .expect("lock file present until transferred to SocketGuard")
-    }
-
-    fn into_file(mut self) -> File {
-        self.0
-            .take()
-            .expect("lock file present until transferred to SocketGuard")
-    }
-}
-
-impl Drop for LockGuard {
-    fn drop(&mut self) {
-        if let Some(file) = self.0.take() {
-            _ = file.unlock();
-        }
-    }
 }
 
 /// Verifies that the peer connected to `stream` belongs to the current effective user ID.
@@ -339,6 +321,29 @@ mod tests {
         drop(guard);
         assert!(!sock_path.exists());
         assert!(lock_path.exists());
+    }
+
+    #[tokio::test]
+    async fn socket_guard_drop_unlocks_even_with_cloned_lock_fd() {
+        let dir = tempdir().expect("tempdir");
+        let sock_path = dir.path().join("cloned-fd.sock");
+
+        let (listener, guard) =
+            bind_private_unix_listener(&sock_path).expect("bind initial listener");
+        #[expect(
+            clippy::used_underscore_binding,
+            reason = "test clones the companion lock fd held only for Drop"
+        )]
+        let cloned_lock_fd = guard._lock_file.0.try_clone().expect("clone lock fd");
+
+        drop(listener);
+        drop(guard);
+
+        let (rebound_listener, rebound_guard) = bind_private_unix_listener(&sock_path)
+            .expect("rebind should succeed while cloned lock fd is still open");
+        drop(rebound_listener);
+        drop(rebound_guard);
+        drop(cloned_lock_fd);
     }
 
     #[tokio::test]
