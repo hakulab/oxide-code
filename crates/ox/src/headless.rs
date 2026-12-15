@@ -12,6 +12,8 @@ use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
+use ox_core::subagent::{TeamEvent, TeamHandle};
+use tokio::sync::mpsc;
 
 use crate::RunArgs;
 use crate::runtime::resolve_default_config_path;
@@ -19,7 +21,8 @@ use crate::sessions::{
     SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
 };
 use crate::workspace::{
-    PluginChannels, WorkspaceRuntime, discover_skills, shutdown_plugins, start_peer_session_handle,
+    AssembleAgentInputs, PluginChannels, WorkspaceRuntime, discover_skills, shutdown_plugins,
+    start_peer_session_handle,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
@@ -117,18 +120,22 @@ async fn run_agent_with_io(
     let mailbox = Arc::new(AgentMailbox::new());
     let (steering_tx, steering_rx) = steering_channel();
     _ = mailbox.register(ROOT_PEER_ID, steering_tx);
+    let (team_event_tx, mut team_event_rx) = mpsc::unbounded_channel();
     let assembled = ws
-        .assemble_agent(
+        .assemble_agent(AssembleAgentInputs {
             agent_cfg,
             skills,
             state_db_path,
-            PluginChannels::default(),
-            None,
-            Some(Arc::clone(&mailbox)),
-        )
+            channels: PluginChannels::default(),
+            permission_handler: None,
+            mailbox: Some(Arc::clone(&mailbox)),
+            session_store: session.map(|(store, _)| Arc::clone(store)),
+            team_event_tx: Some(team_event_tx),
+        })
         .await?;
     let mut agent = assembled.agent;
     let plugin_clients = assembled.plugins;
+    let team = assembled.team;
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
@@ -137,6 +144,12 @@ async fn run_agent_with_io(
         start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
     let stream = agent.run(messages, RunOptions::default().with_steering(steering_rx));
     let run_result = render_agent_stream(stream, stdout, stderr).await;
+    if let Some(team) = team {
+        if run_result.is_ok() {
+            drain_active_oneshot_agents(&team, &mut team_event_rx).await;
+        }
+        _ = team.shutdown_all().await;
+    }
     if let Some(handle) = peer_handle {
         handle.shutdown().await;
     }
@@ -148,6 +161,55 @@ async fn run_agent_with_io(
     }
 
     Ok(())
+}
+
+async fn drain_active_oneshot_agents(
+    team: &TeamHandle,
+    event_rx: &mut mpsc::UnboundedReceiver<TeamEvent>,
+) {
+    if !team.has_active_oneshot() {
+        return;
+    }
+
+    let shutdown = wait_for_shutdown_signal();
+    tokio::pin!(shutdown);
+    while team.has_active_oneshot() {
+        tokio::select! {
+            biased;
+            () = &mut shutdown => break,
+            event = event_rx.recv() => {
+                if event.is_none() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let ctrl_c = tokio::signal::ctrl_c();
+        tokio::select! {
+            _ = ctrl_c => {}
+            () = async {
+                match sigterm.as_mut() {
+                    Some(stream) => {
+                        _ = stream.recv().await;
+                    }
+                    None => std::future::pending::<()>().await,
+                }
+            } => {}
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 struct PreparedHeadlessSession {
@@ -361,11 +423,13 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
+    use async_trait::async_trait;
     use futures_util::stream;
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
-    use ox_core::client::{Request, StopReason, Usage, Wire};
+    use ox_core::client::{ClientError, EventStream, Request, StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
@@ -833,6 +897,179 @@ mod tests {
         assert_eq!(stderr, "[peer] [Message from session:peer-1]: rebase now\n");
     }
 
+    #[tokio::test]
+    async fn run_agent_with_io_drains_active_oneshot_background_subagent_before_exit() {
+        struct GatedBackgroundWire {
+            bg_started: Arc<tokio::sync::Notify>,
+            release_bg: Arc<tokio::sync::Notify>,
+            root_finished: Arc<tokio::sync::Notify>,
+            bg_finished: Arc<AtomicBool>,
+        }
+
+        #[async_trait]
+        impl Wire for GatedBackgroundWire {
+            async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+                let is_background = req.messages.iter().any(|msg| {
+                    msg.content.iter().any(|block| {
+                        matches!(block, ContentBlock::Text { text } if text == "background job")
+                    })
+                });
+                if is_background {
+                    self.bg_started.notify_one();
+                    self.release_bg.notified().await;
+                    self.bg_finished.store(true, Ordering::SeqCst);
+                    return Ok(Box::pin(stream::iter(text_turn("bg done")?)));
+                }
+
+                let has_tool_result = req.messages.iter().any(|msg| {
+                    msg.content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+                });
+                if has_tool_result {
+                    self.root_finished.notify_one();
+                    return Ok(Box::pin(stream::iter(text_turn("root done")?)));
+                }
+
+                let call_turn = tool_call_turn(
+                    "call-bg-1",
+                    "invoke_subagent",
+                    serde_json::json!({
+                        "prompt": "background job",
+                        "background": true,
+                        "name": "bg-worker",
+                    }),
+                )?;
+                Ok(Box::pin(stream::iter(call_turn)))
+            }
+        }
+
+        let dir = TempDir::new().expect("create temp dir");
+        let bg_started = Arc::new(tokio::sync::Notify::new());
+        let release_bg = Arc::new(tokio::sync::Notify::new());
+        let root_finished = Arc::new(tokio::sync::Notify::new());
+        let bg_finished = Arc::new(AtomicBool::new(false));
+        let wire: Arc<dyn Wire> = Arc::new(GatedBackgroundWire {
+            bg_started: Arc::clone(&bg_started),
+            release_bg: Arc::clone(&release_bg),
+            root_finished: Arc::clone(&root_finished),
+            bg_finished: Arc::clone(&bg_finished),
+        });
+        let ws = test_workspace_with_wire(wire, dir.path());
+
+        let run_handle = tokio::spawn(async move {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+            run_agent_with_io(
+                &ws,
+                AgentConfig::new(TEST_MODEL),
+                Arc::new(SkillRegistry::new()),
+                None,
+                ("spawn background".into(), Vec::new(), None),
+                &mut stdout,
+                &mut stderr,
+            )
+            .await
+            .expect("agent run should succeed");
+            String::from_utf8(stdout).expect("utf8 stdout")
+        });
+
+        bg_started.notified().await;
+        root_finished.notified().await;
+        tokio::task::yield_now().await;
+        assert!(
+            !run_handle.is_finished(),
+            "ox run must wait for active one-shot background subagent before exiting"
+        );
+
+        release_bg.notify_one();
+        let stdout = run_handle.await.expect("run task should join cleanly");
+
+        assert!(
+            bg_finished.load(Ordering::SeqCst),
+            "background subagent should finish before ox run exits"
+        );
+        assert_eq!(stdout, "root done\n");
+    }
+
+    #[tokio::test]
+    async fn run_agent_with_io_persists_child_session_for_background_subagent() {
+        struct BackgroundChildWire;
+
+        #[async_trait]
+        impl Wire for BackgroundChildWire {
+            async fn stream(&self, req: Request) -> Result<EventStream, ClientError> {
+                let is_background = req.messages.iter().any(|msg| {
+                    msg.content.iter().any(|block| {
+                        matches!(block, ContentBlock::Text { text } if text == "child task")
+                    })
+                });
+                if is_background {
+                    return Ok(Box::pin(stream::iter(text_turn("child persisted answer")?)));
+                }
+
+                let has_tool_result = req.messages.iter().any(|msg| {
+                    msg.content
+                        .iter()
+                        .any(|block| matches!(block, ContentBlock::ToolResult { .. }))
+                });
+                if has_tool_result {
+                    return Ok(Box::pin(stream::iter(text_turn("parent done")?)));
+                }
+
+                let call_turn = tool_call_turn(
+                    "call-child-1",
+                    "invoke_subagent",
+                    serde_json::json!({
+                        "prompt": "child task",
+                        "background": true,
+                        "name": "child-worker",
+                        "description": "Child background session",
+                    }),
+                )?;
+                Ok(Box::pin(stream::iter(call_turn)))
+            }
+        }
+
+        let dir = TempDir::new().expect("create temp dir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        let ws = test_workspace_with_wire(Arc::new(BackgroundChildWire), dir.path());
+
+        let (stdout, _stderr) = run_with_captured_io(
+            &ws,
+            "spawn child",
+            Vec::new(),
+            Some((&store, &SessionMode::New)),
+        )
+        .await;
+
+        assert_eq!(stdout, "parent done\n");
+        let guard = store.lock().expect("lock store");
+        let sessions = guard.list_sessions().expect("list sessions");
+        assert_eq!(sessions.len(), 2, "expected parent and child sessions");
+        let parent = sessions
+            .iter()
+            .find(|session| session.parent_session_id.is_none())
+            .expect("parent session should exist");
+        let child = sessions
+            .iter()
+            .find(|session| session.parent_session_id.as_deref() == Some(parent.id.as_str()))
+            .expect("child session should link to parent session");
+        assert_eq!(child.title, "Child background session");
+        let child_messages = guard
+            .load_active_messages(&child.id)
+            .expect("load child session messages");
+        assert_eq!(
+            child_messages,
+            vec![
+                Message::user("child task"),
+                Message::assistant("child persisted answer"),
+            ]
+        );
+    }
+
     async fn run_text_turn(
         wire: &Arc<ScriptedWire>,
         workdir: &Path,
@@ -870,6 +1107,10 @@ mod tests {
     }
 
     fn test_workspace(wire: &Arc<ScriptedWire>, workdir: &Path) -> WorkspaceRuntime {
+        test_workspace_with_wire(Arc::clone(wire) as Arc<dyn Wire>, workdir)
+    }
+
+    fn test_workspace_with_wire(wire: Arc<dyn Wire>, workdir: &Path) -> WorkspaceRuntime {
         WorkspaceRuntime {
             workdir: workdir.to_path_buf(),
             trust: TrustDecision::Untrusted,
@@ -900,7 +1141,7 @@ mod tests {
                 tui: RawTuiConfig::default(),
                 subagent: SubagentRuntimeConfig::default(),
             },
-            wire: Arc::clone(wire) as Arc<dyn Wire>,
+            wire,
         }
     }
 

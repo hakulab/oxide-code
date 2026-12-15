@@ -32,6 +32,7 @@ use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
+use ox_core::subagent::TeamHandle;
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ratatui::text::Line;
 use serde_json::Value;
@@ -75,6 +76,14 @@ impl fmt::Debug for DebugPluginReloader {
     }
 }
 
+struct DebugTeamHandle(Arc<TeamHandle>);
+
+impl fmt::Debug for DebugTeamHandle {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("TeamHandle")
+    }
+}
+
 /// State of the interactive terminal UI.
 #[derive(Debug)]
 pub struct App {
@@ -105,6 +114,7 @@ pub struct App {
     permission_rx: Option<PermissionRequestReceiver>,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
+    team: Option<DebugTeamHandle>,
     peer_handle: Option<Box<PeerSessionHandle>>,
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
@@ -147,6 +157,7 @@ impl App {
             permission_rx: None,
             mailbox: None,
             mailbox_notify: None,
+            team: None,
             peer_handle: None,
             active_permission: None,
             queued_permissions: VecDeque::new(),
@@ -297,6 +308,24 @@ impl App {
     /// Takes the peer mailbox wake-up [`Notify`] handle for the async runner event loop.
     pub(crate) fn take_mailbox_notify(&mut self) -> Option<Arc<Notify>> {
         self.mailbox_notify.take()
+    }
+
+    /// Attaches the shared [`TeamHandle`] managing background subagents and teammates.
+    #[must_use]
+    pub fn with_team(mut self, team: Arc<TeamHandle>) -> Self {
+        self.team = Some(DebugTeamHandle(team));
+        self
+    }
+
+    /// Returns the attached [`TeamHandle`], if any.
+    #[must_use]
+    pub fn team(&self) -> Option<&Arc<TeamHandle>> {
+        self.team.as_ref().map(|handle| &handle.0)
+    }
+
+    /// Takes the attached [`TeamHandle`] for clean shutdown on runner exit.
+    pub(crate) fn take_team(&mut self) -> Option<Arc<TeamHandle>> {
+        self.team.take().map(|handle| handle.0)
     }
 
     /// Attaches the active cross-process [`PeerSessionHandle`] for metadata sync and shutdown.
