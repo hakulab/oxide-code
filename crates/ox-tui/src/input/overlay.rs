@@ -34,25 +34,78 @@ pub struct PaletteEntry {
     pub target: PaletteTarget,
 }
 
-/// User decision selected in [`Overlay::Permission`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PermissionChoice {
-    /// Allow this tool invocation.
-    Allow,
-    /// Deny this tool invocation.
-    Deny,
+/// Shared state for filterable single-choice list overlays ([`Overlay::Select`] and
+/// [`Overlay::Palette`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilterableList<T> {
+    /// Candidate items before filtering.
+    pub items: Vec<T>,
+    /// Index into the currently filtered items.
+    pub selected: usize,
+    /// Case-insensitive filter query typed by the user.
+    pub query: String,
+    /// Cursor byte offset within `query`.
+    pub cursor: usize,
 }
 
-impl PermissionChoice {
-    /// Ordered choices shown in the permission confirmation overlay.
-    pub const ALL: [Self; 2] = [Self::Allow, Self::Deny];
-
-    /// Toggles selection between [`Self::Allow`] and [`Self::Deny`].
+impl<T> FilterableList<T> {
+    /// Creates a new filterable list with an empty query and selection at index `0`.
     #[must_use]
-    pub const fn toggle(self) -> Self {
-        match self {
-            Self::Allow => Self::Deny,
-            Self::Deny => Self::Allow,
+    pub const fn new(items: Vec<T>) -> Self {
+        Self {
+            items,
+            selected: 0,
+            query: String::new(),
+            cursor: 0,
+        }
+    }
+
+    /// Moves `self.selected` by `delta`, clamping to `0..filtered_len` (or `0` when empty).
+    pub fn move_selection(&mut self, delta: isize, filtered_len: usize) {
+        self.selected = clamp_move(self.selected, delta, filtered_len);
+    }
+
+    /// Advances `self.selected` by one, wrapping around `filtered_len`.
+    pub const fn cycle_next(&mut self, filtered_len: usize) {
+        if filtered_len > 0 {
+            self.selected = (self.selected + 1) % filtered_len;
+        }
+    }
+
+    /// Handles shared navigation and query cursor-editing keys.
+    ///
+    /// Returns `Some(selected_index)` when the user confirms with `Enter` while the filtered
+    /// list is non-empty.
+    pub fn handle_key(
+        &mut self,
+        key: KeyEvent,
+        filtered_len: impl FnOnce(&Self) -> usize,
+    ) -> Option<usize> {
+        match (key.code, key.modifiers) {
+            (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
+                self.selected = self.selected.saturating_sub(1);
+                None
+            }
+
+            (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
+                let len = filtered_len(self);
+                if len > 0 {
+                    self.selected = (self.selected + 1).min(len - 1);
+                }
+                None
+            }
+
+            (KeyCode::Enter, KeyModifiers::NONE) => {
+                let len = filtered_len(self);
+                (self.selected < len).then_some(self.selected)
+            }
+
+            _ => {
+                if handle_text_cursor_key(&mut self.query, &mut self.cursor, key) {
+                    self.selected = 0;
+                }
+                None
+            }
         }
     }
 }
@@ -64,30 +117,21 @@ pub enum Overlay {
     Select {
         /// Heading shown in the overlay border.
         title: String,
-        /// Candidate items.
-        items: Vec<String>,
-        /// Index into the currently filtered items.
-        selected: usize,
-        /// Case-insensitive substring filter typed by the user.
-        filter: String,
+        /// Filterable candidate items and selection state.
+        list: FilterableList<String>,
     },
-    /// Binary yes / no confirmation prompt.
+    /// Binary choice confirmation prompt (such as yes / no or tool permission approval).
     Confirm {
         /// Heading shown in the overlay border.
         title: String,
         /// Prompt message displayed inside the overlay.
         message: String,
-        /// Currently highlighted choice (`true` = Yes, `false` = No).
+        /// Currently highlighted choice (`true` = confirm / allow, `false` = cancel / deny).
         selected: bool,
-    },
-    /// Binary tool permission confirmation prompt.
-    Permission {
-        /// Heading shown in the overlay border.
-        title: String,
-        /// Prompt message displayed inside the overlay.
-        message: String,
-        /// Currently highlighted permission choice (defaults to [`PermissionChoice::Deny`]).
-        selected: PermissionChoice,
+        /// Display label for the affirmative (`true`) button.
+        confirm_label: String,
+        /// Display label for the negative (`false`) button.
+        cancel_label: String,
     },
     /// Single-line text input prompt.
     Input {
@@ -102,14 +146,8 @@ pub enum Overlay {
     Palette {
         /// Heading shown in the overlay border.
         title: String,
-        /// Candidate palette entries.
-        entries: Vec<PaletteEntry>,
-        /// Index into the currently filtered entries.
-        selected: usize,
-        /// Case-insensitive filter query typed by the user.
-        query: String,
-        /// Cursor byte offset within `query`.
-        cursor: usize,
+        /// Filterable palette entries and selection state.
+        list: FilterableList<PaletteEntry>,
     },
     /// Scrollable read-only Markdown panel (for example `/btw` side question answers).
     Info {
@@ -134,10 +172,8 @@ pub enum OverlayOutcome {
         /// Text of the chosen item.
         value: String,
     },
-    /// User answered [`Overlay::Confirm`].
+    /// User answered [`Overlay::Confirm`] (`true` = confirm / allow, `false` = cancel / deny).
     Confirmed(bool),
-    /// User chose an option in [`Overlay::Permission`].
-    Permission(PermissionChoice),
     /// User submitted text from [`Overlay::Input`].
     Submitted(String),
     /// User chose an entry from [`Overlay::Palette`].
@@ -153,9 +189,7 @@ impl Overlay {
     pub fn select(title: impl Into<String>, items: Vec<String>) -> Self {
         Self::Select {
             title: title.into(),
-            items,
-            selected: 0,
-            filter: String::new(),
+            list: FilterableList::new(items),
         }
     }
 
@@ -175,15 +209,19 @@ impl Overlay {
             title: title.into(),
             message: message.into(),
             selected: default_selected,
+            confirm_label: "[Yes]".into(),
+            cancel_label: "[No]".into(),
         }
     }
 
-    /// Creates a new [`Overlay::Permission`] defaulting to [`PermissionChoice::Deny`].
+    /// Creates a new binary permission [`Overlay::Confirm`] defaulting to `Deny` (`false`).
     pub fn permission(title: impl Into<String>, message: impl Into<String>) -> Self {
-        Self::Permission {
+        Self::Confirm {
             title: title.into(),
             message: message.into(),
-            selected: PermissionChoice::Deny,
+            selected: false,
+            confirm_label: "[y] Allow".into(),
+            cancel_label: "[n] Deny".into(),
         }
     }
 
@@ -200,10 +238,7 @@ impl Overlay {
     pub fn palette(title: impl Into<String>, entries: Vec<PaletteEntry>) -> Self {
         Self::Palette {
             title: title.into(),
-            entries,
-            selected: 0,
-            query: String::new(),
-            cursor: 0,
+            list: FilterableList::new(entries),
         }
     }
 
@@ -217,20 +252,20 @@ impl Overlay {
         }
     }
 
-    /// Returns the filtered items for [`Overlay::Select`], or an empty slice for other variants.
+    /// Returns the filtered items for [`Overlay::Select`], or an empty vec for other variants.
     pub fn filtered_items(&self) -> Vec<&str> {
-        let Self::Select { items, filter, .. } = self else {
+        let Self::Select { list, .. } = self else {
             return Vec::new();
         };
-        filter_items(items, filter)
+        filter_items(&list.items, &list.query)
     }
 
-    /// Returns the filtered entries for [`Overlay::Palette`], or an empty slice for other variants.
+    /// Returns the filtered entries for [`Overlay::Palette`], or an empty vec for other variants.
     pub fn filtered_palette_entries(&self) -> Vec<&PaletteEntry> {
-        let Self::Palette { entries, query, .. } = self else {
+        let Self::Palette { list, .. } = self else {
             return Vec::new();
         };
-        filter_palette_entries(entries, query)
+        filter_palette_entries(&list.items, &list.query)
     }
 
     /// Handles a key event while this overlay is active.
@@ -243,26 +278,13 @@ impl Overlay {
         }
 
         match self {
-            Self::Select {
-                items,
-                selected,
-                filter,
-                ..
-            } => handle_select_key(items, selected, filter, key),
+            Self::Select { list, .. } => handle_select_key(list, key),
 
             Self::Confirm { selected, .. } => handle_confirm_key(selected, key),
 
-            Self::Permission { selected, .. } => handle_permission_key(selected, key),
-
             Self::Input { value, cursor, .. } => handle_input_key(value, cursor, key),
 
-            Self::Palette {
-                entries,
-                selected,
-                query,
-                cursor,
-                ..
-            } => handle_palette_key(entries, selected, query, cursor, key),
+            Self::Palette { list, .. } => handle_palette_key(list, key),
 
             Self::Info { body, scroll, .. } => handle_info_key(body, scroll, key),
         }
@@ -277,76 +299,46 @@ impl Overlay {
         Some(OverlayOutcome::Confirmed(confirmed))
     }
 
-    /// Selects and confirms a choice when this overlay is [`Overlay::Permission`].
-    pub const fn permission_choice(&mut self, choice: PermissionChoice) -> Option<OverlayOutcome> {
-        let Self::Permission { selected, .. } = self else {
-            return None;
-        };
-        *selected = choice;
-        Some(OverlayOutcome::Permission(choice))
-    }
-
     /// Selects and activates the item at `filtered_idx` for [`Overlay::Select`] or
     /// [`Overlay::Palette`].
     pub fn select_filtered_row(&mut self, filtered_idx: usize) -> Option<OverlayOutcome> {
         match self {
-            Self::Select {
-                items,
-                selected,
-                filter,
-                ..
-            } => {
-                let filtered = filter_items_indexed(items, filter);
+            Self::Select { list, .. } => {
+                let filtered = filter_items_indexed(&list.items, &list.query);
                 let &(index, item) = filtered.get(filtered_idx)?;
-                *selected = filtered_idx;
+                list.selected = filtered_idx;
                 Some(OverlayOutcome::Selected {
                     index,
                     value: item.to_owned(),
                 })
             }
 
-            Self::Palette {
-                entries,
-                selected,
-                query,
-                ..
-            } => {
-                let filtered = filter_palette_entries(entries, query);
+            Self::Palette { list, .. } => {
+                let filtered = filter_palette_entries(&list.items, &list.query);
                 let entry = filtered.get(filtered_idx)?;
-                *selected = filtered_idx;
+                list.selected = filtered_idx;
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
-            Self::Confirm { .. }
-            | Self::Permission { .. }
-            | Self::Input { .. }
-            | Self::Info { .. } => None,
+            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => None,
         }
     }
 
     /// Moves the highlighted row by `delta` for list-based overlays, clamping to valid bounds.
     pub fn move_selection(&mut self, delta: isize) {
-        let (selected, len) = match self {
-            Self::Select {
-                items,
-                selected,
-                filter,
-                ..
-            } => (selected, filter_items_indexed(items, filter).len()),
+        match self {
+            Self::Select { list, .. } => {
+                let len = filter_items_indexed(&list.items, &list.query).len();
+                list.move_selection(delta, len);
+            }
 
-            Self::Palette {
-                entries,
-                selected,
-                query,
-                ..
-            } => (selected, filter_palette_entries(entries, query).len()),
+            Self::Palette { list, .. } => {
+                let len = filter_palette_entries(&list.items, &list.query).len();
+                list.move_selection(delta, len);
+            }
 
-            Self::Confirm { .. }
-            | Self::Permission { .. }
-            | Self::Input { .. }
-            | Self::Info { .. } => return,
-        };
-        *selected = clamp_move(*selected, delta, len);
+            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => {}
+        }
     }
 
     /// Scrolls an [`Overlay::Info`] body vertically by `lines`.
@@ -398,63 +390,33 @@ fn filter_items<'a>(items: &'a [String], filter: &str) -> Vec<&'a str> {
         .collect()
 }
 
-fn handle_select_key(
-    items: &[String],
-    selected: &mut usize,
-    filter: &mut String,
-    key: KeyEvent,
-) -> Option<OverlayOutcome> {
-    match key.code {
-        KeyCode::Up => {
-            *selected = selected.saturating_sub(1);
-            None
-        }
-
-        KeyCode::Down => {
-            let filtered = filter_items_indexed(items, filter);
-            if !filtered.is_empty() {
-                *selected = (*selected + 1).min(filtered.len() - 1);
-            }
-            None
-        }
-
-        KeyCode::Enter => {
-            let filtered = filter_items_indexed(items, filter);
-            filtered
-                .get(*selected)
-                .map(|&(index, item)| OverlayOutcome::Selected {
-                    index,
-                    value: item.to_owned(),
-                })
-        }
-
-        KeyCode::Backspace => {
-            filter.pop();
-            *selected = 0;
-            None
-        }
-
-        KeyCode::Char('r') if key.modifiers == KeyModifiers::CONTROL => {
-            let filtered = filter_items_indexed(items, filter);
-            if !filtered.is_empty() {
-                *selected = (*selected + 1) % filtered.len();
-            }
-            None
-        }
-
-        _ => {
-            if let Some(ch) = plain_char(key) {
-                filter.push(ch);
-                *selected = 0;
-            }
-            None
-        }
+fn handle_select_key(list: &mut FilterableList<String>, key: KeyEvent) -> Option<OverlayOutcome> {
+    if matches!(
+        (key.code, key.modifiers),
+        (KeyCode::Char('r'), KeyModifiers::CONTROL)
+    ) {
+        let len = filter_items_indexed(&list.items, &list.query).len();
+        list.cycle_next(len);
+        return None;
     }
+
+    let chosen = list.handle_key(key, |l| filter_items_indexed(&l.items, &l.query).len())?;
+    let filtered = filter_items_indexed(&list.items, &list.query);
+    let &(index, item) = filtered.get(chosen)?;
+    Some(OverlayOutcome::Selected {
+        index,
+        value: item.to_owned(),
+    })
 }
 
 fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutcome> {
     match key.code {
-        KeyCode::Left | KeyCode::Right | KeyCode::Tab => {
+        KeyCode::Left
+        | KeyCode::Right
+        | KeyCode::Up
+        | KeyCode::Down
+        | KeyCode::Tab
+        | KeyCode::BackTab => {
             *selected = !*selected;
             None
         }
@@ -470,34 +432,6 @@ fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutco
         }
 
         KeyCode::Enter => Some(OverlayOutcome::Confirmed(*selected)),
-
-        _ => None,
-    }
-}
-
-fn handle_permission_key(selected: &mut PermissionChoice, key: KeyEvent) -> Option<OverlayOutcome> {
-    match key.code {
-        KeyCode::Left
-        | KeyCode::Right
-        | KeyCode::Up
-        | KeyCode::Down
-        | KeyCode::Tab
-        | KeyCode::BackTab => {
-            *selected = selected.toggle();
-            None
-        }
-
-        KeyCode::Char('y' | 'Y') => {
-            *selected = PermissionChoice::Allow;
-            Some(OverlayOutcome::Permission(PermissionChoice::Allow))
-        }
-
-        KeyCode::Char('n' | 'N') => {
-            *selected = PermissionChoice::Deny;
-            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
-        }
-
-        KeyCode::Enter => Some(OverlayOutcome::Permission(*selected)),
 
         _ => None,
     }
@@ -548,40 +482,13 @@ fn handle_input_key(
 }
 
 fn handle_palette_key(
-    entries: &[PaletteEntry],
-    selected: &mut usize,
-    query: &mut String,
-    cursor: &mut usize,
+    list: &mut FilterableList<PaletteEntry>,
     key: KeyEvent,
 ) -> Option<OverlayOutcome> {
-    match (key.code, key.modifiers) {
-        (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-            *selected = selected.saturating_sub(1);
-            None
-        }
-
-        (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('n'), KeyModifiers::CONTROL) => {
-            let filtered = filter_palette_entries(entries, query);
-            if !filtered.is_empty() {
-                *selected = (*selected + 1).min(filtered.len() - 1);
-            }
-            None
-        }
-
-        (KeyCode::Enter, KeyModifiers::NONE) => {
-            let filtered = filter_palette_entries(entries, query);
-            filtered
-                .get(*selected)
-                .map(|entry| OverlayOutcome::PaletteSelected(entry.target.clone()))
-        }
-
-        _ => {
-            if handle_text_cursor_key(query, cursor, key) {
-                *selected = 0;
-            }
-            None
-        }
-    }
+    let chosen = list.handle_key(key, |l| filter_palette_entries(&l.items, &l.query).len())?;
+    let filtered = filter_palette_entries(&list.items, &list.query);
+    let entry = filtered.get(chosen)?;
+    Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
 }
 
 fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
@@ -695,7 +602,7 @@ mod tests {
     use crossterm::event::KeyCode;
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
 
-    use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice};
+    use super::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
     use crate::input::keymap::CommandId;
     use crate::test_support::{alt, ctrl, key};
 
@@ -761,7 +668,7 @@ mod tests {
         let mut overlay = Overlay::permission("Permission Required", "Allow `bash`?");
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+            Some(OverlayOutcome::Confirmed(false))
         );
 
         for nav in [
@@ -776,24 +683,24 @@ mod tests {
         }
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+            Some(OverlayOutcome::Confirmed(false))
         );
 
         assert_eq!(overlay.handle_key(key(KeyCode::Tab)), None);
         assert_eq!(
             overlay.handle_key(key(KeyCode::Enter)),
-            Some(OverlayOutcome::Permission(PermissionChoice::Allow))
+            Some(OverlayOutcome::Confirmed(true))
         );
 
         assert_eq!(overlay.handle_key(key('s')), None);
         assert_eq!(overlay.handle_key(key('p')), None);
         assert_eq!(
             overlay.handle_key(key('y')),
-            Some(OverlayOutcome::Permission(PermissionChoice::Allow))
+            Some(OverlayOutcome::Confirmed(true))
         );
         assert_eq!(
             overlay.handle_key(key('N')),
-            Some(OverlayOutcome::Permission(PermissionChoice::Deny))
+            Some(OverlayOutcome::Confirmed(false))
         );
         assert_eq!(
             overlay.handle_key(key(KeyCode::Esc)),
@@ -886,6 +793,76 @@ mod tests {
         overlay.handle_key(key('z'));
         assert_eq!(overlay.filtered_items(), [] as [&str; 0]);
         assert_eq!(overlay.handle_key(ctrl('r')), None);
+    }
+
+    #[test]
+    fn select_supports_cursor_editing_and_ctrl_navigation() {
+        let mut overlay = Overlay::select(
+            "Choose item",
+            vec![
+                "alpha-one".into(),
+                "alpha-two".into(),
+                "beta-one".into(),
+                "café-two".into(),
+            ],
+        );
+
+        // Navigate with Ctrl+N / Ctrl+P.
+        assert_eq!(overlay.handle_key(ctrl('n')), None);
+        assert_eq!(overlay.handle_key(ctrl('n')), None);
+        assert_eq!(overlay.handle_key(ctrl('p')), None);
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 1,
+                value: "alpha-two".into(),
+            })
+        );
+
+        // Edit query mid-string using cursor movement and readline chords.
+        for ch in "one".chars() {
+            overlay.handle_key(key(ch));
+        }
+        assert_eq!(overlay.filtered_items(), vec!["alpha-one", "beta-one"]);
+        // Moving selection then moving cursor without changing query preserves selection.
+        overlay.handle_key(key(KeyCode::Down));
+        overlay.handle_key(ctrl('a'));
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 2,
+                value: "beta-one".into(),
+            })
+        );
+
+        // Insert "alpha-" at cursor start, narrowing to "alpha-one".
+        for ch in "alpha-".chars() {
+            overlay.handle_key(key(ch));
+        }
+        assert_eq!(overlay.filtered_items(), vec!["alpha-one"]);
+
+        // Kill to end of line ("one") and insert "two" -> "alpha-two".
+        overlay.handle_key(ctrl('k'));
+        for ch in "two".chars() {
+            overlay.handle_key(key(ch));
+        }
+        assert_eq!(overlay.filtered_items(), vec!["alpha-two"]);
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Selected {
+                index: 1,
+                value: "alpha-two".into(),
+            })
+        );
+
+        // Kill whole query with Ctrl+U and edit UTF-8 query mid-string.
+        overlay.handle_key(ctrl('u'));
+        for ch in "caé".chars() {
+            overlay.handle_key(key(ch));
+        }
+        overlay.handle_key(key(KeyCode::Left));
+        overlay.handle_key(key('f'));
+        assert_eq!(overlay.filtered_items(), vec!["café-two"]);
     }
 
     #[test]

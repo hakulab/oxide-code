@@ -14,7 +14,7 @@ use super::{key, render_buffer, test_app, type_text};
 use crate::app::{
     App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, SubagentState, SubagentStatus,
 };
-use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
+use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::parse_ansi_lines;
 use crate::test_support::buffer_text;
 
@@ -91,7 +91,7 @@ fn permission_overlay_clicks_allow_and_deny_buttons() {
     assert!(app.overlay().is_none());
     assert_eq!(
         app.last_overlay_outcome(),
-        Some(&OverlayOutcome::Permission(PermissionChoice::Allow))
+        Some(&OverlayOutcome::Confirmed(true))
     );
 
     app.open_overlay(Overlay::permission(
@@ -105,7 +105,7 @@ fn permission_overlay_clicks_allow_and_deny_buttons() {
     assert!(app.overlay().is_none());
     assert_eq!(
         app.last_overlay_outcome(),
-        Some(&OverlayOutcome::Permission(PermissionChoice::Deny))
+        Some(&OverlayOutcome::Confirmed(false))
     );
 }
 
@@ -131,7 +131,7 @@ fn select_overlay_scrolls_filters_clicks_rows_and_dismisses_without_click_throug
 
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Select { selected: 6, .. })
+        Some(Overlay::Select { list, .. }) if list.selected == 6
     ));
 
     let buf = render_buffer(&app, 90, 20);
@@ -206,7 +206,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     );
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Palette { selected: 1, .. })
+        Some(Overlay::Palette { list, .. }) if list.selected == 1
     ));
     assert_eq!(
         app.handle_mouse(wheel(
@@ -218,7 +218,7 @@ fn palette_overlay_scrolls_clicks_actions_and_dismisses_without_click_through() 
     );
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Palette { selected: 0, .. })
+        Some(Overlay::Palette { list, .. }) if list.selected == 0
     ));
 
     type_text(&mut app, "clear-screen");
