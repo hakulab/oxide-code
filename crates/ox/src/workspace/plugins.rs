@@ -23,7 +23,7 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{
-    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver,
+    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, MUTATING_TOOLS, ModelResolver,
     filter_tool_registry,
 };
 use ox_core::tools::ToolRegistry;
@@ -441,9 +441,11 @@ pub(crate) fn build_tool_registry(
     }
 
     let mut root_registry = (*base_tools).clone();
+    let read_only = active_profile.is_some_and(|profile| profile.read_only);
     let allowed_tools = active_profile.and_then(|profile| profile.tools.as_deref());
     let allow_tool = |tool_name: &str| {
-        allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == tool_name))
+        !(read_only && MUTATING_TOOLS.contains(&tool_name))
+            && allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == tool_name))
     };
     if allow_tool(INVOKE_SUBAGENT_TOOL_NAME) {
         root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));

@@ -160,19 +160,15 @@ fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
 
 pub(super) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
-    mut pending: Vec<PeerMessage>,
+    pending: &[PeerMessage],
     active_turn: &mut ActiveTurn,
     host: &mut H,
 ) {
     let (tx, rx) = steering_channel();
     if let Some(mailbox) = app.mailbox() {
-        pending.extend(mailbox.rebind_and_drain(ROOT_PEER_ID, tx.clone()));
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
     }
-    let prompt = pending
-        .iter()
-        .map(PeerMessage::format_for_agent)
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let prompt = PeerMessage::format_messages_for_agent(pending);
     let messages = app.submit_user_message(prompt, Vec::new());
     start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
 }
@@ -317,12 +313,14 @@ fn handle_fork_current<B: Backend, H: RunnerHost<B>>(
     match host.fork_session(None, at, None) {
         Ok(Some(forked)) => {
             let new_id = forked.record.id;
+            let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
                 Ok(messages) => {
                     if turn.is_some() {
                         app.replace_messages(messages);
                     }
                     app.set_session_id(&new_id);
+                    sync_peer_session_metadata(app, &new_id, new_title);
                     app.push_system_message(format!("Forked session -> {new_id}"));
                 }
 
@@ -446,11 +444,11 @@ fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
     };
     let prefix_len = history.len();
     let cancel = CancellationToken::new();
-    match host.start_side_turn(history, prompt, cancel.clone()) {
-        Ok(stream) => {
-            active_side.stream = Some(stream);
+    match host.start_side_turn(history, prompt, session_id, cancel.clone()) {
+        Ok(run) => {
+            active_side.stream = Some(run.stream);
             active_side.cancel = Some(cancel);
-            active_side.session_id = session_id;
+            active_side.session_id = run.session_id;
             active_side.prefix_len = prefix_len;
         }
 
@@ -500,6 +498,7 @@ where
         Ok(messages) => {
             app.set_session_id(session_id.to_owned());
             app.replace_messages(messages);
+            sync_peer_session_metadata(app, session_id, None);
             app.push_system_message(format!("Resumed session {session_id}"));
         }
         Err(err) => {
@@ -518,10 +517,12 @@ pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     match host.fork_session(Some(source_id), at, title) {
         Ok(Some(forked)) => {
             let new_id = forked.record.id;
+            let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
                 Ok(messages) => {
                     app.set_session_id(new_id.clone());
                     app.replace_messages(messages);
+                    sync_peer_session_metadata(app, &new_id, new_title);
                     let notice = match title {
                         Some(fork_title) if matches!(at, ForkPoint::BeforeCompaction(_)) => {
                             format!("Forked '{fork_title}' -> {new_id}")
@@ -548,6 +549,30 @@ pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
         Err(err) => {
             app.push_system_message(format!("failed to fork session {source_id}: {err}"));
         }
+    }
+}
+
+fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<String>) {
+    let resolved_title = title.or_else(|| {
+        let store = app.session_store()?;
+        let guard = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard
+            .get_session(session_id)
+            .ok()
+            .flatten()
+            .map(|record| record.title)
+            .filter(|title| !title.trim().is_empty())
+    });
+    if let Some(handle) = app.peer_handle_mut()
+        && let Err(err) = handle.update_session(session_id, resolved_title)
+    {
+        tracing::warn!(
+            session_id = %session_id,
+            error = %err,
+            "failed to sync peer session metadata"
+        );
     }
 }
 

@@ -403,7 +403,10 @@ impl PeerBridge {
 /// Active Unix socket listener and registry entry for a running `ox` session.
 ///
 /// Cleans up its socket and JSON discovery record on [`Self::shutdown`] and [`Drop`].
+#[derive(Debug)]
 pub struct PeerSessionHandle {
+    registry: PeerRegistry,
+    mailbox: Arc<AgentMailbox>,
     record: PeerSessionRecord,
     record_path: PathBuf,
     cancel: CancellationToken,
@@ -469,7 +472,7 @@ impl PeerSessionHandle {
             repo_root,
             title,
         };
-        let bridge = Arc::new(PeerBridge::new(registry, sender_meta));
+        let bridge = Arc::new(PeerBridge::new(registry.clone(), sender_meta));
         mailbox.set_peer_bridge(Some(bridge));
 
         let cancel = CancellationToken::new();
@@ -477,12 +480,14 @@ impl PeerSessionHandle {
         let target_peer_id = target_peer_id.into();
         let task = tokio::spawn(run_accept_loop(
             listener,
-            mailbox,
+            Arc::clone(&mailbox),
             target_peer_id,
             loop_cancel,
         ));
 
         Ok(Self {
+            registry,
+            mailbox,
             record,
             record_path,
             cancel,
@@ -496,6 +501,56 @@ impl PeerSessionHandle {
         &self.record
     }
 
+    /// Updates the active session identifier and title in the peer registry record and attached
+    /// [`PeerBridge`], preserving the listening socket, PID, and start timestamp.
+    pub fn update_session(
+        &mut self,
+        session_id: impl Into<String>,
+        title: Option<String>,
+    ) -> io::Result<()> {
+        let session_id = session_id.into();
+        if !is_safe_session_id(&session_id) {
+            return Err(io::Error::new(
+                ErrorKind::InvalidInput,
+                format!("invalid session id for peer IPC: `{session_id}`"),
+            ));
+        }
+
+        ensure_private_dir(self.registry.dir())?;
+        let new_record_path = self.registry.record_path(&session_id);
+        let updated = PeerSessionRecord {
+            session_id: session_id.clone(),
+            pid: self.record.pid,
+            socket_path: self.record.socket_path.clone(),
+            cwd: self.record.cwd.clone(),
+            repo_root: self.record.repo_root.clone(),
+            title: title.clone(),
+            started_at_ms: self.record.started_at_ms,
+        };
+
+        let serialized = serde_json::to_vec(&updated)
+            .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
+        atomic_write_private(&new_record_path, &serialized)?;
+
+        if new_record_path != self.record_path && self.is_record_owned(&self.record_path) {
+            _ = fs::remove_file(&self.record_path);
+        }
+
+        self.record = updated;
+        self.record_path = new_record_path;
+
+        let sender_meta = PeerSenderMeta {
+            session_id,
+            pid: self.record.pid,
+            cwd: self.record.cwd.clone(),
+            repo_root: self.record.repo_root.clone(),
+            title,
+        };
+        let bridge = Arc::new(PeerBridge::new(self.registry.clone(), sender_meta));
+        self.mailbox.set_peer_bridge(Some(bridge));
+        Ok(())
+    }
+
     /// Cancels the accept loop, awaits task completion, and removes the record and socket files.
     pub async fn shutdown(mut self) {
         self.cancel.cancel();
@@ -505,16 +560,19 @@ impl PeerSessionHandle {
         self.cleanup_files();
     }
 
-    fn cleanup_files(&self) {
-        let owned = matches!(
-            read_optional(&self.record_path),
+    fn is_record_owned(&self, path: &Path) -> bool {
+        matches!(
+            read_optional(path),
             Ok(Some(raw))
                 if serde_json::from_str::<PeerSessionRecord>(&raw).is_ok_and(|record| {
                     record.pid == self.record.pid
                         && record.started_at_ms == self.record.started_at_ms
                 })
-        );
-        if owned {
+        )
+    }
+
+    fn cleanup_files(&self) {
+        if self.is_record_owned(&self.record_path) {
             _ = fs::remove_file(&self.record_path);
             _ = fs::remove_file(&self.record.socket_path);
         }

@@ -954,4 +954,109 @@ fn peer_metadata_formatting_and_list_helpers_cover_repo_and_non_repo_cases() {
         sessions: vec![record],
     };
     assert_eq!(list.all_peer_ids(), vec!["root", "session:s2", "worker"]);
+
+    let batch = [
+        PeerMessage {
+            id: 2,
+            from: "lead".to_owned(),
+            to: "worker".to_owned(),
+            body: "first".to_owned(),
+            timestamp_ms: 2,
+            sender_meta: None,
+        },
+        PeerMessage {
+            id: 3,
+            from: "lead".to_owned(),
+            to: "worker".to_owned(),
+            body: "second".to_owned(),
+            timestamp_ms: 3,
+            sender_meta: None,
+        },
+    ];
+    assert_eq!(
+        PeerMessage::format_messages_for_agent(&batch),
+        "[Message from lead]: first\n\n[Message from lead]: second"
+    );
+}
+
+#[tokio::test]
+async fn peer_session_handle_update_session_moves_record_and_updates_bridge() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+
+    let mailbox_a = Arc::new(AgentMailbox::new());
+    let (tx_a, _rx_a) = steering_channel();
+    _ = mailbox_a.register(ROOT_PEER_ID, tx_a);
+
+    let mailbox_b = Arc::new(AgentMailbox::new());
+    let (tx_b, _rx_b) = steering_channel();
+    _ = mailbox_b.register(ROOT_PEER_ID, tx_b);
+
+    let mut handle_a = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox_a),
+        ROOT_PEER_ID,
+        "session-old",
+        dir.path().to_path_buf(),
+        Some("Old Title".to_owned()),
+    )
+    .expect("start handle_a");
+
+    let handle_b = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox_b),
+        ROOT_PEER_ID,
+        "session-other",
+        dir.path().to_path_buf(),
+        Some("Other".to_owned()),
+    )
+    .expect("start handle_b");
+
+    let orig_socket = handle_a.record().socket_path.clone();
+    let orig_pid = handle_a.record().pid;
+    let orig_started = handle_a.record().started_at_ms;
+
+    let err = handle_a
+        .update_session("../bad", None)
+        .expect_err("unsafe session id must be rejected");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+
+    handle_a
+        .update_session("session-new", Some("New Title".to_owned()))
+        .expect("update_session");
+
+    assert!(!registry.record_path("session-old").exists());
+    assert!(registry.record_path("session-new").exists());
+    assert_eq!(handle_a.record().session_id, "session-new");
+    assert_eq!(handle_a.record().title.as_deref(), Some("New Title"));
+    assert_eq!(handle_a.record().socket_path, orig_socket);
+    assert_eq!(handle_a.record().pid, orig_pid);
+    assert_eq!(handle_a.record().started_at_ms, orig_started);
+
+    let persisted = registry
+        .read_record("session-new")
+        .expect("read new record")
+        .expect("new record exists");
+    assert_eq!(&persisted, handle_a.record());
+
+    let bridge = mailbox_a.peer_bridge().expect("bridge updated");
+    assert_eq!(bridge.local_sender().session_id, "session-new");
+    assert_eq!(bridge.local_sender().title.as_deref(), Some("New Title"));
+
+    let others_from_a = bridge.discover_other_sessions().await;
+    assert_eq!(others_from_a.len(), 1);
+    assert_eq!(others_from_a[0].session_id, "session-other");
+
+    mailbox_b
+        .send_any(ROOT_PEER_ID, "session:session-new", "ping new id")
+        .await
+        .expect("send to updated session id");
+    let inbox = mailbox_a.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].body, "ping new id");
+
+    handle_a.shutdown().await;
+    handle_b.shutdown().await;
+    assert!(!registry.record_path("session-new").exists());
+    assert!(!orig_socket.exists());
 }

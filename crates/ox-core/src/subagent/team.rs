@@ -223,7 +223,6 @@ enum TurnOutcome {
     Done {
         turns: usize,
         messages: Vec<Message>,
-        steering_injected: usize,
     },
     Cancelled,
     Failed(String),
@@ -259,13 +258,11 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
     let session_id = current_run.session_id.clone();
 
     loop {
-        let (messages, steering_injected) = match drive_turn_stream(current_run, &ctx.cancel).await
-        {
-            TurnOutcome::Done {
-                turns,
-                messages,
-                steering_injected,
-            } => {
+        let (outcome, steering_injected) = drive_turn_stream(current_run, &ctx.cancel).await;
+        ctx.mailbox.prune_inbox_prefix(&ctx.name, steering_injected);
+
+        let messages = match outcome {
+            TurnOutcome::Done { turns, messages } => {
                 if let Err(err) =
                     ctx.spawner
                         .persist_spawn_messages(session_id.as_deref(), &messages, prefix_len)
@@ -274,7 +271,7 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
                     return;
                 }
                 add_turns(&ctx.snapshots, &ctx.name, turns);
-                (messages, steering_injected)
+                messages
             }
             TurnOutcome::Cancelled => {
                 guard.finish(TeammateState::Completed);
@@ -291,14 +288,7 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
             return;
         }
 
-        // Messages delivered via mid-turn steering are already in `messages`. Drop that FIFO
-        // prefix from the inbox so only undelivered mail triggers a follow-up turn.
         let mut pending = ctx.mailbox.drain_inbox(&ctx.name);
-        if steering_injected > 0 {
-            let drop_count = steering_injected.min(pending.len());
-            pending.drain(..drop_count);
-        }
-
         if pending.is_empty() {
             let Some(arrived) = wait_for_mail(&ctx).await else {
                 guard.finish(TeammateState::Completed);
@@ -308,9 +298,9 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
         }
 
         let (steering_tx, steering_rx) = steering_channel();
-        pending.extend(ctx.mailbox.rebind_and_drain(&ctx.name, steering_tx));
+        ctx.mailbox.rebind_and_replay(&ctx.name, steering_tx);
 
-        let prompt = format_pending_messages(&pending);
+        let prompt = PeerMessage::format_messages_for_agent(&pending);
         prefix_len = messages.len();
 
         let mut next_spec = ctx.base_spec.clone();
@@ -336,7 +326,7 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
     }
 }
 
-async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> TurnOutcome {
+async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
 
     while let Some(event) = run.stream.next().await {
@@ -346,19 +336,16 @@ async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> Tur
             AgentEvent::Done {
                 turns, messages, ..
             } => {
-                return TurnOutcome::Done {
-                    turns,
-                    messages,
-                    steering_injected,
-                };
+                return (TurnOutcome::Done { turns, messages }, steering_injected);
             }
 
             AgentEvent::Error(err) => {
-                return if cancel.is_cancelled() {
+                let outcome = if cancel.is_cancelled() {
                     TurnOutcome::Cancelled
                 } else {
                     TurnOutcome::Failed(err)
                 };
+                return (outcome, steering_injected);
             }
 
             AgentEvent::TextDelta(_)
@@ -373,11 +360,12 @@ async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> Tur
         }
     }
 
-    if cancel.is_cancelled() {
+    let outcome = if cancel.is_cancelled() {
         TurnOutcome::Cancelled
     } else {
         TurnOutcome::Failed(SpawnError::UnexpectedEnd.to_string())
-    }
+    };
+    (outcome, steering_injected)
 }
 
 fn finish_teammate(ctx: &TeammateContext, final_state: TeammateState) {
@@ -406,14 +394,6 @@ async fn wait_for_mail(ctx: &TeammateContext) -> Option<Vec<PeerMessage>> {
             }
         }
     }
-}
-
-fn format_pending_messages(messages: &[PeerMessage]) -> String {
-    messages
-        .iter()
-        .map(PeerMessage::format_for_agent)
-        .collect::<Vec<_>>()
-        .join("\n\n")
 }
 
 fn set_state(

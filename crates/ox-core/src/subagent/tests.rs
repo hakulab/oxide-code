@@ -472,7 +472,49 @@ async fn spawn_checks_depth_before_profile_resolution_and_rejects_profile_withou
 }
 
 #[tokio::test]
-async fn nested_grandchild_from_read_only_subagent_cannot_regain_mutating_tools() {
+async fn read_only_subagent_excludes_side_effecting_tools_while_keeping_read_and_list_peers() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "read-only done",
+        4,
+        2,
+    )]));
+
+    let mut base_tools = stub_registry(&[
+        "read",
+        "write",
+        "edit",
+        "bash",
+        crate::mailbox::SEND_MESSAGE_TOOL_NAME,
+        crate::mailbox::LIST_PEERS_TOOL_NAME,
+    ]);
+    let placeholder = AgentSpawner::new(
+        wire.clone(),
+        Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
+        TEST_MODEL,
+    );
+    base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+    let root_spawner =
+        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(3);
+
+    let mut spec = SpawnSpec::new("read-only child", dir.path());
+    spec.read_only = true;
+
+    let result = root_spawner.spawn(spec).await.unwrap();
+    assert_eq!(result.text, "read-only done");
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 1);
+    let child_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        child_tools,
+        vec![crate::mailbox::LIST_PEERS_TOOL_NAME, "read"]
+    );
+}
+
+#[tokio::test]
+async fn nested_grandchild_from_restricted_subagent_cannot_regain_mutating_tools() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::from_turns([
         tool_call_turn(
@@ -498,8 +540,8 @@ async fn nested_grandchild_from_read_only_subagent_cannot_regain_mutating_tools(
     let root_spawner =
         AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(3);
 
-    let mut spec = SpawnSpec::new("read-only child", dir.path());
-    spec.read_only = true;
+    let mut spec = SpawnSpec::new("restricted child", dir.path());
+    spec.allowed_tools = Some(vec!["read".into(), INVOKE_SUBAGENT_TOOL_NAME.into()]);
 
     let result = root_spawner.spawn(spec).await.unwrap();
     assert_eq!(result.text, "child done");
@@ -510,6 +552,44 @@ async fn nested_grandchild_from_read_only_subagent_cannot_regain_mutating_tools(
     assert_eq!(child_tools, vec![INVOKE_SUBAGENT_TOOL_NAME, "read"]);
     let grandchild_tools: Vec<&str> = requests[1].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(grandchild_tools, vec!["read"]);
+}
+
+#[test]
+fn persistent_spawn_preserves_parent_compaction_while_oneshot_disables_it() {
+    let dir = tempdir().unwrap();
+    let mut parent_cfg = AgentConfig::new(TEST_MODEL);
+    parent_cfg.context_window = Some(64_000);
+    parent_cfg.compaction.enabled = true;
+    parent_cfg.compaction.auto_compact_pct = 75;
+    parent_cfg.compaction.reserve_tokens = 2_048;
+    parent_cfg.compaction.keep_recent_tokens = 4_096;
+
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let parent = Agent::new(
+        wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        parent_cfg.clone(),
+    );
+    let spawner = AgentSpawner::from_agent(&parent);
+    let target = spawner
+        .resolve_model_target(None, None, None)
+        .expect("resolve model target");
+
+    let mut persistent_spec = SpawnSpec::new("continue", dir.path());
+    persistent_spec.lifecycle = SpawnLifecycle::Persistent;
+    let persistent_cfg = spawner.build_agent_config(&persistent_spec, &target);
+    assert_eq!(persistent_cfg.compaction, parent_cfg.compaction);
+    assert!(persistent_cfg.compaction.enabled);
+
+    let mut oneshot_spec = SpawnSpec::new("once", dir.path());
+    oneshot_spec.lifecycle = SpawnLifecycle::OneShot;
+    let oneshot_cfg = spawner.build_agent_config(&oneshot_spec, &target);
+    assert!(!oneshot_cfg.compaction.enabled);
+    assert_eq!(
+        oneshot_cfg.compaction.auto_compact_pct,
+        parent_cfg.compaction.auto_compact_pct
+    );
 }
 
 #[tokio::test]

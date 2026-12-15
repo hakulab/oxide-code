@@ -66,6 +66,16 @@ impl PeerMessage {
             format!("[Message from {}]: {}", self.from, self.body)
         }
     }
+
+    /// Formats a batch of peer messages into a single user prompt separated by blank lines.
+    #[must_use]
+    pub fn format_messages_for_agent(messages: &[Self]) -> String {
+        messages
+            .iter()
+            .map(Self::format_for_agent)
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
 }
 
 /// Errors returned when delivering a peer message through an [`AgentMailbox`].

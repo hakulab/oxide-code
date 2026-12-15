@@ -23,7 +23,7 @@ use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract_prior_summary};
 use ox_core::hooks::PermissionDecision;
-use ox_core::mailbox::AgentMailbox;
+use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{
     PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, SessionContextSnapshot,
@@ -105,6 +105,7 @@ pub struct App {
     permission_rx: Option<PermissionRequestReceiver>,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
+    peer_handle: Option<PeerSessionHandle>,
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
     next_permission_id: u64,
@@ -146,6 +147,7 @@ impl App {
             permission_rx: None,
             mailbox: None,
             mailbox_notify: None,
+            peer_handle: None,
             active_permission: None,
             queued_permissions: VecDeque::new(),
             next_permission_id: 1,
@@ -295,6 +297,23 @@ impl App {
     /// Takes the peer mailbox wake-up [`Notify`] handle for the async runner event loop.
     pub(crate) fn take_mailbox_notify(&mut self) -> Option<Arc<Notify>> {
         self.mailbox_notify.take()
+    }
+
+    /// Attaches the active cross-process [`PeerSessionHandle`] for metadata sync and shutdown.
+    #[must_use]
+    pub fn with_peer_handle(mut self, handle: PeerSessionHandle) -> Self {
+        self.peer_handle = Some(handle);
+        self
+    }
+
+    /// Returns a mutable reference to the attached [`PeerSessionHandle`], if any.
+    pub(crate) fn peer_handle_mut(&mut self) -> Option<&mut PeerSessionHandle> {
+        self.peer_handle.as_mut()
+    }
+
+    /// Takes the attached [`PeerSessionHandle`] for clean shutdown on runner exit.
+    pub(crate) fn take_peer_handle(&mut self) -> Option<PeerSessionHandle> {
+        self.peer_handle.take()
     }
 
     /// Registers all `user_invocable` skills from `skills` as slash commands and inline triggers.

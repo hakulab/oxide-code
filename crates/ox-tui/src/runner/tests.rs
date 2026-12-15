@@ -89,7 +89,13 @@ type BoxedEphemeralFork<'a> = Box<
     dyn FnMut(Vec<Message>, String, CancellationToken) -> Result<AgentEventStream, String> + 'a,
 >;
 type BoxedSideTurn<'a> = Box<
-    dyn FnMut(Vec<Message>, String, CancellationToken) -> Result<AgentEventStream, String> + 'a,
+    dyn FnMut(
+            Vec<Message>,
+            String,
+            Option<String>,
+            CancellationToken,
+        ) -> Result<ox_core::subagent::SpawnRun, String>
+        + 'a,
 >;
 type BoxedPersistSide<'a> =
     Box<dyn FnMut(Option<&str>, &[Message], usize) -> Result<(), String> + 'a>;
@@ -127,7 +133,12 @@ impl<B: Backend> Default for TestHost<'_, B> {
         Self {
             start_turn: Box::new(|_, _, _| Box::pin(stream::empty())),
             start_ephemeral_fork: Box::new(|_, _, _| Ok(Box::pin(stream::empty()))),
-            start_side_turn: Box::new(|_, _, _| Ok(Box::pin(stream::empty()))),
+            start_side_turn: Box::new(|_, _, session_id, _| {
+                Ok(ox_core::subagent::SpawnRun {
+                    stream: Box::pin(stream::empty()),
+                    session_id,
+                })
+            }),
             persist_side_messages: Box::new(|_, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
@@ -172,9 +183,10 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         &mut self,
         history: Vec<Message>,
         prompt: String,
+        session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> Result<AgentEventStream, String> {
-        (self.start_side_turn)(history, prompt, cancel)
+    ) -> Result<ox_core::subagent::SpawnRun, String> {
+        (self.start_side_turn)(history, prompt, session_id, cancel)
     }
 
     fn persist_side_messages(

@@ -22,8 +22,9 @@ use crate::agent::{
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
-use crate::config::AgentProfile;
+use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookInput, HookRunner};
+use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
@@ -39,8 +40,14 @@ pub const DEFAULT_MAX_DEPTH: usize = 3;
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
-/// Mutating tool names stripped when `read_only` is enabled.
-pub const MUTATING_TOOLS: &[&str] = &["write", "edit", "bash"];
+/// Mutating and side-effecting tool names stripped when `read_only` is enabled.
+pub const MUTATING_TOOLS: &[&str] = &[
+    "write",
+    "edit",
+    "bash",
+    INVOKE_SUBAGENT_TOOL_NAME,
+    SEND_MESSAGE_TOOL_NAME,
+];
 
 /// Clones `tools` keeping only entries permitted by `allowed_tools` and `read_only`.
 ///
@@ -134,7 +141,8 @@ pub struct SpawnSpec {
     pub pinned_skills: Vec<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
     pub allowed_tools: Option<Vec<String>>,
-    /// Strips mutating tools (`write`, `edit`, `bash`) before `allowed_tools` when `true`.
+    /// Strips mutating and side-effecting tools (`write`, `edit`, `bash`, `invoke_subagent`,
+    /// `send_message`) before `allowed_tools` when `true`.
     pub read_only: bool,
     /// Whether lifecycle and subagent hooks fire for this run. Defaults to `true`.
     pub fire_hooks: bool,
@@ -295,6 +303,7 @@ pub struct AgentSpawner {
     default_max_turns: usize,
     default_max_stop_blocks: usize,
     default_max_depth: usize,
+    default_compaction: CompactionConfig,
     current_depth: usize,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
@@ -324,6 +333,7 @@ impl AgentSpawner {
             default_max_turns: DEFAULT_MAX_TURNS,
             default_max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
             default_max_depth: DEFAULT_MAX_DEPTH,
+            default_compaction: CompactionConfig::default(),
             current_depth: 0,
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
@@ -354,6 +364,7 @@ impl AgentSpawner {
         spawner.default_context_window = config.context_window;
         spawner.default_max_output_tokens = config.max_output_tokens;
         spawner.default_reasoning_effort = config.reasoning_effort;
+        spawner.default_compaction = config.compaction.clone();
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
         spawner.permission_handler = agent.permission_handler().cloned();
         spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
@@ -389,6 +400,13 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_max_depth(mut self, max_depth: usize) -> Self {
         self.default_max_depth = max_depth;
+        self
+    }
+
+    /// Overrides the default compaction policy inherited by [`SpawnLifecycle::Persistent`] spawns.
+    #[must_use]
+    pub fn with_compaction(mut self, compaction: CompactionConfig) -> Self {
+        self.default_compaction = compaction;
         self
     }
 
@@ -580,6 +598,8 @@ impl AgentSpawner {
             spec.reasoning_effort,
         )?;
 
+        let config = self.build_agent_config(&spec, &target);
+
         let persisted_session_id =
             self.resolve_session_id(&spec.persistence, &spec.prompt, &target.model, &spec.cwd)?;
         let effective_session_id = persisted_session_id
@@ -594,19 +614,6 @@ impl AgentSpawner {
         if let Some(session_id) = effective_session_id {
             tool_ctx = tool_ctx.with_session_id(session_id);
         }
-
-        let is_fork = matches!(spec.context, SpawnContext::Fork(_));
-        let mut config = AgentConfig::new(target.model);
-        config.context_window = target.context_window;
-        config.max_output_tokens = target.max_output_tokens;
-        config.reasoning_effort = target.reasoning_effort;
-        config.system = spec
-            .system_prompt
-            .or_else(|| is_fork.then(|| self.default_system.clone()).flatten());
-        config.pinned_skills = spec.pinned_skills;
-        config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
-        config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
-        config.compaction.enabled = false;
 
         let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
@@ -765,6 +772,26 @@ impl AgentSpawner {
                 Ok(Some(session_id.clone()))
             }
         }
+    }
+
+    fn build_agent_config(&self, spec: &SpawnSpec, target: &ResolvedModelTarget) -> AgentConfig {
+        let is_fork = matches!(spec.context, SpawnContext::Fork(_));
+        let mut config = AgentConfig::new(target.model.clone());
+        config.context_window = target.context_window;
+        config.max_output_tokens = target.max_output_tokens;
+        config.reasoning_effort = target.reasoning_effort;
+        config.system = spec
+            .system_prompt
+            .clone()
+            .or_else(|| is_fork.then(|| self.default_system.clone()).flatten());
+        config.pinned_skills.clone_from(&spec.pinned_skills);
+        config.max_turns = spec.max_turns.unwrap_or(self.default_max_turns);
+        config.max_stop_blocks = spec.max_stop_blocks.unwrap_or(self.default_max_stop_blocks);
+        config.compaction = self.default_compaction.clone();
+        if spec.lifecycle == SpawnLifecycle::OneShot {
+            config.compaction.enabled = false;
+        }
+        config
     }
 
     fn build_child_registry(

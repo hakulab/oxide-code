@@ -35,7 +35,8 @@ use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ox_core::subagent::{
-    AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnSpec,
+    AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun,
+    SpawnSpec,
 };
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -148,8 +149,9 @@ trait RunnerHost<B: Backend> {
         &mut self,
         history: Vec<Message>,
         prompt: String,
+        session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<AgentEventStream, String>;
+    ) -> std::result::Result<SpawnRun, String>;
 
     fn persist_side_messages(
         &mut self,
@@ -226,19 +228,21 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         &mut self,
         history: Vec<Message>,
         prompt: String,
+        session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<AgentEventStream, String> {
+    ) -> std::result::Result<SpawnRun, String> {
+        let persistence =
+            session_id.map_or(SpawnPersistence::Ephemeral, SpawnPersistence::AttachSession);
         let spec = SpawnSpec {
             context: SpawnContext::Fork(history),
             lifecycle: SpawnLifecycle::Persistent,
-            persistence: SpawnPersistence::Ephemeral,
+            persistence,
             read_only: true,
             fire_hooks: false,
             ..SpawnSpec::new(prompt, self.cwd.clone())
         };
         AgentSpawner::from_agent(&self.agent)
             .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
-            .map(|run| run.stream)
             .map_err(|err| err.to_string())
     }
 
@@ -381,14 +385,18 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
         mouse_capture,
         keyboard_enhancement,
     };
-    run_loop(
+    let result = run_loop(
         guard.terminal_mut(),
         &mut app,
         &mut events,
         &mut signals,
         host,
     )
-    .await
+    .await;
+    if let Some(handle) = app.take_peer_handle() {
+        handle.shutdown().await;
+    }
+    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -774,7 +782,7 @@ where
                 if let Some(mailbox) = app.mailbox().cloned() {
                     let pending = mailbox.drain_inbox(ROOT_PEER_ID);
                     if !pending.is_empty() {
-                        start_mailbox_turn(app, pending, &mut active_turn, &mut host);
+                        start_mailbox_turn(app, &pending, &mut active_turn, &mut host);
                         redraw.needs_redraw = true;
                     }
                 }
@@ -1036,7 +1044,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         host.on_auto_compacted(app);
     }
     if !pending_mail.is_empty() {
-        start_mailbox_turn(app, pending_mail, active_turn, host);
+        start_mailbox_turn(app, &pending_mail, active_turn, host);
         immediate = true;
     }
     immediate
