@@ -35,7 +35,8 @@ use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ox_core::subagent::{
-    AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnSpec,
+    AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun,
+    SpawnSpec,
 };
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -148,14 +149,16 @@ trait RunnerHost<B: Backend> {
         &mut self,
         history: Vec<Message>,
         prompt: String,
+        session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<AgentEventStream, String>;
+    ) -> std::result::Result<SpawnRun, String>;
 
     fn persist_side_messages(
         &mut self,
         session_id: Option<&str>,
         messages: &[Message],
         prefix_len: usize,
+        compacted: bool,
     ) -> std::result::Result<(), String>;
 
     fn on_rewind(&mut self, turn_index: usize) -> std::result::Result<(), String>;
@@ -226,19 +229,21 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         &mut self,
         history: Vec<Message>,
         prompt: String,
+        session_id: Option<String>,
         cancel: CancellationToken,
-    ) -> std::result::Result<AgentEventStream, String> {
+    ) -> std::result::Result<SpawnRun, String> {
+        let persistence =
+            session_id.map_or(SpawnPersistence::Ephemeral, SpawnPersistence::AttachSession);
         let spec = SpawnSpec {
             context: SpawnContext::Fork(history),
             lifecycle: SpawnLifecycle::Persistent,
-            persistence: SpawnPersistence::Ephemeral,
+            persistence,
             read_only: true,
             fire_hooks: false,
             ..SpawnSpec::new(prompt, self.cwd.clone())
         };
         AgentSpawner::from_agent(&self.agent)
             .spawn_stream(spec, RunOptions::default().with_cancel(cancel))
-            .map(|run| run.stream)
             .map_err(|err| err.to_string())
     }
 
@@ -247,9 +252,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         session_id: Option<&str>,
         messages: &[Message],
         prefix_len: usize,
+        compacted: bool,
     ) -> std::result::Result<(), String> {
         AgentSpawner::from_agent(&self.agent)
-            .persist_spawn_messages(session_id, messages, prefix_len)
+            .persist_spawn_messages_with_compaction(session_id, messages, prefix_len, compacted)
             .map_err(|err| err.to_string())
     }
 
@@ -381,14 +387,18 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
         mouse_capture,
         keyboard_enhancement,
     };
-    run_loop(
+    let result = run_loop(
         guard.terminal_mut(),
         &mut app,
         &mut events,
         &mut signals,
         host,
     )
-    .await
+    .await;
+    if let Some(handle) = app.take_peer_handle() {
+        handle.shutdown().await;
+    }
+    result
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -511,6 +521,7 @@ struct ActiveSideTurn {
     cancel: Option<CancellationToken>,
     session_id: Option<String>,
     prefix_len: usize,
+    compacted: bool,
 }
 
 impl ActiveSideTurn {
@@ -521,6 +532,7 @@ impl ActiveSideTurn {
         self.stream = None;
         self.session_id = None;
         self.prefix_len = 0;
+        self.compacted = false;
     }
 }
 
@@ -774,7 +786,7 @@ where
                 if let Some(mailbox) = app.mailbox().cloned() {
                     let pending = mailbox.drain_inbox(ROOT_PEER_ID);
                     if !pending.is_empty() {
-                        start_mailbox_turn(app, pending, &mut active_turn, &mut host);
+                        start_mailbox_turn(app, &pending, &mut active_turn, &mut host);
                         redraw.needs_redraw = true;
                     }
                 }
@@ -1036,7 +1048,7 @@ fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
         host.on_auto_compacted(app);
     }
     if !pending_mail.is_empty() {
-        start_mailbox_turn(app, pending_mail, active_turn, host);
+        start_mailbox_turn(app, &pending_mail, active_turn, host);
         immediate = true;
     }
     immediate
@@ -1127,6 +1139,7 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         active_side.cancel = None;
         active_side.session_id = None;
         active_side.prefix_len = 0;
+        active_side.compacted = false;
         if app.side_chat().is_some_and(|side| side.streaming) {
             app.apply_side_chat_event(AgentEvent::Error(
                 "side chat stream ended unexpectedly".into(),
@@ -1135,6 +1148,9 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         return true;
     };
 
+    if matches!(event, AgentEvent::Compacted { .. }) {
+        active_side.compacted = true;
+    }
     let is_done = matches!(event, AgentEvent::Done { .. });
     let is_error = matches!(event, AgentEvent::Error(_));
     let immediate = is_done || is_error;
@@ -1143,12 +1159,18 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     if is_done {
         let session_id = active_side.session_id.take();
         let prefix_len = active_side.prefix_len;
+        let compacted = active_side.compacted;
         active_side.stream = None;
         active_side.cancel = None;
         active_side.prefix_len = 0;
+        active_side.compacted = false;
         if let Some(side) = app.side_chat()
-            && let Err(err) =
-                host.persist_side_messages(session_id.as_deref(), &side.messages, prefix_len)
+            && let Err(err) = host.persist_side_messages(
+                session_id.as_deref(),
+                &side.messages,
+                prefix_len,
+                compacted,
+            )
         {
             app.push_side_system_message(format!("failed to persist side chat: {err}"));
         }
@@ -1157,6 +1179,7 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
         active_side.cancel = None;
         active_side.session_id = None;
         active_side.prefix_len = 0;
+        active_side.compacted = false;
     }
 
     immediate

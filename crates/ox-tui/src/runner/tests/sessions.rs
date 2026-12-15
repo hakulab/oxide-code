@@ -439,3 +439,76 @@ fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
     );
     assert_eq!(agent.session().map(|(_, id)| id), Some("s2"));
 }
+
+#[tokio::test]
+async fn handle_switch_and_fork_session_sync_peer_session_handle_metadata() {
+    use ox_core::agent::steering_channel;
+    use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (tx, _rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx);
+
+    let handle = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "s-old",
+        dir.path().to_path_buf(),
+        Some("Old".to_owned()),
+    )
+    .expect("start peer handle");
+
+    let (mut app, store) = test_app_with_sessions([
+        SessionSeed::new("s-old")
+            .title("Old")
+            .message(Message::user("old")),
+        SessionSeed::new("s-resumed")
+            .title("Resumed Title")
+            .message(Message::user("resumed")),
+    ]);
+    app = app.with_session_id("s-old").with_peer_handle(handle);
+
+    super::super::handle_switch_session(&mut app, "s-resumed", &mut |id| {
+        assert_eq!(id, "s-resumed");
+        Ok(vec![Message::user("resumed")])
+    });
+    assert!(!registry.record_path("s-old").exists());
+    let resumed_record = registry
+        .read_record("s-resumed")
+        .expect("read resumed record")
+        .expect("resumed record exists");
+    assert_eq!(resumed_record.session_id, "s-resumed");
+    assert_eq!(resumed_record.title.as_deref(), Some("Resumed Title"));
+
+    let store_fork = Arc::clone(&store);
+    let mut host = TestHost::<TestBackend> {
+        fork_session: Box::new(move |source_id, at, title| {
+            fork_from_store(&store_fork, source_id.unwrap_or("s-resumed"), at, title)
+        }),
+        switch_session: Box::new(|_| Ok(vec![Message::user("resumed")])),
+        ..TestHost::default()
+    };
+    super::super::handle_fork_session(
+        &mut app,
+        "s-resumed",
+        ForkPoint::Head,
+        Some("Forked Title"),
+        &mut host,
+    );
+    let forked_id = app.session_id().expect("forked session id").to_owned();
+    assert_ne!(forked_id, "s-resumed");
+    assert!(!registry.record_path("s-resumed").exists());
+    let forked_record = registry
+        .read_record(&forked_id)
+        .expect("read forked record")
+        .expect("forked record exists");
+    assert_eq!(forked_record.session_id, forked_id);
+    assert_eq!(forked_record.title.as_deref(), Some("Forked Title"));
+
+    if let Some(handle) = app.take_peer_handle() {
+        handle.shutdown().await;
+    }
+}

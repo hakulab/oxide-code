@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
-use ox_core::mailbox::{AgentMailbox, PeerSessionHandle, ROOT_PEER_ID};
+use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
 use ox_core::session::generate_session_id;
 use ox_core::skills::SkillRegistry;
@@ -136,12 +136,9 @@ impl AcpSessionFactory {
 type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
-    let (agent, app, active_plugins, peer_handle) =
+    let (agent, app, active_plugins) =
         build_chat_agent(chat, resolve_default_config_path(), true).await?;
     let result = ox_tui::run_tui(agent, app).await;
-    if let Some(handle) = peer_handle {
-        handle.shutdown().await;
-    }
     let latest_plugins = {
         let mut guard = active_plugins
             .lock()
@@ -156,7 +153,7 @@ async fn build_chat_agent(
     chat: ChatArgs,
     default_config_path: Option<PathBuf>,
     interactive: bool,
-) -> Result<(Agent, App, ActivePlugins, Option<PeerSessionHandle>)> {
+) -> Result<(Agent, App, ActivePlugins)> {
     let mut ws =
         WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
     let skills = discover_skills(
@@ -250,9 +247,12 @@ async fn build_chat_agent(
         lifecycle_tx: Some(lifecycle_tx),
         active_plugins: Arc::clone(&active_plugins),
     });
-    let app = app.with_plugin_reloader(reloader);
+    let mut app = app.with_plugin_reloader(reloader);
+    if let Some(handle) = peer_handle {
+        app = app.with_peer_handle(handle);
+    }
 
-    Ok((agent, app, active_plugins, peer_handle))
+    Ok((agent, app, active_plugins))
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -740,7 +740,7 @@ mod tests {
             .expect("builtin catalog should not be empty")
             .id
             .clone();
-        let (_agent, app, plugins, _peer_handle) = build_chat_agent(
+        let (_agent, app, plugins) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -801,7 +801,7 @@ mod tests {
         )
         .await
         .expect("write project models.toml");
-        let (_agent, app, plugins, _peer_handle) = build_chat_agent(
+        let (_agent, app, plugins) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -940,7 +940,7 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (_agent, _app, plugins, _peer_handle) = build_chat_agent(
+        let (_agent, _app, plugins) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -1148,7 +1148,7 @@ mod tests {
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (mut agent, mut app, active_plugins, peer_handle) = build_chat_agent(
+        let (mut agent, mut app, active_plugins) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -1184,9 +1184,6 @@ mod tests {
         let latest = active_plugins.lock().expect("lock active plugins").clone();
         assert_eq!(latest.len(), 1);
         assert_eq!(latest[0].manifest().name, "chat-plugin");
-        if let Some(handle) = peer_handle {
-            handle.shutdown().await;
-        }
         shutdown_plugins(&latest).await;
     }
 

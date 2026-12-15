@@ -23,7 +23,7 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{
-    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver,
+    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, MUTATING_TOOLS, ModelResolver,
     filter_tool_registry,
 };
 use ox_core::tools::ToolRegistry;
@@ -441,9 +441,11 @@ pub(crate) fn build_tool_registry(
     }
 
     let mut root_registry = (*base_tools).clone();
+    let read_only = active_profile.is_some_and(|profile| profile.read_only);
     let allowed_tools = active_profile.and_then(|profile| profile.tools.as_deref());
     let allow_tool = |tool_name: &str| {
-        allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == tool_name))
+        !(read_only && MUTATING_TOOLS.contains(&tool_name))
+            && allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == tool_name))
     };
     if allow_tool(INVOKE_SUBAGENT_TOOL_NAME) {
         root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
@@ -1131,50 +1133,53 @@ mod tests {
             ))
         };
 
+        let build_for_profile = |profile: &ox_core::config::AgentProfile, mailbox| {
+            build_tool_registry(
+                &[],
+                &skills,
+                Some(profile),
+                SubagentWiring {
+                    wire: &wire,
+                    wire_model: TEST_MODEL,
+                    max_turns: DEFAULT_MAX_TURNS,
+                    max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                    hooks: &hooks,
+                    model_resolver: make_resolver(),
+                    profiles: Arc::new(BTreeMap::new()),
+                    permission_handler: None,
+                    mailbox,
+                },
+            )
+        };
+
         let no_invoke_profile = ox_core::config::AgentProfile {
             tools: Some(vec!["load_skill".to_owned()]),
             read_only: true,
             ..ox_core::config::AgentProfile::default()
         };
-        let (tools, _spawner) = build_tool_registry(
-            &[],
-            &skills,
-            Some(&no_invoke_profile),
-            SubagentWiring {
-                wire: &wire,
-                wire_model: TEST_MODEL,
-                max_turns: DEFAULT_MAX_TURNS,
-                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
-                hooks: &hooks,
-                model_resolver: make_resolver(),
-                profiles: Arc::new(BTreeMap::new()),
-                permission_handler: None,
-                mailbox: None,
-            },
-        );
+        let (tools, _spawner) = build_for_profile(&no_invoke_profile, None);
         assert!(tools.get("load_skill").is_some());
         assert!(tools.get("invoke_subagent").is_none());
+
+        let read_only_profile = ox_core::config::AgentProfile {
+            tools: None,
+            read_only: true,
+            ..ox_core::config::AgentProfile::default()
+        };
+        let (tools, _spawner) = build_for_profile(
+            &read_only_profile,
+            Some(Arc::new(ox_core::mailbox::AgentMailbox::new())),
+        );
+        assert!(tools.get("load_skill").is_some());
+        assert!(tools.get("list_peers").is_some());
+        assert!(tools.get("invoke_subagent").is_none());
+        assert!(tools.get("send_message").is_none());
 
         let with_invoke_profile = ox_core::config::AgentProfile {
             tools: Some(vec!["invoke_subagent".to_owned()]),
             ..ox_core::config::AgentProfile::default()
         };
-        let (tools, _spawner) = build_tool_registry(
-            &[],
-            &skills,
-            Some(&with_invoke_profile),
-            SubagentWiring {
-                wire: &wire,
-                wire_model: TEST_MODEL,
-                max_turns: DEFAULT_MAX_TURNS,
-                max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
-                hooks: &hooks,
-                model_resolver: make_resolver(),
-                profiles: Arc::new(BTreeMap::new()),
-                permission_handler: None,
-                mailbox: None,
-            },
-        );
+        let (tools, _spawner) = build_for_profile(&with_invoke_profile, None);
         assert!(tools.get("load_skill").is_none());
         assert!(tools.get("invoke_subagent").is_some());
     }

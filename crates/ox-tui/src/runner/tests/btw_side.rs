@@ -251,13 +251,16 @@ async fn side_chat_streams_concurrently_while_main_is_busy_and_persists_turns() 
                 fork_session: Box::new(move |source_id, at, title| {
                     fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
                 }),
-                start_side_turn: Box::new(move |history, prompt, _cancel| {
+                start_side_turn: Box::new(move |history, prompt, session_id, _cancel| {
                     observed_hook.lock().unwrap().push((history.len(), prompt));
                     let (rx, started, eof) = side_slots.pop_front().expect("two side turns");
                     _ = started.send(());
-                    Ok(unbounded_agent_stream(rx, Some(eof)))
+                    Ok(ox_core::subagent::SpawnRun {
+                        stream: unbounded_agent_stream(rx, Some(eof)),
+                        session_id,
+                    })
                 }),
-                persist_side_messages: Box::new(move |sid, messages, prefix_len| {
+                persist_side_messages: Box::new(move |sid, messages, prefix_len, _compacted| {
                     persist_to_store(&store_persist, sid, messages, prefix_len)
                 }),
                 ..TestHost::default()
@@ -431,10 +434,13 @@ async fn side_chat_falls_back_to_ephemeral_and_ctrl_c_cancels_clears_and_hides()
             &mut events,
             &mut signals,
             TestHost::<TestBackend> {
-                start_side_turn: Box::new(move |_history, _prompt, cancel| {
+                start_side_turn: Box::new(move |_history, _prompt, session_id, cancel| {
                     let (rx, started) = side_slot.take().expect("single side turn");
                     _ = started.send(cancel);
-                    Ok(unbounded_agent_stream(rx, None))
+                    Ok(ox_core::subagent::SpawnRun {
+                        stream: unbounded_agent_stream(rx, None),
+                        session_id,
+                    })
                 }),
                 ..TestHost::default()
             },
@@ -526,7 +532,7 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
                 fork_session: Box::new(move |source_id, at, title| {
                     fork_from_store(&store_fork, source_id.unwrap_or("root-1"), at, title)
                 }),
-                start_side_turn: Box::new(move |_history, _prompt, _cancel| {
+                start_side_turn: Box::new(move |_history, _prompt, session_id, _cancel| {
                     turn_num += 1;
                     if turn_num == 1 {
                         if let Some(tx) = t1_err_tx.take() {
@@ -536,9 +542,12 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
                     }
                     let (rx, started, eof) = side_slots.pop_front().expect("streaming side turn");
                     _ = started.send(());
-                    Ok(unbounded_agent_stream(rx, Some(eof)))
+                    Ok(ox_core::subagent::SpawnRun {
+                        stream: unbounded_agent_stream(rx, Some(eof)),
+                        session_id,
+                    })
                 }),
-                persist_side_messages: Box::new(move |_, _, _| {
+                persist_side_messages: Box::new(move |_, _, _, _| {
                     if let Some(tx) = persist_done_tx.take() {
                         _ = tx.send(());
                     }
