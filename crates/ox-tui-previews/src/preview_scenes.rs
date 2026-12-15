@@ -352,7 +352,8 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
         indoc! {r#"
             Allow tool `bash` to run?
 
-            `{"command":"cargo test -p ox-tui-previews --test tui_previews"}`"#},
+            `{"command":"cargo test -p ox-tui-previews --test tui_previews"}`"#
+        },
     ));
 
     render_app_svg(
