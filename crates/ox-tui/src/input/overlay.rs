@@ -9,7 +9,8 @@ use crate::input::keymap::CommandId;
 use crate::input::plain_char;
 use crate::input::text_input::TextCursor;
 
-/// Number of lines scrolled by `PageUp` and `PageDown` inside [`Overlay::Info`].
+/// Number of lines scrolled by `PageUp` and `PageDown` inside [`Overlay::Info`] and
+/// [`Overlay::PluginStatus`].
 const INFO_PAGE_SCROLL_STEP: u16 = 5;
 
 /// Action executed when a command palette entry is selected.

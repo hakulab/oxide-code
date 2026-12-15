@@ -624,7 +624,13 @@ fn render_plugin_status_overlay(
     let block_title = format_overlay_title("Plugins", "", border_budget, chrome.ascii);
     let mut block = overlay_block(block_title, ctx.theme.chrome.border_focused, chrome.ascii);
 
-    let footer_hint = if chrome.ascii {
+    let footer_hint = if !scrollable {
+        if chrome.ascii {
+            " r reload | Esc close "
+        } else {
+            " r reload · Esc close "
+        }
+    } else if chrome.ascii {
         " Up/Down scroll | r reload | Esc close "
     } else {
         " ↑/↓ scroll · r reload · Esc close "
@@ -1594,10 +1600,12 @@ mod tests {
         assert!(text.contains("  ✗ remote  connection refused"));
         assert!(text.contains("✗ broken  unavailable: spawn failed"));
         assert!(text.contains("✓ statusline  active"));
-        assert!(text.contains("↑/↓ scroll · r reload · Esc close"));
+        assert!(text.contains("r reload · Esc close"));
+        assert!(!text.contains("scroll"));
 
         overlay.scroll_info(2, false);
         let scrolled = draw_overlay_text(&app, &overlay, ctx, 72, 6);
+        assert!(scrolled.contains("↑/↓ scroll · r reload · Esc close"));
         assert!(scrolled.contains("↑↓ 3-6/"));
         assert!(!scrolled.contains("Reloading plugins..."));
     }
