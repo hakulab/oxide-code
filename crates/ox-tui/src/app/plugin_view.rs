@@ -199,7 +199,9 @@ impl App {
             state.scroll_offset = 0;
             return;
         }
-        self.overlay = None;
+        if self.active_permission.is_none() {
+            self.overlay = None;
+        }
         self.last_click = None;
         self.composer.clear_trigger();
         self.fullscreen = Some(FullscreenMode::PluginView(PluginViewState::new(

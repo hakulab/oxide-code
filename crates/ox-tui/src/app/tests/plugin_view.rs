@@ -366,6 +366,44 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
     assert!(app.fullscreen().is_none());
 }
 
+#[test]
+fn open_plugin_view_preserves_active_permission_overlay() {
+    let mut app = App::new(TEST_MODEL);
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "rm -rf /tmp/x" }),
+        Some("dangerous".into()),
+        tx,
+    ));
+    assert!(app.active_permission_prompt().is_some());
+    assert!(app.overlay().is_some());
+
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    assert!(app.fullscreen().is_some());
+    assert!(app.active_permission_prompt().is_some());
+    assert!(app.overlay().is_some());
+
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.fullscreen().is_none());
+    assert!(app.active_permission_prompt().is_some());
+    assert!(app.overlay().is_some());
+
+    assert_eq!(app.handle_key(key('y')), None);
+    assert!(app.active_permission_prompt().is_none());
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        rx.try_recv().expect("permission decision sent"),
+        ox_core::hooks::PermissionDecision::Allow
+    );
+}
+
 fn sample_view(active_filter: Option<&str>, tab_count: usize) -> CachedPluginView {
     let tabs = (0..tab_count)
         .map(|idx| CachedViewTab {
