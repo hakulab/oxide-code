@@ -620,3 +620,87 @@ fn message_text(msg: &Message) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+#[tokio::test]
+async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_id() {
+    let dir = tempdir().unwrap();
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        crate::test_support::text_turn("catalog done"),
+        crate::test_support::text_turn("fallback done"),
+    ]));
+    let catalog = crate::catalog::ModelCatalog::from_toml(indoc::indoc! {r#"
+        [[models]]
+        id = "named-wire-model"
+        name = "Display Test Model"
+        provider_wire = "openai"
+        context_window = 8192
+        max_output_tokens = 1024
+    "#})
+    .unwrap();
+    let resolver = Arc::new(crate::subagent::ConfigModelResolver::new(
+        Arc::clone(&wire),
+        None,
+        crate::subagent::ResolvedModelTarget {
+            wire: Arc::clone(&wire),
+            model: TEST_MODEL.to_owned(),
+            display_name: None,
+            context_window: None,
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+        BTreeMap::new(),
+        BTreeMap::new(),
+        BTreeMap::new(),
+        catalog,
+    ));
+    let spawner = AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_model_resolver(resolver);
+    let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let team = TeamHandle::new(spawner).with_event_sender(event_tx);
+
+    let mut named_spec = SpawnSpec::new("use catalog model", dir.path());
+    named_spec.model = Some("named-wire-model".to_owned());
+    let named = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("named".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            named_spec,
+        )
+        .expect("spawn named");
+
+    let fallback = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("fallback".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("use default model", dir.path()),
+        )
+        .expect("spawn fallback");
+
+    let named_snap =
+        wait_for_snapshot(&team, &named, |s| s.state == TeammateState::Completed).await;
+    let fallback_snap =
+        wait_for_snapshot(&team, &fallback, |s| s.state == TeammateState::Completed).await;
+    assert_eq!(named_snap.model, "Display Test Model");
+    assert_eq!(fallback_snap.model, TEST_MODEL);
+
+    let mut spawned_models = BTreeMap::new();
+    while let Ok(event) = event_rx.try_recv() {
+        if let TeamEvent::Spawned(snap) = event {
+            spawned_models.insert(snap.name, snap.model);
+        }
+    }
+    assert_eq!(
+        spawned_models.get("named").map(String::as_str),
+        Some("Display Test Model")
+    );
+    assert_eq!(
+        spawned_models.get("fallback").map(String::as_str),
+        Some(TEST_MODEL)
+    );
+
+    _ = team.shutdown().await;
+}

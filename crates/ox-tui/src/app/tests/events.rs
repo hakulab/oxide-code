@@ -495,11 +495,119 @@ fn subagent_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert!(!app.is_subagent_strip_focused());
 }
 
+#[test]
+fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-1",
+        "audit diff",
+        TeammateState::Running,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-2",
+        "finished task",
+        TeammateState::Completed,
+    )));
+    assert_eq!(app.subagents()[0].model, TEST_MODEL);
+
+    app.handle_key(key(KeyCode::Down));
+    assert!(app.is_subagent_strip_focused());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(!app.is_subagent_strip_focused());
+    match app.fullscreen() {
+        Some(super::super::FullscreenMode::SubagentPreview(state)) => {
+            assert_eq!(state.agent_name, "worker-1");
+            assert!(!state.expanded);
+            assert_eq!(state.scroll.get(), 0);
+        }
+        other => panic!("expected SubagentPreview, got {other:?}"),
+    }
+
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        state.viewport_height.set(10);
+    }
+    app.handle_key(key(KeyCode::Up));
+    app.handle_key(key(KeyCode::PageUp));
+    app.handle_key(key(KeyCode::Down));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.scroll.get(), 8);
+    }
+    app.handle_key(key(KeyCode::Home));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.scroll.get(), u16::MAX);
+    }
+    app.handle_key(key(KeyCode::End));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.scroll.get(), 0);
+    }
+
+    app.handle_key(ctrl('o'));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert!(state.expanded);
+    }
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('k'))),
+        Some(AppAction::CancelSubagent("worker-1".into()))
+    );
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+    type_text(&mut app, "draft");
+    app.handle_key(key(KeyCode::Esc));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.message_draft, None);
+    }
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+    type_text(&mut app, "check tests!");
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SendSubagentMessage {
+            to: "worker-1".into(),
+            body: "check tests".into(),
+        })
+    );
+
+    app.handle_key(key(KeyCode::Right));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.agent_name, "worker-2");
+    }
+    assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.message_draft, None);
+    }
+    app.handle_key(key(KeyCode::Left));
+    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert_eq!(state.agent_name, "worker-1");
+    }
+
+    app.handle_key(key(KeyCode::Char('q')));
+    assert!(app.fullscreen().is_none());
+
+    assert!(app.open_subagent_preview(0));
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.fullscreen().is_none());
+
+    assert!(app.open_subagent_preview(0));
+    let (tx, _rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({"command": "rm -rf /tmp/x"}),
+        Some("dangerous".into()),
+        tx,
+    ));
+    assert!(app.fullscreen().is_none());
+    assert!(app.active_permission_prompt().is_some());
+}
+
 fn spawn_snapshot(name: &str, description: &str, state: TeammateState) -> TeammateSnapshot {
     TeammateSnapshot {
         name: name.to_owned(),
         description: description.to_owned(),
         profile: Some("reviewer".to_owned()),
+        model: TEST_MODEL.to_owned(),
         lifecycle: SpawnLifecycle::OneShot,
         state,
         turns: 0,

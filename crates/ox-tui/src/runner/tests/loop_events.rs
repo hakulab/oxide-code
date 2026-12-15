@@ -934,6 +934,51 @@ async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
     assert!(app.spinner_tick() >= 2);
 }
 
+#[tokio::test]
+async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
+    let mailbox = std::sync::Arc::new(ox_core::mailbox::AgentMailbox::new());
+    let (root_tx, _root_rx) = ox_core::agent::steering_channel();
+    let root_notify = mailbox.register(ox_core::mailbox::ROOT_PEER_ID, root_tx);
+    let (tx, _rx) = ox_core::agent::steering_channel();
+    let _notify = mailbox.register("worker-1", tx);
+
+    let mut app = test_app().with_mailbox(std::sync::Arc::clone(&mailbox), root_notify);
+    app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "worker-1".into(),
+            description: "check diff".into(),
+            profile: None,
+            model: ox_core::test_support::TEST_MODEL.into(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+            state: ox_core::subagent::TeammateState::Waiting,
+            turns: 1,
+            session_id: None,
+        },
+    ));
+    assert!(app.open_subagent_preview(0));
+
+    let mut raw_events = vec![Ok(Event::Key(key('m')))];
+    push_command_events(&mut raw_events, "focus on tests");
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut events = Box::pin(stream::iter(raw_events));
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("run_loop should deliver subagent follow-up message");
+
+    let inbox = mailbox.drain_inbox("worker-1");
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].from, ox_core::mailbox::ROOT_PEER_ID);
+    assert_eq!(inbox[0].to, "worker-1");
+    assert_eq!(inbox[0].body, "focus on tests");
+    match app.fullscreen() {
+        Some(crate::app::FullscreenMode::SubagentPreview(state)) => {
+            assert_eq!(state.notice.as_deref(), Some("Sent message to worker-1"));
+        }
+        other => panic!("expected SubagentPreview, got {other:?}"),
+    }
+}
+
 fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
     for ch in text.chars() {
         out.push(Ok(Event::Key(key(ch))));
@@ -1831,14 +1876,16 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
     let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
 
     let driver = tokio::spawn(async move {
-        wait_for_frame(&mut frames_rx, "worker-1 (waiting)").await;
+        let waiting = format!("worker-1 ({TEST_MODEL}) (waiting)");
+        wait_for_frame(&mut frames_rx, &waiting).await;
 
         events_tx
             .send(Ok(Event::Key(key(KeyCode::Down))))
             .expect("send Down");
         events_tx.send(Ok(Event::Key(key('k')))).expect("send k");
 
-        wait_for_frame(&mut frames_rx, "worker-1 (cancelled)").await;
+        let cancelled = format!("worker-1 ({TEST_MODEL}) (cancelled)");
+        wait_for_frame(&mut frames_rx, &cancelled).await;
         drop(events_tx);
     });
 

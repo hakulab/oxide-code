@@ -216,6 +216,13 @@ pub enum AppAction {
     CancelSideChat,
     /// Cancel a running background subagent or teammate by name.
     CancelSubagent(String),
+    /// Send a follow-up message to an active background subagent or teammate via the mailbox.
+    SendSubagentMessage {
+        /// Recipient agent name registered in the shared mailbox.
+        to: String,
+        /// Non-empty message body to deliver.
+        body: String,
+    },
     /// List direct child side-chat branches of the active session (`/side list`).
     ListSideChats,
     /// List active in-process peers and other live `ox` sessions (`/peers`).
@@ -396,6 +403,23 @@ pub struct PluginViewState {
     pub(crate) viewport_height: Cell<u16>,
 }
 
+/// State for the fullscreen live subagent / teammate preview mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentPreviewState {
+    /// Name of the currently viewed [`super::SubagentRecord`].
+    pub agent_name: String,
+    /// Lines scrolled upward from the bottom of the preview transcript (`0` = bottom / live tail).
+    pub scroll: Cell<u16>,
+    /// Number of body rows visible in the viewport, updated on each render.
+    pub viewport_height: Cell<u16>,
+    /// Whether tool call outputs and thinking blocks are expanded inside this preview.
+    pub expanded: bool,
+    /// Inline follow-up message draft (`Some(draft)` while composing a mailbox message via `m`).
+    pub message_draft: Option<String>,
+    /// Transient footer notice (for example delivery confirmation or error).
+    pub notice: Option<String>,
+}
+
 /// Active fullscreen mode replacing the normal layout slots.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FullscreenMode {
@@ -405,6 +429,8 @@ pub enum FullscreenMode {
     Resume(ResumeState),
     /// Fullscreen interactive declarative view returned by a plugin slash command.
     PluginView(PluginViewState),
+    /// Fullscreen live transcript preview for a background subagent or teammate.
+    SubagentPreview(SubagentPreviewState),
 }
 
 /// Purpose-specific metadata attached to an active [`Overlay`].

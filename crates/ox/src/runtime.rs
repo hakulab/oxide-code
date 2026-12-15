@@ -130,6 +130,7 @@ impl ResolvedRuntime {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
+            display_name: self.model.display_name.clone(),
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: default_reasoning_effort,

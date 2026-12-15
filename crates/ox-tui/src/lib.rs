@@ -15,8 +15,8 @@ pub mod transcript;
 pub use app::{
     App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, MAX_FINISHED_SUBAGENTS,
     MAX_SUBAGENT_PREVIEW_BYTES, MAX_SUBAGENT_PREVIEW_ENTRIES, PendingAttachment,
-    PluginRestartStatus, QUIT_CONFIRM_WINDOW, SideChatState, SubagentRecord, SubagentState,
-    SubagentStatus, ToolCallStatus, TranscriptEntry,
+    PluginRestartStatus, QUIT_CONFIRM_WINDOW, SideChatState, SubagentPreviewState, SubagentRecord,
+    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,

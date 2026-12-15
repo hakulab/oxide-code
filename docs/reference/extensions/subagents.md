@@ -102,15 +102,20 @@ Tool filtering enforces these invariants across parent and child agents:
 
 `InvokeSubagentTool` implements `Tool` under the name `invoke_subagent` so any `Agent` can delegate tasks through the same `AgentSpawner` pipeline. When profiles with a `description` are configured, `invoke_subagent` appends an `Available profiles:` summary to its tool description.
 
-| Argument           | Type              | Default  | Description                                                                           |
-| ------------------ | ----------------- | -------- | ------------------------------------------------------------------------------------- |
-| `prompt`           | `string`          | Required | Non-empty task instructions for the subagent                                          |
-| `profile`          | `string`          | None     | Named `AgentProfile` providing default model, prompt, skills, and tool constraints    |
-| `model`            | `string`          | None     | Model key or raw wire model override (takes precedence over `profile`)                |
-| `reasoning_effort` | `string`          | None     | Reasoning effort override (same values as [Configuration])                            |
-| `system_prompt`    | `string`          | None     | System prompt override replacing the profile body when both are set                   |
-| `allowed_tools`    | `string[]`        | None     | Tool allowlist intersected with the profile's `tools` list so callers can only narrow |
-| `max_turns`        | `integer` (`≥ 1`) | None     | Maximum number of model turns overriding the profile's `max_turns`                    |
+| Argument             | Type              | Default                        | Description                                                                                                   |
+| -------------------- | ----------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `prompt`             | `string`          | Required                       | Non-empty task instructions for the subagent                                                                  |
+| `description`        | `string`          | None                           | Short human-readable task description for status surfaces                                                     |
+| `profile`            | `string`          | None                           | Named `AgentProfile` providing default model, prompt, skills, and tool constraints                            |
+| `model`              | `string`          | None                           | Model key or raw wire model override (takes precedence over `profile`)                                        |
+| `reasoning_effort`   | `string`          | None                           | Reasoning effort override (same values as [Configuration])                                                    |
+| `system_prompt`      | `string`          | None                           | System prompt override replacing the profile body when both are set                                           |
+| `allowed_tools`      | `string[]`        | None                           | Tool allowlist intersected with the profile's `tools` list so callers can only narrow                         |
+| `max_turns`          | `integer` (`≥ 1`) | None                           | Maximum number of model turns overriding the profile's `max_turns`                                            |
+| `background`         | `boolean`         | `false` (`true` if persistent) | Run asynchronously in the background and return immediately with the assigned agent name                      |
+| `persistent`         | `boolean`         | `false`                        | Keep the background agent alive as a teammate that receives follow-up mailbox messages (implies `background`) |
+| `name`               | `string`          | Auto-generated                 | Unique name for a background agent (supported only when `background` is `true`)                               |
+| `notify_on_complete` | `boolean`         | `true`                         | Send a mailbox notification to the caller when a one-shot background subagent completes                       |
 
 Precedence when combining a `profile` with per-call overrides:
 
@@ -118,8 +123,15 @@ Precedence when combining a `profile` with per-call overrides:
 - **Tool access**: `allowed_tools` is intersected with the profile's `tools` list so callers can narrow a profile's tools without widening them. `read_only` from the profile always remains enforced.
 - **Prompt, skills, and limits**: `system_prompt`, `reasoning_effort`, and `max_turns` override the corresponding profile defaults when supplied. The profile's `skills` are pinned at session start (missing skills are logged and skipped).
 
-On success, `invoke_subagent` returns the child's final assistant text. Schema or argument validation errors return `ToolError::InvalidArgs`, while unknown profiles, missing providers, wire errors, runtime failures, or depth-limit errors return a recoverable tool error output so the parent model can adjust.
+On success, foreground `invoke_subagent` calls return the child's final assistant text, while background calls return immediately with the assigned agent name. Schema or argument validation errors return `ToolError::InvalidArgs`, while unknown profiles, missing providers, wire errors, runtime failures, or depth-limit errors return a recoverable tool error output so the parent model can adjust.
+
+## Background Execution and Live Preview
+
+Background subagents (`background: true`) and persistent teammates (`persistent: true`) run on the shared `TeamHandle` and `AgentMailbox`. When a `SessionStore` is attached, background agents persist a child session linked to the parent session so their full history remains inspectable in `/resume`. One-shot background subagents deliver their completion status back to the caller through the mailbox by default (set `notify_on_complete: false` to suppress delivery), and `ox run` drains active one-shot background subagents before exiting.
+
+In the interactive TUI, active and recently finished background agents appear in a chip strip below the composer alongside their resolved model display name. Press `Down` from the last line of the composer to focus the strip, or click any chip to open its fullscreen live preview. Inside the preview, you can switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly. See [Keybindings] for strip and preview shortcuts.
 
 [Configuration]: ../core/configuration.md#modelsname
+[Keybindings]: ../tui/keybindings.md#subagent-preview
 [Models]: ../core/models.md
 [Workspace Trust]: ../core/trust.md

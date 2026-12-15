@@ -137,6 +137,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
                 Ok(ox_core::subagent::SpawnRun {
                     stream: Box::pin(stream::empty()),
                     session_id,
+                    model: ox_core::test_support::TEST_MODEL.to_owned(),
                 })
             }),
             persist_side_messages: Box::new(|_, _, _, _| Ok(())),

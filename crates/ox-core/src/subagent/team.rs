@@ -44,6 +44,8 @@ pub struct TeammateSnapshot {
     pub description: String,
     /// Optional named profile used to spawn the agent.
     pub profile: Option<String>,
+    /// Resolved human-friendly model display name (falling back to wire model identifier).
+    pub model: String,
     /// Lifecycle policy (`OneShot` or `Persistent`).
     pub lifecycle: SpawnLifecycle,
     /// Current lifecycle state of the agent.
@@ -269,6 +271,7 @@ impl TeamHandle {
                     .snapshot
                     .session_id
                     .clone_from(&initial_run.session_id);
+                entry.snapshot.model.clone_from(&initial_run.model);
                 emit_event(
                     self.event_tx.as_ref(),
                     TeamEvent::Spawned(entry.snapshot.clone()),
@@ -342,6 +345,7 @@ impl TeamHandle {
             name: name.clone(),
             description,
             profile,
+            model: String::new(),
             lifecycle: spec.lifecycle,
             state: TeammateState::Running,
             turns: 0,

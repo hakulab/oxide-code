@@ -16,12 +16,25 @@ pub struct ResolvedModelTarget {
     pub wire: Arc<dyn Wire>,
     /// Wire-level model identifier.
     pub model: String,
+    /// Optional human-friendly display name from the model catalog.
+    pub display_name: Option<String>,
     /// Optional model context window in tokens.
     pub context_window: Option<u64>,
     /// Optional maximum output tokens per turn.
     pub max_output_tokens: Option<u32>,
     /// Optional reasoning effort level clamped to the model catalog.
     pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl ResolvedModelTarget {
+    /// Returns the non-empty human-friendly model display name, falling back to [`Self::model`].
+    #[must_use]
+    pub fn display_model(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .filter(|name| !name.is_empty())
+            .unwrap_or(&self.model)
+    }
 }
 
 /// Resolves a subagent's optional `profile`, `model`, and `reasoning_effort` into a wire target.
@@ -111,6 +124,7 @@ impl ConfigModelResolver {
 
         let wire = self.resolve_provider_wire(&model_cfg.provider, provider_cfg)?;
         let catalog_entry = self.catalog.get(&model_cfg.model);
+        let display_name = catalog_entry.map(|entry| entry.display_name().to_owned());
         let context_window = catalog_entry.map(|entry| u64::from(entry.context_window));
         let max_output_tokens = model_cfg
             .max_output_tokens
@@ -123,6 +137,7 @@ impl ConfigModelResolver {
         Ok(ResolvedModelTarget {
             wire,
             model: model_cfg.model.clone(),
+            display_name,
             context_window,
             max_output_tokens,
             reasoning_effort,
@@ -160,6 +175,7 @@ impl ConfigModelResolver {
         ResolvedModelTarget {
             wire: Arc::clone(&self.parent_wire),
             model: wire_model.to_owned(),
+            display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
             context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
             max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),
             reasoning_effort: self

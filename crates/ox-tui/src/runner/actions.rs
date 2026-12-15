@@ -79,6 +79,9 @@ where
         }
         AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
         AppAction::CancelSubagent(name) => handle_cancel_subagent(ctx.app, &name),
+        AppAction::SendSubagentMessage { to, body } => {
+            handle_send_subagent_message(ctx.app, &to, &body);
+        }
         AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::ListPeers => handle_list_peers(ctx.app).await,
         AppAction::SwitchSession(id) => {
@@ -89,17 +92,7 @@ where
             at,
             title,
         } => handle_fork_session(ctx.app, &session_id, at, title.as_deref(), ctx.host),
-        AppAction::Compact(focus) => {
-            let result = ctx
-                .host
-                .on_compact(focus, ctx.app.messages().to_vec())
-                .await;
-            let compacted = result.is_ok();
-            apply_compact_result(ctx.app, result);
-            if compacted {
-                ctx.host.sync_context_metadata(ctx.app);
-            }
-        }
+        AppAction::Compact(focus) => handle_compact(ctx, focus).await,
         AppAction::RunShell { command, inject } => spawn_shell_command(
             ctx.app,
             &ctx.background_tx.shell_cmd,
@@ -140,9 +133,41 @@ where
     Ok(LoopControl::Continue)
 }
 
+async fn handle_compact<B, H>(ctx: &mut LoopContext<'_, B, H>, focus: Option<String>)
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    let result = ctx
+        .host
+        .on_compact(focus, ctx.app.messages().to_vec())
+        .await;
+    let compacted = result.is_ok();
+    apply_compact_result(ctx.app, result);
+    if compacted {
+        ctx.host.sync_context_metadata(ctx.app);
+    }
+}
+
 fn handle_cancel_subagent(app: &App, name: &str) {
     if let Some(team) = app.team() {
         _ = team.cancel_agent(name);
+    }
+}
+
+fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
+    let mailbox = app
+        .mailbox()
+        .cloned()
+        .or_else(|| app.team().map(|team| std::sync::Arc::clone(team.mailbox())));
+    let Some(mailbox) = mailbox else {
+        app.set_subagent_preview_notice("mailbox unavailable");
+        return;
+    };
+    match mailbox.send(ROOT_PEER_ID, to, body) {
+        Ok(_) => app.set_subagent_preview_notice(format!("Sent message to {to}")),
+        Err(err) => app.set_subagent_preview_notice(format!("Failed to send message: {err}")),
     }
 }
 

@@ -63,7 +63,7 @@ pub(super) fn render_entries(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-) {
+) -> u16 {
     hits.push(area, view.pane_target);
     view.viewport_height.set(area.height);
     let prepared = PreparedTranscript {
@@ -104,6 +104,7 @@ pub(super) fn render_entries(
         frame,
         hits,
     );
+    u16::try_from(max_scroll).unwrap_or(u16::MAX)
 }
 
 pub(super) fn render_transcript(
@@ -114,7 +115,7 @@ pub(super) fn render_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    render_entries(
+    _ = render_entries(
         EntriesView {
             entries: app.visible_entries(),
             hidden_turns: app.hidden_turns(),

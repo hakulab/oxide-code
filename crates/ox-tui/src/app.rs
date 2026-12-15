@@ -57,7 +57,8 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
     PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState,
-    RewindState, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    RewindState, SubagentPreviewState, SubagentState, SubagentStatus, ToolCallStatus,
+    TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
@@ -1288,6 +1289,10 @@ impl App {
     }
 
     fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
+        if matches!(self.fullscreen, Some(FullscreenMode::SubagentPreview(_))) {
+            self.fullscreen = None;
+            self.last_click = None;
+        }
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
         let message = format_permission_prompt(&request);

@@ -203,13 +203,20 @@ impl App {
     }
 
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
-        if let Some(mode) = &self.fullscreen {
+        if let Some(mode) = &mut self.fullscreen {
             self.pending_quit = None;
             match mode {
                 FullscreenMode::Rewind(_) => self.cancel_rewind(),
                 FullscreenMode::Resume(_) | FullscreenMode::PluginView(_) => {
                     self.fullscreen = None;
                     self.last_click = None;
+                }
+                FullscreenMode::SubagentPreview(state) => {
+                    if state.message_draft.is_some() {
+                        state.message_draft = None;
+                    } else {
+                        self.close_subagent_preview();
+                    }
                 }
             }
             return None;
@@ -294,6 +301,7 @@ impl App {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
+            Some(FullscreenMode::SubagentPreview(_)) => self.handle_subagent_preview_key(key),
             None => None,
         }
     }

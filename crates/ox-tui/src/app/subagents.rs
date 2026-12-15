@@ -1,5 +1,7 @@
 //! Unified background subagent / teammate state, bounded preview buffers, and strip focus.
 
+use std::cell::{Cell, RefCell};
+
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
@@ -7,7 +9,13 @@ use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateSta
 use super::events::{
     StreamEntryUpdate, apply_stream_event_to_entries, cancel_running_tool_calls, message_text,
 };
-use super::{App, AppAction, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry};
+use super::{
+    App, AppAction, FullscreenMode, SubagentPreviewState, SubagentState, SubagentStatus,
+    ToolCallStatus, TranscriptEntry,
+};
+use crate::input::keymap::CommandId;
+use crate::input::plain_char;
+use crate::render::markdown::MarkdownCache;
 
 /// Maximum number of transcript entries retained in a subagent's live preview buffer.
 pub const MAX_SUBAGENT_PREVIEW_ENTRIES: usize = 128;
@@ -30,6 +38,8 @@ pub struct SubagentRecord {
     pub description: String,
     /// Optional named profile used to spawn the agent.
     pub profile: Option<String>,
+    /// Resolved human-friendly model display name (falling back to wire model identifier).
+    pub model: String,
     /// Lifecycle policy (`OneShot` or `Persistent`).
     pub lifecycle: SpawnLifecycle,
     /// Current execution state.
@@ -54,6 +64,7 @@ impl SubagentRecord {
             display_name,
             description: snapshot.description,
             profile: snapshot.profile,
+            model: snapshot.model,
             lifecycle: snapshot.lifecycle,
             state: map_teammate_state(snapshot.state),
             turns: snapshot.turns,
@@ -72,6 +83,7 @@ impl SubagentRecord {
             display_name: status.role,
             description: String::new(),
             profile: None,
+            model: String::new(),
             lifecycle: SpawnLifecycle::OneShot,
             state: status.state,
             turns: 0,
@@ -197,11 +209,20 @@ pub(super) struct SubagentStripState {
     focused: bool,
     selected: usize,
     next_finished_seq: u64,
+    preview_markdown_caches: RefCell<Vec<MarkdownCache>>,
 }
 
 impl SubagentStripState {
     pub(super) fn records(&self) -> &[SubagentRecord] {
         &self.records
+    }
+
+    pub(super) const fn preview_markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
+        &self.preview_markdown_caches
+    }
+
+    pub(super) fn clear_preview_markdown_caches(&self) {
+        self.preview_markdown_caches.borrow_mut().clear();
     }
 
     pub(super) fn active_count(&self) -> usize {
@@ -400,11 +421,60 @@ impl SubagentStripState {
     }
 }
 
+impl SubagentPreviewState {
+    /// Creates a new fullscreen subagent preview state focused on `agent_name`.
+    #[must_use]
+    pub const fn new(agent_name: String, expanded: bool) -> Self {
+        Self {
+            agent_name,
+            scroll: Cell::new(0),
+            viewport_height: Cell::new(0),
+            expanded,
+            message_draft: None,
+            notice: None,
+        }
+    }
+
+    /// Adjusts the preview transcript scroll offset (`up = true` scrolls toward older lines).
+    pub fn scroll_by(&self, lines: u16, up: bool) {
+        let current = self.scroll.get();
+        let next = if up {
+            current.saturating_add(lines)
+        } else {
+            current.saturating_sub(lines)
+        };
+        self.scroll.set(next);
+    }
+
+    /// Returns the page scroll step derived from the last rendered body viewport height.
+    #[must_use]
+    pub fn page_scroll_step(&self) -> u16 {
+        self.viewport_height.get().saturating_sub(2).max(1)
+    }
+}
+
 impl App {
     /// Returns all subagent / teammate records displayed in the bottom strip.
     #[must_use]
     pub fn subagents(&self) -> &[SubagentRecord] {
         self.subagents.records()
+    }
+
+    pub(crate) const fn subagent_preview_markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
+        self.subagents.preview_markdown_caches()
+    }
+
+    /// Returns the `(index, record)` currently displayed by `state`, if still present.
+    #[must_use]
+    pub fn subagent_preview_record(
+        &self,
+        state: &SubagentPreviewState,
+    ) -> Option<(usize, &SubagentRecord)> {
+        self.subagents
+            .records()
+            .iter()
+            .enumerate()
+            .find(|(_, record)| record.name == state.agent_name)
     }
 
     /// Returns the number of currently active (`Running` or `Waiting`) subagents.
@@ -449,21 +519,126 @@ impl App {
     /// Applies a live [`TeamEvent`] from the attached [`ox_core::subagent::TeamHandle`].
     pub fn apply_team_event(&mut self, event: TeamEvent) {
         self.subagents.apply_team_event(event);
+        self.sync_subagent_preview_target();
     }
 
     /// Inserts or updates a subagent entry by its stable [`SubagentStatus::id`].
     pub fn upsert_subagent(&mut self, status: SubagentStatus) {
         self.subagents.upsert_status(status);
+        self.sync_subagent_preview_target();
     }
 
     /// Removes the subagent with `id` from the live strip, returning `true` if one was removed.
     pub fn remove_subagent(&mut self, id: &str) -> bool {
-        self.subagents.remove(id)
+        let removed = self.subagents.remove(id);
+        if removed {
+            self.sync_subagent_preview_target();
+        }
+        removed
     }
 
     /// Clears all subagent entries from the live strip.
     pub fn clear_subagents(&mut self) {
         self.subagents.clear();
+        self.sync_subagent_preview_target();
+    }
+
+    /// Opens `FullscreenMode::SubagentPreview` for the subagent at `index`, syncing strip
+    /// selection to that index.
+    pub fn open_subagent_preview(&mut self, index: usize) -> bool {
+        let Some(name) = self.subagents.records().get(index).map(|r| r.name.clone()) else {
+            return false;
+        };
+        _ = self.subagents.focus_at(index);
+        self.subagents.unfocus();
+        self.subagents.clear_preview_markdown_caches();
+        self.fullscreen = Some(FullscreenMode::SubagentPreview(SubagentPreviewState::new(
+            name,
+            self.transcript.expanded,
+        )));
+        self.last_click = None;
+        true
+    }
+
+    /// Opens `FullscreenMode::SubagentPreview` for the currently selected subagent chip.
+    pub fn open_subagent_preview_selected(&mut self) -> bool {
+        let Some(idx) = self.subagents.selected_index() else {
+            return false;
+        };
+        self.open_subagent_preview(idx)
+    }
+
+    /// Closes `FullscreenMode::SubagentPreview` if active.
+    pub fn close_subagent_preview(&mut self) {
+        if matches!(self.fullscreen, Some(FullscreenMode::SubagentPreview(_))) {
+            self.fullscreen = None;
+            self.last_click = None;
+            self.subagents.clear_preview_markdown_caches();
+        }
+    }
+
+    /// Sets a transient footer notice inside an active `FullscreenMode::SubagentPreview`.
+    pub fn set_subagent_preview_notice(&mut self, notice: impl Into<String>) {
+        if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() {
+            state.notice = Some(notice.into());
+        }
+    }
+
+    pub(super) fn switch_subagent_preview(&mut self, delta: isize) {
+        let records = self.subagents.records();
+        let len = records.len();
+        if len == 0 {
+            self.close_subagent_preview();
+            return;
+        }
+        let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() else {
+            return;
+        };
+        let current = records
+            .iter()
+            .position(|r| r.name == state.agent_name)
+            .unwrap_or(0);
+        let next = if delta < 0 {
+            if current == 0 { len - 1 } else { current - 1 }
+        } else {
+            (current + 1) % len
+        };
+        if next != current {
+            state.agent_name.clone_from(&records[next].name);
+            state.scroll.set(0);
+            state.message_draft = None;
+            state.notice = None;
+            _ = self.subagents.focus_at(next);
+            self.subagents.unfocus();
+            self.subagents.clear_preview_markdown_caches();
+        }
+    }
+
+    fn sync_subagent_preview_target(&mut self) {
+        let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() else {
+            return;
+        };
+        if self
+            .subagents
+            .records()
+            .iter()
+            .any(|r| r.name == state.agent_name)
+        {
+            return;
+        }
+        if let Some(fallback) = self
+            .subagents
+            .selected()
+            .or_else(|| self.subagents.records().first())
+        {
+            state.agent_name.clone_from(&fallback.name);
+            state.scroll.set(0);
+            state.message_draft = None;
+            state.notice = None;
+            self.subagents.clear_preview_markdown_caches();
+        } else {
+            self.close_subagent_preview();
+        }
     }
 
     pub(super) fn handle_subagent_strip_key(&mut self, key: KeyEvent) -> Option<AppAction> {
@@ -483,6 +658,10 @@ impl App {
                 self.subagents.select_next();
                 None
             }
+            KeyCode::Enter if no_ctrl_alt => {
+                _ = self.open_subagent_preview_selected();
+                None
+            }
             KeyCode::Up | KeyCode::Esc if no_ctrl_alt => {
                 self.subagents.unfocus();
                 None
@@ -497,6 +676,163 @@ impl App {
                     .then(|| AppAction::CancelSubagent(record.name.clone()))
             }),
             _ => None,
+        }
+    }
+
+    pub(super) fn handle_subagent_preview_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        if self.subagents.records().is_empty() {
+            self.close_subagent_preview();
+            return None;
+        }
+
+        let composing = matches!(
+            self.fullscreen,
+            Some(FullscreenMode::SubagentPreview(ref state)) if state.message_draft.is_some()
+        );
+        if composing {
+            return self.handle_subagent_preview_message_key(key);
+        }
+
+        if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() {
+            state.notice = None;
+        }
+
+        if self.keymap.resolve(&key) == Some(CommandId::ToggleExpand) {
+            if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() {
+                state.expanded = !state.expanded;
+            }
+            return None;
+        }
+
+        let no_ctrl_alt = !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') if no_ctrl_alt => {
+                self.close_subagent_preview();
+                None
+            }
+            KeyCode::Left if no_ctrl_alt => {
+                self.switch_subagent_preview(-1);
+                None
+            }
+            KeyCode::Right if no_ctrl_alt => {
+                self.switch_subagent_preview(1);
+                None
+            }
+            KeyCode::Up if no_ctrl_alt => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(1, true);
+                }
+                None
+            }
+            KeyCode::Down if no_ctrl_alt => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(1, false);
+                }
+                None
+            }
+            KeyCode::PageUp if no_ctrl_alt => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(state.page_scroll_step(), true);
+                }
+                None
+            }
+            KeyCode::PageDown if no_ctrl_alt => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(state.page_scroll_step(), false);
+                }
+                None
+            }
+            KeyCode::Home if no_ctrl_alt => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll.set(u16::MAX);
+                }
+                None
+            }
+            KeyCode::End if no_ctrl_alt => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll.set(0);
+                }
+                None
+            }
+            KeyCode::Char('k') if no_ctrl_alt => self.cancel_previewed_subagent(),
+            KeyCode::Char('m') if no_ctrl_alt => {
+                self.start_subagent_preview_message();
+                None
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn cancel_previewed_subagent(&self) -> Option<AppAction> {
+        let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() else {
+            return None;
+        };
+        let (_, record) = self.subagent_preview_record(state)?;
+        record
+            .is_active()
+            .then(|| AppAction::CancelSubagent(record.name.clone()))
+    }
+
+    pub(super) fn start_subagent_preview_message(&mut self) {
+        let is_active = match self.fullscreen.as_ref() {
+            Some(FullscreenMode::SubagentPreview(state)) => self
+                .subagent_preview_record(state)
+                .is_some_and(|(_, record)| record.is_active()),
+            _ => false,
+        };
+        if !is_active {
+            return;
+        }
+        if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() {
+            state.message_draft = Some(String::new());
+            state.notice = None;
+        }
+    }
+
+    fn handle_subagent_preview_message_key(&mut self, key: KeyEvent) -> Option<AppAction> {
+        let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut() else {
+            return None;
+        };
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => {
+                state.message_draft = None;
+                None
+            }
+            (KeyCode::Enter, mods)
+                if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
+                let draft = state.message_draft.take().unwrap_or_default();
+                let body = draft.trim().to_owned();
+                if body.is_empty() {
+                    return None;
+                }
+                Some(AppAction::SendSubagentMessage {
+                    to: state.agent_name.clone(),
+                    body,
+                })
+            }
+            (KeyCode::Backspace, _) => {
+                if let Some(draft) = state.message_draft.as_mut() {
+                    draft.pop();
+                }
+                None
+            }
+            (KeyCode::Char('u'), mods) if mods == KeyModifiers::CONTROL => {
+                if let Some(draft) = state.message_draft.as_mut() {
+                    draft.clear();
+                }
+                None
+            }
+            _ => {
+                if let Some(ch) = plain_char(key)
+                    && let Some(draft) = state.message_draft.as_mut()
+                {
+                    draft.push(ch);
+                }
+                None
+            }
         }
     }
 }

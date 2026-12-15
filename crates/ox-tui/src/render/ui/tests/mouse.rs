@@ -922,7 +922,7 @@ fn non_left_mouse_clicks_and_drag_events_are_ignored() {
 }
 
 #[test]
-fn clicking_subagent_chip_below_composer_selects_and_outside_click_clears_focus() {
+fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_events() {
     let mut app = test_app();
     app.upsert_subagent(SubagentStatus {
         id: "sub-1".into(),
@@ -946,15 +946,39 @@ fn clicking_subagent_chip_below_composer_selects_and_outside_click_clears_focus(
     );
 
     assert_eq!(app.handle_mouse(left_click(second_col, strip_row)), None);
-    assert!(app.is_subagent_strip_focused());
     assert_eq!(app.selected_subagent_index(), Some(1));
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.agent_name, "sub-2"),
+        other => panic!("expected SubagentPreview for sub-2, got {other:?}"),
+    }
 
+    let preview_buf = render_buffer(&app, 80, 12);
+    let (close_col, close_row) = find_text(&preview_buf, "Esc close");
+    assert_eq!(app.handle_mouse(left_click(close_col, close_row)), None);
+    assert!(app.fullscreen().is_none());
+
+    _ = render_buffer(&app, 80, 12);
     assert_eq!(app.handle_mouse(left_click(first_col, strip_row)), None);
-    assert!(app.is_subagent_strip_focused());
     assert_eq!(app.selected_subagent_index(), Some(0));
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.agent_name, "sub-1"),
+        other => panic!("expected SubagentPreview for sub-1, got {other:?}"),
+    }
 
-    assert_eq!(app.handle_mouse(left_click(1, 0)), None);
-    assert!(!app.is_subagent_strip_focused());
+    let active_buf = render_buffer(&app, 80, 12);
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollUp, 10, 5)),
+        None
+    );
+    if let Some(FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
+        assert!(state.scroll.get() > 0);
+    }
+
+    let (kill_col, kill_row) = find_text(&active_buf, "k kill");
+    assert_eq!(
+        app.handle_mouse(left_click(kill_col, kill_row)),
+        Some(AppAction::CancelSubagent("sub-1".into()))
+    );
 }
 
 fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {
