@@ -73,7 +73,7 @@ Critical session state is reconstructed deterministically alongside the model-ge
 `ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding:
 
 - The compacted message prefix and any prior summary.
-- The workspace `cwd`.
+- The workspace `cwd` and trust status (`trusted`).
 - Configured prompt overrides (`[compaction].prompt_file`, `[compaction].prompt`, and `[compaction].compact_prompt_append`).
 - Optional user focus and `PreCompact` hook guidance.
 - The formatted `<active-skills>` and `<subagent-outputs>` blocks.

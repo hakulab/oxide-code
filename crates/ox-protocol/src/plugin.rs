@@ -598,6 +598,9 @@ pub struct CompactionRpcParams<M = Value> {
     /// Active workspace directory used for prompt resolution and `{{cwd}}` rendering.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// Whether the host trusts `cwd` to load project-local compaction prompts.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
     /// Optional custom compaction prompt file path from `[compaction].prompt_file`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_file: Option<PathBuf>,

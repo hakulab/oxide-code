@@ -626,6 +626,7 @@ async fn check_compaction(client: &PluginClient) -> CheckResult {
         trigger: "manual".into(),
         model: "conformance-model".into(),
         cwd: None,
+        trusted: None,
         prompt_file: None,
         prompt_override: None,
         prompt_append: None,

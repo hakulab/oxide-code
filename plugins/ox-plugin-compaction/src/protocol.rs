@@ -1,7 +1,8 @@
 //! NDJSON-RPC 2.0 wire protocol types for `ox-plugin-compaction`.
 
 pub(crate) use ox_protocol::plugin::{
-    CompactionRpcParams, HOST_METHOD_COMPLETE, HostCompleteParams, HostCompleteResult,
+    CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
+    HostCompleteResult, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -31,6 +32,8 @@ pub(crate) enum WireContentBlock {
         text: String,
     },
     ToolCall {
+        #[serde(default)]
+        id: String,
         name: String,
         arguments: Value,
     },

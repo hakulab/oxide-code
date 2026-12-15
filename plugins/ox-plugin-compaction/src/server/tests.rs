@@ -2,7 +2,7 @@ use indoc::indoc;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{
     CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, PluginManifest,
+    HostCompleteResult, PROTOCOL_VERSION, PluginManifest,
 };
 use ox_jsonrpc::{Request, Response, RpcError, read_line, write_message};
 use serde_json::json;
@@ -31,7 +31,11 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                 ..sample_compaction_params(vec![Message::user("Add tests")], "auto")
             },
             sys_needle: "updating an existing compaction summary",
-            prompt_needles: &["Preserve test names"],
+            prompt_needles: &[
+                "[PREVIOUS SUMMARY]",
+                "Implement stats plugin.",
+                "Preserve test names",
+            ],
             model_reply: indoc! {"
                 ## Goal
                 Updated summary."
@@ -44,10 +48,54 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             },
         },
         CompactionServeCase {
-            name: "empty_reply",
+            name: "incremental_echoed_wrapper",
             max_tokens: None,
             req_id: 4,
-            params: sample_compaction_params(vec![Message::user("Compact this")], "manual"),
+            params: CompactionRpcParams {
+                previous_summary: Some(
+                    indoc! {"
+                        ## Goal
+                        Implement stats plugin.
+
+                        <modified-files>
+                        src/lib.rs
+                        </modified-files>"
+                    }
+                    .to_owned(),
+                ),
+                ..sample_compaction_params(vec![Message::user("Refine docs")], "auto")
+            },
+            sys_needle: "updating an existing compaction summary",
+            prompt_needles: &["[PREVIOUS SUMMARY]", "Refine docs"],
+            model_reply: indoc! {"
+                <compaction-summary>
+                ## Goal
+                Updated summary.
+
+                <modified-files>
+                src/echoed.rs
+                </modified-files>
+                </compaction-summary>"
+            },
+            expected_summary: indoc! {"
+                <compaction-summary>
+                ## Goal
+                Updated summary.
+
+                <modified-files>
+                src/lib.rs
+                </modified-files>
+                </compaction-summary>"
+            },
+        },
+        CompactionServeCase {
+            name: "empty_reply",
+            max_tokens: None,
+            req_id: 5,
+            params: CompactionRpcParams {
+                previous_summary: Some("   \n\t ".to_owned()),
+                ..sample_compaction_params(vec![Message::user("Compact this")], "manual")
+            },
             sys_needle: "compacting an ongoing coding agent conversation",
             prompt_needles: &["Compact this"],
             model_reply: "   \n  ",
@@ -117,8 +165,15 @@ async fn serve_rejects_invalid_rpc_requests() {
             ox_jsonrpc::INVALID_PARAMS,
         ),
         (
-            "unknown_method",
+            "empty_messages_without_previous_summary",
             3,
+            "compaction/compact",
+            json!({ "messages": [] }),
+            ox_jsonrpc::INVALID_PARAMS,
+        ),
+        (
+            "unknown_method",
+            4,
             "unknown/method",
             json!({}),
             ox_jsonrpc::METHOD_NOT_FOUND,
@@ -175,14 +230,16 @@ async fn request_host_complete_errors_on_eof_missing_and_malformed_result() {
     for (name, callback_id, wire_input, expected_needle) in cases {
         let mut lines = BufReader::new(wire_input.as_bytes());
         let mut sink = Vec::new();
+
         let err = request_host_complete(&mut lines, &mut sink, callback_id, sample_params())
             .await
             .expect_err("case should return internal error");
+        let message = &err.message;
+
         assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR, "case `{name}`");
         assert!(
-            err.message.contains(expected_needle),
-            "case `{name}` expected `{expected_needle}` in `{}`",
-            err.message
+            message.contains(expected_needle),
+            "case `{name}` expected `{expected_needle}` in `{message}`"
         );
     }
 }
@@ -289,6 +346,7 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
         trigger: trigger.to_owned(),
         model: "test-model".to_owned(),
         cwd: None,
+        trusted: None,
         prompt_file: None,
         prompt_override: None,
         prompt_append: None,
@@ -298,6 +356,8 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
 }
 
 async fn run_compaction_serve_case(case: CompactionServeCase) {
+    let case_name = case.name;
+    let sys_needle = case.sys_needle;
     let (mut client_tx, mut client_rx, server) = spawn_initialized_plugin(case.max_tokens).await;
 
     write_message(
@@ -312,34 +372,26 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
     .expect("write compaction request should succeed");
 
     let host_req: Request = read_json(&mut client_rx).await;
-    assert_eq!(
-        host_req.method, HOST_METHOD_COMPLETE,
-        "case `{}`",
-        case.name
-    );
+    assert_eq!(host_req.method, HOST_METHOD_COMPLETE, "case `{case_name}`");
     let complete_params: HostCompleteParams =
         serde_json::from_value(host_req.params.expect("host/complete params should exist"))
             .expect("host/complete params should deserialize");
     assert_eq!(
         complete_params.max_tokens, case.max_tokens,
-        "case `{}`",
-        case.name
+        "case `{case_name}`"
     );
     assert!(
         complete_params
             .system
             .as_deref()
             .expect("system prompt should be set")
-            .contains(case.sys_needle),
-        "case `{}` system prompt missing `{}`",
-        case.name,
-        case.sys_needle
+            .contains(sys_needle),
+        "case `{case_name}` system prompt missing `{sys_needle}`"
     );
     for needle in case.prompt_needles {
         assert!(
             complete_params.prompt.contains(needle),
-            "case `{}` prompt missing `{needle}`",
-            case.name
+            "case `{case_name}` prompt missing `{needle}`"
         );
     }
 
@@ -360,8 +412,7 @@ async fn run_compaction_serve_case(case: CompactionServeCase) {
             .expect("compaction result should deserialize");
     assert_eq!(
         compact_result.summary, case.expected_summary,
-        "case `{}`",
-        case.name
+        "case `{case_name}`"
     );
 
     shutdown_plugin(&mut client_tx, &mut client_rx, server).await;
@@ -387,7 +438,7 @@ async fn spawn_initialized_plugin(
             1,
             "initialize",
             json!({
-                "protocol_version": 1,
+                "protocol_version": PROTOCOL_VERSION,
                 "config": { "max_tokens": max_tokens }
             }),
         ),
@@ -399,6 +450,7 @@ async fn spawn_initialized_plugin(
         serde_json::from_value(init_resp.result.expect("initialize should succeed"))
             .expect("manifest should deserialize");
     assert_eq!(manifest.name, "ox-plugin-compaction");
+    assert_eq!(manifest.protocol_version, Some(PROTOCOL_VERSION));
     assert!(manifest.compaction);
 
     (client_tx, client_rx, server)

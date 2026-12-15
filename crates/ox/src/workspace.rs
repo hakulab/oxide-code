@@ -291,6 +291,7 @@ impl WorkspaceRuntime {
             )
             .with_hooks(plugins.hook_runner.clone())
             .with_skills(skills)
+            .with_workspace_trust(trust == TrustDecision::Allowed)
             .with_system_refresher(system_refresher),
             &plugins.clients,
         );
