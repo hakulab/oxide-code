@@ -186,6 +186,7 @@ async fn build_chat_agent(
         open_optional_session_store(session_mode.as_ref(), chat.session.session_db)?;
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (team_event_tx, team_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
     let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
@@ -201,7 +202,7 @@ async fn build_chat_agent(
             permission_handler: Some(Arc::clone(&permission_handler)),
             mailbox: Some(Arc::clone(&mailbox)),
             session_store: session_store.clone(),
-            team_event_tx: None,
+            team_event_tx: Some(team_event_tx),
         })
         .await?;
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
@@ -211,6 +212,7 @@ async fn build_chat_agent(
         assembled.plugins.clone(),
         hint_rx,
         lifecycle_rx,
+        assembled.team.as_ref().map(|_| team_event_rx),
         &skills,
         state_store,
     )
@@ -305,12 +307,13 @@ fn build_chat_app(
     plugins: Vec<Arc<PluginClient>>,
     hint_rx: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
     lifecycle_rx: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    team_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<ox_core::subagent::TeamEvent>>,
     skills: &Arc<SkillRegistry>,
     state_store: Option<Arc<Mutex<StateStore>>>,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
     let model = &ws.runtime.model;
-    let app = apply_optional_app_metadata(
+    let mut app = apply_optional_app_metadata(
         App::new(&model.wire_model)
             .with_provider(model.provider.wire.as_str())
             .with_theme(parsed_tui.theme)
@@ -326,6 +329,9 @@ fn build_chat_app(
         state_store,
         model,
     );
+    if let Some(rx) = team_event_rx {
+        app = app.with_team_event_receiver(rx);
+    }
     Ok(app)
 }
 

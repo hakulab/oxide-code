@@ -96,7 +96,10 @@ pub(super) fn render_input(
 ) {
     let cfg = &config.input;
     let ascii = config.glyphs.is_ascii();
-    let focused = app.overlay().is_none() && !app.is_busy() && !app.is_side_chat_focused();
+    let focused = app.overlay().is_none()
+        && !app.is_busy()
+        && !app.is_side_chat_focused()
+        && !app.is_subagent_strip_focused();
     let border_style = if focused {
         ctx.theme.chrome.border_focused
     } else {

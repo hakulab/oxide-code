@@ -1789,6 +1789,79 @@ async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
     ));
 }
 
+#[tokio::test]
+async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
+    use std::path::PathBuf;
+
+    use ox_core::subagent::{
+        AgentSpawner, SpawnLifecycle, SpawnSpec, TeamHandle, TeamSpawnOptions,
+    };
+    use ox_core::test_support::{ScriptedWire, TEST_MODEL, text_turn_with_usage};
+    use ox_core::tools::ToolRegistry;
+
+    let (team_tx, team_rx) = mpsc::unbounded_channel();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "ready", 2, 1,
+    )]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let team = Arc::new(TeamHandle::new(spawner).with_event_sender(team_tx));
+    let agent_name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("worker-1".into()),
+                description: Some("long audit".into()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec {
+                lifecycle: SpawnLifecycle::Persistent,
+                ..SpawnSpec::new("audit", PathBuf::from("/tmp"))
+            },
+        )
+        .expect("spawn persistent teammate");
+
+    let mut app = test_app()
+        .with_team(Arc::clone(&team))
+        .with_team_event_receiver(team_rx);
+
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(100, 14, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+
+    let driver = tokio::spawn(async move {
+        wait_for_frame(&mut frames_rx, "worker-1 (waiting)").await;
+
+        events_tx
+            .send(Ok(Event::Key(key(KeyCode::Down))))
+            .expect("send Down");
+        events_tx.send(Ok(Event::Key(key('k')))).expect("send k");
+
+        wait_for_frame(&mut frames_rx, "worker-1 (cancelled)").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should exit after event stream closes")
+    .expect("run_loop should succeed");
+    driver.await.expect("driver task");
+    _ = team.shutdown_all().await;
+
+    assert_eq!(app.subagents().len(), 1);
+    assert_eq!(app.subagents()[0].name, agent_name);
+    assert_eq!(app.subagents()[0].state, SubagentState::Cancelled);
+    assert!(
+        app.subagents()[0]
+            .entries
+            .contains(&TranscriptEntry::Assistant("ready".into()))
+    );
+}
+
 async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {
     loop {
         let frame = frames_rx

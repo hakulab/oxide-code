@@ -36,7 +36,7 @@ use ox_core::session::ForkPoint;
 use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ox_core::subagent::{
     AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun,
-    SpawnSpec,
+    SpawnSpec, TeamEvent,
 };
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -650,6 +650,7 @@ where
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let mut plugin_lifecycle_rx = app.take_plugin_lifecycle_receiver();
+    let mut team_event_rx = app.take_team_event_receiver();
     let mut permission_rx = app.take_permission_receiver();
     let mailbox_notify = app.take_mailbox_notify();
     let mut prompt_wait = PromptWaitTracker::new(app);
@@ -770,6 +771,12 @@ where
                     None => {
                         plugin_lifecycle_rx = None;
                     }
+                }
+            }
+
+            maybe_team = next_from_rx(&mut team_event_rx), if team_event_rx.is_some() => {
+                if let Some(immediate) = drain_team_events(maybe_team, app, &mut team_event_rx) {
+                    schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
                 }
             }
 
@@ -1186,6 +1193,43 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     }
 
     immediate
+}
+
+fn drain_team_events(
+    first: Option<TeamEvent>,
+    app: &mut App,
+    rx: &mut Option<mpsc::UnboundedReceiver<TeamEvent>>,
+) -> Option<bool> {
+    let Some(first) = first else {
+        *rx = None;
+        return None;
+    };
+    let mut immediate = is_immediate_team_event(&first);
+    app.apply_team_event(first);
+    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
+        let Some(inner) = rx.as_mut() else {
+            break;
+        };
+        match inner.try_recv() {
+            Ok(next) => {
+                immediate |= is_immediate_team_event(&next);
+                app.apply_team_event(next);
+            }
+            Err(mpsc::error::TryRecvError::Empty) => break,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                *rx = None;
+                break;
+            }
+        }
+    }
+    Some(immediate)
+}
+
+const fn is_immediate_team_event(event: &TeamEvent) -> bool {
+    matches!(
+        event,
+        TeamEvent::Spawned(_) | TeamEvent::StateChanged { .. }
+    )
 }
 
 fn sync_spinner_interval(active: bool, spinner_tick: &mut Option<tokio::time::Interval>) {

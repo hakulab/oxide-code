@@ -106,16 +106,36 @@ pub enum AppStatus {
     },
 }
 
-/// Execution state of an active subagent shown in the live status strip.
+/// Execution state of a background subagent or teammate shown in the live status strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SubagentState {
     /// Subagent is actively working on a task or tool call.
     Running(String),
     /// Subagent is idle and waiting for input or a peer response.
     Waiting,
+    /// Subagent finished cleanly.
+    Completed,
+    /// Subagent was cancelled before completion.
+    Cancelled,
+    /// Subagent terminated due to an unrecoverable error.
+    Failed(String),
 }
 
-/// Status entry for an active subagent displayed above the input box.
+impl SubagentState {
+    /// Returns `true` while the subagent is running or waiting for peer messages.
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        matches!(self, Self::Running(_) | Self::Waiting)
+    }
+
+    /// Returns `true` once the subagent has reached a terminal state.
+    #[must_use]
+    pub const fn is_finished(&self) -> bool {
+        !self.is_active()
+    }
+}
+
+/// Status entry for a background subagent displayed below the input box.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SubagentStatus {
     /// Stable subagent identifier.
@@ -194,6 +214,8 @@ pub enum AppAction {
     },
     /// Cancel any in-flight Side Chat stream.
     CancelSideChat,
+    /// Cancel a running background subagent or teammate by name.
+    CancelSubagent(String),
     /// List direct child side-chat branches of the active session (`/side list`).
     ListSideChats,
     /// List active in-process peers and other live `ox` sessions (`/peers`).

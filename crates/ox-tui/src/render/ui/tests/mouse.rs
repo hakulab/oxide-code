@@ -11,7 +11,9 @@ use ratatui::buffer::Buffer;
 use serde_json::json;
 
 use super::{key, render_buffer, test_app, type_text};
-use crate::app::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState};
+use crate::app::{
+    App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, SubagentState, SubagentStatus,
+};
 use crate::input::overlay::{Overlay, OverlayOutcome, PermissionChoice};
 use crate::render::statusline::parse_ansi_lines;
 use crate::test_support::buffer_text;
@@ -1085,4 +1087,40 @@ fn make_rewind_app() -> App {
         messages: msgs,
     });
     app
+}
+
+#[test]
+fn clicking_subagent_chip_below_composer_selects_and_outside_click_clears_focus() {
+    let mut app = test_app();
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-1".into(),
+        role: "reviewer".into(),
+        state: SubagentState::Running("audit".into()),
+    });
+    app.upsert_subagent(SubagentStatus {
+        id: "sub-2".into(),
+        role: "tester".into(),
+        state: SubagentState::Completed,
+    });
+
+    let buf = render_buffer(&app, 80, 12);
+    let (_, prompt_row) = find_text(&buf, "Ask anything...");
+    let (first_col, strip_row) = find_text(&buf, "reviewer");
+    let (second_col, second_row) = find_text(&buf, "tester");
+    assert_eq!(strip_row, second_row);
+    assert!(
+        strip_row > prompt_row,
+        "subagent strip row {strip_row} must appear below composer row {prompt_row}"
+    );
+
+    assert_eq!(app.handle_mouse(left_click(second_col, strip_row)), None);
+    assert!(app.is_subagent_strip_focused());
+    assert_eq!(app.selected_subagent_index(), Some(1));
+
+    assert_eq!(app.handle_mouse(left_click(first_col, strip_row)), None);
+    assert!(app.is_subagent_strip_focused());
+    assert_eq!(app.selected_subagent_index(), Some(0));
+
+    assert_eq!(app.handle_mouse(left_click(1, 0)), None);
+    assert!(!app.is_subagent_strip_focused());
 }

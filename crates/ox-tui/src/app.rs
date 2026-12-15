@@ -8,6 +8,7 @@ mod resume;
 mod rewind;
 mod side_chat;
 mod state;
+mod subagents;
 mod types;
 
 use std::cell::{Cell, RefCell};
@@ -32,7 +33,7 @@ use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
-use ox_core::subagent::TeamHandle;
+use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ratatui::text::Line;
 use serde_json::Value;
@@ -44,6 +45,11 @@ pub use self::resume::ResumeRow;
 pub use self::side_chat::SideChatState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
+};
+use self::subagents::SubagentStripState;
+pub use self::subagents::{
+    MAX_FINISHED_SUBAGENTS, MAX_SUBAGENT_PREVIEW_BYTES, MAX_SUBAGENT_PREVIEW_ENTRIES,
+    SubagentRecord,
 };
 use self::types::{
     ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
@@ -104,10 +110,11 @@ pub struct App {
     side_chat: Option<SideChatState>,
     plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
-    subagents: Vec<SubagentStatus>,
+    subagents: SubagentStripState,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+    team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     restarting_plugins: Vec<PluginRestartStatus>,
     unavailable_plugins: BTreeSet<String>,
     plugin_reloader: Option<DebugPluginReloader>,
@@ -147,10 +154,11 @@ impl App {
             side_chat: None,
             plugin_view_generation: 0,
             last_overlay_outcome: None,
-            subagents: Vec::new(),
+            subagents: SubagentStripState::default(),
             hint_engine,
             plugin_hint_rx: None,
             plugin_lifecycle_rx: None,
+            team_event_rx: None,
             restarting_plugins: Vec::new(),
             unavailable_plugins: BTreeSet::new(),
             plugin_reloader: None,
@@ -315,6 +323,20 @@ impl App {
     pub fn with_team(mut self, team: Arc<TeamHandle>) -> Self {
         self.team = Some(DebugTeamHandle(team));
         self
+    }
+
+    /// Attaches a receiver for live [`TeamEvent`] updates from background subagents and teammates.
+    #[must_use]
+    pub fn with_team_event_receiver(mut self, rx: mpsc::UnboundedReceiver<TeamEvent>) -> Self {
+        self.team_event_rx = Some(rx);
+        self
+    }
+
+    /// Takes the attached [`TeamEvent`] receiver for the async runner event loop.
+    pub(crate) fn take_team_event_receiver(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<TeamEvent>> {
+        self.team_event_rx.take()
     }
 
     /// Returns the attached [`TeamHandle`], if any.
@@ -956,10 +978,7 @@ impl App {
                     }
                 )
             })
-            || self
-                .subagents
-                .iter()
-                .any(|s| matches!(s.state, SubagentState::Running(_)))
+            || self.subagents.has_running()
             || matches!(
                 self.overlay(),
                 Some(Overlay::Info {
@@ -1153,6 +1172,7 @@ impl App {
 
     fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
         self.last_click = None;
+        self.subagents.unfocus();
         self.overlay = Some(ActiveOverlay { overlay, kind });
     }
 
@@ -1263,32 +1283,6 @@ impl App {
             Overlay::permission("Permission Required", message),
             OverlayKind::PermissionConfirm,
         );
-    }
-
-    /// Returns the active subagent statuses displayed in the live strip.
-    pub fn subagents(&self) -> &[SubagentStatus] {
-        &self.subagents
-    }
-
-    /// Inserts or updates a subagent entry by its stable [`SubagentStatus::id`].
-    pub fn upsert_subagent(&mut self, status: SubagentStatus) {
-        if let Some(existing) = self.subagents.iter_mut().find(|s| s.id == status.id) {
-            *existing = status;
-        } else {
-            self.subagents.push(status);
-        }
-    }
-
-    /// Removes the subagent with `id` from the live strip, returning `true` if one was removed.
-    pub fn remove_subagent(&mut self, id: &str) -> bool {
-        let before = self.subagents.len();
-        self.subagents.retain(|s| s.id != id);
-        self.subagents.len() != before
-    }
-
-    /// Clears all active subagent entries from the live strip.
-    pub fn clear_subagents(&mut self) {
-        self.subagents.clear();
     }
 }
 

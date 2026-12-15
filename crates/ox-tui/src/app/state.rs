@@ -353,9 +353,9 @@ impl ComposerState {
         }
     }
 
-    pub(super) fn history_next(&mut self) {
+    pub(super) fn history_next(&mut self) -> bool {
         let Some(idx) = self.history_index else {
-            return;
+            return false;
         };
         if idx + 1 < self.history.len() {
             let next = idx + 1;
@@ -366,6 +366,7 @@ impl ComposerState {
             let draft = self.history_draft.take().unwrap_or_default();
             self.input.set_text(draft);
         }
+        true
     }
 
     pub(super) fn record_history(&mut self, text: &str) {

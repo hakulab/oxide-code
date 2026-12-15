@@ -488,7 +488,7 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
 }
 
 #[test]
-fn render_subagent_strip_appears_above_input_only_when_active() {
+fn render_subagent_strip_appears_below_input_only_when_active() {
     let mut app = test_app();
     let idle_screen = render_snapshot(&app, 80, 12);
     assert!(!idle_screen.contains("reviewer"));

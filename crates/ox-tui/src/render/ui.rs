@@ -369,7 +369,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::SubagentStrip => {
-                render_subagent_strip(app, ctx, config, frame, area);
+                render_subagent_strip(app, ctx, config, frame, area, hits);
             }
 
             ResolvedSlot::ActivityIndicator => {
@@ -490,7 +490,6 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let transient = [
         (inputs.overlay_height.is_some(), ResolvedSlot::Overlay),
         (inputs.completion.is_some(), ResolvedSlot::CompletionPopup),
-        (inputs.has_subagents, ResolvedSlot::SubagentStrip),
         (needs_transient_hint, ResolvedSlot::ContextualHint),
         (inputs.show_activity, ResolvedSlot::ActivityIndicator),
         (
@@ -498,11 +497,15 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             ResolvedSlot::PendingSteering,
         ),
     ];
-    let extra =
-        transient.iter().filter(|&&(active, _)| active).count() + usize::from(show_unavailable);
+    let below_input = [
+        (inputs.has_subagents, ResolvedSlot::SubagentStrip),
+        (show_unavailable, ResolvedSlot::PluginUnavailable),
+    ];
+    let extra = transient.iter().filter(|&&(active, _)| active).count()
+        + below_input.iter().filter(|&&(active, _)| active).count();
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
     let mut transients_inserted = false;
-    let mut unavailable_inserted = false;
+    let mut below_input_inserted = false;
 
     for &slot in &config.layout.slots {
         if slot == LayoutSlot::Input && !transients_inserted {
@@ -515,9 +518,14 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             transients_inserted = true;
         }
         slots.push(ResolvedSlot::Configured(slot));
-        if slot == LayoutSlot::Input && show_unavailable && !unavailable_inserted {
-            slots.push(ResolvedSlot::PluginUnavailable);
-            unavailable_inserted = true;
+        if slot == LayoutSlot::Input && !below_input_inserted {
+            slots.extend(
+                below_input
+                    .iter()
+                    .filter(|&&(active, _)| active)
+                    .map(|&(_, s)| s),
+            );
+            below_input_inserted = true;
         }
     }
 
@@ -529,8 +537,13 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
                 .map(|&(_, s)| s),
         );
     }
-    if show_unavailable && !unavailable_inserted {
-        slots.push(ResolvedSlot::PluginUnavailable);
+    if !below_input_inserted {
+        slots.extend(
+            below_input
+                .iter()
+                .filter(|&&(active, _)| active)
+                .map(|&(_, s)| s),
+        );
     }
 
     let overlay_h = inputs.overlay_height.unwrap_or(0);
@@ -712,34 +725,46 @@ fn render_subagent_strip(
     config: &TuiConfig,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
     let width = usize::from(area.width);
+    if width == 0 {
+        return;
+    }
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
     let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
+    let selected_idx = app
+        .is_subagent_strip_focused()
+        .then(|| app.selected_subagent_index())
+        .flatten();
     let mut spans = Vec::new();
+    let mut col_offset = 0;
 
     for (idx, subagent) in app.subagents().iter().enumerate() {
         if idx > 0 {
             spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
+            col_offset += sep.width();
         }
-        match &subagent.state {
-            SubagentState::Running(task) => {
-                spans.push(Span::styled(
-                    format!("{running_glyph} "),
-                    ctx.theme.tool.running,
-                ));
-                spans.push(Span::styled(subagent.role.clone(), ctx.theme.overlay.title));
-                if !task.is_empty() {
-                    spans.push(Span::styled(format!(": {task}"), ctx.theme.chrome.muted));
-                }
-            }
-
-            SubagentState::Waiting => {
-                spans.push(Span::styled(subagent.role.clone(), ctx.theme.chrome.muted));
-                spans.push(Span::styled(" (waiting)", ctx.theme.chrome.muted));
-            }
+        let chip_spans = build_subagent_chip_spans(
+            subagent,
+            ctx,
+            config,
+            running_glyph,
+            selected_idx == Some(idx),
+        );
+        let chip_w: usize = chip_spans.iter().map(Span::width).sum();
+        if col_offset < width {
+            hits.push_row_span(
+                area,
+                0,
+                col_offset,
+                chip_w.min(width - col_offset),
+                HitTarget::SubagentChip(idx),
+            );
         }
+        col_offset += chip_w;
+        spans.extend(chip_spans);
     }
 
     let total_width: usize = spans.iter().map(Span::width).sum();
@@ -753,6 +778,84 @@ fn render_subagent_strip(
     } else {
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
+}
+
+fn build_subagent_chip_spans(
+    subagent: &crate::app::SubagentRecord,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    running_glyph: &str,
+    selected: bool,
+) -> Vec<Span<'static>> {
+    let ok_glyph = &config.glyphs.tool_ok;
+    let error_glyph = &config.glyphs.tool_error;
+    let mut spans = Vec::new();
+    match &subagent.state {
+        SubagentState::Running(activity) => {
+            spans.push(Span::styled(
+                format!("{running_glyph} "),
+                ctx.theme.tool.running,
+            ));
+            spans.push(Span::styled(
+                subagent.display_name.clone(),
+                ctx.theme.overlay.title,
+            ));
+            let detail = if activity.is_empty() {
+                subagent.description.as_str()
+            } else {
+                activity.as_str()
+            };
+            if !detail.is_empty() {
+                spans.push(Span::styled(format!(": {detail}"), ctx.theme.chrome.muted));
+            }
+        }
+
+        SubagentState::Waiting => {
+            spans.push(Span::styled(
+                subagent.display_name.clone(),
+                ctx.theme.chrome.muted,
+            ));
+            spans.push(Span::styled(" (waiting)", ctx.theme.chrome.muted));
+        }
+
+        SubagentState::Completed => {
+            spans.push(Span::styled(format!("{ok_glyph} "), ctx.theme.tool.ok));
+            spans.push(Span::styled(
+                subagent.display_name.clone(),
+                ctx.theme.chrome.muted,
+            ));
+        }
+
+        SubagentState::Cancelled => {
+            spans.push(Span::styled(
+                format!("{error_glyph} "),
+                ctx.theme.chrome.muted,
+            ));
+            spans.push(Span::styled(
+                subagent.display_name.clone(),
+                ctx.theme.chrome.muted,
+            ));
+            spans.push(Span::styled(" (cancelled)", ctx.theme.chrome.muted));
+        }
+
+        SubagentState::Failed(_) => {
+            spans.push(Span::styled(
+                format!("{error_glyph} "),
+                ctx.theme.tool.error,
+            ));
+            spans.push(Span::styled(
+                subagent.display_name.clone(),
+                ctx.theme.tool.error,
+            ));
+        }
+    }
+
+    if selected {
+        for span in &mut spans {
+            span.style = ctx.theme.overlay.selected;
+        }
+    }
+    spans
 }
 
 fn render_activity_indicator(

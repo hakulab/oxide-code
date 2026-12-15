@@ -46,7 +46,7 @@ impl App {
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
         self.pending_quit = None;
-        if self.fullscreen.is_some() || self.overlay.is_some() {
+        if self.fullscreen.is_some() || self.overlay.is_some() || self.is_subagent_strip_focused() {
             return;
         }
         if self.is_side_chat_focused() {
@@ -179,6 +179,12 @@ impl App {
             return self.handle_side_chat_key(key);
         }
 
+        if self.is_subagent_strip_focused() {
+            self.pending_chord = None;
+            self.pending_quit = None;
+            return self.handle_subagent_strip_key(key);
+        }
+
         if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
             self.pending_quit = None;
@@ -217,6 +223,12 @@ impl App {
         if self.is_side_chat_focused() {
             self.pending_quit = None;
             return self.handle_side_chat_interrupt();
+        }
+
+        if self.is_subagent_strip_focused() {
+            self.pending_quit = None;
+            self.unfocus_subagent_strip();
+            return None;
         }
 
         if self.composer.active_trigger.is_some() {
@@ -737,8 +749,8 @@ impl App {
                 }
             }
             CommandId::HistoryNext => {
-                if !self.composer.input.move_down() {
-                    self.composer.history_next();
+                if !self.composer.input.move_down() && !self.composer.history_next() {
+                    _ = self.focus_subagent_strip();
                 }
             }
             CommandId::ReverseSearch => self.open_reverse_search(),
