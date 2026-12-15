@@ -598,7 +598,7 @@ pub struct PluginHint {
 pub struct CompactionRpcParams<M = Value> {
     /// Older conversation messages selected for summarization.
     pub messages: Vec<M>,
-    /// Prior compaction summary when performing an incremental compaction.
+    /// Unwrapped prior compaction summary prose when performing an incremental compaction.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_summary: Option<String>,
     /// Optional user-supplied focus instructions.
@@ -629,20 +629,13 @@ pub struct CompactionRpcParams<M = Value> {
     /// `[compaction].compact_prompt_append`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_append: Option<String>,
-    /// Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub active_skills: Option<String>,
-    /// Pre-formatted `<subagent-outputs>` block preserving recent subagent results across
-    /// compaction.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub subagent_outputs: Option<String>,
 }
 
 /// Result returned by a compaction plugin in response to `compaction/compact`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct CompactionRpcResult {
-    /// Summarized conversation body replacing the compacted prefix.
+    /// Plain summarized conversation prose replacing the compacted prefix.
     pub summary: String,
 }
 

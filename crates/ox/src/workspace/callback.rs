@@ -1302,12 +1302,11 @@ mod tests {
                 prompt_file: None,
                 prompt_override: None,
                 prompt_append: None,
-                active_skills: None,
-                subagent_outputs: None,
             })
             .await
             .expect("compaction/compact should succeed via host/complete");
         assert!(compacted.summary.contains("Ship fixes."));
+        assert!(!compacted.summary.contains("<compaction-summary>"));
 
         let recorded = wire.recorded_requests();
         assert_eq!(recorded.len(), 1);

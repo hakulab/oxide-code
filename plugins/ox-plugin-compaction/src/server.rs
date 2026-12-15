@@ -13,7 +13,7 @@ use crate::protocol::{
     CompactionParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
     HostCompleteResult, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
 };
-use crate::transcript::{extract_files, format_transcript, sanitize_model_summary, wrap_summary};
+use crate::transcript::{extract_files, format_summary, format_transcript, sanitize_model_summary};
 
 #[cfg(test)]
 mod tests;
@@ -163,12 +163,7 @@ where
     }
 
     let files = extract_files(&compact.messages, previous_summary);
-    let summary = wrap_summary(
-        &body,
-        &files,
-        compact.active_skills.as_deref(),
-        compact.subagent_outputs.as_deref(),
-    );
+    let summary = format_summary(&body, &files);
 
     serialize_rpc_value(&CompactionRpcResult { summary }, "compaction result")
 }

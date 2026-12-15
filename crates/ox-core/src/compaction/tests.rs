@@ -13,6 +13,7 @@ use super::{
     estimate_message_tokens, estimate_text_tokens, extract_active_skills_block,
     extract_active_skills_block_excluding, extract_subagent_outputs_block, find_cut_point,
     format_active_skills_block_with_budget, parse_compaction_summary, prune_deferred_tools,
+    strip_envelope_blocks,
 };
 use crate::config::CompactionConfig;
 use crate::message::{AttachmentSource, ContentBlock, Message, Role};
@@ -398,29 +399,19 @@ async fn compact_messages_wraps_bare_plugin_summary() {
 }
 
 #[tokio::test]
-async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
+async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
-    write_skill(
-        &skills_dir,
-        "rust-style",
-        "Rust style guide",
-        "",
-        "Use indoc for multiline strings.",
-    );
+    write_skill(&skills_dir, "rust-style", "Rust style", "", "Use indoc.");
     let skills = SkillRegistry::discover(&[skills_dir]);
 
-    let (plugins, captured) = capturing_compactor_plugin(indoc! {r#"
-        <compaction-summary>
+    let (plugins, captured) = capturing_compactor_plugin(indoc! {"
         ## Goal
         Merged summary
 
-        <active-skills>
-        <skill name="rust-style">
-        Use indoc for multiline strings.
-        </skill>
-        </active-skills>
-        </compaction-summary>"#
+        <modified-files>
+        src/main.rs
+        </modified-files>"
     })
     .await;
 
@@ -448,13 +439,25 @@ async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
         ## Goal
         Initial summary
 
+        <modified-files>
+        src/lib.rs
+        </modified-files>
+
         <active-skills>
         <skill name="rust-style">
-        Use indoc for multiline strings.
+        Use indoc.
         </skill>
         </active-skills>
-        </compaction-summary>
-    "#});
+
+        <subagent-outputs>
+        <subagent profile="reviewer" task="Initial audit">
+        Prior finding.
+        </subagent>
+        </subagent-outputs>
+
+        <archived-transcript session="s1" seq="0..=2" command="ox sessions show s1 --full" />
+        </compaction-summary>"#
+    });
     let messages = vec![
         prior_msg,
         Message::assistant("checked src/main.rs"),
@@ -467,39 +470,74 @@ async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
     assert_eq!(next.len(), 2);
     assert_eq!(outcome.before_messages, 3);
     assert_eq!(outcome.after_messages, 2);
-    assert!(outcome.summary.starts_with(SUMMARY_OPEN_TAG));
-    assert!(outcome.summary.ends_with(SUMMARY_CLOSE_TAG));
-    assert!(outcome.summary.contains("Merged summary"));
-    assert!(outcome.summary.contains(r#"<skill name="rust-style">"#));
+    assert_eq!(
+        outcome.summary,
+        indoc! {r#"
+            <compaction-summary>
+            ## Goal
+            Merged summary
+
+            <modified-files>
+            src/main.rs
+            </modified-files>
+
+            <active-skills>
+            <skill name="rust-style">
+            Use indoc.
+
+            </skill>
+            </active-skills>
+
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Initial audit">
+            Prior finding.
+            </subagent>
+            </subagent-outputs>
+            </compaction-summary>"#
+        }
+    );
 
     let sent = captured
         .lock()
         .expect("lock captured params")
         .clone()
         .expect("plugin should have received compaction/compact");
+    assert_incremental_rpc_params(&sent, dir.path());
+}
+
+fn assert_incremental_rpc_params(sent: &Value, cwd: &Path) {
     assert_eq!(sent["model"], "mock-model");
     assert_eq!(sent["trigger"], "auto");
     assert_eq!(sent["focus"], "keep errors");
     assert_eq!(sent["hook_guidance"], "preserve paths");
-    assert_eq!(sent["cwd"], dir.path().display().to_string());
+    assert_eq!(sent["cwd"], cwd.display().to_string());
     assert_eq!(sent["trusted"], true);
     assert_eq!(
         sent["prompt_file"],
-        dir.path().join("custom.md").display().to_string()
+        cwd.join("custom.md").display().to_string()
     );
     assert_eq!(sent["prompt_override"], "inline override");
-    assert!(
-        sent["previous_summary"]
-            .as_str()
-            .expect("previous_summary string")
-            .contains("Initial summary")
+    assert_eq!(
+        sent["messages"].as_array().expect("messages array").len(),
+        1
     );
-    assert!(
-        sent["active_skills"]
-            .as_str()
-            .expect("active_skills string")
-            .contains("Use indoc for multiline strings.")
+    assert_eq!(
+        sent["messages"][0]["content"][0]["text"],
+        "checked src/main.rs"
     );
+    assert_eq!(
+        sent["previous_summary"],
+        indoc! {"
+            ## Goal
+            Initial summary
+
+            <modified-files>
+            src/lib.rs
+            </modified-files>"
+        }
+    );
+    assert!(sent.get("active_skills").is_none());
+    assert!(sent.get("subagent_outputs").is_none());
 }
 
 #[tokio::test]
@@ -551,6 +589,21 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     let err = compact_messages(&empty_req, &two_turns).await;
     assert!(matches!(err, Err(CompactionError::EmptySummary)));
 
+    let envelope_only_prior = vec![
+        Message::user(indoc! {r#"
+            <compaction-summary>
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+            </skill>
+            </active-skills>
+            </compaction-summary>"#
+        }),
+        Message::user("next turn"),
+    ];
+    let err = compact_messages(&empty_req, &envelope_only_prior).await;
+    assert!(matches!(err, Err(CompactionError::NothingToCompact)));
+
     let err_plugin = Arc::new(
         ScriptedPlugin::new(PluginManifest {
             compaction: true,
@@ -570,6 +623,105 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     };
     let err = compact_messages(&err_req, &two_turns).await;
     assert!(matches!(err, Err(CompactionError::Plugin(_))));
+}
+
+#[test]
+fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags() {
+    let cases = [
+        (
+            "interleaved_prose",
+            indoc! {r#"
+                ## Goal
+                First section.
+
+                <active-skills>
+                <skill name="rust">
+                Use indoc.
+                </skill>
+                </active-skills>
+
+                ## Progress
+                Middle section.
+
+                <subagent-outputs>
+                <subagent task="Audit">
+                Clean.
+                </subagent>
+                </subagent-outputs>
+
+                <archived-transcript session="s1" seq="0..=4" command="ox sessions show s1 --full" />
+
+                ## Remaining
+                Final section."#
+            },
+            indoc! {"
+                ## Goal
+                First section.
+
+                ## Progress
+                Middle section.
+
+                ## Remaining
+                Final section."
+            },
+        ),
+        (
+            "preserves_file_lists",
+            indoc! {r#"
+                ## Goal
+                Ship it.
+
+                <modified-files>
+                src/lib.rs
+                </modified-files>
+
+                <read-files>
+                Cargo.toml
+                </read-files>
+
+                <active-skills>
+                <skill name="rust">
+                Keep it clean.
+                </skill>
+                </active-skills>"#
+            },
+            indoc! {"
+                ## Goal
+                Ship it.
+
+                <modified-files>
+                src/lib.rs
+                </modified-files>
+
+                <read-files>
+                Cargo.toml
+                </read-files>"
+            },
+        ),
+        (
+            "unclosed_tag_left_intact",
+            indoc! {"
+                ## Goal
+                Keep going.
+
+                <active-skills>
+                unclosed body"
+            },
+            indoc! {"
+                ## Goal
+                Keep going.
+
+                <active-skills>
+                unclosed body"
+            },
+        ),
+    ];
+
+    for (name, input, expected) in cases {
+        let actual = strip_envelope_blocks(input);
+
+        assert_eq!(actual, expected, "case `{name}`");
+    }
 }
 
 #[test]
@@ -700,7 +852,7 @@ fn extract_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_a
 }
 
 #[tokio::test]
-async fn compact_messages_forwards_inputs_and_passes_through_plugin_summary() {
+async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envelope() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
@@ -757,14 +909,27 @@ async fn compact_messages_forwards_inputs_and_passes_through_plugin_summary() {
 
     let (_, outcome) = compact_messages(&req, &messages)
         .await
-        .expect("compaction pass-through");
+        .expect("compaction wraps preserved blocks");
     assert_eq!(
         outcome.summary,
-        indoc! {"
+        indoc! {r#"
             <compaction-summary>
             ## Goal
             Minimal summary
-            </compaction-summary>"
+
+            <active-skills>
+            <skill name="rust">
+            Use indoc.
+
+            </skill>
+            </active-skills>
+
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Audit diff">
+            All checks passed.
+            </subagent>
+            </subagent-outputs>
+            </compaction-summary>"#
         }
     );
 
@@ -774,18 +939,8 @@ async fn compact_messages_forwards_inputs_and_passes_through_plugin_summary() {
         .clone()
         .expect("captured params");
     assert_eq!(sent["prompt_append"], "Keep architectural invariants.");
-    assert!(
-        sent["active_skills"]
-            .as_str()
-            .expect("active_skills string")
-            .contains("Use indoc.")
-    );
-    assert!(
-        sent["subagent_outputs"]
-            .as_str()
-            .expect("subagent_outputs string")
-            .contains("All checks passed.")
-    );
+    assert!(sent.get("active_skills").is_none());
+    assert!(sent.get("subagent_outputs").is_none());
 }
 
 fn write_skill(

@@ -1,4 +1,4 @@
-//! Transcript formatting, fair tool-payload budgeting, file tracking, and summary wrapping.
+//! Transcript formatting, fair tool-payload budgeting, file tracking, and summary formatting.
 
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write as _;
@@ -46,26 +46,12 @@ pub(crate) fn format_transcript(
     let mut payload_idx = 0usize;
     let mut tool_call_idx = 0usize;
 
-    let first_msg_has_summary = messages.first().is_some_and(|msg| {
-        msg.content.iter().any(|block| {
-            matches!(
-                block,
-                WireContentBlock::Text { text } if text.contains(SUMMARY_OPEN_TAG)
-            )
-        })
-    });
-
     let mut out = String::new();
-    if !first_msg_has_summary
-        && let Some(prior) = previous_summary.map(str::trim).filter(|s| !s.is_empty())
-    {
-        let cleaned = strip_preserved_xml_blocks(prior);
-        if !cleaned.is_empty() {
-            _ = writeln!(out, "[PREVIOUS SUMMARY]\n{cleaned}\n");
-        }
+    if let Some(prior) = previous_summary.map(str::trim).filter(|s| !s.is_empty()) {
+        _ = writeln!(out, "[PREVIOUS SUMMARY]\n{prior}\n");
     }
 
-    for (msg_idx, msg) in messages.iter().enumerate() {
+    for msg in messages {
         let role = match msg.role {
             WireRole::User => "USER",
             WireRole::Assistant => "ASSISTANT",
@@ -74,14 +60,7 @@ pub(crate) fn format_transcript(
         for block in &msg.content {
             match block {
                 WireContentBlock::Text { text } => {
-                    if msg_idx == 0 && text.contains(SUMMARY_OPEN_TAG) {
-                        let cleaned = clean_prior_summary_text(text);
-                        if !cleaned.is_empty() {
-                            _ = writeln!(out, "{cleaned}");
-                        }
-                    } else {
-                        _ = writeln!(out, "{text}");
-                    }
+                    _ = writeln!(out, "{text}");
                 }
 
                 WireContentBlock::ToolCall { name, .. } => {
@@ -149,34 +128,6 @@ fn strip_echoed_metadata_blocks(text: &str) -> String {
     for (open, close) in [
         ("<modified-files>", "</modified-files>"),
         ("<read-files>", "</read-files>"),
-        ("<active-skills>", "</active-skills>"),
-        ("<subagent-outputs>", "</subagent-outputs>"),
-        ("<archived-transcript", "/>"),
-    ] {
-        cleaned = strip_delimited_blocks(&cleaned, open, close);
-    }
-    cleaned
-}
-
-fn clean_prior_summary_text(text: &str) -> String {
-    let Some(inner) = extract_tag_inner(text, SUMMARY_OPEN_TAG, SUMMARY_CLOSE_TAG) else {
-        return strip_preserved_xml_blocks(text);
-    };
-    let cleaned = strip_preserved_xml_blocks(inner);
-    if cleaned.is_empty() {
-        String::new()
-    } else {
-        formatdoc! {"
-            {SUMMARY_OPEN_TAG}
-            {cleaned}
-            {SUMMARY_CLOSE_TAG}"
-        }
-    }
-}
-
-fn strip_preserved_xml_blocks(text: &str) -> String {
-    let mut cleaned = text.to_owned();
-    for (open, close) in [
         ("<active-skills>", "</active-skills>"),
         ("<subagent-outputs>", "</subagent-outputs>"),
         ("<archived-transcript", "/>"),
@@ -372,12 +323,7 @@ fn extract_path_arg(arguments: &Value) -> Option<&str> {
         .find(|path| !path.is_empty())
 }
 
-pub(crate) fn wrap_summary(
-    body: &str,
-    files: &ExtractedFiles,
-    active_skills: Option<&str>,
-    subagent_outputs: Option<&str>,
-) -> String {
+pub(crate) fn format_summary(body: &str, files: &ExtractedFiles) -> String {
     let mut sections = vec![body.to_owned()];
 
     if let Some(modified) = format_xml_list(MODIFIED_FILES_TAG, &files.modified) {
@@ -386,25 +332,8 @@ pub(crate) fn wrap_summary(
     if let Some(read) = format_xml_list(READ_FILES_TAG, &files.read) {
         sections.push(read);
     }
-    if let Some(skills) = active_skills
-        .map(str::trim)
-        .filter(|skills| !skills.is_empty())
-    {
-        sections.push(skills.to_owned());
-    }
-    if let Some(outputs) = subagent_outputs
-        .map(str::trim)
-        .filter(|outputs| !outputs.is_empty())
-    {
-        sections.push(outputs.to_owned());
-    }
 
-    let content = sections.join("\n\n");
-    formatdoc! {"
-        {SUMMARY_OPEN_TAG}
-        {content}
-        {SUMMARY_CLOSE_TAG}"
-    }
+    sections.join("\n\n")
 }
 
 fn format_xml_list(tag: &str, items: &BTreeSet<String>) -> Option<String> {
@@ -433,7 +362,7 @@ mod tests {
 
     use super::{
         ExtractedFiles, MAX_COMPACTION_TOOL_PAYLOAD_CHARS, allocate_fair_budgets, extract_files,
-        format_transcript, sanitize_model_summary, truncate_chars_with_marker, wrap_summary,
+        format_summary, format_transcript, sanitize_model_summary, truncate_chars_with_marker,
     };
     use crate::protocol::{WireContentBlock, WireMessage, WireRole};
 
@@ -501,24 +430,10 @@ mod tests {
     }
 
     #[test]
-    fn format_transcript_prepends_previous_summary_or_strips_preserved_blocks() {
-        let prior = indoc! {r#"
+    fn format_transcript_prepends_previous_summary() {
+        let prior = indoc! {"
             ## Goal
-            Ship compaction.
-
-            <active-skills>
-            <skill name="rust">
-            Keep it clean.
-            </skill>
-            </active-skills>
-
-            <subagent-outputs>
-            <subagent task="Audit">
-            Clean.
-            </subagent>
-            </subagent-outputs>
-
-            <archived-transcript session="s1" seq="1..=4" command="ox sessions show s1 --full" />"#
+            Ship compaction."
         };
         let plain_messages = vec![WireMessage {
             role: WireRole::User,
@@ -530,27 +445,7 @@ mod tests {
         let with_prepended = format_transcript(&plain_messages, Some(prior), None, None);
 
         assert!(with_prepended.starts_with("[PREVIOUS SUMMARY]\n## Goal\nShip compaction.\n\n"));
-        assert!(!with_prepended.contains("<active-skills>"));
-        assert!(!with_prepended.contains("<subagent-outputs>"));
-        assert!(!with_prepended.contains("<archived-transcript"));
-
-        let leading_summary_messages = vec![WireMessage {
-            role: WireRole::User,
-            content: vec![WireContentBlock::Text {
-                text: format!("<compaction-summary>\n{prior}\n</compaction-summary>"),
-            }],
-        }];
-
-        let with_leading = format_transcript(&leading_summary_messages, Some(prior), None, None);
-
-        assert!(!with_leading.contains("[PREVIOUS SUMMARY]"));
-        assert!(
-            with_leading
-                .contains("<compaction-summary>\n## Goal\nShip compaction.\n</compaction-summary>")
-        );
-        assert!(!with_leading.contains("<active-skills>"));
-        assert!(!with_leading.contains("<subagent-outputs>"));
-        assert!(!with_leading.contains("<archived-transcript"));
+        assert!(with_prepended.contains("[USER]\nNext turn\n"));
     }
 
     #[test]
@@ -727,36 +622,21 @@ mod tests {
     }
 
     #[test]
-    fn wrap_summary_formats_body_files_and_preserved_blocks() {
+    fn format_summary_appends_file_blocks_without_envelope() {
         let files = ExtractedFiles {
             modified: BTreeSet::from(["src/lib.rs".into()]),
             read: BTreeSet::from(["Cargo.toml".into()]),
-        };
-        let skills = indoc! {r#"
-            <active-skills>
-            <skill name="rust">
-            Keep it clean.
-            </skill>
-            </active-skills>"#
-        };
-        let subagents = indoc! {r#"
-            <subagent-outputs>
-            <subagent profile="reviewer" task="Audit parser">
-            No issues found.
-            </subagent>
-            </subagent-outputs>"#
         };
         let body = indoc! {"
             ## Goal
             Ship it."
         };
 
-        let wrapped = wrap_summary(body, &files, Some(skills), Some(subagents));
+        let formatted = format_summary(body, &files);
 
         assert_eq!(
-            wrapped,
-            indoc! {r#"
-                <compaction-summary>
+            formatted,
+            indoc! {"
                 ## Goal
                 Ship it.
 
@@ -766,20 +646,7 @@ mod tests {
 
                 <read-files>
                 Cargo.toml
-                </read-files>
-
-                <active-skills>
-                <skill name="rust">
-                Keep it clean.
-                </skill>
-                </active-skills>
-
-                <subagent-outputs>
-                <subagent profile="reviewer" task="Audit parser">
-                No issues found.
-                </subagent>
-                </subagent-outputs>
-                </compaction-summary>"#
+                </read-files>"
             }
         );
     }
