@@ -2,6 +2,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use indoc::formatdoc;
 use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
@@ -92,4 +93,39 @@ pub fn sse_response(body: String) -> ResponseTemplate {
     ResponseTemplate::new(200)
         .insert_header("content-type", "text/event-stream")
         .set_body_string(body)
+}
+
+/// Ensures workspace plugin binary `name` is built beside `ox` so auto-enablement works even when
+/// running `cargo test -p ox` standalone.
+pub fn build_sibling_plugin(name: &str) {
+    let plugin_bin = Path::new(ox_bin()).with_file_name(name);
+    if plugin_bin.exists() {
+        return;
+    }
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cmd = Command::new(cargo);
+    cmd.args(["build", "-p", name, "--bin", name]);
+    if let Some(profile_dir) = plugin_bin.parent() {
+        if let Some(target_dir) = profile_dir.parent() {
+            cmd.arg("--target-dir").arg(target_dir);
+        }
+        if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
+            match profile {
+                "debug" => {}
+                "release" => {
+                    cmd.arg("--release");
+                }
+                other => {
+                    cmd.args(["--profile", other]);
+                }
+            }
+        }
+    }
+    let status = cmd.status().expect("build sibling plugin");
+    assert!(status.success(), "building {name} failed");
+    assert!(
+        plugin_bin.exists(),
+        "expected {name} binary at {}",
+        plugin_bin.display()
+    );
 }

@@ -71,6 +71,16 @@ pub(crate) struct AssembleAgentInputs {
     pub(crate) team_event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
 }
 
+pub(crate) struct BuildAgentInputs<'a> {
+    pub(crate) workdir: PathBuf,
+    pub(crate) trust: TrustDecision,
+    pub(crate) agent_cfg: AgentConfig,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) plugins: &'a WorkspacePlugins,
+    pub(crate) prompt_sections: Vec<PromptSection>,
+}
+
 pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) old_clients: &'a [Arc<PluginClient>],
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
@@ -202,15 +212,15 @@ impl WorkspaceRuntime {
         plugins.host_callback.set_base_spawner(spawner);
         plugins.host_callback.set_team(team.clone());
 
-        let mut agent = self.build_agent(
-            self.workdir.clone(),
-            self.trust,
-            inputs.agent_cfg,
+        let mut agent = self.build_agent(BuildAgentInputs {
+            workdir: self.workdir.clone(),
+            trust: self.trust,
+            agent_cfg: inputs.agent_cfg,
             tools,
-            inputs.skills,
-            &plugins,
-            plugins.prompt_sections.clone(),
-        );
+            skills: inputs.skills,
+            plugins: &plugins,
+            prompt_sections: plugins.prompt_sections.clone(),
+        });
         agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
         if let Some(handler) = inputs.permission_handler {
             agent = agent.with_permission_handler(handler);
@@ -304,20 +314,16 @@ impl WorkspaceRuntime {
         (clients, failed)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "keeps explicit per-session overrides (workdir, trust, prompt_sections) separate from shared WorkspacePlugins"
-    )]
-    pub(crate) fn build_agent(
-        &self,
-        workdir: PathBuf,
-        trust: TrustDecision,
-        mut agent_cfg: AgentConfig,
-        tools: Arc<ToolRegistry>,
-        skills: Arc<SkillRegistry>,
-        plugins: &WorkspacePlugins,
-        prompt_sections: Vec<PromptSection>,
-    ) -> Agent {
+    pub(crate) fn build_agent(&self, inputs: BuildAgentInputs<'_>) -> Agent {
+        let BuildAgentInputs {
+            workdir,
+            trust,
+            mut agent_cfg,
+            tools,
+            skills,
+            plugins,
+            prompt_sections,
+        } = inputs;
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
                 workdir: workdir.clone(),

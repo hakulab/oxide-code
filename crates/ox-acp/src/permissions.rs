@@ -21,6 +21,10 @@ pub(crate) struct PendingAcpPermission {
 }
 
 impl PendingAcpPermission {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.reply_tx.is_closed()
+    }
+
     pub(crate) fn respond(self, decision: PermissionDecision) {
         _ = self.reply_tx.send(decision);
     }

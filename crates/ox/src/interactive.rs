@@ -26,9 +26,10 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, SessionMode, open_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, PluginChannels, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback,
-    WorkspacePlugins, WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections,
-    discover_skills, resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
+    AssembleAgentInputs, BuildAgentInputs, PluginChannels, PluginReloadInputs, SubagentWiring,
+    WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
+    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -130,15 +131,15 @@ impl AcpSessionFactory {
             .set_permission_handler(Arc::clone(&permission_handler));
         let mut agent = self
             .ws
-            .build_agent(
-                workdir.clone(),
-                trust_decision,
+            .build_agent(BuildAgentInputs {
+                workdir: workdir.clone(),
+                trust: trust_decision,
                 agent_cfg,
-                Arc::clone(&tools),
+                tools: Arc::clone(&tools),
                 skills,
-                &self.plugins,
+                plugins: &self.plugins,
                 prompt_sections,
-            )
+            })
             .with_shared_session_id(self.plugins.host_callback.session_id_handle())
             .with_permission_handler(Arc::clone(&permission_handler));
         let session_id = req.session_id;

@@ -4,12 +4,12 @@ mod common;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::{Command as StdCommand, Stdio};
+use std::process::Stdio;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Once};
 use std::time::Duration;
 
-use indoc::{formatdoc, indoc};
+use indoc::formatdoc;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
@@ -18,7 +18,9 @@ use tokio::sync::Notify;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
-use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_mock_config};
+use crate::common::{
+    anthropic_text_sse, build_sibling_plugin, ox_bin, sse_events, sse_response, write_mock_config,
+};
 
 #[tokio::test]
 async fn acp_initialize_new_prompt_shutdown() {
@@ -40,19 +42,7 @@ async fn acp_initialize_new_prompt_shutdown() {
 
     let session_id = init_acp_session(&mut stdin, &mut lines, tmp.path(), None).await;
 
-    send_json(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": "say hello" }]
-            }
-        }),
-    )
-    .await;
+    send_acp_prompt(&mut stdin, 3, &session_id, "say hello").await;
 
     let mut saw_update = false;
     let prompt_resp = loop {
@@ -118,19 +108,7 @@ async fn acp_cancel_in_flight_prompt_via_session_cancel_and_lsp_cancel_request()
             }),
         ),
     ] {
-        send_json(
-            &mut stdin,
-            &json!({
-                "jsonrpc": "2.0",
-                "id": prompt_id,
-                "method": "session/prompt",
-                "params": {
-                    "sessionId": session_id,
-                    "prompt": [{ "type": "text", "text": "slow prompt" }]
-                }
-            }),
-        )
-        .await;
+        send_acp_prompt(&mut stdin, prompt_id, &session_id, "slow prompt").await;
 
         tokio::time::timeout(Duration::from_secs(5), request_started.notified())
             .await
@@ -267,35 +245,13 @@ async fn acp_permission_rejection_blocks_tool_execution() {
 
     let session_id = init_acp_session(&mut stdin, &mut lines, &workdir, None).await;
 
-    send_json(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": "write file" }]
-            }
-        }),
-    )
-    .await;
+    send_acp_prompt(&mut stdin, 3, &session_id, "write file").await;
 
     let mut saw_failed_update = false;
     let prompt_resp = loop {
         let msg = read_json(&mut lines).await;
         if msg.get("method").and_then(Value::as_str) == Some("session/request_permission") {
-            send_json(
-                &mut stdin,
-                &json!({
-                    "jsonrpc": "2.0",
-                    "id": msg["id"],
-                    "result": {
-                        "outcome": { "outcome": "selected", "optionId": "reject_once" }
-                    }
-                }),
-            )
-            .await;
+            send_permission_reply(&mut stdin, &msg["id"], "reject_once").await;
             continue;
         }
         if let Some(update) = msg.pointer("/params/update")
@@ -430,12 +386,12 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
     std::fs::create_dir_all(&default_dir).expect("create default dir");
     std::fs::create_dir_all(&session_dir).expect("create session dir");
     let hook_log = tmp.path().join("hooks.log");
-    let plugin_script = write_dynamic_prompt_plugin(tmp.path());
+    let plugin_script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh");
 
     let extra_toml = formatdoc! {r#"
         [[plugins]]
         name = "dyn-prompt"
-        command = ["sh", "{plugin}"]
+        command = ["sh", "{plugin}", "dynamic_prompt"]
 
         [[hooks]]
         event = "SessionStart"
@@ -470,19 +426,7 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
 
     let session_id = init_acp_session(&mut stdin, &mut lines, &session_dir, None).await;
 
-    send_json(
-        &mut stdin,
-        &json!({
-            "jsonrpc": "2.0",
-            "id": 3,
-            "method": "session/prompt",
-            "params": {
-                "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": "check hooks" }]
-            }
-        }),
-    )
-    .await;
+    send_acp_prompt(&mut stdin, 3, &session_id, "check hooks").await;
 
     let prompt_resp = loop {
         let msg = read_json(&mut lines).await;
@@ -526,31 +470,6 @@ async fn acp_dynamic_prompt_sections_and_session_lifecycle_hooks() {
             .any(|e| e["event"] == "SessionEnd" && e["session_id"] == session_id),
         "expected SessionEnd with session_id={session_id}: {entries:?}"
     );
-}
-
-fn write_dynamic_prompt_plugin(dir: &Path) -> PathBuf {
-    let script_path = dir.join("dyn_prompt_plugin.sh");
-    let script = indoc! {r#"
-        #!/bin/sh
-        while IFS= read -r line; do
-            id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-            case "$line" in
-                *'"method":"initialize"'*)
-                    printf '{"jsonrpc":"2.0","id":%s,"result":{"name":"dyn-prompt","version":"0.1.0"}}\n' "$id"
-                    ;;
-                *'"method":"prompt/sections"'*)
-                    cwd=$(printf '%s\n' "$line" | sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p')
-                    printf '{"jsonrpc":"2.0","id":%s,"result":{"sections":[{"name":"dynamic","content":"DYNAMIC_CWD=%s"}]}}\n' "$id" "$cwd"
-                    ;;
-                *'"method":"shutdown"'*)
-                    printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id"
-                    exit 0
-                    ;;
-            esac
-        done
-    "#};
-    std::fs::write(&script_path, script).expect("write dynamic prompt plugin");
-    script_path
 }
 
 fn tools_sequence_sse(turn: usize) -> String {
@@ -696,9 +615,21 @@ async fn read_json(lines: &mut tokio::io::Lines<BufReader<tokio::process::ChildS
 fn hermetic_path() -> OsString {
     let current = std::env::var_os("PATH").unwrap_or_default();
     let filtered: Vec<PathBuf> = std::env::split_paths(&current)
-        .filter(|entry| !entry.to_string_lossy().contains("/etc/profiles/per-user/"))
+        .filter(|dir| !dir_contains_ox_plugin(dir))
         .collect();
     std::env::join_paths(filtered).expect("join filtered PATH")
+}
+
+fn dir_contains_ox_plugin(dir: &Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with("ox-plugin-"))
+    })
 }
 
 fn spawn_acp_child(
@@ -819,37 +750,4 @@ fn ensure_tools_plugin_built() {
 fn ensure_compaction_plugin_built() {
     static BUILD: Once = Once::new();
     BUILD.call_once(|| build_sibling_plugin("ox-plugin-compaction"));
-}
-
-fn build_sibling_plugin(name: &str) {
-    let plugin_bin = Path::new(ox_bin()).with_file_name(name);
-    if plugin_bin.exists() {
-        return;
-    }
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut cmd = StdCommand::new(cargo);
-    cmd.args(["build", "-p", name, "--bin", name]);
-    if let Some(profile_dir) = plugin_bin.parent() {
-        if let Some(target_dir) = profile_dir.parent() {
-            cmd.arg("--target-dir").arg(target_dir);
-        }
-        if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
-            match profile {
-                "debug" => {}
-                "release" => {
-                    cmd.arg("--release");
-                }
-                other => {
-                    cmd.args(["--profile", other]);
-                }
-            }
-        }
-    }
-    let status = cmd.status().expect("build sibling plugin");
-    assert!(status.success(), "building {name} failed");
-    assert!(
-        plugin_bin.exists(),
-        "expected {name} binary at {}",
-        plugin_bin.display()
-    );
 }

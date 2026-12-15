@@ -94,10 +94,30 @@ run_chat_prompt_shutdown() {
   done
 }
 
+run_dynamic_prompt() {
+  while IFS= read -r line; do
+    id=$(extract_id "$line")
+    case "$line" in
+      *'"method":"initialize"'*)
+        reply "$id" '{"name":"dyn-prompt","version":"0.1.0"}'
+        ;;
+      *'"method":"prompt/sections"'*)
+        cwd=$(printf '%s\n' "$line" | sed -n 's/.*"cwd":"\([^"]*\)".*/\1/p')
+        reply "$id" "{\"sections\":[{\"name\":\"dynamic\",\"content\":\"DYNAMIC_CWD=$cwd\"}]}"
+        ;;
+      *'"method":"shutdown"'*)
+        reply "$id" '{}'
+        exit 0
+        ;;
+    esac
+  done
+}
+
 case "$mode" in
   echo_shutdown) run_echo_shutdown "$2" ;;
   ext_hook_log) run_ext_hook_log "$2" "$3" ;;
   chat_prompt_shutdown) run_chat_prompt_shutdown "$2" "$3" ;;
+  dynamic_prompt) run_dynamic_prompt ;;
   *)
     printf 'unknown mock_plugin mode: %s\n' "$mode" >&2
     exit 1

@@ -276,6 +276,10 @@ where
             )
             .await;
 
+        while let Ok(stale) = permission_rx.try_recv() {
+            stale.respond(PermissionDecision::Deny);
+        }
+
         if let Some(state) = self.sessions.get_mut(&session_id) {
             state.permission_rx = Some(permission_rx);
         }
@@ -517,6 +521,10 @@ where
         pending: PendingAcpPermission,
         pending_permissions: &mut HashMap<String, PendingAcpPermission>,
     ) -> Result<WriteStatus> {
+        if pending.is_cancelled() {
+            return Ok(WriteStatus::Written);
+        }
+
         let req_id = format!("ox-perm-{}", self.next_perm_request_id);
         self.next_perm_request_id += 1;
 
@@ -1122,16 +1130,13 @@ fn parse_permission_decision(response: &RpcResponse) -> PermissionDecision {
     if response.error.is_some() {
         return PermissionDecision::Deny;
     }
-    let Some(result) = response.result.as_ref() else {
+    let Some(outcome_obj) = response
+        .result
+        .as_ref()
+        .and_then(|result| result.get("outcome"))
+        .and_then(Value::as_object)
+    else {
         return PermissionDecision::Deny;
-    };
-    let outcome_obj = match result.get("outcome") {
-        Some(Value::Object(obj)) => obj,
-        Some(Value::String(_)) => match result.as_object() {
-            Some(obj) => obj,
-            None => return PermissionDecision::Deny,
-        },
-        _ => return PermissionDecision::Deny,
     };
     let outcome = outcome_obj.get("outcome").and_then(Value::as_str);
     let option_id = outcome_obj.get("optionId").and_then(Value::as_str);
