@@ -9,6 +9,7 @@ use tempfile::tempdir;
 
 use super::*;
 use crate::client::{ClientError, EventStream, Request, Wire};
+use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
 use crate::session::SessionStore;
 use crate::test_support::{
@@ -162,6 +163,10 @@ async fn spawn_teammate_rejects_invalid_and_duplicate_names() {
     assert_eq!(
         team.spawn_teammate("   ", SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName("   ".to_owned()))
+    );
+    assert_eq!(
+        team.spawn_teammate(ROOT_PEER_ID, SpawnSpec::new("hi", dir.path())),
+        Err(SpawnError::InvalidTeammateName(ROOT_PEER_ID.to_owned()))
     );
     assert_eq!(
         team.spawn_teammate("*", SpawnSpec::new("hi", dir.path())),
@@ -344,6 +349,153 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
     );
 }
 
+#[tokio::test]
+async fn oneshot_agent_auto_names_notifies_peer_streams_events_and_fires_subagent_stop() {
+    let dir = tempdir().unwrap();
+    let marker = dir.path().join("subagent_stopped.txt");
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "audit complete",
+        8,
+        4,
+    )]));
+    let marker_path = marker.display();
+    let hooks = HookRunner::new(vec![HookConfig {
+        event: HookEvent::SubagentStop,
+        matchers: Vec::new(),
+        command: vec!["sh".into(), "-c".into(), format!("cat > '{marker_path}'")],
+        timeout_ms: None,
+        on_error: HookErrorPolicy::default(),
+    }]);
+    let spawner =
+        AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_hooks(hooks);
+
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, root_tx);
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let team = TeamHandle::with_mailbox(spawner, Arc::clone(&mailbox)).with_event_sender(event_tx);
+
+    let name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: None,
+                description: Some("audit crate".to_owned()),
+                notify_peer: Some(ROOT_PEER_ID.to_owned()),
+                spawner_override: None,
+            },
+            SpawnSpec::new("run audit", dir.path()),
+        )
+        .unwrap();
+    assert_eq!(name, "agent-1");
+
+    let completed = wait_for_snapshot(&team, &name, |s| s.state == TeammateState::Completed).await;
+    assert_eq!(completed.description, "audit crate");
+    assert_eq!(completed.lifecycle, SpawnLifecycle::OneShot);
+    assert_eq!(completed.turns, 1);
+    assert!(!team.has_active_oneshot());
+    assert_eq!(mailbox.list_peers(), vec![ROOT_PEER_ID.to_owned()]);
+
+    let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].from, name);
+    assert!(inbox[0].body.contains("audit complete"));
+
+    _ = team.shutdown().await;
+
+    let mut events = Vec::new();
+    while let Ok(event) = event_rx.try_recv() {
+        events.push(event);
+    }
+    assert!(matches!(
+        events.first(),
+        Some(TeamEvent::Spawned(snap)) if snap.name == name && snap.description == "audit crate"
+    ));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        TeamEvent::AgentEvent { name: n, event: AgentEvent::TextDelta(delta) }
+            if n == &name && delta == "audit complete"
+    )));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        TeamEvent::StateChanged { name: n, state: TeammateState::Completed, turns: 1, .. }
+            if n == &name
+    )));
+
+    let recorded = std::fs::read_to_string(&marker).expect("SubagentStop hook should run");
+    assert!(recorded.contains(r#""SubagentStop""#));
+    assert!(recorded.contains(r#""last_assistant_message":"audit complete""#));
+}
+
+#[tokio::test]
+async fn cancel_agent_cancels_single_agent_without_stopping_siblings_and_set_spawner_updates() {
+    let dir = tempdir().unwrap();
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let gated_wire = Arc::new(GatedWire::new(
+        [text_turn_with_usage("never finishes", 2, 1)],
+        Arc::clone(&entered),
+        Arc::clone(&release),
+    ));
+    let initial_spawner = AgentSpawner::new(gated_wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let team = TeamHandle::new(initial_spawner);
+
+    let name = team
+        .spawn_agent(
+            TeamSpawnOptions {
+                name: Some("slow".to_owned()),
+                ..TeamSpawnOptions::default()
+            },
+            SpawnSpec::new("long job", dir.path()),
+        )
+        .unwrap();
+    assert_eq!(name, "slow");
+    assert!(team.has_active_oneshot());
+
+    tokio::time::timeout(Duration::from_secs(5), entered.notified())
+        .await
+        .expect("slow agent should start");
+
+    let replacement_wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("sibling ready", 4, 2),
+        text_turn_with_usage("sibling follow-up", 4, 2),
+    ]));
+    team.set_spawner(AgentSpawner::new(
+        replacement_wire,
+        Arc::new(ToolRegistry::new()),
+        TEST_MODEL,
+    ));
+    team.spawn_teammate("sibling", SpawnSpec::new("stay alive", dir.path()))
+        .unwrap();
+    _ = wait_for_snapshot(&team, "sibling", |s| {
+        s.state == TeammateState::Waiting && s.turns == 1
+    })
+    .await;
+
+    assert!(team.cancel_agent("slow"));
+    assert!(!team.cancel_agent("slow"));
+    assert!(!team.cancel_agent("unknown"));
+
+    let cancelled = wait_for_snapshot(&team, "slow", |s| s.state == TeammateState::Cancelled).await;
+    assert_eq!(cancelled.state, TeammateState::Cancelled);
+    assert!(!team.has_active_oneshot());
+
+    team.mailbox()
+        .send("lead", "sibling", "still here?")
+        .unwrap();
+    let sibling = wait_for_snapshot(&team, "sibling", |s| {
+        s.state == TeammateState::Waiting && s.turns == 2
+    })
+    .await;
+    assert_eq!(sibling.turns, 2);
+
+    let final_snapshots = team.shutdown().await;
+    assert_eq!(final_snapshots.len(), 2);
+    assert_eq!(final_snapshots[0].name, "sibling");
+    assert_eq!(final_snapshots[0].state, TeammateState::Completed);
+    assert_eq!(final_snapshots[1].name, "slow");
+    assert_eq!(final_snapshots[1].state, TeammateState::Cancelled);
+}
+
 /// Deterministic multi-peer wire that routes scripted turns by [`Request::system`] peer key.
 struct RoutingWire {
     queues: Mutex<BTreeMap<String, VecDeque<ScriptedTurn>>>,
@@ -390,7 +542,7 @@ impl Wire for RoutingWire {
     }
 }
 
-async fn wait_for_snapshot(
+pub(in crate::subagent) async fn wait_for_snapshot(
     team: &TeamHandle,
     name: &str,
     predicate: impl Fn(&TeammateSnapshot) -> bool,

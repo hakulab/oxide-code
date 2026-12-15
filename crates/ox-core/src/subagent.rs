@@ -6,7 +6,7 @@ pub mod team;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
@@ -15,16 +15,16 @@ use serde_json::{Value, json};
 use thiserror::Error;
 
 pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
-pub use self::team::{TeamHandle, TeammateSnapshot, TeammateState};
+pub use self::team::{TeamEvent, TeamHandle, TeamSpawnOptions, TeammateSnapshot, TeammateState};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
-    DEFAULT_MAX_TURNS, PermissionHandler, RunOptions,
+    DEFAULT_MAX_TURNS, PermissionHandler, ROOT_AGENT_ID, RunOptions,
 };
 use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookInput, HookRunner};
-use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
+use crate::mailbox::{ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
@@ -315,6 +315,7 @@ pub struct AgentSpawner {
     session_id: Option<String>,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
+    team: Option<Weak<TeamHandle>>,
 }
 
 impl AgentSpawner {
@@ -346,6 +347,7 @@ impl AgentSpawner {
             session_id: None,
             model_resolver: None,
             profiles: Arc::new(BTreeMap::new()),
+            team: None,
         }
     }
 
@@ -486,6 +488,14 @@ impl AgentSpawner {
         self
     }
 
+    /// Attaches a weak reference to a [`TeamHandle`] so nested `invoke_subagent` calls inherit
+    /// background spawning without creating a reference cycle.
+    #[must_use]
+    pub fn with_team(mut self, team: &Arc<TeamHandle>) -> Self {
+        self.team = Some(Arc::downgrade(team));
+        self
+    }
+
     /// Spawns an [`Agent`] configured by `spec`, runs it to completion, and collects its output.
     pub async fn spawn(&self, spec: SpawnSpec) -> Result<SpawnResult, SpawnError> {
         self.spawn_with_options(spec, RunOptions::default()).await
@@ -570,18 +580,13 @@ impl AgentSpawner {
             }
         }
 
-        if fire_hooks && !self.hooks.is_empty() {
+        if fire_hooks {
             let last_assistant_message = outcome
                 .as_ref()
                 .ok()
                 .map(|result| result.text.clone())
                 .filter(|text| !text.is_empty());
-            _ = self
-                .hooks
-                .run(
-                    &HookInput::subagent_stop(&subagent_cwd)
-                        .with_last_assistant_message(last_assistant_message),
-                )
+            self.run_subagent_stop_hook(&subagent_cwd, last_assistant_message)
                 .await;
         }
 
@@ -730,6 +735,20 @@ impl AgentSpawner {
         Ok(())
     }
 
+    pub(super) async fn run_subagent_stop_hook(
+        &self,
+        cwd: &Path,
+        last_assistant_message: Option<String>,
+    ) {
+        if self.hooks.is_empty() {
+            return;
+        }
+        _ = self
+            .hooks
+            .run(&HookInput::subagent_stop(cwd).with_last_assistant_message(last_assistant_message))
+            .await;
+    }
+
     fn resolve_model_target(
         &self,
         profile: Option<&str>,
@@ -855,7 +874,11 @@ impl AgentSpawner {
                 .with_depth(self.current_depth + 1)
                 .with_max_depth(max_depth);
             child_spawner.tools = Arc::new(child.clone());
-            child.register(Arc::new(InvokeSubagentTool::new(child_spawner)));
+            let child_tool = match self.team.as_ref().and_then(Weak::upgrade) {
+                Some(team) => InvokeSubagentTool::with_team(child_spawner, team),
+                None => InvokeSubagentTool::new(child_spawner),
+            };
+            child.register(Arc::new(child_tool));
         }
 
         Arc::new(child)
@@ -865,12 +888,85 @@ impl AgentSpawner {
 /// Built-in tool that delegates a self-contained task to a spawned [`Agent`].
 pub struct InvokeSubagentTool {
     spawner: AgentSpawner,
+    team: Option<Arc<TeamHandle>>,
 }
 
 impl InvokeSubagentTool {
-    /// Creates an [`InvokeSubagentTool`] backed by `spawner`.
+    /// Creates an [`InvokeSubagentTool`] backed by `spawner` for foreground subagents only.
     pub fn new(spawner: AgentSpawner) -> Self {
-        Self { spawner }
+        Self {
+            spawner,
+            team: None,
+        }
+    }
+
+    /// Creates an [`InvokeSubagentTool`] backed by `spawner` and a shared [`TeamHandle`] for
+    /// background subagents and persistent teammates.
+    pub fn with_team(mut spawner: AgentSpawner, team: Arc<TeamHandle>) -> Self {
+        spawner.team = Some(Arc::downgrade(&team));
+        Self {
+            spawner,
+            team: Some(team),
+        }
+    }
+
+    fn execute_background(
+        &self,
+        ctx: &ToolContext,
+        mut spec: SpawnSpec,
+        persistent: bool,
+        name: Option<String>,
+        description: Option<&str>,
+        notify_on_complete: Option<bool>,
+    ) -> ToolOutput {
+        let Some(team) = &self.team else {
+            return ToolOutput::error(
+                "background subagents are not supported in this runtime".to_owned(),
+            );
+        };
+
+        let description = description
+            .map(str::trim)
+            .filter(|desc| !desc.is_empty())
+            .map(str::to_owned);
+
+        spec.lifecycle = if persistent {
+            SpawnLifecycle::Persistent
+        } else {
+            SpawnLifecycle::OneShot
+        };
+        if self.spawner.session_store.is_some() {
+            spec.persistence = SpawnPersistence::PersistNew {
+                parent_session_id: ctx.session_id.clone(),
+                title: description.clone(),
+            };
+        }
+
+        let notify_peer = if persistent || notify_on_complete == Some(false) {
+            None
+        } else {
+            Some(derive_notify_peer(ctx.agent_id.as_deref()))
+        };
+
+        let options = TeamSpawnOptions {
+            name,
+            description,
+            notify_peer,
+            spawner_override: Some(self.spawner.clone()),
+        };
+        match team.spawn_agent(options, spec) {
+            Ok(name) => {
+                let kind = if persistent {
+                    "persistent teammate"
+                } else {
+                    "background subagent"
+                };
+                ToolOutput::ok(format!(
+                    "Spawned {kind} `{name}`. It is running in the background."
+                ))
+            }
+            Err(err) => ToolOutput::error(err.to_string()),
+        }
     }
 }
 
@@ -878,12 +974,17 @@ impl InvokeSubagentTool {
 #[serde(deny_unknown_fields)]
 struct InvokeSubagentArgs {
     prompt: String,
+    description: Option<String>,
     profile: Option<String>,
     model: Option<String>,
     reasoning_effort: Option<ReasoningEffort>,
     system_prompt: Option<String>,
     allowed_tools: Option<Vec<String>>,
     max_turns: Option<usize>,
+    background: Option<bool>,
+    persistent: Option<bool>,
+    name: Option<String>,
+    notify_on_complete: Option<bool>,
 }
 
 #[async_trait]
@@ -923,6 +1024,10 @@ impl Tool for InvokeSubagentTool {
                         "type": "string",
                         "description": "Self-contained task instructions for the subagent."
                     },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional short human-readable task description for status surfaces."
+                    },
                     "profile": {
                         "type": "string",
                         "description": "Optional named agent profile providing default model, prompt, skills, and tool constraints."
@@ -949,6 +1054,22 @@ impl Tool for InvokeSubagentTool {
                         "type": "integer",
                         "minimum": 1,
                         "description": "Optional maximum number of model turns for the subagent."
+                    },
+                    "background": {
+                        "type": "boolean",
+                        "description": "When true, run asynchronously in the background and return immediately with the assigned agent name."
+                    },
+                    "persistent": {
+                        "type": "boolean",
+                        "description": "When true, keep the background agent alive as a teammate that receives follow-up mailbox messages (implies background: true)."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "Optional unique name for a background agent (auto-generated when omitted)."
+                    },
+                    "notify_on_complete": {
+                        "type": "boolean",
+                        "description": "Whether to send a mailbox notification to the caller when a one-shot background subagent completes (default true)."
                     }
                 },
                 "required": ["prompt"],
@@ -972,6 +1093,21 @@ impl Tool for InvokeSubagentTool {
         if let Some(0) = parsed.max_turns {
             return Err(ToolError::InvalidArgs(
                 "max_turns must be at least 1".to_owned(),
+            ));
+        }
+
+        let persistent = parsed.persistent.unwrap_or(false);
+        if persistent && parsed.background == Some(false) {
+            return Err(ToolError::InvalidArgs(
+                "persistent subagents require background execution (cannot set background: false)"
+                    .to_owned(),
+            ));
+        }
+        let background = parsed.background.unwrap_or(persistent);
+
+        if !background && parsed.name.is_some() {
+            return Err(ToolError::InvalidArgs(
+                "name is only supported for background subagents".to_owned(),
             ));
         }
 
@@ -1019,6 +1155,17 @@ impl Tool for InvokeSubagentTool {
             .max_turns
             .or_else(|| profile.and_then(|p| p.max_turns));
 
+        if background {
+            return Ok(self.execute_background(
+                ctx,
+                spec,
+                persistent,
+                parsed.name,
+                parsed.description.as_deref(),
+                parsed.notify_on_complete,
+            ));
+        }
+
         match self.spawner.spawn(spec).await {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
             Err(err) => Ok(ToolOutput::error(err.to_string())),
@@ -1057,6 +1204,19 @@ fn derive_spawn_title(prompt: &str) -> String {
     } else {
         prefix
     }
+}
+
+fn derive_notify_peer(agent_id: Option<&str>) -> String {
+    let Some(raw) = agent_id.map(str::trim).filter(|id| !id.is_empty()) else {
+        return ROOT_PEER_ID.to_owned();
+    };
+    if raw == ROOT_AGENT_ID {
+        return ROOT_PEER_ID.to_owned();
+    }
+    raw.strip_prefix("teammate:")
+        .or_else(|| raw.strip_prefix("subagent:"))
+        .filter(|stripped| !stripped.is_empty())
+        .map_or_else(|| ROOT_PEER_ID.to_owned(), str::to_owned)
 }
 
 fn format_unknown_profile_error(name: &str, profiles: &BTreeMap<String, AgentProfile>) -> String {

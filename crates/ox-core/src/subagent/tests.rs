@@ -5,11 +5,12 @@ use indoc::indoc;
 use tempfile::tempdir;
 
 use super::*;
-use crate::agent::ROOT_AGENT_ID;
+use crate::agent::{ROOT_AGENT_ID, steering_channel};
 use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
+use crate::mailbox::AgentMailbox;
 use crate::plugin::{ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
@@ -1384,6 +1385,268 @@ async fn subagent_spawner_inherits_permission_handler_and_gates_tool_calls() {
     assert_eq!(allow_res.text, "allowed");
     assert_eq!(allow_handler_calls.load(Ordering::SeqCst), 1);
     assert_eq!(allow_tool_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn invoke_subagent_tool_validates_background_and_persistent_args() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::empty());
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let tool = InvokeSubagentTool::new(spawner);
+    let ctx = ToolContext::new(dir.path());
+
+    let invalid_cases = [
+        (
+            "persistent with background false",
+            json!({ "prompt": "hi", "persistent": true, "background": false }),
+        ),
+        (
+            "name on foreground call",
+            json!({ "prompt": "hi", "name": "worker" }),
+        ),
+    ];
+    for (label, args) in invalid_cases {
+        let err = tool.execute(&ctx, args).await.expect_err(label);
+        assert!(matches!(err, ToolError::InvalidArgs(_)), "case `{label}`");
+    }
+
+    let unsupported = tool
+        .execute(&ctx, json!({ "prompt": "hi", "background": true }))
+        .await
+        .unwrap();
+    assert!(unsupported.is_error);
+    assert!(unsupported.content.contains("not supported"));
+}
+
+#[tokio::test]
+async fn invoke_subagent_tool_background_notifies_caller_and_respects_notify_on_complete_false() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("done for alice", 4, 2),
+        text_turn_with_usage("silent done", 4, 2),
+    ]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, root_tx);
+    let (alice_tx, _alice_rx) = steering_channel();
+    _ = mailbox.register("alice", alice_tx);
+
+    let team = Arc::new(TeamHandle::with_mailbox(
+        spawner.clone(),
+        Arc::clone(&mailbox),
+    ));
+    let tool = InvokeSubagentTool::with_team(spawner, Arc::clone(&team));
+
+    let alice_ctx = ToolContext::new(dir.path()).with_agent_id("teammate:alice");
+    let first = tool
+        .execute(
+            &alice_ctx,
+            json!({
+                "prompt": "check status",
+                "description": "status check",
+                "background": true,
+                "name": "checker"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!first.is_error);
+    assert!(first.content.contains("checker"));
+
+    _ = team::tests::wait_for_snapshot(&team, "checker", |s| s.state == TeammateState::Completed)
+        .await;
+    let alice_mail = mailbox.drain_inbox("alice");
+    assert_eq!(alice_mail.len(), 1);
+    assert_eq!(alice_mail[0].from, "checker");
+    assert!(alice_mail[0].body.contains("done for alice"));
+
+    let root_ctx = ToolContext::new(dir.path());
+    let second = tool
+        .execute(
+            &root_ctx,
+            json!({
+                "prompt": "quiet job",
+                "background": true,
+                "name": "quiet",
+                "notify_on_complete": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!second.is_error);
+
+    _ = team::tests::wait_for_snapshot(&team, "quiet", |s| s.state == TeammateState::Completed)
+        .await;
+    assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), Vec::new());
+
+    _ = team.shutdown_all().await;
+}
+
+#[tokio::test]
+async fn invoke_subagent_tool_persistent_implies_background_and_persists_child_session() {
+    let dir = tempdir().unwrap();
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory().unwrap()));
+    store
+        .lock()
+        .unwrap()
+        .create_session("parent-1", "Parent", TEST_MODEL, "/work")
+        .unwrap();
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn_with_usage("teammate standing by", 4, 2),
+        text_turn_with_usage("fallback title done", 4, 2),
+    ]));
+    let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL)
+        .with_session_store(Arc::clone(&store));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (root_tx, _root_rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, root_tx);
+
+    let team = Arc::new(TeamHandle::with_mailbox(
+        spawner.clone(),
+        Arc::clone(&mailbox),
+    ));
+    let tool = InvokeSubagentTool::with_team(spawner, Arc::clone(&team));
+
+    let ctx = ToolContext::new(dir.path()).with_session_id("parent-1");
+    let persistent_out = tool
+        .execute(
+            &ctx,
+            json!({
+                "prompt": "watch builds",
+                "description": "  build watcher  ",
+                "persistent": true,
+                "name": "watcher"
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!persistent_out.is_error);
+    assert!(persistent_out.content.contains("persistent teammate"));
+
+    let waiting =
+        team::tests::wait_for_snapshot(&team, "watcher", |s| s.state == TeammateState::Waiting)
+            .await;
+    assert_eq!(waiting.lifecycle, SpawnLifecycle::Persistent);
+    assert_eq!(waiting.description, "build watcher");
+    assert_eq!(mailbox.drain_inbox(ROOT_PEER_ID), Vec::new());
+
+    let watcher_session_id = waiting
+        .session_id
+        .expect("persistent background agent should persist a child session");
+
+    let blank_desc_out = tool
+        .execute(
+            &ctx,
+            json!({
+                "prompt": "check   formatting",
+                "description": "   ",
+                "background": true,
+                "name": "formatter",
+                "notify_on_complete": false
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!blank_desc_out.is_error);
+
+    let formatter =
+        team::tests::wait_for_snapshot(&team, "formatter", |s| s.state == TeammateState::Completed)
+            .await;
+    let formatter_session_id = formatter
+        .session_id
+        .expect("oneshot background agent should persist a child session");
+
+    _ = team.shutdown_all().await;
+
+    let store_guard = store.lock().unwrap();
+    let watcher_record = store_guard
+        .get_session(&watcher_session_id)
+        .unwrap()
+        .expect("watcher session exists");
+    assert_eq!(
+        watcher_record.parent_session_id.as_deref(),
+        Some("parent-1")
+    );
+    assert_eq!(watcher_record.title, "build watcher");
+
+    let formatter_record = store_guard
+        .get_session(&formatter_session_id)
+        .unwrap()
+        .expect("formatter session exists");
+    assert_eq!(
+        formatter_record.parent_session_id.as_deref(),
+        Some("parent-1")
+    );
+    assert_eq!(formatter_record.title, "check formatting");
+}
+
+#[tokio::test]
+async fn nested_background_subagent_enforces_max_depth() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_nested_bg",
+            INVOKE_SUBAGENT_TOOL_NAME,
+            json!({
+                "prompt": "too deep",
+                "background": true
+            }),
+        ),
+        text_turn_with_usage("child handled depth limit", 5, 3),
+    ]));
+
+    let mut base_tools = stub_registry(&["read", "write"]);
+    let placeholder = AgentSpawner::new(
+        wire.clone(),
+        Arc::new(stub_registry(&["read", "write"])),
+        TEST_MODEL,
+    );
+    base_tools.register(Arc::new(InvokeSubagentTool::new(placeholder)));
+
+    let root_spawner =
+        AgentSpawner::new(wire.clone(), Arc::new(base_tools), TEST_MODEL).with_max_depth(1);
+    let team = Arc::new(TeamHandle::new(root_spawner.clone()));
+    let tool = InvokeSubagentTool::with_team(root_spawner, Arc::clone(&team));
+
+    let ctx = ToolContext::new(dir.path());
+    let out = tool
+        .execute(
+            &ctx,
+            json!({
+                "prompt": "spawn nested background",
+                "background": true,
+                "name": "outer",
+                "allowed_tools": ["invoke_subagent", "read"]
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(!out.is_error);
+
+    let done =
+        team::tests::wait_for_snapshot(&team, "outer", |s| s.state == TeammateState::Completed)
+            .await;
+    assert_eq!(done.turns, 2);
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let nested_tool_result = requests[1]
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .find_map(|block| match block {
+            ContentBlock::ToolResult { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .expect("nested tool result should be recorded");
+    assert!(
+        nested_tool_result.contains("depth limit reached"),
+        "expected depth limit error, got: {nested_tool_result}"
+    );
+
+    _ = team.shutdown_all().await;
 }
 
 struct MapResolver {
