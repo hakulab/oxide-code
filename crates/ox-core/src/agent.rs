@@ -254,6 +254,7 @@ pub(super) struct AgentRuntime {
     pub(super) wire: Arc<dyn Wire>,
     pub(super) tools: Arc<ToolRegistry>,
     pub(super) tool_ctx: ToolContext,
+    pub(super) trusted: bool,
     pub(super) hooks: HookRunner,
     pub(super) skills: Arc<SkillRegistry>,
     pub(super) plugins: Option<Arc<PluginManager>>,
@@ -287,6 +288,7 @@ impl Agent {
                 wire,
                 tools,
                 tool_ctx,
+                trusted: false,
                 hooks: HookRunner::default(),
                 skills: Arc::new(SkillRegistry::new()),
                 plugins: None,
@@ -319,6 +321,13 @@ impl Agent {
     #[must_use]
     pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
         self.runtime.plugins = Some(plugins);
+        self
+    }
+
+    /// Marks whether the agent's working directory is trusted to load project-local extensions.
+    #[must_use]
+    pub fn with_workspace_trust(mut self, trusted: bool) -> Self {
+        self.runtime.trusted = trusted;
         self
     }
 

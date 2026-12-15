@@ -651,6 +651,7 @@ pub fn prune_deferred_tools(
 pub(crate) struct CompactRequest<'a> {
     pub(crate) model: &'a str,
     pub(crate) cwd: &'a Path,
+    pub(crate) trusted: bool,
     pub(crate) config: &'a CompactionConfig,
     pub(crate) skills: &'a SkillRegistry,
     pub(crate) pinned_skills: &'a [String],
@@ -694,6 +695,7 @@ pub(crate) async fn compact_messages(
         trigger: req.trigger.as_str().to_owned(),
         model: req.model.to_owned(),
         cwd: Some(req.cwd.to_path_buf()),
+        trusted: Some(req.trusted),
         prompt_file: req.config.prompt_file.clone(),
         prompt_override: req.config.prompt.clone(),
         prompt_append,

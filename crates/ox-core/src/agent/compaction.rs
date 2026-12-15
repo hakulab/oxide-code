@@ -278,6 +278,7 @@ async fn run_compaction(
     let req = CompactRequest {
         model: &config.model,
         cwd: &runtime.tool_ctx.cwd,
+        trusted: runtime.trusted,
         config: &config.compaction,
         skills: &runtime.skills,
         pinned_skills: &config.pinned_skills,

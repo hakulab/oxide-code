@@ -313,6 +313,7 @@ Request:
     "trigger": "manual",
     "model": "claude-sonnet-5-5",
     "cwd": "/workspace",
+    "trusted": true,
     "prompt_file": "/workspace/prompts/compact.md",
     "prompt_override": "Optional inline compaction prompt override",
     "prompt_append": "Optional instructions appended after the resolved prompt",
@@ -322,7 +323,7 @@ Request:
 }
 ```
 
-`previous_summary`, `focus`, `hook_guidance`, `cwd`, `prompt_file`, `prompt_override`, `prompt_append`, `active_skills`, and `subagent_outputs` are optional and omitted when unset.
+`previous_summary`, `focus`, `hook_guidance`, `cwd`, `trusted`, `prompt_file`, `prompt_override`, `prompt_append`, `active_skills`, and `subagent_outputs` are optional and omitted when unset.
 
 Response:
 

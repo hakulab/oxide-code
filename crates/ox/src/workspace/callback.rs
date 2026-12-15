@@ -1265,6 +1265,7 @@ mod tests {
                 trigger: "manual".into(),
                 model: TEST_MODEL.into(),
                 cwd: Some(dir.path().to_path_buf()),
+                trusted: Some(true),
                 prompt_file: None,
                 prompt_override: None,
                 prompt_append: None,

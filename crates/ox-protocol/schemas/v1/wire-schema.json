@@ -552,6 +552,10 @@
         "default": "",
         "description": "Compaction trigger (`\"manual\"` or `\"auto\"`).",
         "type": "string"
+      },
+      "trusted": {
+        "description": "Whether the host trusts `cwd` to load project-local compaction prompts.",
+        "type": ["boolean", "null"]
       }
     },
     "required": ["messages"],

@@ -749,6 +749,7 @@ async fn compaction_rpc_and_find_compactor() {
             trigger: "manual".into(),
             model: "mock-model".into(),
             cwd: Some(PathBuf::from("/workspace")),
+            trusted: Some(true),
             prompt_file: None,
             prompt_override: None,
             prompt_append: None,

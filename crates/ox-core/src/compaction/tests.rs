@@ -371,6 +371,7 @@ async fn compact_messages_wraps_bare_plugin_summary() {
     let req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
+        trusted: false,
         config: &cfg,
         skills: &skills,
         pinned_skills: &[],
@@ -432,6 +433,7 @@ async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
     let req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
+        trusted: true,
         config: &cfg,
         skills: &skills,
         pinned_skills: &[],
@@ -480,6 +482,7 @@ async fn compact_messages_forwards_context_and_active_skills_to_plugin() {
     assert_eq!(sent["focus"], "keep errors");
     assert_eq!(sent["hook_guidance"], "preserve paths");
     assert_eq!(sent["cwd"], dir.path().display().to_string());
+    assert_eq!(sent["trusted"], true);
     assert_eq!(
         sent["prompt_file"],
         dir.path().join("custom.md").display().to_string()
@@ -511,6 +514,7 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     let base_req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
+        trusted: false,
         config: &cfg,
         skills: &skills,
         pinned_skills: &[],
@@ -711,6 +715,7 @@ async fn compact_messages_forwards_prompt_append_and_deterministically_inserts_m
     let req = CompactRequest {
         model: "mock-model",
         cwd: dir.path(),
+        trusted: false,
         config: &cfg,
         skills: &skills,
         pinned_skills: &[],

@@ -13,23 +13,25 @@ nix build '.#ox-plugin-compaction'
 
 When `ox-core` invokes `compaction/compact`, `ox-plugin-compaction` runs these steps:
 
-1. **Fair tool-output budgeting**: Allocates a `64,000`-character shared budget across `ToolResult` bodies in the summarizer transcript via fair water-filling allocation, keeping small outputs intact and truncating oversized outputs with `\n[truncated]`.
-2. **File tracking (`<modified-files>` and `<read-files>`)**: Extracts modified files (`write`, `edit`, `multi_edit`, `patch`, `apply_patch`) and read files (`read`, `view`, `read_file`) from `path` or `file_path` tool-call arguments in the compacted prefix, merges them with any prior summary lists, and omits paths present in `<modified-files>` from `<read-files>`.
-3. **Incremental merge**: When `previous_summary` is present (because an earlier `<compaction-summary>` leads the compacted prefix), switches from the initial compaction template to an incremental merge prompt so the summary updates across cycles while dropping obsolete details.
-4. **Summary wrapping**: Wraps non-empty model output in `<compaction-summary>...</compaction-summary>` alongside any non-empty `<modified-files>`, `<read-files>`, `active_skills`, and `subagent_outputs` blocks forwarded by `ox-core`.
+1. **Prompt resolution and incremental merge**: Resolves the summarizer system prompt and switches from the initial compaction template to an incremental merge prompt when `previous_summary` is present so summaries update across cycles while dropping obsolete details.
+2. **Transcript formatting and fair tool-payload budgeting**: Formats the compacted prefix, prepending `[PREVIOUS SUMMARY]` when `previous_summary` is not already embedded in `messages[0]` and stripping deterministically re-attached `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript ... />` blocks from prior summaries. Serialized `ToolCall` arguments and `ToolResult` bodies share a fair water-filling character budget so small payloads stay intact while oversized ones truncate with `\n[truncated]`.
+3. **Host completion**: Sends the resolved system prompt and formatted transcript back to `ox-core` via `host/complete`.
+4. **File tracking and summary wrapping**: Strips any model-echoed `<compaction-summary>` wrapper or XML metadata blocks from the reply, extracts successful modified and read file paths from tool calls merged with prior summary lists (omitting modified paths from `<read-files>` and skipping failed tool calls), and wraps non-empty output in `<compaction-summary>...</compaction-summary>` alongside plugin-extracted `<modified-files>` and `<read-files>` blocks plus host-forwarded `active_skills` and `subagent_outputs` blocks.
+
+See [`src/transcript.rs`](src/transcript.rs) for the character budget constant and tracked read / write tool names.
 
 ## Prompt Resolution
 
-`ox-plugin-compaction` resolves its summarizer system prompt in precedence order (highest to lowest):
+`ox-plugin-compaction` resolves its summarizer system prompt in precedence order (highest to lowest), falling through when a prompt file is empty or whitespace-only:
 
-1. `<cwd>/.ox/prompts/compact.md`
+1. `<cwd>/.ox/prompts/compact.md` (loaded only when the host marks the workspace trusted)
 2. `[compaction].prompt_file` (relative paths resolve against `<cwd>`)
 3. `[compaction].prompt`
 4. Default initial or incremental template
 
 When `[compaction].compact_prompt_append` is non-empty, it is rendered with the same template placeholders and appended after the winning base prompt separated by a blank line.
 
-Custom compaction prompts support [Template Placeholders] (`{{default}}`, `{{cwd}}`, and `{{model}}`).
+Custom compaction prompts support [Template Placeholders].
 
 ## Configuration
 
@@ -51,8 +53,8 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Reads `config.max_tokens` and returns a `PluginManifest` advertising `"compaction": true`.
-- **`compaction/compact`**: Resolves the system prompt, formats the transcript with fair tool-output budgets plus any `hook_guidance` and `focus`, calls `host/complete`, extracts file lists, wraps the summary in `<compaction-summary>...</compaction-summary>`, and returns `{ summary }`.
+- **`initialize`**: Reads `config.max_tokens` and returns a `PluginManifest` advertising `"compaction": true` and `protocol_version: 1`.
+- **`compaction/compact`**: Rejects empty `messages` without a `previous_summary`, resolves the system prompt, formats the transcript with fair tool-payload budgets plus any `hook_guidance` and `focus`, calls `host/complete`, strips echoed wrappers, extracts file lists, wraps the summary in `<compaction-summary>...</compaction-summary>`, and returns `{ summary }`.
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Compaction]: ../../docs/reference/core/compaction.md

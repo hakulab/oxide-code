@@ -5,15 +5,15 @@ use ox_jsonrpc::{
     DispatchAction, Request, Response, RpcError, parse_optional_params, read_line, serve_ndjson,
     write_message,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
 
 use crate::prompt::resolve_compaction_prompt;
 use crate::protocol::{
-    CompactionParams, HOST_METHOD_COMPLETE, HostCompleteParams, HostCompleteResult,
-    InitializeParams,
+    CompactionParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
+    HostCompleteResult, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
 };
-use crate::transcript::{extract_files, format_transcript, wrap_summary};
+use crate::transcript::{extract_files, format_transcript, sanitize_model_summary, wrap_summary};
 
 #[cfg(test)]
 mod tests;
@@ -37,7 +37,10 @@ where
             "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
                 Ok(parsed) => {
                     max_tokens = parsed.config.max_tokens;
-                    DispatchAction::Reply(Response::ok(id, plugin_manifest_json()))
+                    match serialize_rpc_value(&plugin_manifest(), "plugin manifest") {
+                        Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                        Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                    }
                 }
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -51,7 +54,7 @@ where
                 }
             }
 
-            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
+            "shutdown" => DispatchAction::Shutdown(Response::ok(id, Value::Object(Map::new()))),
 
             other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
         }
@@ -60,14 +63,29 @@ where
     .context("failed to serve NDJSON-RPC loop")
 }
 
-fn plugin_manifest_json() -> Value {
-    json!({
-        "name": PLUGIN_NAME,
-        "version": env!("CARGO_PKG_VERSION"),
-        "tools": [],
-        "commands": [],
-        "compaction": true
-    })
+fn plugin_manifest() -> PluginManifest {
+    PluginManifest {
+        name: PLUGIN_NAME.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol_version: Some(PROTOCOL_VERSION),
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities::default(),
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: true,
+    }
+}
+
+fn serialize_rpc_value<T: serde::Serialize>(
+    value: &T,
+    label: &str,
+) -> std::result::Result<Value, RpcError> {
+    serde_json::to_value(value)
+        .map_err(|err| RpcError::internal_error(format!("failed to serialize {label}: {err}")))
 }
 
 async fn handle_compaction<R, W>(
@@ -85,10 +103,23 @@ where
         RpcError::invalid_params(format!("invalid compaction/compact params: {err}"))
     })?;
 
+    if compact.messages.is_empty()
+        && compact
+            .previous_summary
+            .as_deref()
+            .is_none_or(|s| s.trim().is_empty())
+    {
+        return Err(RpcError::invalid_params(
+            "compaction/compact requires at least one message or a non-empty previous_summary",
+        ));
+    }
+
     let is_incremental = compact.previous_summary.is_some();
+    let trusted = compact.trusted == Some(true);
     let model = (!compact.model.is_empty()).then_some(compact.model.as_str());
     let system = resolve_compaction_prompt(
         compact.cwd.as_deref(),
+        trusted,
         model,
         compact.prompt_file.as_deref(),
         compact.prompt_override.as_deref(),
@@ -97,6 +128,7 @@ where
     )?;
     let prompt = format_transcript(
         &compact.messages,
+        compact.previous_summary.as_deref(),
         compact.focus.as_deref(),
         compact.hook_guidance.as_deref(),
     );
@@ -119,20 +151,25 @@ where
     )
     .await?;
 
-    let trimmed = completed.content.trim();
-    if trimmed.is_empty() {
-        return Ok(json!({ "summary": "" }));
+    let body = sanitize_model_summary(&completed.content);
+    if body.is_empty() {
+        return serialize_rpc_value(
+            &CompactionRpcResult {
+                summary: String::new(),
+            },
+            "compaction result",
+        );
     }
 
     let files = extract_files(&compact.messages, compact.previous_summary.as_deref());
     let summary = wrap_summary(
-        trimmed,
+        &body,
         &files,
         compact.active_skills.as_deref(),
         compact.subagent_outputs.as_deref(),
     );
 
-    Ok(json!({ "summary": summary }))
+    serialize_rpc_value(&CompactionRpcResult { summary }, "compaction result")
 }
 
 async fn request_host_complete<R, W>(
@@ -146,9 +183,7 @@ where
     W: AsyncWrite + Unpin,
 {
     let req_id = Value::from(format!("compaction-{callback_id}"));
-    let params_val = serde_json::to_value(params).map_err(|err| {
-        RpcError::internal_error(format!("failed to serialize host/complete params: {err}"))
-    })?;
+    let params_val = serialize_rpc_value(&params, "host/complete params")?;
     let host_req = Request::new(req_id.clone(), HOST_METHOD_COMPLETE, params_val);
 
     write_message(writer, &host_req)
