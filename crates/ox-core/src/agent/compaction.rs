@@ -19,9 +19,10 @@ use crate::compaction::{
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
+use crate::retry::exponential_backoff;
 use crate::session::{SessionError, SessionStore};
 
-const MAX_RETRY_BACKOFF_SHIFT: u32 = 2;
+const MAX_RETRY_BACKOFF: Duration = Duration::from_secs(4);
 
 /// Per-run high-water circuit breaker preventing repeated automatic compaction attempts when usage
 /// remains at or above the threshold after compaction or after exhausted retry attempts.
@@ -177,7 +178,8 @@ impl LoopState {
 
                 Err(err) => {
                     if attempt < max_attempts {
-                        let delay = retry_backoff_delay(attempt);
+                        let backoff_index = usize::try_from(attempt - 1).unwrap_or(usize::MAX);
+                        let delay = exponential_backoff(backoff_index).min(MAX_RETRY_BACKOFF);
                         tracing::warn!(
                             attempt,
                             max_attempts,
@@ -260,11 +262,6 @@ async fn run_compaction_cancellable(
     } else {
         Some(run_compaction(runtime, config, messages, trigger, focus).await)
     }
-}
-
-fn retry_backoff_delay(attempt: u32) -> Duration {
-    let shift = attempt.saturating_sub(1).min(MAX_RETRY_BACKOFF_SHIFT);
-    Duration::from_secs(1u64 << shift)
 }
 
 async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
