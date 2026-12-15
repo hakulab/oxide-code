@@ -4,6 +4,54 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.5] - 2026-12-15
+
+### Highlights
+
+- Background execution unifies one-shot subagents, persistent teammates, and plugin background tasks (`bash` with `run_in_background`, `bash_output`, and `bash_stop`) in a bottom background task strip with a fullscreen preview for live output, cancellation, and inline follow-up messages.
+- Interactive chat now enters the TUI immediately while plugins and MCP servers start concurrently in the background, queuing early prompts for automatic dispatch and surfacing startup, restart, and sub-service health through a unified clickable `NoticeBar` and live `/plugin` status overlay.
+- `ox-plugin-tools` adds read-only `glob` and `grep` search tools alongside fail-closed `ToolSpec.read_only` filtering, while `ox-plugin-stats` takes ownership of usage and tool telemetry in `stats.db` via `TurnEnd` and `PostToolUse` hooks (removing host-owned `state.db`).
+- `ox acp` hardens its protocol and permission model with spec-aligned `initialize` responses, bidirectional `session/request_permission` prompts, bounded cancellation drains, decoded base64 attachment size checks, and per-session `prompt/sections` refresh.
+
+### Breaking changes
+
+- _(stats)_ Remove host-owned `state.db` and `OX_STATE_DB` / `state_db_path` plugin plumbing, move usage and tool telemetry into `ox-plugin-stats` (`$XDG_STATE_HOME/ox/stats.db`, overridden by `config.db_path` or `OX_STATS_DB`) via `TurnEnd` and `PostToolUse` hooks, store TUI hints in `$XDG_STATE_HOME/ox/tui-hints.json`, and rename `ox doctor --state-db` to `--stats-db` ([#1591](https://github.com/hakulab/oxide-code/pull/1591))
+- _(compaction)_ Remove `[compaction].mode` (`auto`, `confirm`, `manual`), the compaction confirmation overlay, and the 3-turn auto-compaction cooldown in favor of `[compaction].enabled`, `[compaction].max_attempts` (default `3`), and retryable automatic compaction with a high-water circuit breaker, and give `ox-core` sole ownership of the `<compaction-summary>` envelope while removing `active_skills` and `subagent_outputs` from `compaction/compact` RPC parameters ([#1562](https://github.com/hakulab/oxide-code/pull/1562), [#1583](https://github.com/hakulab/oxide-code/pull/1583))
+- _(acp)_ Align `ox acp` `initialize` responses with the ACP specification by returning `agentInfo`, `agentCapabilities`, and `authMethods`, replacing the previous non-standard fields ([#1606](https://github.com/hakulab/oxide-code/pull/1606))
+- _(protocol)_ Replace the hardcoded `MUTATING_TOOLS` blacklist with an explicit `read_only` flag on `ToolDefinition` (defaulting to `false` and mapped from MCP `annotations.readOnlyHint`), so read-only subagents and side chats fail closed on tools that do not declare `read_only: true` ([#1567](https://github.com/hakulab/oxide-code/pull/1567))
+
+### Added
+
+- _(tools)_ Add background `bash` execution (`run_in_background`, `description`), `bash_output`, and `bash_stop` to `ox-plugin-tools`, backed by a generic plugin background-task protocol (`capabilities.background_tasks`, `task/started`, `task/output`, `task/finished`, `task/cancel`) with host-attributed tracking, mailbox completion delivery, and clean process-group teardown ([#1577](https://github.com/hakulab/oxide-code/pull/1577), [#1587](https://github.com/hakulab/oxide-code/pull/1587), [#1594](https://github.com/hakulab/oxide-code/pull/1594))
+- _(core)_ Unify one-shot background subagents and persistent peer teammates on `TeamHandle` across `ox chat` and `ox run`, adding `background`, `persistent`, `name`, `description`, and `notify_on_complete` arguments to `invoke_subagent` with mailbox completion delivery and child session persistence ([#1565](https://github.com/hakulab/oxide-code/pull/1565), [#1568](https://github.com/hakulab/oxide-code/pull/1568))
+- _(tui)_ Move the unified background task strip below the composer for both subagents and plugin tasks with configurable `[tui.tasks].segments`, live elapsed time, model display names, keyboard (`↓`, `←/→`, `k`, `x`) and mouse selection, and a fullscreen task preview (`Enter` or click) supporting output scrolling, `Ctrl+O` tool expansion, `k` cancellation, and `m` inline subagent follow-up messaging ([#1570](https://github.com/hakulab/oxide-code/pull/1570), [#1572](https://github.com/hakulab/oxide-code/pull/1572), [#1603](https://github.com/hakulab/oxide-code/pull/1603))
+- _(tui)_ Enter interactive chat immediately while plugins start concurrently in the background, queuing prompts submitted during startup or non-blocking `/plugin reload` for automatic dispatch with `Esc` cancellation ([#1608](https://github.com/hakulab/oxide-code/pull/1608))
+- _(tui)_ Add a unified `NoticeCenter` and clickable `NoticeBar` below the input box for plugin loading, restart attempts, degraded or failed sub-services, unavailable plugins, quit confirmation, and clipboard copy feedback, paired with the live `/plugin` status overlay (`r` to reload in place) ([#1561](https://github.com/hakulab/oxide-code/pull/1561), [#1607](https://github.com/hakulab/oxide-code/pull/1607), [#1609](https://github.com/hakulab/oxide-code/pull/1609), [#1612](https://github.com/hakulab/oxide-code/pull/1612))
+- _(tools)_ Add read-only `glob` and `grep` search tools to `ox-plugin-tools` with `.gitignore` awareness, regex and literal modes, context lines, binary file skipping, output bounds, and `ToolDisplay` rendering ([#1578](https://github.com/hakulab/oxide-code/pull/1578))
+- _(acp)_ Add bidirectional `session/request_permission` prompts (`allow_once` / `reject_once`, fail-closed), `session/cancel` and `$/cancelRequest` handling with a bounded cancel drain, per-session `prompt/sections` refresh, rich `tool_call` / `tool_call_update` payloads, and capability-gated compaction updates to `ox acp` ([#1606](https://github.com/hakulab/oxide-code/pull/1606))
+- _(protocol)_ Forward the workspace `trusted` flag on `tool/call`, `command/invoke`, `hook/invoke`, and `compaction/compact` RPC requests so plugins can enforce untrusted-workspace isolation across every capability surface ([#1558](https://github.com/hakulab/oxide-code/pull/1558), [#1571](https://github.com/hakulab/oxide-code/pull/1571))
+
+### Changed
+
+- _(mcp)_ Connect configured MCP servers concurrently with per-server `startup_timeout_ms` bounds, isolate individual server failures in `PluginManifest.services` (`ready`, `degraded`, `failed`) so healthy servers stay active, and spawn enabled workspace plugins in parallel ([#1592](https://github.com/hakulab/oxide-code/pull/1592))
+- _(tui)_ Unify confirmation and permission overlays with wrapping action buttons and share full text-cursor editing and list navigation across `Select` and `Palette` overlays ([#1588](https://github.com/hakulab/oxide-code/pull/1588))
+- _(core)_ Unify provider HTTP header precedence (`credential.headers` > `credential.token` > `extra_headers` > wire defaults) with case-insensitive replacement so dynamic `auth_command` headers override conflicting static `extra_headers` without duplicating headers ([#1559](https://github.com/hakulab/oxide-code/pull/1559), [#1569](https://github.com/hakulab/oxide-code/pull/1569))
+
+### Fixed
+
+- _(core)_ Prevent fail-open hooks from short-circuiting downstream hooks, decode `text/*` base64 attachments into text blocks across all provider wires, propagate parent cancellation to foreground subagents, and preserve `spec.profile` when `invoke_subagent` overrides the model ([#1582](https://github.com/hakulab/oxide-code/pull/1582), [#1610](https://github.com/hakulab/oxide-code/pull/1610))
+- _(core)_ Restrict `read_only` subagents and side chats from invoking `invoke_subagent` and `send_message`, sync peer registry metadata on `/resume` and `/fork`, preserve unread mailbox messages across turn errors or cancellations, and track auto-compaction boundaries in persistent spawns ([#1560](https://github.com/hakulab/oxide-code/pull/1560))
+- _(compaction)_ Prevent double `<compaction-summary>` wrapping and duplicated XML metadata blocks, gate project `.ox/prompts/compact.md` loading on workspace trust, budget serialized tool arguments and results fairly during summarization, and exclude failed tool calls from `<modified-files>` and `<read-files>` ([#1558](https://github.com/hakulab/oxide-code/pull/1558))
+- _(acp)_ Enforce `attachment_max_bytes` against decoded base64 sizes for inline `image`, `audio`, and `resource.blob` blocks, and ignore stray late JSON-RPC response frames outside active prompts without emitting `-32700` parse errors ([#1611](https://github.com/hakulab/oxide-code/pull/1611), [#1614](https://github.com/hakulab/oxide-code/pull/1614))
+- _(cli)_ Align `ox doctor -c` model catalog lookup with runtime XDG paths, include `models` and `guard` in the interactive workspace trust prompt, terminate timed-out `ox-plugin-statusline` segment command process groups cleanly, and unlock `flock` explicitly before dropping `SocketGuard` to avoid macOS `posix_spawn` lock retention ([#1605](https://github.com/hakulab/oxide-code/pull/1605), [#1611](https://github.com/hakulab/oxide-code/pull/1611))
+- _(tui)_ Preserve an active tool permission overlay across fullscreen plugin view opens, persist cursor offsets in task-preview drafts and `/resume` search or rename inputs, and eliminate dual-focus states between the composer, side chat, and task strip ([#1612](https://github.com/hakulab/oxide-code/pull/1612), [#1614](https://github.com/hakulab/oxide-code/pull/1614))
+
+### Dependencies
+
+- _(deps)_ Update `walkdir` to `3` ([#1589](https://github.com/hakulab/oxide-code/pull/1589))
+
+[0.2.0-alpha.5]: https://github.com/hakulab/oxide-code/compare/v0.2.0-alpha.4...v0.2.0-alpha.5
+
 ## [0.2.0-alpha.4] - 2026-12-15
 
 ### Highlights
