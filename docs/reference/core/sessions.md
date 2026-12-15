@@ -100,7 +100,7 @@ Forking creates a new independent session from an existing parent session withou
 Compaction records in the `compactions` table partition a session's messages into chronological epochs without deleting earlier messages.
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph E1["Epoch 1"]
     direction LR
     M0["seq 0..=2"]
@@ -113,12 +113,12 @@ flowchart LR
     direction LR
     C2["Compaction 2"] --> M5["seq 5..=6"]
   end
-  M0 --> C1
-  M3 --> C2
   subgraph Fork["Forked Session (forked_from_seq 4)"]
     direction LR
     F0["Copied seq 0..=4"] --> F5["seq 5.."]
   end
+  M0 --> C1
+  M3 --> C2
   M3 -. "/fork" .-> F0
 ```
 

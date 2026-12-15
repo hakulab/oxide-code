@@ -21,15 +21,15 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 | Document        | Topic                                                                  |
 | --------------- | ---------------------------------------------------------------------- |
-| [CLI]           | Shipped subcommands, flags, and SQLite session storage                 |
 | [Configuration] | `config.toml` layering, `package_roots`, providers, and model bindings |
+| [CLI]           | Shipped subcommands, flags, and SQLite session storage                 |
 | [Models]        | Data-driven model catalog TOML schema and tier profiles                |
-| [Sessions]      | SQLite session schema, `seq` invariants, and rewind semantics          |
-| [Compaction]    | Automatic and manual compaction, preservation, and session boundaries  |
-| [Steering]      | Mid-stream steering channel, injection points, and persistence         |
 | [System Prompt] | Named system prompt sections and declarative Markdown overrides        |
+| [Sessions]      | SQLite session schema, `seq` invariants, and rewind semantics          |
 | [Permissions]   | Unified tool permission gate, approval overlay, and sandbox invariants |
 | [Trust]         | Project root trust store (`trusted.toml`) and extension gating         |
+| [Compaction]    | Automatic and manual compaction, preservation, and session boundaries  |
+| [Steering]      | Mid-stream steering channel, injection points, and persistence         |
 | [Performance]   | Measured binary footprint, startup latency, RSS, and hot-path benches  |
 
 ### TUI Reference
