@@ -411,14 +411,25 @@ fn record_scene_4_summary_and_command(
         candidates: command_trigger_candidates(),
         selected: 0,
     }));
-    recorder.capture(app, 1400);
+    recorder.capture(app, 600);
 
-    // Accept `/stats` from the completion popup.
+    // Move selection to `/stats:stats`.
+    app.set_active_trigger(Some(ActiveTrigger {
+        prefix: '/',
+        start_byte: 0,
+        end_byte: 2,
+        query: "s".to_owned(),
+        candidates: command_trigger_candidates(),
+        selected: 1,
+    }));
+    recorder.capture(app, 1000);
+
+    // Accept `/stats:stats` from the completion popup.
     app.set_active_trigger(None);
-    app.set_input("/stats".to_owned());
+    app.set_input("/stats:stats".to_owned());
     recorder.capture(app, 750);
 
-    // Execute `/stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
+    // Execute `/stats:stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
     recorder.capture(app, 4200);
@@ -489,22 +500,28 @@ fn file_trigger_candidates() -> Vec<TriggerCandidate> {
 fn command_trigger_candidates() -> Vec<TriggerCandidate> {
     vec![
         TriggerCandidate {
-            label: "/stats".to_owned(),
-            insert_text: "/stats".to_owned(),
+            label: "side".to_owned(),
+            insert_text: "/side".to_owned(),
+            description: "Open, list, or close the concurrent side-chat pane".to_owned(),
+            source_tag: "[cmd]",
+        },
+        TriggerCandidate {
+            label: "stats:stats".to_owned(),
+            insert_text: "/stats:stats".to_owned(),
             description: "Show usage analytics, model and tool breakdowns, and session context"
                 .to_owned(),
             source_tag: "[cmd]",
         },
         TriggerCandidate {
-            label: "/resume".to_owned(),
-            insert_text: "/resume".to_owned(),
-            description: "Resume another session (or open searchable session picker)".to_owned(),
+            label: "clear-screen".to_owned(),
+            insert_text: "/clear-screen".to_owned(),
+            description: "Redraw screen and hide earlier turns (keeps history)".to_owned(),
             source_tag: "[cmd]",
         },
         TriggerCandidate {
-            label: "/clear-screen".to_owned(),
-            insert_text: "/clear-screen".to_owned(),
-            description: "Redraw screen and hide earlier turns (keeps history)".to_owned(),
+            label: "resume".to_owned(),
+            insert_text: "/resume".to_owned(),
+            description: "Resume another session (or open searchable session picker)".to_owned(),
             source_tag: "[cmd]",
         },
     ]
