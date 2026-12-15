@@ -50,7 +50,7 @@ command = ["my-statusline", "--compact"]
     "used_tokens": 12000,
     "window_size": 1048576 // null when unknown
   },
-  "status": "idle", // "idle", "thinking", "streaming", or "tool:<name>"
+  "status": "idle", // "idle", "thinking", "streaming", "compacting", or "tool:<name>"
   "width": 104,
   "glyphs": {
     "status_separator": " · ",
@@ -58,6 +58,7 @@ command = ["my-statusline", "--compact"]
     "nerd": true
   },
   "theme": {
+    // Representative subset of ThemeInput slots
     "status_bar": { "fg": "#cdd6f4", "bg": "#313244" },
     "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true }
   },

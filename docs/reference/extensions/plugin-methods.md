@@ -190,8 +190,9 @@ Request:
   "params": {
     "event": "PreToolUse",
     "cwd": "/workspace",
-    // Event-specific (omitted when absent)
+    // Optional (omitted when unset)
     "session_id": "session-1",
+    // Event-specific (omitted when absent)
     "tool_name": "bash",
     "tool_input": {
       "command": "ls"

@@ -89,8 +89,9 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 {
   "event": "PreToolUse",
   "cwd": "/workspace",
-  // Event-specific (omitted when absent)
+  // Optional (omitted when unset)
   "session_id": "session-1",
+  // Event-specific (omitted when absent)
   "tool_name": "bash",
   "tool_input": { "command": "ls -la" }
 }
