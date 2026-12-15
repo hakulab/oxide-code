@@ -69,12 +69,7 @@ struct FixedPermissionHandler(PermissionDecision);
 
 #[async_trait]
 impl PermissionHandler for FixedPermissionHandler {
-    async fn check(
-        &self,
-        _tool_name: &str,
-        _arguments: &Value,
-        _reason: Option<&str>,
-    ) -> PermissionDecision {
+    async fn check(&self, _request: &super::PermissionRequest<'_>) -> PermissionDecision {
         self.0
     }
 }

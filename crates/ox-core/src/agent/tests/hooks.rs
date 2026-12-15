@@ -1043,12 +1043,7 @@ struct CountingPermissionHandler(Arc<AtomicUsize>);
 
 #[async_trait::async_trait]
 impl super::super::PermissionHandler for CountingPermissionHandler {
-    async fn check(
-        &self,
-        _tool_name: &str,
-        _arguments: &serde_json::Value,
-        _reason: Option<&str>,
-    ) -> PermissionDecision {
+    async fn check(&self, _request: &super::super::PermissionRequest<'_>) -> PermissionDecision {
         self.0.fetch_add(1, Ordering::SeqCst);
         PermissionDecision::Allow
     }

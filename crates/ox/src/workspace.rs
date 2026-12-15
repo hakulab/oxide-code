@@ -27,12 +27,12 @@ use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
 use self::plugins::{
-    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver,
-    collect_plugin_prompt_sections, spawn_plugins_and_hooks, spawn_plugins_best_effort,
+    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver, spawn_plugins_and_hooks,
+    spawn_plugins_best_effort,
 };
 pub(crate) use self::plugins::{
-    SubagentWiring, build_tool_registry, fold_configured_plugins, resolve_effective_plugins,
-    resolve_official_plugin_binary, shutdown_plugins,
+    SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, fold_configured_plugins,
+    resolve_effective_plugins, resolve_official_plugin_binary, shutdown_plugins,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
@@ -209,6 +209,7 @@ impl WorkspaceRuntime {
             tools,
             inputs.skills,
             &plugins,
+            plugins.prompt_sections.clone(),
         );
         agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
         if let Some(handler) = inputs.permission_handler {
@@ -303,6 +304,10 @@ impl WorkspaceRuntime {
         (clients, failed)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "keeps explicit per-session overrides (workdir, trust, prompt_sections) separate from shared WorkspacePlugins"
+    )]
     pub(crate) fn build_agent(
         &self,
         workdir: PathBuf,
@@ -311,6 +316,7 @@ impl WorkspaceRuntime {
         tools: Arc<ToolRegistry>,
         skills: Arc<SkillRegistry>,
         plugins: &WorkspacePlugins,
+        prompt_sections: Vec<PromptSection>,
     ) -> Agent {
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
@@ -320,7 +326,7 @@ impl WorkspaceRuntime {
                 instruction_files: self.runtime.extensions.instruction_files.clone(),
                 explicit_system: agent_cfg.system.clone(),
                 skills: Arc::clone(&skills),
-                plugin_sections: plugins.prompt_sections.clone(),
+                plugin_sections: prompt_sections,
                 prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             });
         agent_cfg.system = system;

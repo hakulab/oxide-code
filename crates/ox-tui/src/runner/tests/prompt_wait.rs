@@ -469,13 +469,9 @@ async fn run_loop_exit_denies_pending_permission_request() {
     let (handler, permission_rx) = permission_channel();
     let mut app = test_app().with_permission_receiver(permission_rx);
     let check_handle = tokio::spawn(async move {
-        ox_core::agent::PermissionHandler::check(
-            handler.as_ref(),
-            "bash",
-            &json!({ "command": "ls" }),
-            None,
-        )
-        .await
+        let args = json!({ "command": "ls" });
+        let req = ox_core::agent::PermissionRequest::new("bash", &args);
+        ox_core::agent::PermissionHandler::check(handler.as_ref(), &req).await
     });
     let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
     let mut events = Box::pin(stream::iter(vec![
@@ -583,13 +579,9 @@ async fn permission_request_queues_behind_open_overlay_and_promotes_on_dismiss()
     app.open_palette();
 
     let check_handle = tokio::spawn(async move {
-        ox_core::agent::PermissionHandler::check(
-            handler.as_ref(),
-            "bash",
-            &json!({ "command": "echo hi" }),
-            Some("check"),
-        )
-        .await
+        let args = json!({ "command": "echo hi" });
+        let req = ox_core::agent::PermissionRequest::new("bash", &args).with_reason(Some("check"));
+        ox_core::agent::PermissionHandler::check(handler.as_ref(), &req).await
     });
     let req = tokio::time::timeout(Duration::from_secs(1), permission_rx.recv())
         .await
@@ -624,26 +616,20 @@ async fn queued_permission_requests_fire_prompt_wait_once_each() {
 
     let h1 = Arc::clone(&handler);
     let check1 = tokio::spawn(async move {
-        ox_core::agent::PermissionHandler::check(
-            h1.as_ref(),
-            "bash",
-            &json!({ "command": "first" }),
-            Some("first reason"),
-        )
-        .await
+        let args = json!({ "command": "first" });
+        let req =
+            ox_core::agent::PermissionRequest::new("bash", &args).with_reason(Some("first reason"));
+        ox_core::agent::PermissionHandler::check(h1.as_ref(), &req).await
     });
     while permission_rx.is_empty() {
         tokio::task::yield_now().await;
     }
 
     let check2 = tokio::spawn(async move {
-        ox_core::agent::PermissionHandler::check(
-            handler.as_ref(),
-            "write",
-            &json!({ "path": "second.txt" }),
-            Some("second reason"),
-        )
-        .await
+        let args = json!({ "path": "second.txt" });
+        let req = ox_core::agent::PermissionRequest::new("write", &args)
+            .with_reason(Some("second reason"));
+        ox_core::agent::PermissionHandler::check(handler.as_ref(), &req).await
     });
     while permission_rx.len() < 2 {
         tokio::task::yield_now().await;

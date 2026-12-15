@@ -3,14 +3,27 @@
 //! Speaks newline-delimited JSON-RPC 2.0 over stdio and bridges ACP sessions onto
 //! [`ox_core::agent::Agent`].
 
+mod permissions;
 mod prompt;
 mod server;
 
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::Result;
-use ox_core::agent::Agent;
+use ox_core::agent::{Agent, PermissionHandler};
 use tokio::io::{AsyncRead, AsyncWrite};
+
+/// Inputs supplied to the `session/new` factory callback.
+pub struct AcpSessionRequest {
+    /// Newly allocated ACP session identifier.
+    pub session_id: String,
+    /// Optional working directory override supplied by the ACP client.
+    pub cwd: Option<PathBuf>,
+    /// Permission handler bridging tool approval requests back over ACP stdio.
+    pub permission_handler: Arc<dyn PermissionHandler>,
+}
 
 /// Cached per-session [`Agent`] and optional pre-prompt activation callback.
 pub struct AcpSession {
@@ -55,10 +68,11 @@ impl AcpSession {
 /// Runs the ACP JSON-RPC 2.0 server on process stdin and stdout.
 ///
 /// The `factory` closure builds an [`AcpSession`] once per `session/new` request, receiving the
-/// session's optional working directory override.
-pub async fn run_stdio<F>(attachment_max_bytes: usize, factory: F) -> Result<()>
+/// allocated session identifier, optional working directory override, and ACP permission handler.
+pub async fn run_stdio<F, Fut>(attachment_max_bytes: usize, factory: F) -> Result<()>
 where
-    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
+    F: FnMut(AcpSessionRequest) -> Fut,
+    Fut: Future<Output = Result<AcpSession>>,
 {
     serve_stdio(
         tokio::io::stdin(),
@@ -71,9 +85,10 @@ where
 
 /// Runs the ACP JSON-RPC 2.0 server over arbitrary async streams.
 ///
-/// Reads newline-delimited JSON-RPC 2.0 requests from `reader` and writes responses and
-/// `session/update` notifications to `writer` until `shutdown` is received or `reader` reaches EOF.
-pub async fn serve_stdio<R, W, F>(
+/// Reads newline-delimited JSON-RPC 2.0 requests from `reader` and writes responses,
+/// `session/request_permission` requests, and `session/update` notifications to `writer` until
+/// `shutdown` is received or `reader` reaches EOF.
+pub async fn serve_stdio<R, W, F, Fut>(
     reader: R,
     writer: W,
     attachment_max_bytes: usize,
@@ -82,7 +97,8 @@ pub async fn serve_stdio<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
+    F: FnMut(AcpSessionRequest) -> Fut,
+    Fut: Future<Output = Result<AcpSession>>,
 {
     server::serve_stdio(reader, writer, attachment_max_bytes, factory).await
 }

@@ -18,14 +18,20 @@ ox acp --config ~/.config/ox/config.toml -C /path/to/repo
 
 ## Supported Methods
 
-| Method           | Direction | Description                                                              |
-| ---------------- | --------- | ------------------------------------------------------------------------ |
-| `initialize`     | Request   | Returns `protocolVersion`, `serverInfo`, and `capabilities`              |
-| `session/new`    | Request   | Creates a session with an optional `cwd` and returns `{ sessionId }`     |
-| `session/prompt` | Request   | Runs a prompt turn, streams `session/update`, and returns `stopReason`   |
-| `session/cancel` | Request   | Cancels an active prompt turn or acknowledges an idle session            |
-| `shutdown`       | Request   | Acknowledges shutdown and exits the stdio server loop                    |
-| `session/update` | Notify    | Streams `agent_message_chunk`, `agent_thought_chunk`, and tool lifecycle |
+| Method                                 | Direction       | Description                                                                           |
+| -------------------------------------- | --------------- | ------------------------------------------------------------------------------------- |
+| `initialize`                           | Client → Server | Returns `protocolVersion`, `agentInfo`, `agentCapabilities`, and `authMethods`        |
+| `session/new`                          | Client → Server | Creates a session with an optional `cwd` and returns `{ sessionId }`                  |
+| `session/prompt`                       | Client → Server | Runs a prompt turn, streams `session/update`, and returns `stopReason`                |
+| `session/cancel`                       | Client → Server | Cancels an active prompt turn or acknowledges an idle session                         |
+| `$/cancel_request` / `$/cancelRequest` | Client → Server | Cancels an active prompt matching `params.requestId` or `params.id` (no-op when idle) |
+| `shutdown`                             | Client → Server | Acknowledges shutdown and exits the stdio server loop                                 |
+| `session/request_permission`           | Server → Client | Requests `allow_once` or `reject_once` tool approval from the ACP client              |
+| `session/update`                       | Server → Client | Streams text, reasoning, tool lifecycle, and compaction notifications                 |
+
+## Permissions
+
+When a tool call is not resolved by a `PermissionRequest` hook, `ox acp` sends a `session/request_permission` request to the ACP client with `allow_once` and `reject_once` options. Execution proceeds only when the client selects `allow_once`. Any other response, error, cancellation, or closed channel denies the tool call.
 
 ## Streaming Updates
 
@@ -33,8 +39,9 @@ During `session/prompt`, `ox acp` emits `session/update` notifications:
 
 - `agent_message_chunk`: incremental assistant text (`content.type = "text"`).
 - `agent_thought_chunk`: incremental reasoning text (`content.type = "text"`).
-- `tool_call`: tool invocation start with `toolCallId`, `title`, `status = "in_progress"`, and `rawInput`.
-- `tool_call_update`: tool completion with `toolCallId`, `title`, `status = "completed"` or `"failed"`, and `rawOutput`.
+- `tool_call`: tool invocation start with `toolCallId`, `kind`, `title`, `name`, `status = "in_progress"`, and `rawInput`.
+- `tool_call_update`: tool completion with `toolCallId`, `title`, `status = "completed"` or `"failed"`, `content` (when non-empty), and `rawOutput`.
+- `compaction_update` and `notice`: emitted when the client advertises `clientCapabilities.session.compaction` or `clientCapabilities.session.notices` during `initialize`. Clients that do not advertise these capabilities receive concise `[compaction]` `agent_thought_chunk` updates instead.
 
 ## Stop Reasons
 
@@ -43,7 +50,7 @@ During `session/prompt`, `ox acp` emits `session/update` notifications:
 - `end_turn`: model finished the turn normally.
 - `max_tokens`: model hit the configured output token limit.
 - `max_turn_requests`: agent reached `--max-turns`.
-- `cancelled`: cancelled by `session/cancel` or client EOF.
+- `cancelled`: cancelled by `session/cancel`, `$/cancel_request`, `$/cancelRequest`, `shutdown`, or client EOF.
 
 [Provider]: ../core/cli.md#provider-flags
 [Workspace]: ../core/cli.md#workspace-flags

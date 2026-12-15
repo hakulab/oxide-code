@@ -21,6 +21,67 @@ pub struct PermissionGateContext<'a> {
     pub handler: Option<&'a dyn PermissionHandler>,
 }
 
+/// Structured permission request passed to [`evaluate_tool_permission`],
+/// [`evaluate_permission_request`], and [`PermissionHandler::check`].
+#[derive(Debug, Clone)]
+pub struct PermissionRequest<'a> {
+    /// Name of the tool requesting permission.
+    pub tool_name: &'a str,
+    /// JSON arguments passed to the tool.
+    pub arguments: &'a Value,
+    /// Optional human-readable reason for the permission check.
+    pub reason: Option<&'a str>,
+    /// Optional tool call identifier associated with this invocation.
+    pub tool_call_id: Option<&'a str>,
+    /// Optional concise single-line summary extracted from the tool arguments.
+    pub summary: Option<&'a str>,
+    /// Whether the tool is declared read-only, when known.
+    pub read_only: Option<bool>,
+}
+
+impl<'a> PermissionRequest<'a> {
+    /// Creates a [`PermissionRequest`] for `tool_name` and `arguments`.
+    #[must_use]
+    pub const fn new(tool_name: &'a str, arguments: &'a Value) -> Self {
+        Self {
+            tool_name,
+            arguments,
+            reason: None,
+            tool_call_id: None,
+            summary: None,
+            read_only: None,
+        }
+    }
+
+    /// Attaches an optional human-readable reason.
+    #[must_use]
+    pub const fn with_reason(mut self, reason: Option<&'a str>) -> Self {
+        self.reason = reason;
+        self
+    }
+
+    /// Attaches an optional tool call identifier.
+    #[must_use]
+    pub const fn with_tool_call_id(mut self, tool_call_id: Option<&'a str>) -> Self {
+        self.tool_call_id = tool_call_id;
+        self
+    }
+
+    /// Attaches an optional concise single-line summary.
+    #[must_use]
+    pub const fn with_summary(mut self, summary: Option<&'a str>) -> Self {
+        self.summary = summary;
+        self
+    }
+
+    /// Attaches whether the tool is declared read-only.
+    #[must_use]
+    pub const fn with_read_only(mut self, read_only: Option<bool>) -> Self {
+        self.read_only = read_only;
+        self
+    }
+}
+
 /// Result returned by [`evaluate_tool_permission`] and [`evaluate_permission_request`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PermissionCheckOutcome {
@@ -30,7 +91,7 @@ pub struct PermissionCheckOutcome {
     pub reason: Option<String>,
 }
 
-/// Evaluates whether `tool_name` with `arguments` may execute.
+/// Evaluates whether `request` may execute.
 ///
 /// Precedence:
 /// 1. `PermissionRequest` hooks (`Allow` allows, `Deny` blocks, `Ask` delegates to handler).
@@ -38,11 +99,9 @@ pub struct PermissionCheckOutcome {
 /// 3. Fallback [`PermissionHandler`], or [`PermissionDecision::Ask`] (fail-closed) if absent.
 pub async fn evaluate_tool_permission(
     ctx: &PermissionGateContext<'_>,
-    tool_name: &str,
-    arguments: &Value,
-    reason: Option<&str>,
+    request: &PermissionRequest<'_>,
 ) -> PermissionCheckOutcome {
-    evaluate_permission_inner(ctx, tool_name, arguments, reason, true).await
+    evaluate_permission_inner(ctx, request, true).await
 }
 
 /// Evaluates an explicit `host/ask_permission` request from a plugin.
@@ -51,11 +110,9 @@ pub async fn evaluate_tool_permission(
 /// handler (or returns [`PermissionDecision::Ask`] when none is attached).
 pub async fn evaluate_permission_request(
     ctx: &PermissionGateContext<'_>,
-    tool_name: &str,
-    arguments: &Value,
-    reason: Option<&str>,
+    request: &PermissionRequest<'_>,
 ) -> PermissionCheckOutcome {
-    evaluate_permission_inner(ctx, tool_name, arguments, reason, false).await
+    evaluate_permission_inner(ctx, request, false).await
 }
 
 /// Formats a consistent error message when a tool invocation is blocked by the permission gate.
@@ -72,9 +129,7 @@ pub fn format_permission_denied(decision: PermissionDecision, reason: Option<&st
 
 async fn evaluate_permission_inner(
     ctx: &PermissionGateContext<'_>,
-    tool_name: &str,
-    arguments: &Value,
-    reason: Option<&str>,
+    request: &PermissionRequest<'_>,
     allow_when_unspecified: bool,
 ) -> PermissionCheckOutcome {
     let hook_outcome = if ctx.hooks.is_empty() {
@@ -82,9 +137,9 @@ async fn evaluate_permission_inner(
     } else {
         let perm_input = HookInput::permission_request(
             ctx.cwd,
-            tool_name,
-            arguments.clone(),
-            reason.map(str::to_owned),
+            request.tool_name,
+            request.arguments.clone(),
+            request.reason.map(str::to_owned),
         )
         .with_trusted(ctx.trusted)
         .with_session_id(ctx.session_id.map(str::to_owned));
@@ -124,10 +179,14 @@ async fn evaluate_permission_inner(
         };
     }
 
-    let effective_reason = hook_reason.as_deref().or(reason);
+    let effective_reason = hook_reason.as_deref().or(request.reason);
     match ctx.handler {
         Some(handler) => {
-            let decision = handler.check(tool_name, arguments, effective_reason).await;
+            let effective_request = PermissionRequest {
+                reason: effective_reason,
+                ..*request
+            };
+            let decision = handler.check(&effective_request).await;
             PermissionCheckOutcome {
                 decision,
                 reason: None,
@@ -146,10 +205,13 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use async_trait::async_trait;
-    use serde_json::{Value, json};
+    use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{PermissionGateContext, evaluate_permission_request, evaluate_tool_permission};
+    use super::{
+        PermissionGateContext, PermissionRequest, evaluate_permission_request,
+        evaluate_tool_permission,
+    };
     use crate::agent::PermissionHandler;
     use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 
@@ -157,6 +219,7 @@ mod tests {
     async fn evaluate_tool_permission_follows_three_step_precedence() {
         let dir = TempDir::new().expect("create temp dir");
         let args = json!({ "command": "cargo test" });
+        let req = PermissionRequest::new("bash", &args);
         let interactive_handler = CountingHandler {
             decision: PermissionDecision::Allow,
             handles_unspecified: false,
@@ -171,7 +234,7 @@ mod tests {
             hooks: &allow_hooks,
             handler: Some(&interactive_handler),
         };
-        let allowed = evaluate_tool_permission(&allow_ctx, "bash", &args, None).await;
+        let allowed = evaluate_tool_permission(&allow_ctx, &req).await;
         assert_eq!(allowed.decision, PermissionDecision::Allow);
         assert_eq!(allowed.reason.as_deref(), Some("approved by policy"));
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 0);
@@ -184,7 +247,7 @@ mod tests {
             hooks: &deny_hooks,
             handler: Some(&interactive_handler),
         };
-        let denied = evaluate_tool_permission(&deny_ctx, "bash", &args, None).await;
+        let denied = evaluate_tool_permission(&deny_ctx, &req).await;
         assert_eq!(denied.decision, PermissionDecision::Deny);
         assert_eq!(denied.reason.as_deref(), Some("forbidden by policy"));
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 0);
@@ -197,7 +260,7 @@ mod tests {
             hooks: &empty_hooks,
             handler: Some(&interactive_handler),
         };
-        let passthrough = evaluate_tool_permission(&passthrough_ctx, "bash", &args, None).await;
+        let passthrough = evaluate_tool_permission(&passthrough_ctx, &req).await;
         assert_eq!(passthrough.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 0);
 
@@ -209,7 +272,7 @@ mod tests {
             hooks: &ask_hooks,
             handler: None,
         };
-        let fail_closed = evaluate_tool_permission(&no_handler_ctx, "bash", &args, None).await;
+        let fail_closed = evaluate_tool_permission(&no_handler_ctx, &req).await;
         assert_eq!(fail_closed.decision, PermissionDecision::Ask);
         assert_eq!(fail_closed.reason.as_deref(), Some("confirm shell"));
 
@@ -220,13 +283,12 @@ mod tests {
             hooks: &ask_hooks,
             handler: Some(&interactive_handler),
         };
-        let prompted = evaluate_tool_permission(&ask_ctx, "bash", &args, None).await;
+        let prompted = evaluate_tool_permission(&ask_ctx, &req).await;
         assert_eq!(prompted.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 1);
 
-        let explicit =
-            evaluate_permission_request(&passthrough_ctx, "bash", &args, Some("plugin check"))
-                .await;
+        let explicit_req = PermissionRequest::new("bash", &args).with_reason(Some("plugin check"));
+        let explicit = evaluate_permission_request(&passthrough_ctx, &explicit_req).await;
         assert_eq!(explicit.decision, PermissionDecision::Allow);
         assert_eq!(interactive_handler.calls.load(Ordering::SeqCst), 2);
     }
@@ -243,12 +305,7 @@ mod tests {
             self.handles_unspecified
         }
 
-        async fn check(
-            &self,
-            _tool_name: &str,
-            _arguments: &Value,
-            _reason: Option<&str>,
-        ) -> PermissionDecision {
+        async fn check(&self, _request: &PermissionRequest<'_>) -> PermissionDecision {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.decision
         }

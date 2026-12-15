@@ -35,6 +35,7 @@ use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
+pub use crate::permissions::PermissionRequest;
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
@@ -237,13 +238,8 @@ pub trait PermissionHandler: Send + Sync {
         true
     }
 
-    /// Decides whether `tool_name` with `arguments` may execute.
-    async fn check(
-        &self,
-        tool_name: &str,
-        arguments: &Value,
-        reason: Option<&str>,
-    ) -> PermissionDecision;
+    /// Decides whether `request` may execute.
+    async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision;
 }
 
 /// Callback invoked after compaction to rebuild the base system prompt.

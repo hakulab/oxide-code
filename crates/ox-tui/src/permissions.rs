@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use ox_core::agent::PermissionHandler;
+use ox_core::agent::{PermissionHandler, PermissionRequest};
 use ox_core::hooks::PermissionDecision;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
@@ -62,20 +62,15 @@ impl PermissionHandler for TuiPermissionHandler {
         false
     }
 
-    async fn check(
-        &self,
-        tool_name: &str,
-        arguments: &Value,
-        reason: Option<&str>,
-    ) -> PermissionDecision {
+    async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
         let (reply_tx, reply_rx) = oneshot::channel();
-        let request = PendingPermissionRequest {
-            tool_name: tool_name.to_owned(),
-            arguments: arguments.clone(),
-            reason: reason.map(str::to_owned),
+        let pending = PendingPermissionRequest {
+            tool_name: request.tool_name.to_owned(),
+            arguments: request.arguments.clone(),
+            reason: request.reason.map(str::to_owned),
             reply_tx,
         };
-        if self.tx.send(request).is_err() {
+        if self.tx.send(pending).is_err() {
             return PermissionDecision::Deny;
         }
         reply_rx.await.unwrap_or(PermissionDecision::Deny)

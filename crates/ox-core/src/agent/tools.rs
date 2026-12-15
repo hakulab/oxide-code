@@ -11,7 +11,7 @@ use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::permissions::{
-    PermissionGateContext, evaluate_tool_permission, format_permission_denied,
+    PermissionGateContext, PermissionRequest, evaluate_tool_permission, format_permission_denied,
 };
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
@@ -78,7 +78,7 @@ pub(super) async fn execute_tools(
                 id: id.clone(),
                 name: name.clone(),
                 arguments: arguments.clone(),
-                summary,
+                summary: summary.clone(),
             })
             .is_err()
         {
@@ -91,7 +91,15 @@ pub(super) async fn execute_tools(
             tokio::select! {
                 biased;
                 () = cancelled_or_pending(state.cancel) => ToolOutput::error(CANCELLED_BY_USER_MESSAGE),
-                output = run_single_tool(ctx, &mut state, &name, &arguments, pre_context) => output,
+                output = run_single_tool(
+                    ctx,
+                    &mut state,
+                    &id,
+                    &name,
+                    &arguments,
+                    summary.as_deref(),
+                    pre_context,
+                ) => output,
             }
         };
 
@@ -202,11 +210,13 @@ async fn run_pre_tool_hooks(
 async fn run_single_tool(
     ctx: &RunContext,
     state: &mut ToolBatchState<'_>,
+    tool_call_id: &str,
     name: &str,
     arguments: &Value,
+    summary: Option<&str>,
     pre_context: Option<String>,
 ) -> ToolOutput {
-    if let Some(out) = check_tool_permission(ctx, name, arguments).await {
+    if let Some(out) = check_tool_permission(ctx, tool_call_id, name, arguments, summary).await {
         return out;
     }
 
@@ -284,8 +294,10 @@ async fn run_single_tool(
 
 async fn check_tool_permission(
     ctx: &RunContext,
+    tool_call_id: &str,
     tool_name: &str,
     arguments: &Value,
+    summary: Option<&str>,
 ) -> Option<ToolOutput> {
     let session_id = ctx.session_id();
     let gate_ctx = PermissionGateContext {
@@ -295,7 +307,19 @@ async fn check_tool_permission(
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
     };
-    let outcome = evaluate_tool_permission(&gate_ctx, tool_name, arguments, None).await;
+    let read_only = if tool_name == LOAD_TOOL_SCHEMAS_NAME {
+        Some(true)
+    } else {
+        ctx.runtime
+            .tools
+            .get(tool_name)
+            .map(|tool| tool.spec().read_only)
+    };
+    let request = PermissionRequest::new(tool_name, arguments)
+        .with_tool_call_id(Some(tool_call_id))
+        .with_summary(summary)
+        .with_read_only(read_only);
+    let outcome = evaluate_tool_permission(&gate_ctx, &request).await;
     match outcome.decision {
         PermissionDecision::Allow => None,
         decision @ (PermissionDecision::Deny | PermissionDecision::Ask) => Some(ToolOutput::error(
