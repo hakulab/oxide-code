@@ -117,9 +117,9 @@ flowchart TD
     direction LR
     F0["Copied seq 0..=4"] --> F5["seq 5.."]
   end
-  M0 --> C1
-  M3 --> C2
-  M3 -. "/fork" .-> F0
+  E1 --> E2
+  E2 --> Cur
+  E2 -. "/fork" .-> Fork
 ```
 
 - `SessionStore::list_session_epochs` derives 1-based `SessionEpoch` entries from `compactions` and `messages`, returning a single current epoch when no compaction records exist or `[Epoch 1, ..., Epoch k, Current]` when compaction boundaries exist.

@@ -11,16 +11,13 @@ Each compaction pass runs through these steps:
 
 ```mermaid
 flowchart TD
-  Trigger["1. Trigger: auto threshold or /compact"] --> Pre["2. Run PreCompact hooks"]
-  Pre --> Cut["3. Find safe user-turn cut point"]
-  Cut --> Rebuild["4. Rebuild active skills, subagent outputs, and prior summary"]
-  Rebuild --> Plugin["5. Dispatch compaction/compact to plugin"]
-  Plugin -->|Success| Wrap["6. Wrap envelope, persist epoch, refresh system prompt"]
-  Plugin -->|"Transient failure (auto)"| Retry{"Retries remaining?"}
+  Prep["1–4. Trigger, PreCompact,<br/>cut point & rebuild"] --> Plugin["5. Dispatch<br/>compaction/compact"]
+  Plugin -->|Success| Wrap["6. Wrap, persist &<br/>refresh prompt"]
+  Plugin -->|"Transient error (auto)"| Retry("Retries left?")
   Retry -->|"Yes (backoff)"| Plugin
-  Retry -->|No| Breaker["Trip high-water breaker: pause auto-compaction"]
-  Wrap --> NextTurn{"Next turn still at threshold?"}
-  NextTurn -->|No| Ready(["Resume normal turns"])
+  Retry -->|No| Breaker["Trip high-water breaker<br/>(pause auto)"]
+  Wrap --> NextTurn("Still at threshold?")
+  NextTurn -->|No| Ready(["Resume turns"])
   NextTurn -->|"Yes (auto)"| Breaker
 ```
 

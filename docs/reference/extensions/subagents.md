@@ -35,20 +35,16 @@ sidebar:
 
 ```mermaid
 flowchart TD
-  Start(["SpawnSpec"]) --> HasModel{"model set?"}
-  HasModel -->|Yes| CheckModels["Look up in [models]"]
-  HasModel -->|No| HasProfile{"profile set?"}
-  HasProfile -->|No| Inherit(["Inherit parent wire, model, and effort"])
-  HasProfile -->|Yes| LookupProfile{"Profile exists?"}
-  LookupProfile -->|No| ErrProfile(["SpawnError::UnknownProfile"])
-  LookupProfile -->|Yes| ProfileModel{"Profile sets model?"}
-  ProfileModel -->|Yes| CheckModels
-  ProfileModel -->|No| InheritProfile(["Inherit parent model with profile defaults"])
-  CheckModels -->|"Found in [models]"| ProviderCheck{"Provider exists?"}
-  CheckModels -->|Not found| RawModel(["Raw wire model ID on parent wire"])
-  ProviderCheck -->|No| ErrProvider(["SpawnError::UnknownProvider"])
-  ProviderCheck -->|Yes| CrossWire(["Get or cache target provider client"])
-  CrossWire --> Clamp(["Apply catalog limits and clamp reasoning_effort"])
+  Start(["SpawnSpec"]) -->|neither| Inherit("Inherit parent wire,<br/>model & effort")
+  Start -->|"profile only"| LookupProfile["Resolve profile"]
+  Start -->|"model set"| CheckModels["Look up in [models]"]
+  LookupProfile -->|Missing| ErrProfile(["SpawnError::UnknownProfile"])
+  LookupProfile -->|Sets model| CheckModels
+  LookupProfile -->|No model| InheritProfile["Parent model +<br/>profile defaults"]
+  CheckModels -->|"Found (ok)"| CrossWire["Get or cache<br/>provider client"]
+  CheckModels -->|"Found (missing provider)"| ErrProvider(["SpawnError::UnknownProvider"])
+  CheckModels -->|Not found| RawModel["Raw wire ID on<br/>parent wire"]
+  CrossWire --> Clamp("Apply catalog limits &<br/>clamp reasoning_effort")
   RawModel --> Clamp
   InheritProfile --> Clamp
 ```
