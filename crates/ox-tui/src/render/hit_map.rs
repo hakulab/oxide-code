@@ -70,6 +70,7 @@ pub(crate) enum HitTarget {
     TranscriptToggleExpand,
     AttachmentChip(usize),
     TaskChip(usize),
+    NoticeBar,
 }
 
 /// A single interactive screen region paired with its [`HitTarget`].

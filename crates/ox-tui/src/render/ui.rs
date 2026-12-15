@@ -30,6 +30,7 @@ use crate::app::{
     format_attachment_label, format_elapsed_compact,
 };
 use crate::input::trigger::ActiveTrigger;
+use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::{render_statusline, statusline_height};
 use crate::render::wrapping::{
@@ -178,7 +179,7 @@ const MAX_PENDING_STEERING_ROWS: usize = 3;
 
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, background
 /// task strip, transient contextual hint, live activity indicator, queued steering strip, and
-/// plugin unavailable badge.
+/// unified notice bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
@@ -188,7 +189,7 @@ enum ResolvedSlot {
     ContextualHint,
     ActivityIndicator,
     PendingSteering,
-    PluginUnavailable,
+    NoticeBar,
 }
 
 struct LayoutPlanInputs<'a> {
@@ -199,7 +200,7 @@ struct LayoutPlanInputs<'a> {
     has_active_hint: bool,
     hint_height: u16,
     show_activity: bool,
-    unavailable_plugins: usize,
+    notice_count: usize,
     pending_steering_rows: u16,
     input_height: u16,
     statusline_height: u16,
@@ -314,11 +315,10 @@ fn render_main_layout(
         overlay_height,
         completion,
         has_tasks: !app.background_tasks().is_empty(),
-        has_active_hint: app.quit_confirm_hint().is_some() || app.active_hint().is_some(),
+        has_active_hint: app.active_hint().is_some(),
         hint_height,
-        show_activity: (app.is_busy() && config.chrome.activity_indicator)
-            || app.active_plugin_restart().is_some(),
-        unavailable_plugins: app.unavailable_plugin_count(),
+        show_activity: app.is_busy() && config.chrome.activity_indicator,
+        notice_count: app.notices().len(),
         pending_steering_rows,
         input_height,
         statusline_height,
@@ -382,8 +382,8 @@ fn render_main_layout(
                 render_pending_steering(&pending_steering, ctx, ascii, frame, area);
             }
 
-            ResolvedSlot::PluginUnavailable => {
-                render_plugin_unavailable_badge(app, ctx, config, ascii, frame, area);
+            ResolvedSlot::NoticeBar => {
+                render_notice_bar(app, ctx, config, ascii, frame, area, hits);
             }
         }
     }
@@ -503,7 +503,6 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let config = inputs.config;
     let needs_transient_hint =
         inputs.has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
-    let show_unavailable = inputs.unavailable_plugins > 0;
     let transient = [
         (inputs.overlay_height.is_some(), ResolvedSlot::Overlay),
         (inputs.completion.is_some(), ResolvedSlot::CompletionPopup),
@@ -516,7 +515,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     ];
     let below_input = [
         (inputs.has_tasks, ResolvedSlot::BackgroundTaskStrip),
-        (show_unavailable, ResolvedSlot::PluginUnavailable),
+        (inputs.notice_count > 0, ResolvedSlot::NoticeBar),
     ];
     let extra = transient.iter().filter(|&&(active, _)| active).count()
         + below_input.iter().filter(|&&(active, _)| active).count();
@@ -578,7 +577,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             ResolvedSlot::Configured(LayoutSlot::Header)
             | ResolvedSlot::BackgroundTaskStrip
             | ResolvedSlot::ActivityIndicator
-            | ResolvedSlot::PluginUnavailable => Constraint::Length(1),
+            | ResolvedSlot::NoticeBar => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
                 Constraint::Length(inputs.hint_height)
             }
@@ -680,9 +679,6 @@ fn render_header(
 }
 
 fn compute_hint_height(app: &App, area_width: u16) -> u16 {
-    if app.quit_confirm_hint().is_some() {
-        return 1;
-    }
     let Some(hint) = app.active_hint() else {
         return 1;
     };
@@ -696,13 +692,7 @@ fn compute_hint_height(app: &App, area_width: u16) -> u16 {
 fn render_hints(app: &App, ctx: RenderCtx<'_>, config: &TuiConfig, frame: &mut Frame, area: Rect) {
     let width = usize::from(area.width);
     let ascii = config.glyphs.is_ascii();
-    if let Some(quit_hint) = app.quit_confirm_hint() {
-        let fitted = truncate_to_width(quit_hint, width, ascii);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
-            area,
-        );
-    } else if let Some(hint) = app.active_hint() {
+    if let Some(hint) = app.active_hint() {
         let lines = wrap_contextual_hint(
             &contextual_hint_text(&hint.text),
             width,
@@ -1074,25 +1064,18 @@ fn render_activity_indicator(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let label = if let Some(restart) = app.active_plugin_restart() {
-        format!(
-            "Restarting plugin {} (attempt {}/{})...",
-            restart.plugin, restart.attempt, restart.max_attempts
-        )
-    } else {
-        match app.status() {
-            AppStatus::Idle => return,
-            AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
-            AppStatus::RunningTool(name) => format!("Running {name}..."),
-            AppStatus::Compacting {
-                attempt,
-                max_attempts,
-            } => {
-                if *attempt <= 1 {
-                    "Compacting context...".to_owned()
-                } else {
-                    format!("Compacting context (attempt {attempt}/{max_attempts})...")
-                }
+    let label = match app.status() {
+        AppStatus::Idle => return,
+        AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
+        AppStatus::RunningTool(name) => format!("Running {name}..."),
+        AppStatus::Compacting {
+            attempt,
+            max_attempts,
+        } => {
+            if *attempt <= 1 {
+                "Compacting context...".to_owned()
+            } else {
+                format!("Compacting context (attempt {attempt}/{max_attempts})...")
             }
         }
     };
@@ -1203,38 +1186,131 @@ fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
     }
 }
 
-fn render_plugin_unavailable_badge(
+fn render_notice_bar(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
+    hits: &mut HitMap,
 ) {
-    let count = app.unavailable_plugin_count();
+    let Some(primary) = app.notices().primary() else {
+        return;
+    };
     let width = usize::from(area.width);
-    if count == 0 || width == 0 {
+    if width == 0 || area.height == 0 {
         return;
     }
 
-    let noun = if count == 1 { "plugin" } else { "plugins" };
-    let glyph = &config.glyphs.tool_error;
-    let badge = format!("{glyph} {count} {noun} unavailable");
+    let (indicator, indicator_style, message_style) =
+        notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
+    let prefix = format!("{indicator} ");
+    let prefix_w = prefix.width();
+    let msg_w = primary.message.width();
     let sep = &config.glyphs.status_separator;
-    let hint = format!("{sep}/plugin reload");
+    let hint_text = primary
+        .action_hint
+        .as_deref()
+        .map(|hint| format!("{sep}{hint}"));
+    let hint_w = hint_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let extra = app.notices().len().saturating_sub(1);
+    let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
+    let extra_w = extra_text.as_deref().map_or(0, UnicodeWidthStr::width);
 
-    let spans = if badge.width() + hint.width() <= width {
+    let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
+        let mut spans = vec![
+            Span::styled(prefix, indicator_style),
+            Span::styled(primary.message.clone(), message_style),
+        ];
+        if let Some(hint) = hint_text {
+            spans.push(Span::styled(hint, ctx.theme.chrome.muted));
+        }
+        if let Some(badge) = extra_text {
+            spans.push(Span::styled(badge, ctx.theme.chrome.muted));
+        }
+        spans
+    } else if prefix_w + msg_w + extra_w <= width {
+        let mut spans = vec![
+            Span::styled(prefix, indicator_style),
+            Span::styled(primary.message.clone(), message_style),
+        ];
+        if let Some(badge) = extra_text {
+            spans.push(Span::styled(badge, ctx.theme.chrome.muted));
+        }
+        spans
+    } else if extra_w > 0 && prefix_w + extra_w + 4 <= width {
+        let msg_budget = width - prefix_w - extra_w;
+        let mut spans = vec![
+            Span::styled(prefix, indicator_style),
+            Span::styled(
+                truncate_to_width(&primary.message, msg_budget, ascii),
+                message_style,
+            ),
+        ];
+        if let Some(badge) = extra_text {
+            spans.push(Span::styled(badge, ctx.theme.chrome.muted));
+        }
+        spans
+    } else if prefix_w < width {
+        let msg_budget = width - prefix_w;
         vec![
-            Span::styled(badge, ctx.theme.tool.error),
-            Span::styled(hint, ctx.theme.chrome.muted),
+            Span::styled(prefix, indicator_style),
+            Span::styled(
+                truncate_to_width(&primary.message, msg_budget, ascii),
+                message_style,
+            ),
         ]
     } else {
         vec![Span::styled(
-            truncate_to_width(&badge, width, ascii),
-            ctx.theme.tool.error,
+            truncate_to_width(&format!("{prefix}{}", primary.message), width, ascii),
+            indicator_style,
         )]
     };
-    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+
+    let content_w: usize = spans.iter().map(Span::width).sum();
+    let pill_w = u16::try_from(content_w)
+        .unwrap_or(area.width)
+        .min(area.width);
+    let pill_x = area.x.saturating_add(area.width.saturating_sub(pill_w));
+    let pill_area = Rect::new(pill_x, area.y, pill_w, 1);
+    hits.push(pill_area, HitTarget::NoticeBar);
+    frame.render_widget(Paragraph::new(Line::from(spans)), pill_area);
+}
+
+fn notice_indicator_and_styles<'a>(
+    notice: &crate::notices::Notice,
+    ctx: RenderCtx<'_>,
+    config: &'a TuiConfig,
+    spinner_tick: usize,
+    ascii: bool,
+) -> (&'a str, Style, Style) {
+    let message_style = match notice.severity {
+        NoticeSeverity::Error => ctx.theme.tool.error,
+        NoticeSeverity::Warn => ctx.theme.tool.running,
+        NoticeSeverity::Info if notice.spinner => ctx.theme.overlay.title,
+        NoticeSeverity::Info => ctx.theme.chrome.muted,
+    };
+    if notice.spinner {
+        let indicator_style = if notice.severity == NoticeSeverity::Error {
+            ctx.theme.tool.error
+        } else {
+            ctx.theme.tool.running
+        };
+        return (
+            config.glyphs.spinner_frame(spinner_tick),
+            indicator_style,
+            message_style,
+        );
+    }
+    let glyph = match notice.severity {
+        NoticeSeverity::Error => config.glyphs.tool_error.as_str(),
+        NoticeSeverity::Warn if ascii => "!",
+        NoticeSeverity::Warn => "⚠",
+        NoticeSeverity::Info if ascii => "*",
+        NoticeSeverity::Info => "·",
+    };
+    (glyph, message_style, message_style)
 }
 
 #[cfg(test)]

@@ -679,7 +679,7 @@ where
         prompt_wait.sync(app, &mut host);
 
         let statusline_debounce = refresher.debounce_deadline();
-        let quit_confirm_deadline = quit_confirm_deadline(app);
+        let notice_deadline = notice_expiry_deadline(app);
         tokio::select! {
             maybe_signal = signals.next(), if !signals_closed => match maybe_signal {
                 Some(SignalEvent::Terminate) => {
@@ -829,8 +829,13 @@ where
                 flush_plugin_view_resize_debounce(app, terminal_size, &background_tx.plugin_cmd);
             }
 
-            () = sleep_until_optional(quit_confirm_deadline), if quit_confirm_deadline.is_some() => {
-                app.clear_pending_quit();
+            () = sleep_until_optional(notice_deadline.map(|(at, _)| at)), if notice_deadline.is_some() => {
+                let prune_at = notice_deadline
+                    .map_or_else(std::time::Instant::now, |(_, expires_at)| {
+                        std::time::Instant::now().max(expires_at)
+                    });
+                app.expire_pending_quit(prune_at);
+                app.prune_expired_notices(prune_at);
                 redraw.needs_redraw = true;
             }
         }
@@ -921,7 +926,10 @@ fn prepare_and_render<B: SyncOutputBackend>(
 where
     B::Error: Send + Sync + 'static,
 {
-    if app.expire_pending_quit(std::time::Instant::now()) {
+    let now = std::time::Instant::now();
+    let expired_quit = app.expire_pending_quit(now);
+    let expired_notices = app.prune_expired_notices(now);
+    if expired_quit || expired_notices {
         redraw.needs_redraw = true;
     }
     sync_spinner_interval(app.needs_spinner(), spinner_tick);
@@ -955,9 +963,18 @@ fn flush_plugin_view_resize_debounce(
     );
 }
 
-fn quit_confirm_deadline(app: &App) -> Option<Instant> {
-    app.quit_confirm_remaining(std::time::Instant::now())
-        .map(|remaining| Instant::now() + remaining)
+fn notice_expiry_deadline(app: &App) -> Option<(Instant, std::time::Instant)> {
+    let now = std::time::Instant::now();
+    let next_notice = app.notices().next_expiry();
+    let next_quit = app
+        .quit_confirm_remaining(now)
+        .map(|remaining| now + remaining);
+    let expires_at = match (next_notice, next_quit) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }?;
+    let remaining = expires_at.saturating_duration_since(now);
+    Some((Instant::now() + remaining, expires_at))
 }
 
 fn apply_shell_command_outcome(app: &mut App, outcome: ShellCommandOutcome) {

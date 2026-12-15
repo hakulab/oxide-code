@@ -760,20 +760,20 @@ fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
     assert!(!screen.contains("Tip:"));
 }
 
+struct QuitHintCase {
+    name: &'static str,
+    include_hints_slot: bool,
+    hints_enabled: bool,
+    contextual_tip: Option<&'static str>,
+    key_char: char,
+    expected_hint: &'static str,
+}
+
 #[test]
 fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
-    struct QuitHintCase {
-        name: &'static str,
-        include_hints_slot: bool,
-        hints_enabled: bool,
-        contextual_tip: Option<&'static str>,
-        key_char: char,
-        expected_hint: &'static str,
-    }
-
     let cases = [
         QuitHintCase {
-            name: "replaces_default_items_in_hints_slot",
+            name: "with_hints_slot",
             include_hints_slot: true,
             hints_enabled: true,
             contextual_tip: None,
@@ -781,7 +781,7 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
             expected_hint: "Press Ctrl+C again to exit",
         },
         QuitHintCase {
-            name: "overrides_contextual_hint",
+            name: "with_contextual_hint",
             include_hints_slot: false,
             hints_enabled: true,
             contextual_tip: Some("Use /help for commands"),
@@ -789,7 +789,7 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
             expected_hint: "Press Ctrl+C again to exit",
         },
         QuitHintCase {
-            name: "transient_without_hints_slot",
+            name: "without_hints_slot",
             include_hints_slot: false,
             hints_enabled: true,
             contextual_tip: None,
@@ -797,7 +797,7 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
             expected_hint: "Press Ctrl+D again to exit",
         },
         QuitHintCase {
-            name: "renders_when_hints_disabled",
+            name: "with_hints_disabled",
             include_hints_slot: false,
             hints_enabled: false,
             contextual_tip: None,
@@ -806,64 +806,90 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
         },
     ];
 
-    for case in cases {
-        let mut cfg = TuiConfig::default();
-        cfg.hints.enabled = case.hints_enabled;
-        if case.include_hints_slot {
-            cfg.layout.slots = vec![
-                LayoutSlot::Transcript,
-                LayoutSlot::Input,
-                LayoutSlot::Statusline,
-                LayoutSlot::Hints,
-            ];
-        } else {
-            cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
-        }
+    for case in &cases {
+        assert_quit_notice_case(case);
+    }
+}
 
-        let mut app = test_app().with_tui_config(cfg);
-        if let Some(tip) = case.contextual_tip {
-            activate_dynamic_hint(&mut app, "custom", tip);
-        }
+fn assert_quit_notice_case(case: &QuitHintCase) {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = case.hints_enabled;
+    if case.include_hints_slot {
+        cfg.layout.slots = vec![
+            LayoutSlot::Transcript,
+            LayoutSlot::Input,
+            LayoutSlot::Statusline,
+            LayoutSlot::Hints,
+        ];
+    } else {
+        cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
+    }
 
-        let before = render_to_string(&app, 80, 12);
-        if let Some(tip) = case.contextual_tip {
-            assert!(
-                before.contains(tip),
-                "{}: contextual tip should render before quit-confirm in:\n{before}",
-                case.name
-            );
-        }
-        let before_input_y = find_row(&before, "Ask anything...");
-        let before_hints_y = case
-            .include_hints_slot
-            .then(|| find_row(&before, "Enter send"));
+    let mut app = test_app().with_tui_config(cfg);
+    if let Some(tip) = case.contextual_tip {
+        activate_dynamic_hint(&mut app, "custom", tip);
+    }
 
-        assert_eq!(app.handle_key(ctrl(case.key_char)), None, "{}", case.name);
-
-        let after = render_to_string(&app, 80, 12);
-        assert_eq!(
-            after.matches(case.expected_hint).count(),
-            1,
-            "{}: expected single quit hint in:\n{after}",
+    let before = render_to_string(&app, 80, 12);
+    if let Some(tip) = case.contextual_tip {
+        assert!(
+            before.contains(tip),
+            "{}: contextual tip should render before quit-confirm in:\n{before}",
             case.name
         );
-        if let Some(hints_y) = before_hints_y {
-            assert!(
-                !after.contains("Enter send"),
-                "{}: quit hint should replace default hint items in:\n{after}",
-                case.name
-            );
-            assert_eq!(find_row(&after, "Ask anything..."), before_input_y);
-            assert_eq!(find_row(&after, case.expected_hint), hints_y);
-        }
-        if let Some(tip) = case.contextual_tip {
-            assert!(
-                !after.contains(tip),
-                "{}: quit hint should take priority over contextual hint in:\n{after}",
-                case.name
-            );
-        }
     }
+
+    assert_eq!(app.handle_key(ctrl(case.key_char)), None, "{}", case.name);
+    assert!(
+        app.notices().get("quit.pending").is_some(),
+        "{}: quit confirm should register quit.pending notice",
+        case.name
+    );
+
+    let after = render_to_string(&app, 80, 12);
+    assert_eq!(
+        after.matches(case.expected_hint).count(),
+        1,
+        "{}: expected single quit notice in:\n{after}",
+        case.name
+    );
+    let notice_y = find_row(&after, case.expected_hint);
+    assert!(
+        notice_y > find_row(&after, "Ask anything..."),
+        "{}: quit notice should render in NoticeBar below input in:\n{after}",
+        case.name
+    );
+    if case.include_hints_slot {
+        assert!(
+            after.contains("Enter send") && find_row(&after, "Enter send") > notice_y,
+            "{}: hints slot should stay intact below NoticeBar in:\n{after}",
+            case.name
+        );
+    }
+    if let Some(tip) = case.contextual_tip {
+        assert!(
+            after.contains(tip),
+            "{}: quit notice should not hijack contextual hint in:\n{after}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn quit_confirm_notice_surfaces_above_active_error_notices() {
+    let mut app = test_app();
+    app.mark_plugin_unavailable("tools");
+
+    let before = render_to_string(&app, 80, 12);
+    assert!(before.contains("1 plugin unavailable"));
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let after = render_to_string(&app, 80, 12);
+    assert!(
+        after.contains("⚠ Press Ctrl+C again to exit (+1)"),
+        "urgent quit confirmation must surface above persistent Error notice in:\n{after}"
+    );
 }
 
 #[test]
@@ -876,10 +902,22 @@ fn render_plugin_restart_and_unavailable_status_indicators() {
         max_attempts: 3,
     });
     assert!(app.needs_spinner());
+    assert!(
+        app.notices()
+            .get("plugin.restarting.tools")
+            .is_some_and(|n| n.spinner)
+    );
     let restarting_screen = render_to_string(&app, 80, 14);
     assert!(
         restarting_screen.contains("Restarting plugin tools (attempt 2/3)..."),
-        "expected inline restart indicator in:\n{restarting_screen}"
+        "expected restart notice in:\n{restarting_screen}"
+    );
+    assert!(
+        find_row(
+            &restarting_screen,
+            "Restarting plugin tools (attempt 2/3)..."
+        ) > find_row(&restarting_screen, "Ask anything..."),
+        "restart notice should render in NoticeBar below input in:\n{restarting_screen}"
     );
     assert!(!restarting_screen.contains("unavailable"));
 
@@ -970,6 +1008,171 @@ fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
         after_arm.contains("Press Ctrl+C again to exit"),
         "expected Ctrl+C quit hint when already empty in:\n{after_arm}"
     );
+}
+
+#[test]
+fn notice_bar_height_zero_when_empty_right_aligns_on_wide_and_truncates_narrow() {
+    use crate::notices::{Notice, NoticeSeverity};
+    use crate::render::hit_map::HitTarget;
+
+    let mut app = test_app();
+    let empty_screen = render_to_string(&app, 80, 12);
+    let empty_input_y = find_row(&empty_screen, "Ask anything...");
+
+    app.notices_mut().upsert(
+        Notice::new("svc.slow", NoticeSeverity::Warn, "proxy/cache: degraded")
+            .with_action_hint("/plugin"),
+    );
+    app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action_hint("/plugin"),
+    );
+
+    let wide = render_to_string(&app, 80, 12);
+    let active_input_y = find_row(&wide, "Ask anything...");
+    assert_eq!(
+        active_input_y + 1,
+        empty_input_y,
+        "NoticeBar should claim 1 row below input only when active"
+    );
+    let notice_y = find_row(&wide, "proxy/db: failed");
+    let notice_row = wide.lines().nth(notice_y).expect("notice row");
+    assert!(
+        notice_row.ends_with("✗ proxy/db: failed · /plugin (+1)"),
+        "wide NoticeBar should right-align primary notice with hint and (+N), got: {notice_row:?}"
+    );
+    assert!(
+        notice_row.starts_with("   "),
+        "wide NoticeBar should leave leading space to the left of right-aligned pill: {notice_row:?}"
+    );
+
+    let notice_row_u16 = u16::try_from(notice_y).expect("row fits in u16");
+    let hits = app.hit_map().borrow();
+    assert_eq!(hits.hit_test(0, notice_row_u16), None);
+    assert_eq!(
+        hits.hit_test(79, notice_row_u16),
+        Some(HitTarget::NoticeBar)
+    );
+    drop(hits);
+
+    let narrow = render_to_string(&app, 24, 12);
+    let narrow_y = find_row(&narrow, "✗ ");
+    let narrow_row = narrow.lines().nth(narrow_y).expect("narrow notice row");
+    assert!(
+        !narrow_row.contains("/plugin"),
+        "narrow NoticeBar should drop action_hint when constrained, got: {narrow_row:?}"
+    );
+    assert!(
+        narrow_row.contains("(+1)"),
+        "narrow NoticeBar should preserve (+N) badge when room allows, got: {narrow_row:?}"
+    );
+
+    app.notices_mut().remove("svc.slow");
+    app.notices_mut().remove("svc.down");
+    let cleared = render_to_string(&app, 80, 12);
+    assert_eq!(
+        find_row(&cleared, "Ask anything..."),
+        empty_input_y,
+        "clearing notices should restore NoticeBar height to 0"
+    );
+}
+
+#[tokio::test]
+async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
+    use std::sync::Arc;
+
+    use ox_core::plugin::PluginManifest;
+    use ox_core::test_support::ScriptedPlugin;
+    use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
+
+    use crate::notices::NoticeSeverity;
+
+    let manifest = PluginManifest {
+        name: "gateway".into(),
+        version: "0.1.0".into(),
+        protocol_version: None,
+        supported_protocol_versions: Vec::new(),
+        capabilities: ox_core::plugin::PluginCapabilities::default(),
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+        services: vec![
+            PluginServiceStatus {
+                name: "healthy".into(),
+                state: PluginServiceState::Ready,
+                summary: Some("4 tools".into()),
+                error: None,
+            },
+            PluginServiceStatus {
+                name: "slow".into(),
+                state: PluginServiceState::Degraded,
+                summary: Some("reconnecting".into()),
+                error: None,
+            },
+            PluginServiceStatus {
+                name: "broken".into(),
+                state: PluginServiceState::Failed,
+                summary: None,
+                error: Some("connection refused\nstack trace".into()),
+            },
+        ],
+    };
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .connect()
+            .await
+            .expect("connect mock plugin"),
+    );
+
+    let mut app = test_app().with_plugins(vec![Arc::clone(&client)]);
+
+    assert_eq!(app.notices().len(), 2);
+    assert_eq!(app.notices().get("plugin.service.gateway.healthy"), None);
+
+    let degraded = app
+        .notices()
+        .get("plugin.service.gateway.slow")
+        .expect("degraded service notice");
+    assert_eq!(degraded.severity, NoticeSeverity::Warn);
+    assert_eq!(degraded.message, "gateway/slow: degraded (reconnecting)");
+    assert_eq!(degraded.action_hint.as_deref(), Some("/plugin"));
+
+    let failed = app
+        .notices()
+        .get("plugin.service.gateway.broken")
+        .expect("failed service notice");
+    assert_eq!(failed.severity, NoticeSeverity::Error);
+    assert_eq!(
+        failed.message,
+        "gateway/broken: failed (connection refused)"
+    );
+    assert_eq!(failed.action_hint.as_deref(), Some("/plugin"));
+
+    let screen = render_to_string(&app, 100, 14);
+    assert!(
+        screen.contains("✗ gateway/broken: failed (connection refused) · /plugin (+1)"),
+        "expected failed service notice as primary with (+1) in:\n{screen}"
+    );
+
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
+        plugin: "gateway".into(),
+        reason: "crashed".into(),
+    });
+    assert_eq!(app.notices().get("plugin.service.gateway.slow"), None);
+    assert_eq!(app.notices().get("plugin.service.gateway.broken"), None);
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("plugin.unavailable")
+    );
+
+    app.replace_plugins(Vec::new());
+    assert!(app.notices().is_empty());
+
+    client.shutdown().await.expect("shutdown mock plugin");
 }
 
 fn preset_config(name: &str) -> TuiConfig {

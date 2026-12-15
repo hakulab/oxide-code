@@ -8,9 +8,7 @@ use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;
 
-use super::{
-    App, AppAction, FullscreenMode, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
-};
+use super::{App, AppAction, FullscreenMode, OverlayKind, PendingChord, QuitConfirmKey};
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, PluginCmd, SideChatCmd};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
@@ -47,7 +45,7 @@ impl App {
 
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
-        self.pending_quit = None;
+        self.clear_pending_quit();
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
             && let Some(draft) = state.message_draft.as_mut()
         {
@@ -154,7 +152,7 @@ impl App {
         match self.keymap.resolve(&key) {
             Some(CommandId::Quit) => {
                 self.pending_chord = None;
-                self.pending_quit = None;
+                self.clear_pending_quit();
                 self.should_quit = true;
                 return Some(AppAction::Quit);
             }
@@ -164,7 +162,7 @@ impl App {
             }
             Some(CommandId::Suspend) => {
                 self.pending_chord = None;
-                self.pending_quit = None;
+                self.clear_pending_quit();
                 return Some(AppAction::Suspend);
             }
             _ => {}
@@ -172,31 +170,31 @@ impl App {
 
         if self.fullscreen.is_some() {
             self.pending_chord = None;
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return self.handle_fullscreen_key(key);
         }
 
         if self.overlay.is_some() {
             self.pending_chord = None;
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return self.handle_overlay_key(key, now);
         }
 
         if self.is_side_chat_focused() {
             self.pending_chord = None;
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return self.handle_side_chat_key(key);
         }
 
         if self.is_task_strip_focused() {
             self.pending_chord = None;
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return self.handle_task_strip_key(key);
         }
 
         if self.composer.active_trigger.is_some() {
             self.pending_chord = None;
-            self.pending_quit = None;
+            self.clear_pending_quit();
             if self.handle_trigger_key(key) {
                 return None;
             }
@@ -206,61 +204,62 @@ impl App {
             return action;
         }
 
-        self.pending_quit = None;
+        self.clear_pending_quit();
         self.insert_plain_char(key);
         None
     }
 
     fn handle_interrupt_key(&mut self, now: Instant) -> Option<AppAction> {
-        if let Some(mode) = &mut self.fullscreen {
-            self.pending_quit = None;
-            match mode {
-                FullscreenMode::Rewind(_) => self.cancel_rewind(),
-                FullscreenMode::Resume(_) | FullscreenMode::PluginView(_) => {
+        if self.fullscreen.is_some() {
+            self.clear_pending_quit();
+            match self.fullscreen.as_mut() {
+                Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+                Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
                     self.fullscreen = None;
                     self.last_click = None;
                 }
-                FullscreenMode::TaskPreview(state) => {
+                Some(FullscreenMode::TaskPreview(state)) => {
                     if state.message_draft.is_some() {
                         state.message_draft = None;
                     } else {
                         self.close_task_preview();
                     }
                 }
+                None => {}
             }
             return None;
         }
 
         if self.overlay.is_some() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return self.complete_overlay(OverlayOutcome::Dismissed, now);
         }
 
         if self.is_side_chat_focused() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return self.handle_side_chat_interrupt();
         }
 
         if self.is_task_strip_focused() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             self.unfocus_task_strip();
             return None;
         }
 
         if self.composer.active_trigger.is_some() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             self.composer.clear_trigger();
             return None;
         }
 
         if self.is_busy() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             self.interrupt_active_turn();
             return Some(AppAction::InterruptTurn);
         }
 
         if !self.composer.is_empty() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             self.composer.clear_all();
             return None;
         }
@@ -270,14 +269,14 @@ impl App {
 
     fn handle_delete_or_eof_key(&mut self, now: Instant) -> Option<AppAction> {
         if !self.composer.input.is_empty() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             self.composer.delete_at_cursor();
             self.composer.reset_history_browsing();
             return None;
         }
 
         if self.is_busy() || !self.composer.pending_attachments.is_empty() {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return None;
         }
 
@@ -288,11 +287,11 @@ impl App {
         if let Some(pending) = self.pending_quit
             && pending.key == key
         {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             self.should_quit = true;
             return Some(AppAction::Quit);
         }
-        self.pending_quit = Some(PendingQuit { key, armed_at: now });
+        self.arm_pending_quit(key, now);
         None
     }
 
@@ -541,14 +540,14 @@ impl App {
         match self.keymap.resolve_sequence(&candidate) {
             KeyMatch::Exact(command) => {
                 if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
-                    self.pending_quit = None;
+                    self.clear_pending_quit();
                 }
                 let action = self.execute_command_id(command, now);
                 self.refresh_trigger();
                 ChordDispatch::Handled(action)
             }
             KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
-                self.pending_quit = None;
+                self.clear_pending_quit();
                 if !self.is_busy() && self.active_hint().is_some() {
                     self.dismiss_active_hint();
                 }
@@ -559,7 +558,7 @@ impl App {
                 ChordDispatch::Handled(None)
             }
             KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
-                self.pending_quit = None;
+                self.clear_pending_quit();
                 self.pending_chord = Some(PendingChord {
                     chords: candidate,
                     started_at: now,
@@ -567,7 +566,7 @@ impl App {
                 ChordDispatch::Handled(None)
             }
             KeyMatch::None if had_pending => {
-                self.pending_quit = None;
+                self.clear_pending_quit();
                 ChordDispatch::Handled(self.handle_key_at(key, now))
             }
             KeyMatch::None => ChordDispatch::Unmatched,

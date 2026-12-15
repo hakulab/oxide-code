@@ -4,6 +4,7 @@ mod app;
 mod clipboard;
 mod hints;
 mod input;
+mod notices;
 mod permissions;
 mod render;
 mod runner;
@@ -41,6 +42,7 @@ pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,
     expand_inline_skills,
 };
+pub use notices::{Notice, NoticeCenter, NoticeLifetime, NoticeSeverity};
 pub use permissions::{
     PendingPermissionRequest, PermissionRequestReceiver, TuiPermissionHandler, permission_channel,
 };

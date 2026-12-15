@@ -287,39 +287,50 @@ fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors()
         (
             "singular line",
             "one line",
+            crate::notices::NoticeSeverity::Info,
             "Copied 1 line (8 bytes) to clipboard",
         ),
         (
             "plural lines",
             "first\nsecond",
+            crate::notices::NoticeSeverity::Info,
             "Copied 2 lines (12 bytes) to clipboard",
         ),
         (
             "large payload warning",
             large.as_str(),
+            crate::notices::NoticeSeverity::Warn,
             large_expected.as_str(),
         ),
     ];
 
     let mut app = App::new("test-model");
     let mut buf = Vec::new();
-    for (label, payload, expected) in cases {
+    for (label, payload, expected_severity, expected) in cases {
         buf.clear();
         copy_and_report_to(&mut app, &mut buf, payload);
-        assert_eq!(
-            app.entries().last(),
-            Some(&TranscriptEntry::System(expected.into())),
-            "case `{label}`"
+        let notice = app
+            .notices()
+            .get("clipboard.copy")
+            .expect("clipboard copy notice");
+        assert_eq!(notice.severity, expected_severity, "case `{label}`");
+        assert_eq!(notice.message, expected, "case `{label}`");
+        assert!(
+            app.entries().is_empty(),
+            "case `{label}` should not spam transcript"
         );
     }
 
     let mut failing = FailingWriter;
     copy_and_report_to(&mut app, &mut failing, "hello");
+    let err_notice = app
+        .notices()
+        .get("clipboard.copy")
+        .expect("clipboard error notice");
+    assert_eq!(err_notice.severity, crate::notices::NoticeSeverity::Error);
     assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "failed to copy to clipboard: broken pipe".into()
-        ))
+        err_notice.message,
+        "failed to copy to clipboard: broken pipe"
     );
 }
 

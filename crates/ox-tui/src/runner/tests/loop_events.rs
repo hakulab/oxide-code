@@ -1081,12 +1081,12 @@ async fn run_loop_dispatches_write_file_and_copy_actions() {
     assert!(app.entries().iter().any(|entry| {
         matches!(entry, TranscriptEntry::System(msg) if msg.starts_with("Exported "))
     }));
-    assert!(app.entries().iter().any(|entry| {
-        matches!(
-            entry,
-            TranscriptEntry::System(msg) if msg == "Copied 1 line (10 bytes) to clipboard"
-        )
-    }));
+    assert_eq!(
+        app.notices()
+            .get("clipboard.copy")
+            .map(|notice| notice.message.as_str()),
+        Some("Copied 1 line (10 bytes) to clipboard")
+    );
 }
 
 #[tokio::test]
@@ -1232,6 +1232,49 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
     loop_res.expect("run_loop should exit cleanly on EOF");
     assert!(!app.should_quit());
     assert_eq!(app.quit_confirm_hint(), None);
+}
+
+#[tokio::test(start_paused = true)]
+async fn run_loop_auto_expires_standalone_transient_notice_with_paused_time() {
+    use crate::notices::{Notice, NoticeSeverity};
+
+    let mut app = test_app();
+    let now = std::time::Instant::now();
+    app.notices_mut().upsert(
+        Notice::new("toast.copy", NoticeSeverity::Info, "Copied to clipboard")
+            .transient_for(now, Duration::from_secs(3)),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(80, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let driver = async move {
+        let initial = frames_rx.recv().await.expect("initial frame with notice");
+        assert!(
+            initial.contains("Copied to clipboard"),
+            "expected standalone transient notice in initial frame:\n{initial}"
+        );
+
+        loop {
+            let frame = frames_rx.recv().await.expect("frame after expiry");
+            if !frame.contains("Copied to clipboard") {
+                break;
+            }
+        }
+
+        drop(tx);
+    };
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+        driver,
+    );
+
+    loop_res.expect("run_loop should exit cleanly on EOF");
+    assert!(app.notices().is_empty());
 }
 
 #[tokio::test]
