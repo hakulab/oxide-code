@@ -47,7 +47,8 @@ pub struct AgentProfile {
     /// Optional allowlist of tool names exposed to the agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<Vec<String>>,
-    /// Strips mutating tools (`write`, `edit`, `bash`) when `true`.
+    /// Keeps only tools declaring [`ToolSpec::read_only`](crate::message::ToolSpec::read_only) as
+    /// `true` when `true`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub read_only: bool,
     /// Optional maximum turn cap.

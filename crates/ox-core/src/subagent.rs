@@ -134,8 +134,8 @@ pub struct SpawnSpec {
     pub pinned_skills: Vec<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
     pub allowed_tools: Option<Vec<String>>,
-    /// Strips mutating and side-effecting tools (`write`, `edit`, `bash`, `invoke_subagent`,
-    /// `send_message`) before `allowed_tools` when `true`.
+    /// Keeps only tools declaring [`ToolSpec::read_only`] as `true` before `allowed_tools` is
+    /// applied when `true`.
     pub read_only: bool,
     /// Whether lifecycle and subagent hooks fire for this run. Defaults to `true`.
     pub fire_hooks: bool,
