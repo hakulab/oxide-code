@@ -9,18 +9,19 @@ use serde_json::{Value, json};
 use crate::display::{DisplayBlock, DisplayField, ToolDisplay};
 use crate::plugin::{
     AttachmentConvertParams, AttachmentConvertResult, CommandInvokeParams, CommandListResult,
-    CompactionRpcParams, CompactionRpcResult, HookErrorPolicy, HookEvent, HookSpecificOutput,
-    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
-    HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
-    HostListPeersResult, HostLogLevel, HostLogParams, HostSendMessageParams, HostSendMessageResult,
-    InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
-    PermissionDecision, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
-    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
-    PluginHookSubscription, PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection,
-    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
-    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams,
-    TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    CompactionRpcParams, CompactionRpcResult, HookErrorPolicy, HookEvent, HookInput,
+    HookSpecificOutput, HookUsage, HostAskPermissionParams, HostAskPermissionResult,
+    HostCapabilities, HostCompleteParams, HostCompleteResult, HostInvokeToolParams,
+    HostInvokeToolResult, HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams,
+    HostSendMessageParams, HostSendMessageResult, InitializeParams, InputModality,
+    NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PermissionDecision, PluginCapabilities,
+    PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection, PromptSectionsParams,
+    PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
+    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
@@ -209,6 +210,11 @@ fn plugin_wire_types_tolerate_unknown_fields() {
         json!({ "event": "Stop" }),
     );
     assert_tolerates_unknown::<PluginHookResult>("PluginHookResult", json!({}));
+    assert_tolerates_unknown::<HookInput>(
+        "HookInput",
+        json!({ "event": "TurnEnd", "cwd": "/tmp" }),
+    );
+    assert_tolerates_unknown::<HookUsage>("HookUsage", json!({}));
     assert_tolerates_unknown::<HookSpecificOutput>("HookSpecificOutput", json!({}));
     assert_tolerates_unknown::<PromptSection>(
         "PromptSection",
@@ -445,7 +451,9 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<CompactionRpcResult>(&mut schemas, "CompactionRpcResult");
     insert_schema::<HookErrorPolicy>(&mut schemas, "HookErrorPolicy");
     insert_schema::<HookEvent>(&mut schemas, "HookEvent");
+    insert_schema::<HookInput>(&mut schemas, "HookInput");
     insert_schema::<HookSpecificOutput>(&mut schemas, "HookSpecificOutput");
+    insert_schema::<HookUsage>(&mut schemas, "HookUsage");
     insert_schema::<HostAskPermissionParams>(&mut schemas, "HostAskPermissionParams");
     insert_schema::<HostAskPermissionResult>(&mut schemas, "HostAskPermissionResult");
     insert_schema::<HostCapabilities>(&mut schemas, "HostCapabilities");

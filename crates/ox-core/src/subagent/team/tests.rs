@@ -643,6 +643,8 @@ async fn teammate_snapshot_populates_model_display_name_and_falls_back_to_model_
         crate::subagent::ResolvedModelTarget {
             wire: Arc::clone(&wire),
             model: TEST_MODEL.to_owned(),
+            provider: None,
+            pricing: None,
             display_name: None,
             context_window: None,
             max_output_tokens: None,

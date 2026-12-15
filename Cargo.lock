@@ -1952,6 +1952,7 @@ dependencies = [
  "ox-jsonrpc",
  "ox-plugin-compaction",
  "ox-plugin-guard",
+ "ox-plugin-stats",
  "ox-sys",
  "ox-tui",
  "portable-pty",
@@ -2093,7 +2094,6 @@ dependencies = [
  "anyhow",
  "indoc",
  "insta",
- "ox-core",
  "ox-jsonrpc",
  "ox-protocol",
  "ox-sys",
@@ -2103,6 +2103,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "unicode-width",
 ]

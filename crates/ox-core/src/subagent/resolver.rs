@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use super::SpawnError;
-use crate::catalog::ModelCatalog;
+use crate::catalog::{ModelCatalog, ModelPricing};
 use crate::client::{ReasoningEffort, Wire, build_wire};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig};
 use crate::lock_unpoisoned;
@@ -16,6 +16,10 @@ pub struct ResolvedModelTarget {
     pub wire: Arc<dyn Wire>,
     /// Wire-level model identifier.
     pub model: String,
+    /// Optional provider identifier reported in telemetry hooks.
+    pub provider: Option<String>,
+    /// Optional per-model token pricing rates.
+    pub pricing: Option<ModelPricing>,
     /// Optional human-friendly display name from the model catalog.
     pub display_name: Option<String>,
     /// Optional model context window in tokens.
@@ -137,6 +141,8 @@ impl ConfigModelResolver {
         Ok(ResolvedModelTarget {
             wire,
             model: model_cfg.model.clone(),
+            provider: Some(provider_cfg.wire.as_str().to_owned()),
+            pricing: catalog_entry.and_then(|entry| entry.pricing),
             display_name,
             context_window,
             max_output_tokens,
@@ -175,6 +181,8 @@ impl ConfigModelResolver {
         ResolvedModelTarget {
             wire: Arc::clone(&self.parent_wire),
             model: wire_model.to_owned(),
+            provider: self.default_target.provider.clone(),
+            pricing: catalog_entry.and_then(|entry| entry.pricing),
             display_name: catalog_entry.map(|entry| entry.display_name().to_owned()),
             context_window: catalog_entry.map(|entry| u64::from(entry.context_window)),
             max_output_tokens: catalog_entry.map(|entry| entry.max_output_tokens),

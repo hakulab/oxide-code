@@ -1,7 +1,7 @@
 //! Fullscreen searchable `/resume` session picker rendering.
 
 use ox_core::session::{SessionEpoch, SessionSummary};
-use ox_core::state::now_millis;
+use ox_core::sqlite::now_millis;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};

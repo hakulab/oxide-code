@@ -19,19 +19,21 @@ pub use tokio_util::sync::CancellationToken;
 
 use self::compaction::AutoCompactionGuard;
 use self::hooks::{
-    last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
+    TurnEndTelemetry, last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook,
+    run_turn_end_hook,
 };
 use self::steering::inject_steering;
 pub use self::steering::{
     SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
 };
 use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
-use self::turn::run_turn;
+use self::turn::{TurnResult, run_turn};
 use crate::attachments::AttachmentResolver;
+use crate::catalog::ModelPricing;
 use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
-use crate::hooks::{HookOutcome, HookRunner, PermissionDecision};
+use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
 use crate::message::{Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
@@ -51,10 +53,15 @@ pub const DEFAULT_MAX_STOP_BLOCKS: usize = 3;
 pub const ROOT_AGENT_ID: &str = "root";
 
 /// Configuration for a multi-turn [`Agent`] run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AgentConfig {
     /// Wire model identifier passed in each completion request.
     pub model: String,
+    /// Optional provider identifier reported in [`HookEvent::TurnEnd`](crate::hooks::HookEvent::TurnEnd)
+    /// telemetry payloads.
+    pub provider: Option<String>,
+    /// Optional per-model token pricing rates used to compute estimated turn cost in USD.
+    pub pricing: Option<ModelPricing>,
     /// Optional model context window in tokens used to compute the auto-compaction threshold.
     pub context_window: Option<u64>,
     /// Optional maximum output tokens per turn.
@@ -82,6 +89,8 @@ impl AgentConfig {
     pub fn new(model: impl Into<String>) -> Self {
         Self {
             model: model.into(),
+            provider: None,
+            pricing: None,
             context_window: None,
             max_output_tokens: None,
             reasoning_effort: None,
@@ -632,10 +641,19 @@ impl LoopState {
 
         let req = build_turn_request(&self.config, wire_messages, specs);
 
-        let Some(turn) =
-            run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
-        else {
-            return StepOutcome::Aborted;
+        let turn = match run_turn(&*self.ctx.runtime.wire, req, &self.ctx.tx, cancel.as_ref()).await
+        {
+            TurnResult::Completed(turn) => turn,
+
+            TurnResult::Failed {
+                duration_ms,
+                ttft_ms,
+            } => {
+                self.emit_turn_end(None, duration_ms, ttft_ms, true).await;
+                return StepOutcome::Aborted;
+            }
+
+            TurnResult::Closed => return StepOutcome::Aborted,
         };
 
         if is_cancelled(self.external_cancel.as_ref()) {
@@ -668,7 +686,8 @@ impl LoopState {
             });
         }
 
-        run_turn_end_hook(&self.ctx, self.turns).await;
+        self.emit_turn_end(turn.usage, turn.duration_ms, turn.ttft_ms, false)
+            .await;
 
         if is_cancelled(self.external_cancel.as_ref()) {
             return StepOutcome::Aborted;
@@ -680,6 +699,29 @@ impl LoopState {
 
         self.execute_turn_tools(turn.tool_calls, cancel.as_ref())
             .await
+    }
+
+    async fn emit_turn_end(
+        &self,
+        usage: Option<Usage>,
+        duration_ms: u64,
+        ttft_ms: Option<u64>,
+        is_error: bool,
+    ) {
+        let hook_usage = usage.map(|usage| build_hook_usage(usage, self.config.pricing));
+        run_turn_end_hook(
+            &self.ctx,
+            TurnEndTelemetry {
+                turn: self.turns,
+                model: &self.config.model,
+                provider: self.config.provider.as_deref(),
+                usage: hook_usage,
+                duration_ms,
+                ttft_ms,
+                is_error,
+            },
+        )
+        .await;
     }
 
     async fn finish_no_tools(&mut self, stop_reason: StopReason) -> StepOutcome {
@@ -790,6 +832,24 @@ fn build_turn_request(
 
 fn is_cancelled(token: Option<&CancellationToken>) -> bool {
     token.is_some_and(CancellationToken::is_cancelled)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "converting micro-dollar integer to USD f64 preserves precision for all realistic costs"
+)]
+fn build_hook_usage(usage: Usage, pricing: Option<ModelPricing>) -> HookUsage {
+    let cost_usd = pricing
+        .and_then(|rates| rates.estimate_cost_micros(&usage))
+        .map(|micros| micros as f64 / 1_000_000.0);
+    HookUsage {
+        input_tokens: usage.input_tokens,
+        output_tokens: usage.output_tokens,
+        cache_read_tokens: usage.cache_read_tokens,
+        cache_write_tokens: usage.cache_write_tokens,
+        reasoning_tokens: usage.reasoning_tokens,
+        cost_usd,
+    }
 }
 
 pub(super) fn append_system_context(system: &mut Option<String>, ctx: &str) {

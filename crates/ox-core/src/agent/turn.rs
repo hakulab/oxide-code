@@ -1,5 +1,7 @@
 //! Single-turn wire streaming and response accumulation for [`Agent`](super::Agent).
 
+use std::time::Instant;
+
 use futures_util::StreamExt as _;
 use serde_json::Value;
 use tokio::sync::mpsc;
@@ -10,11 +12,22 @@ use crate::cancelled_or_pending;
 use crate::client::{Request, ResponseEvent, StopReason, Usage, Wire};
 use crate::message::ContentBlock;
 
+pub(super) enum TurnResult {
+    Completed(TurnOutput),
+    Failed {
+        duration_ms: u64,
+        ttft_ms: Option<u64>,
+    },
+    Closed,
+}
+
 pub(super) struct TurnOutput {
     pub(super) assistant_blocks: Vec<ContentBlock>,
     pub(super) tool_calls: Vec<(String, String, Value)>,
     pub(super) stop_reason: StopReason,
     pub(super) usage: Option<Usage>,
+    pub(super) duration_ms: u64,
+    pub(super) ttft_ms: Option<u64>,
 }
 
 pub(super) async fn run_turn(
@@ -22,23 +35,29 @@ pub(super) async fn run_turn(
     req: Request,
     tx: &mpsc::UnboundedSender<AgentEvent>,
     cancel: Option<&CancellationToken>,
-) -> Option<TurnOutput> {
+) -> TurnResult {
+    let started = Instant::now();
     let mut stream = tokio::select! {
         biased;
         () = cancelled_or_pending(cancel) => {
-            return Some(TurnAccumulator::new().finish(true));
+            return TurnResult::Completed(
+                TurnAccumulator::new(started).finish(true, elapsed_ms(started)),
+            );
         }
         res = wire.stream(req) => match res {
             Ok(stream) => stream,
 
             Err(err) => {
                 _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
+                return TurnResult::Failed {
+                    duration_ms: elapsed_ms(started),
+                    ttft_ms: None,
+                };
             }
         },
     };
 
-    let mut acc = TurnAccumulator::new();
+    let mut acc = TurnAccumulator::new(started);
     let mut interrupted = false;
 
     loop {
@@ -58,19 +77,24 @@ pub(super) async fn run_turn(
 
             Err(err) => {
                 _ = tx.send(AgentEvent::Error(err.to_string()));
-                return None;
+                return TurnResult::Failed {
+                    duration_ms: elapsed_ms(started),
+                    ttft_ms: acc.ttft_ms,
+                };
             }
         };
 
         if !acc.apply_event(event, tx) {
-            return None;
+            return TurnResult::Closed;
         }
     }
 
-    Some(acc.finish(interrupted))
+    TurnResult::Completed(acc.finish(interrupted, elapsed_ms(started)))
 }
 
 struct TurnAccumulator {
+    started: Instant,
+    ttft_ms: Option<u64>,
     assistant_blocks: Vec<ContentBlock>,
     text_buf: String,
     reasoning_buf: String,
@@ -81,8 +105,10 @@ struct TurnAccumulator {
 }
 
 impl TurnAccumulator {
-    fn new() -> Self {
+    fn new(started: Instant) -> Self {
         Self {
+            started,
+            ttft_ms: None,
             assistant_blocks: Vec::new(),
             text_buf: String::new(),
             reasoning_buf: String::new(),
@@ -93,6 +119,12 @@ impl TurnAccumulator {
         }
     }
 
+    fn record_first_token(&mut self) {
+        if self.ttft_ms.is_none() {
+            self.ttft_ms = Some(elapsed_ms(self.started));
+        }
+    }
+
     fn apply_event(
         &mut self,
         event: ResponseEvent,
@@ -100,12 +132,18 @@ impl TurnAccumulator {
     ) -> bool {
         match event {
             ResponseEvent::TextDelta(text) => {
+                if !text.is_empty() {
+                    self.record_first_token();
+                }
                 self.flush_reasoning();
                 self.text_buf.push_str(&text);
                 tx.send(AgentEvent::TextDelta(text)).is_ok()
             }
 
             ResponseEvent::ReasoningDelta { text, signature } => {
+                if !text.is_empty() {
+                    self.record_first_token();
+                }
                 self.flush_text();
                 self.reasoning_buf.push_str(&text);
                 if signature.is_some() {
@@ -152,7 +190,7 @@ impl TurnAccumulator {
         }
     }
 
-    fn finish(mut self, interrupted: bool) -> TurnOutput {
+    fn finish(mut self, interrupted: bool, duration_ms: u64) -> TurnOutput {
         self.flush_reasoning();
         self.flush_text();
 
@@ -167,6 +205,8 @@ impl TurnAccumulator {
             tool_calls: self.tool_calls,
             stop_reason: self.stop_reason,
             usage: self.usage,
+            duration_ms,
+            ttft_ms: self.ttft_ms,
         }
     }
 
@@ -186,4 +226,8 @@ impl TurnAccumulator {
             });
         }
     }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }

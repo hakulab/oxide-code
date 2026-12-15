@@ -1,6 +1,7 @@
 //! Tool execution, permission gating, hooks, and skill injection for [`Agent`](super::Agent).
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Instant;
 
 use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
@@ -212,6 +213,7 @@ async fn run_single_tool(
     let injected_skills =
         collect_matching_skills(&ctx.runtime.skills, state.loaded_skills, name, arguments);
 
+    let started = Instant::now();
     let mut out = if name == LOAD_TOOL_SCHEMAS_NAME {
         let (out, activated) = execute_load_tool_schemas(arguments, &ctx.runtime.tools);
         for tool_name in activated {
@@ -245,6 +247,7 @@ async fn run_single_tool(
             Err(err) => ToolOutput::error(err.to_string()),
         }
     };
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     record_explicit_skill_load(state.loaded_skills, name, arguments, out.is_error);
 
     let post_context = if ctx.runtime.hooks.is_empty() {
@@ -259,7 +262,8 @@ async fn run_single_tool(
         )
         .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
-        .with_last_assistant_message(state.last_assistant_message.map(str::to_owned));
+        .with_last_assistant_message(state.last_assistant_message.map(str::to_owned))
+        .with_duration_ms(duration_ms);
         match ctx.runtime.hooks.run(&post_input).await {
             HookOutcome::Allow { system_message, .. } => system_message,
             HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,

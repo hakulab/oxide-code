@@ -120,7 +120,7 @@ Response:
 
 ## `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (see [Plugin UI][plugin-ui-render-context] for optional `session_context` and frontend `render` fields). The host also injects `OX_STATE_DB` into the plugin process environment (unless already configured in `env`) and forwards `state_db_path` in `initialize` so plugins can read `$XDG_STATE_HOME/ox/state.db` directly.
+Invokes a plugin slash command with a raw argument string and runtime `context` (see [Plugin UI][plugin-ui-render-context] for optional `session_context` and frontend `render` fields).
 
 Request:
 
@@ -136,7 +136,6 @@ Request:
       // Optional (omitted when unset). Interactive hosts also pass `render`.
       "cwd": "/workspace",
       "session_id": "session-1",
-      "state_db_path": "/home/user/.local/state/ox/state.db",
       "provider": "anthropic",
       "model": "claude-sonnet-5-5",
       "session_context": {

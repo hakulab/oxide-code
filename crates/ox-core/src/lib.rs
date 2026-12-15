@@ -22,7 +22,6 @@ pub mod retry;
 pub mod session;
 pub mod skills;
 pub mod sqlite;
-pub mod state;
 pub mod subagent;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

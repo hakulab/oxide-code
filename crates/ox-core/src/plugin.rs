@@ -32,14 +32,13 @@ pub use self::protocol::{
     HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
     HostSendMessageParams, HostSendMessageResult, InitializeParams, METHOD_TASK_CANCEL,
     METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
-    OX_STATE_DB_ENV, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
-    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot,
-    TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
-    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
-    negotiate_protocol,
+    PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginError,
+    PluginHint, PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
+    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
+    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -213,16 +212,14 @@ impl PluginTaskEvent {
     }
 }
 
-struct PluginInitOptions<'a> {
+struct PluginInitOptions {
     plugin_config: Value,
-    state_db_path: Option<&'a Path>,
     timeout: Option<Duration>,
 }
 
 struct SpawnSource {
     config: PluginConfig,
     callback: Arc<dyn HostCallback>,
-    state_db_path: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -264,25 +261,19 @@ impl fmt::Debug for PluginClient {
 
 impl PluginClient {
     /// Spawns a plugin subprocess and completes the `initialize` handshake.
-    ///
-    /// When `state_db_path` is provided, injects `OX_STATE_DB` unless already configured in
-    /// `config.env`, and forwards `state_db_path` in `initialize`.
     pub async fn spawn(
         config: &PluginConfig,
         callback: Arc<dyn HostCallback>,
-        state_db_path: Option<&Path>,
     ) -> Result<Self, PluginError> {
-        let transport = PluginTransport::spawn(config, state_db_path, Arc::clone(&callback))?;
+        let transport = PluginTransport::spawn(config, Arc::clone(&callback))?;
         Self::from_transport(
             transport,
             Some(SpawnSource {
                 config: config.clone(),
                 callback,
-                state_db_path: state_db_path.map(Path::to_path_buf),
             }),
             PluginInitOptions {
                 plugin_config: config.config.clone(),
-                state_db_path,
                 timeout: config.timeout(),
             },
         )
@@ -307,7 +298,6 @@ impl PluginClient {
             None,
             PluginInitOptions {
                 plugin_config,
-                state_db_path: None,
                 timeout: timeout.into(),
             },
         )
@@ -317,7 +307,7 @@ impl PluginClient {
     async fn from_transport(
         transport: PluginTransport,
         spawn_source: Option<SpawnSource>,
-        options: PluginInitOptions<'_>,
+        options: PluginInitOptions,
     ) -> Result<Self, PluginError> {
         let (manifest, negotiated) = initialize_transport(&transport, &options, None).await?;
 
@@ -892,14 +882,9 @@ impl PluginClient {
         source: &SpawnSource,
         cancel: Option<&CancellationToken>,
     ) -> Result<PluginTransport, PluginError> {
-        let transport = PluginTransport::spawn(
-            &source.config,
-            source.state_db_path.as_deref(),
-            Arc::clone(&source.callback),
-        )?;
+        let transport = PluginTransport::spawn(&source.config, Arc::clone(&source.callback))?;
         let options = PluginInitOptions {
             plugin_config: source.config.config.clone(),
-            state_db_path: source.state_db_path.as_deref(),
             timeout: self.timeout,
         };
         match initialize_transport(&transport, &options, cancel).await {
@@ -945,7 +930,7 @@ impl Drop for RestartLifecycleGuard<'_> {
 
 async fn initialize_transport(
     transport: &PluginTransport,
-    options: &PluginInitOptions<'_>,
+    options: &PluginInitOptions,
     cancel: Option<&CancellationToken>,
 ) -> Result<(PluginManifest, NegotiatedProtocol), PluginError> {
     let plugin_config = if options.plugin_config.is_null() {
@@ -959,7 +944,6 @@ async fn initialize_transport(
         supported_protocol_versions: SUPPORTED_PROTOCOL_VERSIONS.to_vec(),
         capabilities: HostCapabilities::v1_default(),
         config: plugin_config,
-        state_db_path: options.state_db_path.map(Path::to_path_buf),
     })?;
 
     let init_result = match transport

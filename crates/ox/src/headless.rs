@@ -1,6 +1,5 @@
 //! Headless agent execution, single-turn completion, and stream rendering.
 
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -49,13 +48,11 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     let agent_cfg = ws
         .runtime
         .agent_config(args.workspace.provider.system, args.workspace.max_turns);
-    let state_db_path = ox_core::state::default_state_db_path();
     let session = store.as_ref().zip(session_mode.as_ref());
     run_agent_with_io(
         &ws,
         agent_cfg,
         skills,
-        state_db_path.as_deref(),
         (args.prompt, attachments, session),
         std::io::stdout(),
         std::io::stderr(),
@@ -93,7 +90,6 @@ async fn run_agent_with_io(
     ws: &WorkspaceRuntime,
     agent_cfg: AgentConfig,
     skills: Arc<SkillRegistry>,
-    state_db_path: Option<&Path>,
     (prompt, attachments, session): (String, Vec<ContentBlock>, SessionArg<'_>),
     stdout: impl std::io::Write,
     mut stderr: impl std::io::Write,
@@ -125,7 +121,6 @@ async fn run_agent_with_io(
         .assemble_agent(AssembleAgentInputs {
             agent_cfg,
             skills,
-            state_db_path,
             channels: PluginChannels::default(),
             permission_handler: None,
             mailbox: Some(Arc::clone(&mailbox)),
@@ -964,7 +959,6 @@ mod tests {
                 &ws,
                 AgentConfig::new(TEST_MODEL),
                 Arc::new(SkillRegistry::new()),
-                None,
                 ("spawn background".into(), Vec::new(), None),
                 &mut stdout,
                 &mut stderr,
@@ -1093,7 +1087,6 @@ mod tests {
             ws,
             AgentConfig::new(TEST_MODEL),
             Arc::new(SkillRegistry::new()),
-            None,
             (prompt.into(), attachments, session),
             &mut stdout,
             &mut stderr,

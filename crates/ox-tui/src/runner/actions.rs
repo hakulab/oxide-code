@@ -218,7 +218,7 @@ fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
     active_turn.steering = Some(tx);
     active_turn.cancel = Some(cancel.clone());
     active_turn.peer_steering_injected = 0;
-    active_turn.tool_starts.clear();
+    active_turn.active_tool_calls.clear();
     active_turn.reset_model_turn();
     active_turn.stream = Some(host.start_turn(messages, rx, cancel));
 }

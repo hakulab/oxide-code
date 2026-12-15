@@ -1,11 +1,9 @@
-use std::collections::BTreeMap;
-
 use ox_core::plugin::PluginHint;
-use ox_core::state::StateStore;
+use tempfile::TempDir;
 
 use super::{
-    HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, PLUGIN_HINT_MAX_CHARS,
-    STATE_KV_HINTS_KEY, sanitize_plugin_hint_text,
+    HintContext, HintEngine, HintSpec, HintStore, HintTrigger, PLUGIN_HINT_MAX_CHARS,
+    sanitize_plugin_hint_text,
 };
 use crate::style::config::TuiHintsConfig;
 
@@ -74,7 +72,9 @@ fn priority_order_and_min_interval_are_enforced() {
 
 #[test]
 fn cooldown_max_shows_and_persistence_round_trip() {
-    let store = StateStore::open_in_memory().expect("in-memory state store");
+    let dir = TempDir::new().expect("tempdir");
+    let path = dir.path().join("tui-hints.json");
+    let mut store = HintStore::open(&path);
     let cfg = TuiHintsConfig {
         enabled: true,
         max_shows_per_hint: 2,
@@ -91,10 +91,12 @@ fn cooldown_max_shows_and_persistence_round_trip() {
     });
 
     let shown = engine
-        .evaluate(&ctx_at(100_000), Some(&store))
+        .evaluate(&ctx_at(100_000), Some(&mut store))
         .expect("first show should succeed");
     assert_eq!(shown.id, "tip.one");
+    assert!(path.exists(), "first write should persist tui-hints.json");
 
+    let mut reopened_store = HintStore::open(&path);
     let mut reloaded = HintEngine::with_empty_catalog(cfg);
     reloaded.register(HintSpec {
         id: "tip.one".to_owned(),
@@ -102,20 +104,21 @@ fn cooldown_max_shows_and_persistence_round_trip() {
         priority: 5,
         trigger: HintTrigger::Always,
     });
-    reloaded.load_from_store(&store);
+    reloaded.load_from_store(&reopened_store);
 
-    assert!(reloaded.evaluate(&ctx_at(130_000), Some(&store)).is_none());
+    assert!(
+        reloaded
+            .evaluate(&ctx_at(130_000), Some(&mut reopened_store))
+            .is_none()
+    );
 
     let second = reloaded
-        .evaluate(&ctx_at(160_000), Some(&store))
+        .evaluate(&ctx_at(160_000), Some(&mut reopened_store))
         .expect("second show should succeed after cooldown");
     assert_eq!(second.id, "tip.one");
 
-    assert!(reloaded.dismiss_active(Some(&store)));
-    let records: BTreeMap<String, HintRecord> = store
-        .get_kv(STATE_KV_HINTS_KEY)
-        .expect("read state_kv")
-        .expect("hints map should exist");
+    assert!(reloaded.dismiss_active(Some(&mut reopened_store)));
+    let records = HintStore::open(&path).load();
     let rec = records.get("tip.one").expect("tip.one record");
     assert_eq!(rec.shown_count, 2);
     assert!(rec.dismissed);

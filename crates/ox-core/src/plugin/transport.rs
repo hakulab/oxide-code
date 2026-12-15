@@ -1,7 +1,6 @@
 //! Low-level NDJSON JSON-RPC 2.0 transport for plugin subprocesses and async streams.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::Path;
 use std::process::Stdio;
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
@@ -16,7 +15,7 @@ use tokio::sync::{Mutex as TokioMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use super::{HostCallback, OX_STATE_DB_ENV, PluginConfig, PluginError};
+use super::{HostCallback, PluginConfig, PluginError};
 use crate::cancelled_or_pending;
 
 const MAX_CANCELLED_IDS: usize = 1024;
@@ -82,7 +81,6 @@ impl Drop for PluginTransport {
 impl PluginTransport {
     pub(super) fn spawn(
         config: &PluginConfig,
-        state_db_path: Option<&Path>,
         callback: Arc<dyn HostCallback>,
     ) -> Result<Self, PluginError> {
         let (program, args) = config
@@ -92,11 +90,6 @@ impl PluginTransport {
 
         let mut command = Command::new(program);
         command.args(args).envs(&config.env);
-        if let Some(path) = state_db_path
-            && !config.env.contains_key(OX_STATE_DB_ENV)
-        {
-            command.env(OX_STATE_DB_ENV, path);
-        }
 
         command
             .stdin(Stdio::piped())
@@ -604,7 +597,7 @@ mod tests {
             config: Value::Null,
         };
 
-        let _transport = PluginTransport::spawn(&config, None, Arc::new(NoopHostCallback))
+        let _transport = PluginTransport::spawn(&config, Arc::new(NoopHostCallback))
             .expect("spawn plugin transport");
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);

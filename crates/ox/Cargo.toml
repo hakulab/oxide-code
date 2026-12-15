@@ -35,6 +35,7 @@ insta.workspace = true
 ox-core = { workspace = true, features = ["test-support"] }
 ox-plugin-compaction.workspace = true
 ox-plugin-guard.workspace = true
+ox-plugin-stats.workspace = true
 portable-pty.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

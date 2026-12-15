@@ -6,7 +6,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::PluginHint;
 use ox_core::session::is_user_turn;
-use ox_core::state::now_millis;
+use ox_core::sqlite::now_millis;
 use ox_protocol::display::ToolDisplay;
 
 use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
@@ -252,24 +252,16 @@ impl App {
             now_ms: u64::try_from(now_millis()).unwrap_or(0),
         };
 
-        if let Some(store) = self.session.state_store.as_ref()
-            && let Ok(guard) = store.lock()
-        {
-            _ = self.hint_engine.evaluate(&ctx, Some(&guard));
-        } else {
-            _ = self.hint_engine.evaluate(&ctx, None);
-        }
+        _ = self
+            .hint_engine
+            .evaluate(&ctx, self.session.hint_store.as_mut());
     }
 
     /// Dismisses the currently active contextual hint, persisting the dismissal if a store is
     /// attached.
     pub fn dismiss_active_hint(&mut self) -> bool {
-        if let Some(store) = self.session.state_store.as_ref()
-            && let Ok(guard) = store.lock()
-        {
-            return self.hint_engine.dismiss_active(Some(&guard));
-        }
-        self.hint_engine.dismiss_active(None)
+        self.hint_engine
+            .dismiss_active(self.session.hint_store.as_mut())
     }
 }
 

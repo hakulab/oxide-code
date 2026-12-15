@@ -92,6 +92,8 @@ impl ResolvedRuntime {
         let profile = self.active_profile.as_ref();
         AgentConfig {
             model: self.model.wire_model.clone(),
+            provider: Some(self.model.provider.wire.as_str().to_owned()),
+            pricing: self.model.catalog_model.as_ref().and_then(|m| m.pricing),
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,
             reasoning_effort: self.model.reasoning_effort,
@@ -130,6 +132,8 @@ impl ResolvedRuntime {
         let default_target = ResolvedModelTarget {
             wire: Arc::clone(&parent_wire),
             model: self.model.wire_model.clone(),
+            provider: Some(self.model.provider.wire.as_str().to_owned()),
+            pricing: self.model.catalog_model.as_ref().and_then(|m| m.pricing),
             display_name: self.model.display_name.clone(),
             context_window: self.model.context_window,
             max_output_tokens: self.model.max_output_tokens,

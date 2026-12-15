@@ -83,7 +83,7 @@ async fn mcp_bridge_http_initialize_list_call_shutdown() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn ox-plugin-mcp");
 

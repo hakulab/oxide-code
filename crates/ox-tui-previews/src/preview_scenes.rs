@@ -10,7 +10,7 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::message::{ContentBlock, Message};
 use ox_core::session::{SessionStore, SessionSummary};
-use ox_core::state::now_millis;
+use ox_core::sqlite::now_millis;
 use ox_plugin_stats::{
     DailyActivity, ModelUsageSummary, RenderContext, SessionContextSnapshot, StatsRange,
     StatsReport, UsageSummary, build_stats_view,

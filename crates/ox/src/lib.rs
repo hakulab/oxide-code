@@ -437,7 +437,7 @@ mod tests {
         assert_eq!(args.cwd, None);
         assert!(!args.trust);
         assert_eq!(args.session_db, None);
-        assert_eq!(args.state_db, None);
+        assert_eq!(args.stats_db, None);
         assert!(!args.json);
 
         let full_cli = Cli::try_parse_from([
@@ -450,8 +450,8 @@ mod tests {
             "--trust",
             "--session-db",
             "/tmp/sessions.db",
-            "--state-db",
-            "/tmp/state.db",
+            "--stats-db",
+            "/tmp/stats.db",
             "--json",
         ])
         .expect("parse full ox doctor");
@@ -462,7 +462,7 @@ mod tests {
         assert_eq!(full.cwd, Some(PathBuf::from("/tmp/work")));
         assert!(full.trust);
         assert_eq!(full.session_db, Some(PathBuf::from("/tmp/sessions.db")));
-        assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
+        assert_eq!(full.stats_db, Some(PathBuf::from("/tmp/stats.db")));
         assert!(full.json);
     }
 

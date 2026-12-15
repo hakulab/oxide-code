@@ -273,7 +273,6 @@ pub(super) struct PluginSpawnInputs<'a> {
     pub(super) workdir: &'a Path,
     pub(super) plugins: &'a [PluginConfig],
     pub(super) hooks: Vec<HookConfig>,
-    pub(super) state_db_path: Option<&'a Path>,
     pub(super) wire: &'a Arc<dyn Wire>,
     pub(super) wire_model: &'a str,
     pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
@@ -302,7 +301,6 @@ pub(super) async fn spawn_plugins_and_hooks(
     let clients = spawn_plugins(
         inputs.plugins,
         Arc::clone(&callback),
-        inputs.state_db_path,
         inputs.lifecycle_tx.as_ref(),
     )
     .await?;
@@ -314,7 +312,6 @@ pub(super) async fn spawn_plugins_and_hooks(
 async fn spawn_plugins(
     plugins: &[PluginConfig],
     callback: Arc<WorkspaceHostCallback>,
-    state_db_path: Option<&Path>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
 ) -> Result<Vec<Arc<PluginClient>>> {
     let mut clients = Vec::with_capacity(plugins.len());
@@ -323,7 +320,7 @@ async fn spawn_plugins(
         if !plugin_cfg.is_enabled() {
             continue;
         }
-        match spawn_single_plugin(plugin_cfg, &callback, state_db_path, lifecycle_tx).await {
+        match spawn_single_plugin(plugin_cfg, &callback, lifecycle_tx).await {
             Ok(client) => clients.push(client),
 
             Err(err) => {
@@ -340,7 +337,6 @@ async fn spawn_plugins(
 pub(super) async fn spawn_plugins_best_effort(
     plugins: &[PluginConfig],
     callback: Arc<WorkspaceHostCallback>,
-    state_db_path: Option<&Path>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
 ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
     let enabled: Vec<&PluginConfig> = plugins
@@ -350,8 +346,7 @@ pub(super) async fn spawn_plugins_best_effort(
     let results = join_all(enabled.into_iter().map(|plugin_cfg| {
         let callback = Arc::clone(&callback);
         async move {
-            let outcome =
-                spawn_single_plugin(plugin_cfg, &callback, state_db_path, lifecycle_tx).await;
+            let outcome = spawn_single_plugin(plugin_cfg, &callback, lifecycle_tx).await;
             (plugin_cfg.name.clone(), outcome)
         }
     }))
@@ -380,7 +375,6 @@ pub(super) async fn spawn_plugins_best_effort(
 async fn spawn_single_plugin(
     plugin_cfg: &PluginConfig,
     callback: &Arc<WorkspaceHostCallback>,
-    state_db_path: Option<&Path>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
 ) -> Result<Arc<PluginClient>, ox_core::plugin::PluginError> {
     let scoped = Arc::new(ScopedHostCallback::new(
@@ -388,7 +382,7 @@ async fn spawn_single_plugin(
         Arc::clone(callback),
     ));
     let host_callback: Arc<dyn HostCallback> = Arc::clone(&scoped) as Arc<dyn HostCallback>;
-    let mut client = PluginClient::spawn(plugin_cfg, host_callback, state_db_path).await?;
+    let mut client = PluginClient::spawn(plugin_cfg, host_callback).await?;
     if let Some(tx) = lifecycle_tx {
         client = client.with_lifecycle_sender(tx.clone());
     }
@@ -1005,7 +999,7 @@ mod tests {
             enabled: Some(false),
             ..plugin_entry("disabled-plugin")
         }];
-        let clients = spawn_plugins(&disabled, callback, None, None)
+        let clients = spawn_plugins(&disabled, callback, None)
             .await
             .expect("disabled plugin should be skipped");
         assert!(clients.is_empty());
@@ -1016,7 +1010,7 @@ mod tests {
         let dir = TempDir::new().expect("create temp dir");
         let callback = test_callback(dir.path());
         let bad = vec![plugin_entry("broken-plugin")];
-        let err = spawn_plugins(&bad, callback, None, None)
+        let err = spawn_plugins(&bad, callback, None)
             .await
             .expect_err("empty command should fail");
         assert!(
@@ -1040,7 +1034,7 @@ mod tests {
             plugin_entry("broken-second"),
         ];
 
-        let err = spawn_plugins(&plugins, callback, None, None)
+        let err = spawn_plugins(&plugins, callback, None)
             .await
             .expect_err("second plugin failure should abort spawn_plugins");
         assert!(
@@ -1078,7 +1072,7 @@ mod tests {
             },
         ];
 
-        let (clients, failed) = spawn_plugins_best_effort(&plugins, callback, None, None).await;
+        let (clients, failed) = spawn_plugins_best_effort(&plugins, callback, None).await;
         assert_eq!(clients.len(), 2);
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].0, "middle-broken");
@@ -1123,6 +1117,8 @@ mod tests {
                 ox_core::subagent::ResolvedModelTarget {
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
+                    provider: None,
+                    pricing: None,
                     display_name: None,
                     context_window: None,
                     max_output_tokens: None,
@@ -1191,6 +1187,8 @@ mod tests {
                 ox_core::subagent::ResolvedModelTarget {
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
+                    provider: None,
+                    pricing: None,
                     display_name: None,
                     context_window: None,
                     max_output_tokens: None,

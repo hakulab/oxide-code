@@ -1,5 +1,5 @@
 use std::io;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use indoc::indoc;
@@ -11,11 +11,7 @@ use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
     PluginError, PluginManifest,
 };
-use ox_core::state::StateStore;
-use ox_core::test_support::{
-    RestartPluginFixture, TEST_MODEL, TEST_PROVIDER, fixture_script, read_tool_events,
-    read_usage_events,
-};
+use ox_core::test_support::{RestartPluginFixture, TEST_MODEL, TEST_PROVIDER, fixture_script};
 use ratatui::backend::TestBackend;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
@@ -25,9 +21,8 @@ use super::super::{
     ActiveTurn, MAX_SHELL_OUTPUT_BYTES, PluginCommandOutcome, PluginReloadOutcome,
     apply_clipboard_paste_outcome, apply_compact_result, apply_plugin_command_outcome,
     apply_plugin_reload_outcome, copy_and_report_to, format_shell_output, handle_agent_event,
-    record_turn_usage, reload_plugins_in_place, run_local_shell_command,
-    run_local_shell_command_with_cancel, spawn_clipboard_paste_with, spawn_plugin_command,
-    write_file_and_report,
+    reload_plugins_in_place, run_local_shell_command, run_local_shell_command_with_cancel,
+    spawn_clipboard_paste_with, spawn_plugin_command, write_file_and_report,
 };
 use super::TestHost;
 use crate::app::{App, AppAction, TranscriptEntry};
@@ -220,99 +215,12 @@ fn format_shell_output_truncates_on_utf8_char_boundary() {
 }
 
 #[test]
-fn record_turn_usage_persists_usage_when_state_store_is_attached() {
-    let app_without_store = App::new(TEST_MODEL);
-    record_turn_usage(
-        &app_without_store,
-        Usage {
-            input_tokens: 10,
-            output_tokens: 5,
-            ..Usage::default()
-        },
-        None,
-        None,
-        false,
-    );
-
-    let store = Arc::new(Mutex::new(
-        StateStore::open_in_memory().expect("open in-memory state store"),
-    ));
-    let app = App::new(TEST_MODEL)
-        .with_provider(TEST_PROVIDER)
-        .with_session_id("session-1")
-        .with_state_store(Arc::clone(&store));
-    record_turn_usage(
-        &app,
-        Usage {
-            input_tokens: 120,
-            output_tokens: 45,
-            reasoning_tokens: 30,
-            cache_read_tokens: 10,
-            cache_write_tokens: 5,
-        },
-        Some(250),
-        Some(12),
-        false,
-    );
-
-    let events = read_usage_events(&store.lock().expect("lock state store"));
-    assert_eq!(events.len(), 1);
-    assert_eq!(events[0].input_tokens, 120);
-    assert_eq!(events[0].output_tokens, 45);
-    assert_eq!(events[0].reasoning_tokens, 30);
-    assert_eq!(events[0].cache_read_tokens, 10);
-    assert_eq!(events[0].cache_write_tokens, 5);
-    assert_eq!(events[0].duration_ms, Some(250));
-    assert_eq!(events[0].ttft_ms, Some(12));
-    assert_eq!(events[0].cost_micros, None);
-    assert!(!events[0].is_error);
-
-    let priced_app = App::new(TEST_MODEL)
-        .with_provider(TEST_PROVIDER)
-        .with_session_id("session-priced")
-        .with_model_pricing(ox_core::catalog::ModelPricing {
-            input: 2.0,
-            output: 10.0,
-            cache_read: 0.5,
-            cache_write: 4.0,
-        })
-        .with_state_store(Arc::clone(&store));
-    record_turn_usage(
-        &priced_app,
-        Usage {
-            input_tokens: 1_000,
-            output_tokens: 500,
-            reasoning_tokens: 100,
-            cache_read_tokens: 200,
-            cache_write_tokens: 50,
-        },
-        Some(500),
-        Some(20),
-        false,
-    );
-    record_turn_usage(&priced_app, Usage::default(), Some(100), None, true);
-
-    let all_events = read_usage_events(&store.lock().expect("lock state store"));
-    assert_eq!(all_events.len(), 3);
-    assert_eq!(all_events[1].cost_micros, Some(7_300));
-    assert!(!all_events[1].is_error);
-    assert_eq!(all_events[2].cost_micros, None);
-    assert!(all_events[2].is_error);
-}
-
-#[test]
-fn handle_agent_event_records_tool_event_and_context_snapshot() {
-    let dir = tempfile::TempDir::new().expect("create temp dir");
-    let db_path = dir.path().join("state.db");
-    let store = Arc::new(Mutex::new(
-        StateStore::open(&db_path).expect("open state store"),
-    ));
+fn handle_agent_event_tracks_tool_batch_and_populates_context_snapshot() {
     let mut app = App::new(TEST_MODEL)
         .with_provider(TEST_PROVIDER)
         .with_session_id("session-42")
         .with_context_window(200_000)
-        .with_auto_compact_threshold_pct(85)
-        .with_state_store(Arc::clone(&store));
+        .with_auto_compact_threshold_pct(85);
     app.set_context_metadata(1_000, 2_000, 8);
     let mut active_turn = ActiveTurn::default();
 
@@ -326,6 +234,8 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
         &mut app,
         &mut active_turn,
     );
+    assert!(active_turn.active_tool_calls.contains("call_1"));
+
     handle_agent_event(
         Some(AgentEvent::ToolResult {
             call_id: "call_1".into(),
@@ -337,14 +247,8 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
         &mut app,
         &mut active_turn,
     );
-
-    let tool_events = read_tool_events(&store.lock().expect("lock state store"));
-    assert_eq!(tool_events.len(), 1);
-    assert_eq!(tool_events[0].session_id.as_deref(), Some("session-42"));
-    assert_eq!(tool_events[0].tool_name, "bash");
-    assert!(tool_events[0].is_error);
-    assert!(tool_events[0].duration_ms.is_some());
-    assert_eq!(tool_events[0].output_bytes, Some(14));
+    assert!(active_turn.active_tool_calls.is_empty());
+    assert!(active_turn.model_turn_started_at.is_some());
 
     let ctx = app.plugin_command_context(Some((104, 25)));
     assert!(ctx.render.is_some());
@@ -359,107 +263,6 @@ fn handle_agent_event_records_tool_event_and_context_snapshot() {
     assert_eq!(snapshot.system_tokens, 1_000);
     assert_eq!(snapshot.tool_schema_tokens, 2_000);
     assert_eq!(snapshot.tool_count, 8);
-}
-
-#[test]
-fn handle_agent_event_records_multi_turn_ttft_duration_and_error_usage() {
-    let store = Arc::new(Mutex::new(
-        StateStore::open_in_memory().expect("open in-memory state store"),
-    ));
-    let mut app = App::new(TEST_MODEL)
-        .with_provider(TEST_PROVIDER)
-        .with_session_id("session-7")
-        .with_state_store(Arc::clone(&store));
-    let mut active_turn = ActiveTurn::default();
-    active_turn.reset_model_turn();
-
-    handle_agent_event(
-        Some(AgentEvent::TextDelta(String::new())),
-        &mut app,
-        &mut active_turn,
-    );
-    assert_eq!(active_turn.ttft_ms, None);
-
-    handle_agent_event(
-        Some(AgentEvent::TextDelta("calling tool".into())),
-        &mut app,
-        &mut active_turn,
-    );
-    assert!(active_turn.ttft_ms.is_some());
-
-    handle_agent_event(
-        Some(AgentEvent::TurnUsage(Usage {
-            input_tokens: 100,
-            output_tokens: 25,
-            reasoning_tokens: 10,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        })),
-        &mut app,
-        &mut active_turn,
-    );
-    handle_agent_event(
-        Some(AgentEvent::ToolCallStart {
-            id: "c1".into(),
-            name: "read".into(),
-            arguments: serde_json::json!({}),
-            summary: None,
-        }),
-        &mut app,
-        &mut active_turn,
-    );
-    handle_agent_event(
-        Some(AgentEvent::ToolResult {
-            call_id: "c1".into(),
-            name: "read".into(),
-            content: "ok".into(),
-            is_error: false,
-            display: None,
-        }),
-        &mut app,
-        &mut active_turn,
-    );
-    assert!(active_turn.model_turn_started_at.is_some());
-    assert_eq!(active_turn.ttft_ms, None);
-
-    handle_agent_event(
-        Some(AgentEvent::ThinkingDelta("thinking".into())),
-        &mut app,
-        &mut active_turn,
-    );
-    handle_agent_event(
-        Some(AgentEvent::TurnUsage(Usage {
-            input_tokens: 150,
-            output_tokens: 40,
-            reasoning_tokens: 15,
-            cache_read_tokens: 50,
-            cache_write_tokens: 0,
-        })),
-        &mut app,
-        &mut active_turn,
-    );
-    handle_agent_event(
-        Some(AgentEvent::Error("rate limit".into())),
-        &mut app,
-        &mut active_turn,
-    );
-
-    let events = read_usage_events(&store.lock().expect("lock state store"));
-    assert_eq!(events.len(), 3);
-    assert!(!events[0].is_error);
-    assert!(events[0].ttft_ms.is_some());
-    assert!(events[0].duration_ms.is_some());
-    assert_eq!(events[0].reasoning_tokens, 10);
-
-    assert!(!events[1].is_error);
-    assert!(events[1].ttft_ms.is_some());
-    assert!(events[1].duration_ms.is_some());
-    assert_eq!(events[1].reasoning_tokens, 15);
-
-    assert!(events[2].is_error);
-    assert_eq!(events[2].input_tokens, 0);
-    assert_eq!(events[2].output_tokens, 0);
-    assert!(events[2].duration_ms.is_some());
 }
 
 #[test]
@@ -1031,7 +834,7 @@ async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
         .fail_spawns(2, 2)
         .build();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect("initial spawn"),
     );
