@@ -1081,12 +1081,12 @@ async fn run_loop_dispatches_write_file_and_copy_actions() {
     assert!(app.entries().iter().any(|entry| {
         matches!(entry, TranscriptEntry::System(msg) if msg.starts_with("Exported "))
     }));
-    assert!(app.entries().iter().any(|entry| {
-        matches!(
-            entry,
-            TranscriptEntry::System(msg) if msg == "Copied 1 line (10 bytes) to clipboard"
-        )
-    }));
+    assert_eq!(
+        app.notices()
+            .get("clipboard.copy")
+            .map(|notice| notice.message.as_str()),
+        Some("Copied 1 line (10 bytes) to clipboard")
+    );
 }
 
 #[tokio::test]

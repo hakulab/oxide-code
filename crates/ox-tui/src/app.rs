@@ -35,6 +35,7 @@ use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
+use ox_protocol::plugin::PluginServiceState;
 use ratatui::text::Line;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
@@ -64,6 +65,7 @@ use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::trigger::ActiveTrigger;
+use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
@@ -71,6 +73,11 @@ use crate::render::statusline::{StatusLineConfig, StatusLineInput};
 use crate::runner::PluginReloader;
 use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
+
+const QUIT_PENDING_NOTICE_KEY: &str = "quit.pending";
+const PLUGIN_UNAVAILABLE_NOTICE_KEY: &str = "plugin.unavailable";
+const PLUGIN_RESTARTING_NOTICE_PREFIX: &str = "plugin.restarting.";
+const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
 
 struct DebugPluginReloader(Arc<dyn PluginReloader>);
 
@@ -109,6 +116,7 @@ pub struct App {
     plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
     tasks: BackgroundTaskStripState,
+    notices: NoticeCenter,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
@@ -154,6 +162,7 @@ impl App {
             plugin_view_generation: 0,
             last_overlay_outcome: None,
             tasks: BackgroundTaskStripState::default(),
+            notices: NoticeCenter::new(),
             hint_engine,
             plugin_hint_rx: None,
             plugin_lifecycle_rx: None,
@@ -275,12 +284,15 @@ impl App {
             }
         }
         self.restarting_plugins.clear();
+        self.notices.remove_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
         self.unavailable_plugins = plugins
             .iter()
             .filter(|client| client.is_unavailable())
             .map(|client| client.manifest().name.clone())
             .collect();
         self.session.plugins = plugins;
+        self.sync_unavailable_plugins_notice();
+        self.sync_plugin_service_notices();
     }
 
     /// Attaches a receiver for dynamic `host/emit_hint` plugin callbacks.
@@ -609,12 +621,16 @@ impl App {
     pub fn mark_plugin_unavailable(&mut self, plugin: impl Into<String>) {
         let name = plugin.into();
         self.restarting_plugins.retain(|entry| entry.plugin != name);
+        self.notices
+            .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
         self.unavailable_plugins.insert(name);
+        self.sync_unavailable_plugins_notice();
     }
 
     /// Clears all in-progress plugin restart indicators.
     pub fn clear_restarting_plugins(&mut self) {
         self.restarting_plugins.clear();
+        self.notices.remove_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
     }
 
     /// Applies a [`PluginLifecycleEvent`] to inline restart status, persistent unavailable state,
@@ -635,33 +651,100 @@ impl App {
                     existing.max_attempts = max_attempts;
                 } else {
                     self.restarting_plugins.push(PluginRestartStatus {
-                        plugin,
+                        plugin: plugin.clone(),
                         attempt,
                         max_attempts,
                     });
                 }
+                let key = format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}");
+                let message =
+                    format!("Restarting plugin {plugin} (attempt {attempt}/{max_attempts})...");
+                self.notices
+                    .upsert(Notice::new(key, NoticeSeverity::Warn, message).with_spinner(true));
             }
 
             PluginLifecycleEvent::Restarted { plugin } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
+                self.notices
+                    .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
                 self.unavailable_plugins.remove(&plugin);
+                self.sync_unavailable_plugins_notice();
             }
 
             PluginLifecycleEvent::RestartCancelled { plugin } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
+                self.notices
+                    .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
             }
 
             PluginLifecycleEvent::Unavailable { plugin, reason } => {
                 self.restarting_plugins
                     .retain(|entry| entry.plugin != plugin);
+                self.notices
+                    .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
                 if self.unavailable_plugins.insert(plugin.clone()) {
                     let summary = summarize_plugin_error(&reason);
                     self.transcript.push_system_message(format!(
                         "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, or run `ox doctor`."
                     ));
                 }
+                self.sync_unavailable_plugins_notice();
+            }
+        }
+    }
+
+    fn sync_unavailable_plugins_notice(&mut self) {
+        let count = self.unavailable_plugins.len();
+        if count == 0 {
+            self.notices.remove(PLUGIN_UNAVAILABLE_NOTICE_KEY);
+            return;
+        }
+        let noun = if count == 1 { "plugin" } else { "plugins" };
+        self.notices.upsert(
+            Notice::new(
+                PLUGIN_UNAVAILABLE_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("{count} {noun} unavailable"),
+            )
+            .with_action_hint("/plugin reload"),
+        );
+    }
+
+    fn sync_plugin_service_notices(&mut self) {
+        self.notices.remove_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
+        for client in &self.session.plugins {
+            if client.is_unavailable() {
+                continue;
+            }
+            let manifest = client.manifest();
+            for service in &manifest.services {
+                let (severity, state_label) = match service.state {
+                    PluginServiceState::Ready => continue,
+                    PluginServiceState::Degraded => (NoticeSeverity::Warn, "degraded"),
+                    PluginServiceState::Failed => (NoticeSeverity::Error, "failed"),
+                };
+                let key = format!(
+                    "{PLUGIN_SERVICE_NOTICE_PREFIX}{}.{}",
+                    manifest.name, service.name
+                );
+                let detail = service
+                    .error
+                    .as_deref()
+                    .or(service.summary.as_deref())
+                    .and_then(first_line_compact);
+                let message = match detail {
+                    Some(detail) => {
+                        format!(
+                            "{}/{}: {state_label} ({detail})",
+                            manifest.name, service.name
+                        )
+                    }
+                    None => format!("{}/{}: {state_label}", manifest.name, service.name),
+                };
+                self.notices
+                    .upsert(Notice::new(key, severity, message).with_action_hint("/plugin"));
             }
         }
     }
@@ -950,15 +1033,44 @@ impl App {
         if let Some(pending) = self.pending_quit
             && now.saturating_duration_since(pending.armed_at) >= QUIT_CONFIRM_WINDOW
         {
-            self.pending_quit = None;
+            self.clear_pending_quit();
             return true;
         }
         false
     }
 
     /// Clears any armed quit-confirmation state immediately.
-    pub const fn clear_pending_quit(&mut self) {
+    pub fn clear_pending_quit(&mut self) {
         self.pending_quit = None;
+        self.notices.remove(QUIT_PENDING_NOTICE_KEY);
+    }
+
+    fn arm_pending_quit(&mut self, key: QuitConfirmKey, now: Instant) {
+        self.pending_quit = Some(PendingQuit { key, armed_at: now });
+        self.notices.upsert(
+            Notice::new(
+                QUIT_PENDING_NOTICE_KEY,
+                NoticeSeverity::Warn,
+                key.hint_text(),
+            )
+            .transient_until(now + QUIT_CONFIRM_WINDOW),
+        );
+    }
+
+    /// Returns the active [`NoticeCenter`] backing the TUI notice bar.
+    #[must_use]
+    pub const fn notices(&self) -> &NoticeCenter {
+        &self.notices
+    }
+
+    /// Returns a mutable reference to the active [`NoticeCenter`].
+    pub const fn notices_mut(&mut self) -> &mut NoticeCenter {
+        &mut self.notices
+    }
+
+    /// Prunes expired transient notices at `now`, returning `true` if any expired.
+    pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
+        self.notices.prune_expired(now)
     }
 
     /// Returns `true` while an agent turn is in progress.
@@ -982,7 +1094,7 @@ impl App {
     #[must_use]
     pub fn needs_spinner(&self) -> bool {
         (self.is_busy() && self.tui_config.chrome.activity_indicator)
-            || self.active_plugin_restart().is_some()
+            || self.notices.has_spinner()
             || self.visible_entries().iter().any(|entry| {
                 matches!(
                     entry,
@@ -1411,13 +1523,13 @@ fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
     message
 }
 
+fn first_line_compact(text: &str) -> Option<String> {
+    let first_line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some(first_line.split_whitespace().collect::<Vec<_>>().join(" "))
+}
+
 fn summarize_plugin_error(reason: &str) -> String {
-    let first_line = reason
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty())
-        .unwrap_or("restart failed");
-    first_line.split_whitespace().collect::<Vec<_>>().join(" ")
+    first_line_compact(reason).unwrap_or_else(|| "restart failed".to_owned())
 }
 
 #[cfg(test)]

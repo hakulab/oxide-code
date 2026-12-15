@@ -3,6 +3,7 @@
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use ox_core::agent::{
@@ -24,11 +25,16 @@ use super::{
 };
 use crate::app::{App, AppAction, TaskId};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
 
 /// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
 pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
+
+/// Display duration for transient clipboard copy feedback notices.
+const CLIPBOARD_NOTICE_TTL: Duration = Duration::from_secs(4);
+const CLIPBOARD_COPY_NOTICE_KEY: &str = "clipboard.copy";
 
 pub(super) async fn handle_app_action<B, H>(
     action: AppAction,
@@ -753,6 +759,7 @@ fn copy_and_report(app: &mut App, text: &str) {
 }
 
 pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
+    let now = Instant::now();
     match copy_to_clipboard(writer, text) {
         Ok(summary) => {
             let line_word = if summary.lines == 1 { "line" } else { "lines" };
@@ -760,14 +767,27 @@ pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, te
                 "Copied {} {line_word} ({} bytes) to clipboard",
                 summary.lines, summary.bytes
             );
-            if summary.exceeds_limit {
+            let severity = if summary.exceeds_limit {
                 msg.push_str(" (large payload may be truncated by terminal)");
-            }
-            app.push_system_message(msg);
+                NoticeSeverity::Warn
+            } else {
+                NoticeSeverity::Info
+            };
+            app.notices_mut().upsert(
+                Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
+                    .transient_for(now, CLIPBOARD_NOTICE_TTL),
+            );
         }
 
         Err(err) => {
-            app.push_system_message(format!("failed to copy to clipboard: {err}"));
+            app.notices_mut().upsert(
+                Notice::new(
+                    CLIPBOARD_COPY_NOTICE_KEY,
+                    NoticeSeverity::Error,
+                    format!("failed to copy to clipboard: {err}"),
+                )
+                .transient_for(now, CLIPBOARD_NOTICE_TTL),
+            );
         }
     }
 }
