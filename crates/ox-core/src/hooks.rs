@@ -70,6 +70,9 @@ pub struct HookInput {
     pub event: HookEvent,
     /// Working directory for the current agent session.
     pub cwd: PathBuf,
+    /// Whether the host trusts `cwd` to load project-local state or configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
     /// Active session identifier, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -241,6 +244,13 @@ impl HookInput {
         Self::bare(HookEvent::SessionEnd, cwd)
     }
 
+    /// Attaches workspace trust state for `cwd` to this hook payload.
+    #[must_use]
+    pub const fn with_trusted(mut self, trusted: Option<bool>) -> Self {
+        self.trusted = trusted;
+        self
+    }
+
     /// Attaches an active session identifier to this hook payload.
     #[must_use]
     pub fn with_session_id(mut self, session_id: Option<String>) -> Self {
@@ -266,6 +276,7 @@ impl HookInput {
         Self {
             event,
             cwd: cwd.into(),
+            trusted: None,
             session_id: None,
             prompt: None,
             tool_name: None,

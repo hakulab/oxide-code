@@ -206,6 +206,7 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
         tokio::spawn(async move {
             let ctx = PermissionGateContext {
                 cwd: &cwd,
+                trusted: None,
                 session_id: Some("session-1"),
                 hooks: &hooks,
                 handler: Some(handler.as_ref()),

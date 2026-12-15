@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use indoc::formatdoc;
@@ -11,7 +11,11 @@ use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_re
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
-use crate::test_support::{AgentTestBuilder, ScriptedWire, events_turn, text_turn, tool_call_turn};
+use crate::plugin::{PluginHookSubscription, ToolDefinition, register_plugin_tools};
+use crate::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, events_turn,
+    test_manifest, text_turn, tool_call_turn,
+};
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
@@ -767,6 +771,108 @@ async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_o
         !perm_hook_marker.exists(),
         "PermissionRequest hook must not run after PreToolUse block"
     );
+}
+
+#[tokio::test]
+async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
+    for trusted in [None, Some(false), Some(true)] {
+        let dir = tempdir().expect("tempdir");
+        let seen_tools = Arc::new(Mutex::new(Vec::new()));
+        let seen_tools_ref = Arc::clone(&seen_tools);
+        let seen_hooks = Arc::new(Mutex::new(Vec::new()));
+        let seen_hooks_ref = Arc::clone(&seen_hooks);
+
+        let mut manifest = test_manifest("trust-agent-plugin");
+        manifest.tools.push(ToolDefinition {
+            name: "read".into(),
+            description: "Probe tool".into(),
+            input_schema: json!({ "type": "object" }),
+            deferred: false,
+            read_only: true,
+            display_arg: None,
+        });
+        manifest.hooks.extend([
+            PluginHookSubscription {
+                event: HookEvent::SessionStart,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
+            PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
+            PluginHookSubscription {
+                event: HookEvent::PostToolUse,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
+            PluginHookSubscription {
+                event: HookEvent::SessionEnd,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
+        ]);
+
+        let client = Arc::new(
+            ScriptedPlugin::new(manifest)
+                .on_request("tool/call", move |params| {
+                    seen_tools_ref.lock().unwrap().push(params);
+                    ScriptedReply::Result(json!({ "content": "ok" }))
+                })
+                .on_request("hook/invoke", move |params| {
+                    seen_hooks_ref.lock().unwrap().push(params);
+                    ScriptedReply::Result(json!({}))
+                })
+                .connect()
+                .await
+                .unwrap(),
+        );
+
+        let mut registry = ToolRegistry::new();
+        register_plugin_tools(&mut registry, &client);
+        let hooks = HookRunner::new(Vec::new()).with_plugins(vec![Arc::clone(&client)]);
+
+        let mut agent = Agent::new(
+            single_read_tool_wire(),
+            Arc::new(registry),
+            ToolContext::new(dir.path()),
+            AgentConfig::new(TEST_MODEL),
+        )
+        .with_hooks(hooks);
+        if let Some(value) = trusted {
+            agent = agent.with_workspace_trust(value);
+        }
+
+        let events: Vec<AgentEvent> = agent
+            .run(vec![Message::user("go")], RunOptions::default())
+            .collect()
+            .await;
+        assert!(
+            events.iter().any(|e| matches!(e, AgentEvent::Done { .. })),
+            "trusted={trusted:?}"
+        );
+
+        let expected = trusted.map(|value| json!(value));
+        let tool_calls = seen_tools.lock().unwrap();
+        assert_eq!(tool_calls.len(), 1, "trusted={trusted:?}");
+        assert_eq!(
+            tool_calls[0].get("trusted").cloned(),
+            expected,
+            "tool/call trusted={trusted:?}"
+        );
+
+        let hook_calls = seen_hooks.lock().unwrap();
+        assert_eq!(hook_calls.len(), 4, "trusted={trusted:?}");
+        for payload in hook_calls.iter() {
+            assert_eq!(
+                payload.get("trusted").cloned(),
+                expected,
+                "hook/invoke event={:?} trusted={trusted:?}",
+                payload.get("event")
+            );
+        }
+    }
 }
 
 struct CountingWriteTool(Arc<AtomicUsize>);

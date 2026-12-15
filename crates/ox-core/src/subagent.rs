@@ -145,6 +145,8 @@ pub struct SpawnSpec {
     pub max_stop_blocks: Option<usize>,
     /// Optional nesting depth cap override. Falls back to the spawner's default depth cap.
     pub max_depth: Option<usize>,
+    /// Optional workspace trust state propagated to the spawned agent's [`ToolContext`].
+    pub trusted: Option<bool>,
     /// Optional session identifier propagated to the spawned agent's [`ToolContext`] when the run
     /// does not create or attach a persisted session.
     pub session_id: Option<String>,
@@ -174,6 +176,7 @@ impl SpawnSpec {
             max_turns: None,
             max_stop_blocks: None,
             max_depth: None,
+            trusted: None,
             session_id: None,
             agent_id: None,
         }
@@ -305,6 +308,7 @@ pub struct AgentSpawner {
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_id: Option<String>,
+    trusted: Option<bool>,
     model_resolver: Option<Arc<dyn ModelResolver>>,
     profiles: Arc<BTreeMap<String, AgentProfile>>,
     team: Option<Weak<TeamHandle>>,
@@ -337,6 +341,7 @@ impl AgentSpawner {
             permission_handler: None,
             session_store: None,
             session_id: None,
+            trusted: None,
             model_resolver: None,
             profiles: Arc::new(BTreeMap::new()),
             team: None,
@@ -370,6 +375,7 @@ impl AgentSpawner {
             .session()
             .map(|(_, id)| id.to_owned())
             .or_else(|| agent.tool_ctx().session_id.clone());
+        spawner.trusted = agent.tool_ctx().trusted;
         spawner
     }
 
@@ -466,6 +472,13 @@ impl AgentSpawner {
         self
     }
 
+    /// Sets the workspace trust state propagated to spawned agents and `SubagentStop` hooks.
+    #[must_use]
+    pub const fn with_workspace_trust(mut self, trusted: bool) -> Self {
+        self.trusted = Some(trusted);
+        self
+    }
+
     /// Attaches a [`ModelResolver`] for cross-provider profile and model resolution.
     #[must_use]
     pub fn with_model_resolver(mut self, resolver: Arc<dyn ModelResolver>) -> Self {
@@ -501,6 +514,7 @@ impl AgentSpawner {
         options: RunOptions,
     ) -> Result<SpawnResult, SpawnError> {
         let subagent_cwd = spec.cwd.clone();
+        let effective_trust = spec.trusted.or(self.trusted);
         let lifecycle = spec.lifecycle;
         let fire_hooks = spec.fire_hooks;
         let prefix_len = match &spec.context {
@@ -578,7 +592,7 @@ impl AgentSpawner {
                 .ok()
                 .map(|result| result.text.clone())
                 .filter(|text| !text.is_empty());
-            self.run_subagent_stop_hook(&subagent_cwd, last_assistant_message)
+            self.run_subagent_stop_hook(&subagent_cwd, effective_trust, last_assistant_message)
                 .await;
         }
 
@@ -624,6 +638,10 @@ impl AgentSpawner {
         let child_tools =
             self.build_child_registry(spec.allowed_tools.as_deref(), spec.read_only, max_depth);
         let mut tool_ctx = ToolContext::new(spec.cwd).with_agent_id(agent_id);
+        let effective_trust = spec.trusted.or(self.trusted);
+        if let Some(trusted) = effective_trust {
+            tool_ctx = tool_ctx.with_trusted(trusted);
+        }
         if let Some(session_id) = effective_session_id {
             tool_ctx = tool_ctx.with_session_id(session_id);
         }
@@ -730,6 +748,7 @@ impl AgentSpawner {
     pub(super) async fn run_subagent_stop_hook(
         &self,
         cwd: &Path,
+        trusted: Option<bool>,
         last_assistant_message: Option<String>,
     ) {
         if self.hooks.is_empty() {
@@ -737,7 +756,11 @@ impl AgentSpawner {
         }
         _ = self
             .hooks
-            .run(&HookInput::subagent_stop(cwd).with_last_assistant_message(last_assistant_message))
+            .run(
+                &HookInput::subagent_stop(cwd)
+                    .with_trusted(trusted)
+                    .with_last_assistant_message(last_assistant_message),
+            )
             .await;
     }
 
@@ -1126,6 +1149,7 @@ impl Tool for InvokeSubagentTool {
         };
 
         let mut spec = SpawnSpec::new(parsed.prompt, ctx.cwd.clone());
+        spec.trusted = ctx.trusted;
         spec.session_id.clone_from(&ctx.session_id);
         if let Some(model) = parsed.model {
             spec.model = Some(model);

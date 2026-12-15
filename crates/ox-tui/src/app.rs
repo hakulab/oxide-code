@@ -204,6 +204,19 @@ impl App {
         self
     }
 
+    /// Marks whether the active working directory is trusted to load project-local extensions.
+    #[must_use]
+    pub const fn with_workspace_trust(mut self, trusted: bool) -> Self {
+        self.session.workspace_trusted = Some(trusted);
+        self
+    }
+
+    /// Returns whether the active working directory is trusted, when known.
+    #[must_use]
+    pub const fn workspace_trusted(&self) -> Option<bool> {
+        self.session.workspace_trusted
+    }
+
     /// Attaches a [`SessionStore`] for fullscreen `/resume` browsing, previews, rename, and delete.
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {

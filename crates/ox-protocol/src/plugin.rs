@@ -326,6 +326,9 @@ pub struct CommandInvokeParams {
     /// Runtime session and frontend render context.
     #[serde(default)]
     pub context: PluginCommandContext,
+    /// Whether the host trusts `context.cwd` to load project-local state or configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
 }
 
 /// How the host should present or handle output returned by `command/invoke`.
@@ -643,6 +646,9 @@ pub struct ToolCallParams {
     /// Optional working directory forwarded by the host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
+    /// Whether the host trusts `cwd` to load project-local state or configuration.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trusted: Option<bool>,
     /// Optional active session identifier forwarded by the host.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
@@ -1130,6 +1136,7 @@ mod tests {
             name: "echo".into(),
             arguments: json!({}),
             cwd: None,
+            trusted: None,
             session_id: None,
             agent_id: None,
         };
@@ -1145,6 +1152,7 @@ mod tests {
             name: "echo".into(),
             arguments: json!({ "text": "hi" }),
             cwd: Some(PathBuf::from("/workspace")),
+            trusted: Some(false),
             session_id: Some("session-1".into()),
             agent_id: Some("root".into()),
         };
@@ -1155,6 +1163,7 @@ mod tests {
                 "name": "echo",
                 "arguments": { "text": "hi" },
                 "cwd": "/workspace",
+                "trusted": false,
                 "session_id": "session-1",
                 "agent_id": "root",
             })
@@ -1167,6 +1176,37 @@ mod tests {
         let legacy: ToolCallParams =
             serde_json::from_str(r#"{"name": "echo"}"#).expect("parse legacy");
         assert_eq!(legacy, minimal);
+    }
+
+    #[test]
+    fn command_invoke_params_round_trip_with_and_without_trusted() {
+        let minimal = CommandInvokeParams {
+            name: "status".into(),
+            args: String::new(),
+            context: PluginCommandContext::default(),
+            trusted: None,
+        };
+        let minimal_json = serde_json::to_value(&minimal).expect("serialize minimal command");
+        assert!(minimal_json.get("trusted").is_none());
+        assert_eq!(
+            serde_json::from_value::<CommandInvokeParams>(minimal_json)
+                .expect("deserialize minimal command"),
+            minimal
+        );
+
+        for trusted in [false, true] {
+            let params = CommandInvokeParams {
+                name: "status".into(),
+                args: "brief".into(),
+                context: PluginCommandContext::default(),
+                trusted: Some(trusted),
+            };
+            let encoded = serde_json::to_value(&params).expect("serialize command with trust");
+            assert_eq!(encoded.get("trusted"), Some(&json!(trusted)));
+            let decoded: CommandInvokeParams =
+                serde_json::from_value(encoded).expect("deserialize command with trust");
+            assert_eq!(decoded, params);
+        }
     }
 
     #[test]

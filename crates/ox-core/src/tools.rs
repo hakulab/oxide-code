@@ -82,6 +82,8 @@ impl ToolOutput {
 pub struct ToolContext {
     /// Working directory used to resolve relative paths and run commands.
     pub cwd: PathBuf,
+    /// Whether the host trusts `cwd` to load project-local state or configuration.
+    pub trusted: Option<bool>,
     /// Cancellation token observed by long-running tools.
     pub cancel: CancellationToken,
     /// Active session identifier for the calling agent, if any.
@@ -96,10 +98,18 @@ impl ToolContext {
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
+            trusted: None,
             cancel: CancellationToken::new(),
             session_id: None,
             agent_id: None,
         }
+    }
+
+    /// Returns a copy of this context with workspace trust set to `trusted`.
+    #[must_use]
+    pub const fn with_trusted(mut self, trusted: bool) -> Self {
+        self.trusted = Some(trusted);
+        self
     }
 
     /// Returns a copy of this context bound to `cancel`.

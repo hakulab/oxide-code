@@ -10,6 +10,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 Invokes a tool declared in the plugin manifest. Optional context fields are omitted when unset:
 
 - `cwd`: Active session working directory.
+- `trusted`: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted).
 - `session_id`: Active session identifier (for persisted sessions, ACP sessions, and subagents inheriting a parent session).
 - `agent_id`: Calling agent identifier (`"root"` for the top-level agent, `"subagent-<N>"` for spawned subagents, or `"teammate:<name>"` for team peers).
 
@@ -27,6 +28,7 @@ Request:
     },
     // Optional (omitted when unset)
     "cwd": "/workspace",
+    "trusted": true, // omitted or false means untrusted workspace
     "session_id": "session-1",
     "agent_id": "root"
   }
@@ -148,7 +150,9 @@ Request:
         "auto_compact_threshold_pct": 85,
         "largest_tool_output": ["bash", 1400]
       }
-    }
+    },
+    // Optional (omitted when unset)
+    "trusted": true // omitted or false means untrusted workspace
   }
 }
 ```
@@ -191,6 +195,7 @@ Request:
     "event": "PreToolUse",
     "cwd": "/workspace",
     // Optional (omitted when unset)
+    "trusted": true, // omitted or false means untrusted workspace
     "session_id": "session-1",
     // Event-specific (omitted when absent)
     "tool_name": "bash",

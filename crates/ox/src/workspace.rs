@@ -136,6 +136,7 @@ impl WorkspaceRuntime {
             lifecycle_tx: channels.lifecycle,
         })
         .await?;
+        host_callback.set_trusted(Some(self.trust == TrustDecision::Allowed));
         let prompt_sections =
             collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
         let attachment_resolver = build_attachment_resolver(
@@ -192,6 +193,7 @@ impl WorkspaceRuntime {
                 wire_model: &inputs.agent_cfg.model,
                 max_turns: inputs.agent_cfg.max_turns,
                 max_stop_blocks: inputs.agent_cfg.max_stop_blocks,
+                trusted: Some(self.trust == TrustDecision::Allowed),
                 hooks: &plugins.hook_runner,
                 model_resolver,
                 profiles,
@@ -258,6 +260,7 @@ impl WorkspaceRuntime {
                 wire_model: &agent.config().model,
                 max_turns: agent.config().max_turns,
                 max_stop_blocks: agent.config().max_stop_blocks,
+                trusted: Some(self.trust == TrustDecision::Allowed),
                 hooks: &hook_runner,
                 model_resolver,
                 profiles,
@@ -270,6 +273,9 @@ impl WorkspaceRuntime {
         inputs.host_callback.set_tools(Arc::clone(&tools));
         inputs.host_callback.set_base_spawner(spawner);
         inputs.host_callback.set_team(inputs.team);
+        inputs
+            .host_callback
+            .set_trusted(Some(self.trust == TrustDecision::Allowed));
 
         let prompt_sections =
             collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;

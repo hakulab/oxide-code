@@ -722,8 +722,9 @@ async fn finalize_agent(
     oneshot_notification: Option<Result<String, String>>,
 ) {
     if ctx.base_spec.fire_hooks {
+        let effective_trust = ctx.base_spec.trusted.or(ctx.spawner.trusted);
         ctx.spawner
-            .run_subagent_stop_hook(&ctx.base_spec.cwd, last_assistant_message)
+            .run_subagent_stop_hook(&ctx.base_spec.cwd, effective_trust, last_assistant_message)
             .await;
     }
     if ctx.base_spec.lifecycle == SpawnLifecycle::OneShot

@@ -11,6 +11,8 @@ use crate::hooks::{HookInput, HookRunner, PermissionDecision};
 pub struct PermissionGateContext<'a> {
     /// Working directory for hook payloads.
     pub cwd: &'a Path,
+    /// Whether the host trusts `cwd` to load project-local state or configuration.
+    pub trusted: Option<bool>,
     /// Active session identifier, if any.
     pub session_id: Option<&'a str>,
     /// Lifecycle hook runner consulted for `PermissionRequest` hooks.
@@ -84,6 +86,7 @@ async fn evaluate_permission_inner(
             arguments.clone(),
             reason.map(str::to_owned),
         )
+        .with_trusted(ctx.trusted)
         .with_session_id(ctx.session_id.map(str::to_owned));
         ctx.hooks.evaluate_permission(&perm_input).await
     };
@@ -163,6 +166,7 @@ mod tests {
         let allow_hooks = permission_hook("allow", "approved by policy");
         let allow_ctx = PermissionGateContext {
             cwd: dir.path(),
+            trusted: None,
             session_id: Some("session-1"),
             hooks: &allow_hooks,
             handler: Some(&interactive_handler),
@@ -175,6 +179,7 @@ mod tests {
         let deny_hooks = permission_hook("deny", "forbidden by policy");
         let deny_ctx = PermissionGateContext {
             cwd: dir.path(),
+            trusted: None,
             session_id: Some("session-1"),
             hooks: &deny_hooks,
             handler: Some(&interactive_handler),
@@ -187,6 +192,7 @@ mod tests {
         let empty_hooks = HookRunner::default();
         let passthrough_ctx = PermissionGateContext {
             cwd: dir.path(),
+            trusted: None,
             session_id: Some("session-1"),
             hooks: &empty_hooks,
             handler: Some(&interactive_handler),
@@ -198,6 +204,7 @@ mod tests {
         let ask_hooks = permission_hook("ask", "confirm shell");
         let no_handler_ctx = PermissionGateContext {
             cwd: dir.path(),
+            trusted: None,
             session_id: Some("session-1"),
             hooks: &ask_hooks,
             handler: None,
@@ -208,6 +215,7 @@ mod tests {
 
         let ask_ctx = PermissionGateContext {
             cwd: dir.path(),
+            trusted: None,
             session_id: Some("session-1"),
             hooks: &ask_hooks,
             handler: Some(&interactive_handler),

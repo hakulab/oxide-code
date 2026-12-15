@@ -74,7 +74,8 @@ impl AcpSessionFactory {
             None => self.ws.workdir.clone(),
         };
         let trust_decision = resolve_workspace_trust(&workdir, self.trust_flag, false);
-        let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
+        let is_trusted = trust_decision == TrustDecision::Allowed;
+        let project_root = is_trusted.then_some(workdir.as_path());
         let skills = discover_skills(
             &workdir,
             trust_decision,
@@ -107,6 +108,7 @@ impl AcpSessionFactory {
                 wire_model: &self.ws.runtime.model.wire_model,
                 max_turns: agent_cfg.max_turns,
                 max_stop_blocks: agent_cfg.max_stop_blocks,
+                trusted: Some(is_trusted),
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
                 profiles: Arc::new(profiles),
@@ -117,6 +119,7 @@ impl AcpSessionFactory {
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
+        self.plugins.host_callback.set_trusted(Some(is_trusted));
         self.plugins.host_callback.set_tools(Arc::clone(&tools));
         self.plugins.host_callback.set_base_spawner(spawner.clone());
         let agent = self.ws.build_agent(
@@ -130,6 +133,7 @@ impl AcpSessionFactory {
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.set_workdir(workdir.clone());
+            host_callback.set_trusted(Some(is_trusted));
             host_callback.set_tools(Arc::clone(&tools));
             host_callback.set_base_spawner(spawner.clone());
         }))
@@ -320,6 +324,7 @@ fn build_chat_app(
             .with_tui_config(parsed_tui.tui_config)
             .with_keymap(parsed_tui.keymap)
             .with_cwd(ws.workdir.display().to_string())
+            .with_workspace_trust(ws.trust == TrustDecision::Allowed)
             .with_statusline(parsed_tui.statusline)
             .with_plugins(plugins)
             .with_plugin_hint_receiver(hint_rx)

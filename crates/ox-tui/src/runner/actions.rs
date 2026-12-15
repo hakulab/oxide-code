@@ -821,9 +821,12 @@ fn spawn_plugin_command_inner(
         return;
     };
     let cmd_ctx = app.plugin_command_context(Some(viewport));
+    let trusted = app.workspace_trusted();
     let tx = tx.clone();
     tokio::spawn(async move {
-        let result = client.invoke_command(&command, &args, &cmd_ctx).await;
+        let result = client
+            .invoke_command(&command, &args, &cmd_ctx, trusted)
+            .await;
         let parsed_view = match &result {
             Ok(output) => {
                 output

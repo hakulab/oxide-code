@@ -30,6 +30,7 @@ use tokio::sync::mpsc;
 
 pub(crate) struct WorkspaceHostCallback {
     workdir: RwLock<PathBuf>,
+    trusted: RwLock<Option<bool>>,
     hooks: RwLock<Option<HookRunner>>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
     base_spawner: RwLock<Option<AgentSpawner>>,
@@ -53,6 +54,7 @@ impl WorkspaceHostCallback {
     ) -> Self {
         Self {
             workdir: RwLock::new(workdir),
+            trusted: RwLock::new(None),
             hooks: RwLock::new(None),
             tools: RwLock::new(None),
             base_spawner: RwLock::new(None),
@@ -77,6 +79,15 @@ impl WorkspaceHostCallback {
     pub(crate) fn set_workdir(&self, workdir: PathBuf) {
         let mut guard = self.workdir.write().unwrap_or_else(PoisonError::into_inner);
         *guard = workdir;
+    }
+
+    fn trusted(&self) -> Option<bool> {
+        *self.trusted.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn set_trusted(&self, trusted: Option<bool>) {
+        let mut guard = self.trusted.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = trusted;
     }
 
     pub(super) fn set_hooks(&self, hooks: HookRunner) {
@@ -178,6 +189,7 @@ impl WorkspaceHostCallback {
         let handler = self.permission_handler();
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
+            trusted: self.trusted(),
             session_id: session_id.as_deref(),
             hooks: &hooks,
             handler: handler.as_deref(),
@@ -216,6 +228,7 @@ impl WorkspaceHostCallback {
 
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
+            trusted: self.trusted(),
             session_id: session_id.as_deref(),
             hooks: &hooks,
             handler: handler.as_deref(),
@@ -236,6 +249,9 @@ impl WorkspaceHostCallback {
         }
 
         let mut ctx = ToolContext::new(workdir);
+        if let Some(trusted) = self.trusted() {
+            ctx = ctx.with_trusted(trusted);
+        }
         if let Some(sid) = session_id {
             ctx = ctx.with_session_id(sid);
         }

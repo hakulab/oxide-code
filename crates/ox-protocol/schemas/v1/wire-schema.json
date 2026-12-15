@@ -429,6 +429,10 @@
       "name": {
         "description": "Command name (without leading slash).",
         "type": "string"
+      },
+      "trusted": {
+        "description": "Whether the host trusts `context.cwd` to load project-local state or configuration.",
+        "type": ["boolean", "null"]
       }
     },
     "required": ["name"],
@@ -3777,6 +3781,10 @@
       "session_id": {
         "description": "Optional active session identifier forwarded by the host.",
         "type": ["string", "null"]
+      },
+      "trusted": {
+        "description": "Whether the host trusts `cwd` to load project-local state or configuration.",
+        "type": ["boolean", "null"]
       }
     },
     "required": ["name"],

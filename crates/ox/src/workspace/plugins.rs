@@ -392,6 +392,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) wire_model: &'a str,
     pub(crate) max_turns: usize,
     pub(crate) max_stop_blocks: usize,
+    pub(crate) trusted: Option<bool>,
     pub(crate) hooks: &'a HookRunner,
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) profiles: Arc<BTreeMap<String, AgentProfile>>,
@@ -435,6 +436,9 @@ pub(crate) fn build_tool_registry(
     .with_skills(Arc::clone(skills))
     .with_model_resolver(subagent.model_resolver)
     .with_profiles(subagent.profiles);
+    if let Some(trusted) = subagent.trusted {
+        spawner = spawner.with_workspace_trust(trusted);
+    }
     if let Some(handler) = subagent.permission_handler {
         spawner = spawner.with_permission_handler(handler);
     }
@@ -1084,6 +1088,7 @@ mod tests {
                     wire_model: TEST_MODEL,
                     max_turns: DEFAULT_MAX_TURNS,
                     max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                    trusted: None,
                     hooks: &hooks,
                     model_resolver: resolver,
                     profiles: Arc::new(BTreeMap::new()),
@@ -1153,6 +1158,7 @@ mod tests {
                     wire_model: TEST_MODEL,
                     max_turns: DEFAULT_MAX_TURNS,
                     max_stop_blocks: DEFAULT_MAX_STOP_BLOCKS,
+                    trusted: None,
                     hooks: &hooks,
                     model_resolver: make_resolver(),
                     profiles: Arc::new(BTreeMap::new()),

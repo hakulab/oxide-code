@@ -76,6 +76,7 @@ impl Agent {
         run_pre_compact_hooks_inner(
             &self.runtime.hooks,
             &self.runtime.tool_ctx.cwd,
+            self.runtime.tool_ctx.trusted,
             self.runtime.session.as_ref().map(|(_, id)| id.as_str()),
             trigger,
             custom_instructions,
@@ -286,6 +287,7 @@ async fn run_compaction(
     let hook_guidance = run_pre_compact_hooks_inner(
         &runtime.hooks,
         &runtime.tool_ctx.cwd,
+        runtime.tool_ctx.trusted,
         runtime.session.as_ref().map(|(_, id)| id.as_str()),
         trigger,
         focus,
@@ -316,6 +318,7 @@ fn refresh_system_prompt(refresher: Option<&SystemPromptRefresher>, config: &mut
 async fn run_pre_compact_hooks_inner(
     hooks: &HookRunner,
     cwd: &Path,
+    trusted: Option<bool>,
     session_id: Option<&str>,
     trigger: CompactionTrigger,
     custom_instructions: Option<&str>,
@@ -328,7 +331,8 @@ async fn run_pre_compact_hooks_inner(
         session_id.map(ToOwned::to_owned),
         Some(trigger.as_str().to_owned()),
         custom_instructions.map(ToOwned::to_owned),
-    );
+    )
+    .with_trusted(trusted);
     match hooks.run(&input).await {
         HookOutcome::Allow { system_message, .. } => system_message,
         HookOutcome::Block { .. } | HookOutcome::Error { .. } => None,

@@ -176,6 +176,7 @@ async fn run_pre_tool_hooks(
         return (None, None);
     }
     let pre_input = HookInput::pre_tool_use(&ctx.runtime.tool_ctx.cwd, name, arguments.clone())
+        .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id());
     match ctx.runtime.hooks.run(&pre_input).await {
         HookOutcome::Block { reason } => (
@@ -256,6 +257,7 @@ async fn run_single_tool(
             &out.content,
             out.is_error,
         )
+        .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
         .with_last_assistant_message(state.last_assistant_message.map(str::to_owned));
         match ctx.runtime.hooks.run(&post_input).await {
@@ -284,6 +286,7 @@ async fn check_tool_permission(
     let session_id = ctx.session_id();
     let gate_ctx = PermissionGateContext {
         cwd: &ctx.runtime.tool_ctx.cwd,
+        trusted: ctx.runtime.tool_ctx.trusted,
         session_id: session_id.as_deref(),
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
