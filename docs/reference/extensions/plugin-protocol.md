@@ -54,7 +54,7 @@ Sent immediately after spawning the plugin. The host advertises its preferred `p
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 1,
@@ -74,23 +74,26 @@ Request:
         "host/send_message"
       ]
     },
-    "config": { "mode": "strict" },
-    "state_db_path": "/home/user/.local/state/ox/state.db"
+    "config": { "mode": "strict" }, // defaults to {}
+    // Optional (omitted when unset)
+    "state_db_path": "/home/user/.local/state/ox/state.db" // present for file-backed SQLite state DB
   }
 }
 ```
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 1,
   "result": {
     "name": "example",
     "version": "0.1.0",
-    "protocol_version": 1,
+    // Optional
+    "protocol_version": 1, // or `supported_protocol_versions`
     "capabilities": {
+      // All flags default to false when omitted
       "cancellation": true,
       "dynamic_commands": true,
       "dynamic_prompt_sections": false
@@ -100,7 +103,8 @@ Response:
         "name": "example_tool",
         "description": "Run an example action",
         "input_schema": { "type": "object" },
-        "deferred": false,
+        // Optional
+        "deferred": false, // defaults to false
         "display_arg": "path"
       }
     ],
@@ -108,14 +112,16 @@ Response:
       {
         "name": "example",
         "description": "Run example command",
+        // Optional
         "default_keybinding": "ctrl+e"
       }
     ],
     "hooks": [
       {
         "event": "PreToolUse",
-        "matchers": ["bash"],
-        "on_error": "allow"
+        // Optional
+        "matchers": ["bash"], // empty or ["*"] matches all
+        "on_error": "allow" // "allow" (default) or "block"
       }
     ],
     "prompt_sections": [
@@ -129,10 +135,11 @@ Response:
       {
         "id": "example_tip",
         "text": "Run /example for quick actions",
-        "priority": 10
+        // Optional
+        "priority": 10 // defaults to 0
       }
     ],
-    "compaction": true
+    "compaction": true // defaults to false
   }
 }
 ```

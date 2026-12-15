@@ -85,11 +85,13 @@ flowchart TD
 
 Each hook process receives a single JSON object on stdin with `cwd` set to the agent working directory:
 
-```json
+```jsonc
 {
   "event": "PreToolUse",
   "cwd": "/workspace",
+  // Optional (omitted when unset)
   "session_id": "session-1",
+  // Event-specific (omitted when absent)
   "tool_name": "bash",
   "tool_input": { "command": "ls -la" }
 }
@@ -112,14 +114,16 @@ Event-specific optional fields are omitted when absent:
 
 - **Exit `0` (allow)**: Execution proceeds. If stdout is a valid JSON object, `ox` reads `systemMessage` and `hookSpecificOutput`:
 
-  ```json
+  ```jsonc
   {
+    // Optional
     "systemMessage": "Remind the model to run tests.",
     "hookSpecificOutput": {
-      "updatedInput": { "command": "echo safe" },
+      // Optional (event-specific)
+      "updatedInput": { "command": "echo safe" }, // PreToolUse only
       "additionalContext": "Repository policy requires clean diffs.",
-      "permissionDecision": "allow",
-      "permissionDecisionReason": "Approved by local policy."
+      "permissionDecision": "allow", // PermissionRequest only: "allow", "deny", or "ask"
+      "permissionDecisionReason": "Approved by local policy." // PermissionRequest only
     }
   }
   ```
