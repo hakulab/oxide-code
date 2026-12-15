@@ -1,6 +1,8 @@
 ---
 title: Project Trust
 description: Per-repository trust approval store guarding project-local workspace resources.
+sidebar:
+  order: 7
 ---
 
 Project-local workspace files can alter agent behavior or launch external MCP servers when `ox` opens a repository. The project trust store records user-approved project roots so untrusted repositories cannot load project-local resources automatically.

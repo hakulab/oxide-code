@@ -1,9 +1,14 @@
 ---
 title: Statusline
 description: TUI statusline host contract, [statusline] configuration, one-shot external command mode, and StatusLineInput schema.
+sidebar:
+  order: 5
 ---
 
-The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`][ox-plugin-statusline] plugin (the default) or a custom one-shot `statusline.command` (up to four rows). Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal, and if `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
+The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`][ox-plugin-statusline] plugin by default, or to a custom one-shot `statusline.command` (up to four rows):
+
+- Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal.
+- When `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
 
 ![Comparison of pill, plain, and powerline statusline styles](../../assets/plugins/statusline-styles.webp)
 

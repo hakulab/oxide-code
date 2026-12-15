@@ -1,6 +1,8 @@
 ---
 title: Command Hooks
 description: Out-of-process lifecycle hooks for observing, guarding, rewriting, and injecting context.
+sidebar:
+  order: 5
 ---
 
 Out-of-process command hooks let external scripts observe, guard, rewrite, and inject context into the `oxide-code` agent loop without compiling Rust code. For declarative LLM-evaluated prompt hooks and multi-turn agent hooks, see the official [`ox-plugin-guard`][ox-plugin-guard] plugin.

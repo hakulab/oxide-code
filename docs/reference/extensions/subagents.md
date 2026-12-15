@@ -1,6 +1,8 @@
 ---
 title: Subagents
 description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provider model resolution, and unified AgentProfile definitions.
+sidebar:
+  order: 7
 ---
 
 `ox-core` delegates self-contained tasks through the unified `Agent` and `SpawnSpec` abstraction in `ox_core::subagent`. A spawned subagent is a regular `Agent` instance with its own `ToolContext`, optional model or profile target, tool allowlist, pinned skills, and depth limit.
@@ -30,6 +32,26 @@ description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provide
 ## Cross-Provider Model and Profile Resolution
 
 `AgentSpawner` accepts a `ModelResolver` (implemented by `ConfigModelResolver`) so subagents can target models on a different provider wire than the parent session. Resolution follows these rules:
+
+```mermaid
+flowchart TD
+  Start(["SpawnSpec"]) --> HasModel{"model set?"}
+  HasModel -->|Yes| CheckModels["Look up in [models]"]
+  HasModel -->|No| HasProfile{"profile set?"}
+  HasProfile -->|No| Inherit(["Inherit parent wire, model, and effort"])
+  HasProfile -->|Yes| LookupProfile{"Profile exists?"}
+  LookupProfile -->|No| ErrProfile(["SpawnError::UnknownProfile"])
+  LookupProfile -->|Yes| ProfileModel{"Profile sets model?"}
+  ProfileModel -->|Yes| CheckModels
+  ProfileModel -->|No| InheritProfile(["Inherit parent model with profile defaults"])
+  CheckModels -->|"Found in [models]"| ProviderCheck{"Provider exists?"}
+  CheckModels -->|Not found| RawModel(["Raw wire model ID on parent wire"])
+  ProviderCheck -->|No| ErrProvider(["SpawnError::UnknownProvider"])
+  ProviderCheck -->|Yes| CrossWire(["Get or cache target provider client"])
+  CrossWire --> Clamp(["Apply catalog limits and clamp reasoning_effort"])
+  RawModel --> Clamp
+  InheritProfile --> Clamp
+```
 
 1. When `model` is set, it takes precedence over `profile`. The resolver checks `[models.<name>]` and otherwise treats the value as a raw wire model identifier on the parent wire.
 
@@ -63,20 +85,7 @@ skills: ['rust']
 Inspect files carefully and summarize findings with exact file paths.
 ```
 
-Frontmatter fields:
-
-| Field              | Type              | Required | Description                                                                                      |
-| ------------------ | ----------------- | -------- | ------------------------------------------------------------------------------------------------ |
-| `name`             | `string`          | No       | Unique profile key (defaults to the filename stem when omitted)                                  |
-| `description`      | `string`          | No       | Short summary advertised in the `invoke_subagent` tool description when set                      |
-| `model`            | `string`          | No       | Default model key in `[models]` or raw wire model identifier                                     |
-| `reasoning_effort` | `string`          | No       | Default reasoning effort (same values as [Configuration])                                        |
-| `tools`            | `string[]` or CSV | No       | Optional tool allowlist                                                                          |
-| `read_only`        | `boolean`         | No       | When `true`, keeps only tools declaring `read_only: true` in the tool registry (default `false`) |
-| `max_turns`        | `integer` (`≥ 1`) | No       | Default turn cap for this profile                                                                |
-| `skills`           | `string[]` or CSV | No       | Skill names pinned at session start from the skill registry                                      |
-
-Unknown frontmatter keys are rejected, and the trimmed Markdown body becomes the profile's `system_prompt`.
+Markdown frontmatter accepts the same `AgentProfile` fields documented in [Configuration][profiles-config], plus an optional `name` key (defaulting to the filename stem when omitted). Unknown frontmatter keys are rejected, and the trimmed Markdown body populates `system_prompt`.
 
 ### Profile Discovery and Trust Gating
 
@@ -127,11 +136,20 @@ On success, foreground `invoke_subagent` calls return the child's final assistan
 
 ## Background Execution and Live Preview
 
-Background subagents (`background: true`) and persistent teammates (`persistent: true`) run on the shared `TeamHandle` and `AgentMailbox`. When a `SessionStore` is attached, background agents persist a child session linked to the parent session so their full history remains inspectable in `/resume`. One-shot background subagents deliver their completion status back to the caller through the mailbox by default (set `notify_on_complete: false` to suppress delivery), and `ox run` drains active one-shot background subagents before exiting.
+### Runtime Behavior
 
-In the interactive TUI, active and recently finished background agents appear in a chip strip below the composer alongside their resolved model display name. Press `Down` from the last line of the composer to focus the strip, or click any chip to open its fullscreen live preview. Inside the preview, you can switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly. See [Keybindings] for strip and preview shortcuts.
+- **Shared coordination**: Background subagents (`background: true`) and persistent teammates (`persistent: true`) run on the shared `TeamHandle` and `AgentMailbox`.
+- **Linked session persistence**: When a `SessionStore` is attached, background agents persist a child session linked to the parent so their full history stays inspectable in `/resume`.
+- **Completion notifications and draining**: One-shot background subagents deliver completion status back to the caller through the mailbox by default (`notify_on_complete: false` suppresses delivery), and `ox run` drains active one-shot background subagents before exiting.
+
+### Interactive TUI
+
+- **Agent chip strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name.
+- **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any chip to open its fullscreen live preview.
+- **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
 
 [Configuration]: ../core/configuration.md#modelsname
 [Keybindings]: ../tui/keybindings.md#subagent-preview
 [Models]: ../core/models.md
+[profiles-config]: ../core/configuration.md#profiles
 [Workspace Trust]: ../core/trust.md

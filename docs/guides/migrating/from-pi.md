@@ -54,9 +54,7 @@ Each Pi and OMP concept maps onto `ox`'s orthogonal core primitives or out-of-pr
 
 ## Migrate with an Agent Skill
 
-You do not need to migrate from Pi or OMP by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run Pi / OMP (or `ox`) inside this repository, and invoke the project-scope skill `/migrate-from-pi` (`.agents/skills/migrate-from-pi/SKILL.md`).
-
-The skill scans your local Pi and OMP configs, `SYSTEM.md` overrides, skills, prompt templates, packages, MCP definitions, and session transcripts, presents a concise migration plan for confirmation before writing any file, and migrates supported items on your behalf. Unsupported items (such as custom TypeScript extensions) are reported with tracking issues so you can re-run `/migrate-from-pi` incrementally after future `ox` releases or local config changes without clobbering existing `ox` customizations.
+Run `/migrate-from-pi` (`.agents/skills/migrate-from-pi/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local Pi and OMP configs, `SYSTEM.md` overrides, skills, prompt templates, packages, MCP definitions, and session transcripts (custom TypeScript extensions are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
@@ -85,11 +83,11 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
-[Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Issue 1460]: https://github.com/hakulab/oxide-code/issues/1460
 [Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Oh-My-Pi]: https://github.com/can1357/oh-my-pi
 [oh-my-pi-1734]: https://github.com/can1357/oh-my-pi/issues/1734

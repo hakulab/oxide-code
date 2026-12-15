@@ -1,6 +1,8 @@
 ---
 title: Keybindings
 description: Default keyboard shortcuts for the interactive TUI and custom keybindings overrides.
+sidebar:
+  order: 3
 ---
 
 Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen modes, and `[keybindings]` overrides in `config.toml`. See [Commands] for slash commands and input triggers.

@@ -1,6 +1,8 @@
 ---
 title: Model Catalog and Profiles
 description: Built-in and custom TOML model catalogs, capabilities, and provider profiles.
+sidebar:
+  order: 3
 ---
 
 `ox-core` loads objective model metadata from TOML data via `ModelCatalog::builtin`, `ModelCatalog::load_from`, and `ModelCatalog::from_toml`. The built-in catalog dogfoods the same schema and lives in [`crates/ox-core/catalog/models.toml`][models-catalog].
@@ -94,7 +96,8 @@ standard = "gemini-4-neon"
 mini = "gemini-4-hydrogen"
 ```
 
-`Config::resolve_profile(name)` returns the model alias or ID configured for `name`, falling back to `default_model` when that profile is not defined.
+`Config::resolve_profile(name)` returns the model alias or ID configured for `name`, falling back to `default_model` when that profile is not defined. See [Configuration][profiles-config] for the canonical `AgentProfile` field table and standalone `profiles/` file schema.
 
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
+[profiles-config]: configuration.md#profiles
 [Project Trust]: trust.md

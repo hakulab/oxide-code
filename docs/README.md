@@ -21,14 +21,15 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 | Document        | Topic                                                                  |
 | --------------- | ---------------------------------------------------------------------- |
-| [CLI]           | Shipped subcommands, flags, and SQLite session storage                 |
 | [Configuration] | `config.toml` layering, `package_roots`, providers, and model bindings |
+| [CLI]           | Shipped subcommands, flags, and SQLite session storage                 |
 | [Models]        | Data-driven model catalog TOML schema and tier profiles                |
+| [System Prompt] | Named system prompt sections and declarative Markdown overrides        |
 | [Sessions]      | SQLite session schema, `seq` invariants, and rewind semantics          |
+| [Permissions]   | Unified tool permission gate, approval overlay, and sandbox invariants |
+| [Trust]         | Project root trust store (`trusted.toml`) and extension gating         |
 | [Compaction]    | Automatic and manual compaction, preservation, and session boundaries  |
 | [Steering]      | Mid-stream steering channel, injection points, and persistence         |
-| [System Prompt] | Named system prompt sections and declarative Markdown overrides        |
-| [Trust]         | Project root trust store (`trusted.toml`) and extension gating         |
 | [Performance]   | Measured binary footprint, startup latency, RSS, and hot-path benches  |
 
 ### TUI Reference
@@ -43,15 +44,16 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ### Extensions
 
-| Document          | Topic                                                            |
-| ----------------- | ---------------------------------------------------------------- |
-| [Plugin Protocol] | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks  |
-| [Plugin Methods]  | Host-to-plugin capability request and response schemas           |
-| [Plugin UI]       | Shared render context, ANSI statusline and views, and tool cards |
-| [Hooks]           | Out-of-process command hooks, lifecycle events, and error policy |
-| [Skills]          | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
-| [Subagents]       | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
-| [ACP]             | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
+| Document           | Topic                                                            |
+| ------------------ | ---------------------------------------------------------------- |
+| [Plugin Protocol]  | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks  |
+| [Plugin Methods]   | Host-to-plugin capability request and response schemas           |
+| [Plugin Callbacks] | Plugin-to-host `host/*` callback request and response schemas    |
+| [Plugin UI]        | Shared render context, ANSI statusline and views, and tool cards |
+| [Hooks]            | Out-of-process command hooks, lifecycle events, and error policy |
+| [Skills]           | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
+| [Subagents]        | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
+| [ACP]              | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
 
 ### Official Plugins
 
@@ -103,6 +105,8 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [ox-plugin-statusline]: ../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md
 [Performance]: reference/core/performance.md
+[Permissions]: reference/core/permissions.md
+[Plugin Callbacks]: reference/extensions/plugin-callbacks.md
 [Plugin Methods]: reference/extensions/plugin-methods.md
 [Plugin Protocol]: reference/extensions/plugin-protocol.md
 [Plugin UI]: reference/extensions/plugin-ui.md

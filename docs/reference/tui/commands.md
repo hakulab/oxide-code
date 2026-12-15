@@ -1,6 +1,8 @@
 ---
 title: Commands
 description: Built-in interactive TUI slash commands and input triggers.
+sidebar:
+  order: 2
 ---
 
 Built-in interactive TUI slash commands and input triggers. See [Keybindings] for default shortcuts and custom keymaps.
