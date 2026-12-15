@@ -375,6 +375,8 @@ pub struct ResumeState {
     pub sessions: Vec<SessionSummary>,
     /// Live search query filtering sessions by title, id, model, or working directory.
     pub query: String,
+    /// Cursor byte offset within [`Self::query`].
+    pub query_cursor: usize,
     /// Index of the currently highlighted row within the visible tree list.
     pub selected: usize,
     /// Whether to show sessions across all projects (`true`) or only the current folder (`false`).
@@ -397,6 +399,8 @@ pub struct ResumeState {
     pub confirm_delete: Option<String>,
     /// Active inline rename `(session_id, draft_title)`, if any.
     pub renaming: Option<(String, String)>,
+    /// Cursor byte offset within the active inline rename draft.
+    pub rename_cursor: usize,
     /// Transient footer notice (for example when blocking active-session delete).
     pub notice: Option<String>,
 }
@@ -462,6 +466,8 @@ pub struct TaskPreviewState {
     /// Inline follow-up message draft (`Some(draft)` while composing a mailbox message via `m`
     /// for an active subagent).
     pub message_draft: Option<String>,
+    /// Cursor byte offset within [`Self::message_draft`].
+    pub message_cursor: usize,
     /// Transient footer notice (for example delivery confirmation or error).
     pub notice: Option<String>,
 }

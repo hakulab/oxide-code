@@ -56,7 +56,9 @@ impl App {
                     && let Some(draft) = state.message_draft.as_mut()
                 {
                     let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                    draft.push_str(&flattened);
+                    let cursor = draft.floor_char_boundary(state.message_cursor.min(draft.len()));
+                    draft.insert_str(cursor, &flattened);
+                    state.message_cursor = cursor + flattened.len();
                 }
                 return;
             }
@@ -229,6 +231,7 @@ impl App {
                     Some(FullscreenMode::TaskPreview(state)) => {
                         if state.message_draft.is_some() {
                             state.message_draft = None;
+                            state.message_cursor = 0;
                         } else {
                             self.close_task_preview();
                         }

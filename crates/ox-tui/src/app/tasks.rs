@@ -647,6 +647,7 @@ impl TaskPreviewState {
             scroll: ScrollState::new(),
             expanded,
             message_draft: None,
+            message_cursor: 0,
             notice: None,
         }
     }
@@ -852,6 +853,7 @@ impl App {
             state.expanded = self.transcript.expanded || !records[next].is_subagent();
             state.scroll.reset();
             state.message_draft = None;
+            state.message_cursor = 0;
             state.notice = None;
             _ = self.tasks.select_at(next);
             self.unfocus_task_strip();
@@ -875,6 +877,7 @@ impl App {
             state.expanded = self.transcript.expanded || !fallback.is_subagent();
             state.scroll.reset();
             state.message_draft = None;
+            state.message_cursor = 0;
             state.notice = None;
             self.tasks.clear_preview_markdown_caches();
         } else {
@@ -1030,6 +1033,7 @@ impl App {
         }
         if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
             state.message_draft = Some(String::new());
+            state.message_cursor = 0;
             state.notice = None;
         }
     }
@@ -1041,12 +1045,14 @@ impl App {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
                 state.message_draft = None;
+                state.message_cursor = 0;
                 None
             }
             (KeyCode::Enter, mods)
                 if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
             {
                 let draft = state.message_draft.take().unwrap_or_default();
+                state.message_cursor = 0;
                 let body = draft.trim().to_owned();
                 if body.is_empty() {
                     return None;
@@ -1061,8 +1067,8 @@ impl App {
             }
             _ => {
                 if let Some(draft) = state.message_draft.as_mut() {
-                    let mut cursor = draft.len();
-                    _ = handle_text_cursor_key(draft, &mut cursor, key);
+                    state.message_cursor = state.message_cursor.min(draft.len());
+                    _ = handle_text_cursor_key(draft, &mut state.message_cursor, key);
                 }
                 None
             }

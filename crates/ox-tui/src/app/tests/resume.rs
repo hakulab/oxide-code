@@ -573,3 +573,52 @@ fn resume_picker_expands_archived_epochs_and_forks_on_enter_and_ctrl_f() {
     assert_eq!(app.handle_key(ctrl('f')), Some(expected_fork));
     assert!(app.fullscreen().is_none());
 }
+
+#[test]
+fn resume_picker_persists_cursor_in_search_query_and_rename_draft() {
+    let (mut app, store) = test_app_with_sessions([SessionSeed::new("s-1")
+        .title("Alpha")
+        .working_dir("/repo/ox")]);
+    app = app.with_cwd("/repo/ox").with_session_id("s-1");
+
+    open_resume_picker(&mut app);
+
+    type_text(&mut app, "ac");
+    app.handle_key(ctrl('b'));
+    app.handle_key(key('b'));
+    assert_eq!(resume_state(&app).query, "abc");
+    assert_eq!(resume_state(&app).query_cursor, 2);
+    app.handle_key(key(KeyCode::Backspace));
+    assert_eq!(resume_state(&app).query, "ac");
+    assert_eq!(resume_state(&app).query_cursor, 1);
+
+    app.handle_key(key(KeyCode::Esc));
+    assert_eq!(resume_state(&app).query, "");
+    assert_eq!(resume_state(&app).query_cursor, 0);
+
+    app.handle_key(ctrl('r'));
+    assert_eq!(resume_state(&app).rename_cursor, "Alpha".len());
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Delete));
+    app.handle_key(key('P'));
+    assert_eq!(
+        resume_state(&app)
+            .renaming
+            .as_ref()
+            .map(|(_, d)| d.as_str()),
+        Some("AlpPa")
+    );
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(resume_state(&app).rename_cursor, 0);
+    assert_eq!(
+        store
+            .lock()
+            .unwrap()
+            .get_session("s-1")
+            .unwrap()
+            .unwrap()
+            .title,
+        "AlpPa"
+    );
+}

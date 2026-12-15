@@ -568,6 +568,44 @@ fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit(
 }
 
 #[test]
+fn task_preview_message_draft_persists_cursor_across_edits_and_paste() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-1",
+        "inspect",
+        TeammateState::Running,
+    )));
+    assert!(app.open_task_preview(0));
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+    type_text(&mut app, "ac");
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Char('b')));
+    assert_eq!(
+        expect_task_preview(&app).message_draft.as_deref(),
+        Some("abc")
+    );
+    assert_eq!(expect_task_preview(&app).message_cursor, 2);
+
+    app.handle_key(key(KeyCode::Delete));
+    assert_eq!(
+        expect_task_preview(&app).message_draft.as_deref(),
+        Some("ab")
+    );
+
+    app.handle_key(key(KeyCode::Left));
+    app.handle_paste("X".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SendSubagentMessage {
+            to: "worker-1".into(),
+            body: "aXb".into(),
+        })
+    );
+    assert_eq!(expect_task_preview(&app).message_cursor, 0);
+}
+
+#[test]
 fn task_preview_syncs_target_on_eviction() {
     let mut app = test_app();
     app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
