@@ -21,7 +21,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 - **Minimal Rust Core**
 
   - Small, TUI-free Rust core (`ox-core`) with local SQLite session persistence, zero telemetry, and a workspace trust gate (see [Architecture]).
-  - Lightweight native footprint: ~13 MiB stripped binary, <10 ms median startup, ~14 MiB idle TUI memory, and ~0.17 ms frame draws (~1% of a 60 FPS budget) (see [Performance]).
+  - Lightweight native footprint: ~14 MiB stripped binary, <10 ms median startup, ~14 MiB idle TUI memory, and ~0.17 ms frame draws (~1% of a 60 FPS budget) (see [Performance]).
 
 - **Everything-as-a-Plugin**
 
