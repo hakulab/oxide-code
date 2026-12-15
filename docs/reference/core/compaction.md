@@ -16,7 +16,7 @@ flowchart TD
   Plugin -->|"Transient error (auto)"| Retry("Retries left?")
   Retry -->|"Yes (backoff)"| Plugin
   Retry -->|No| Breaker["Trip high-water breaker<br/>(pause auto)"]
-  Wrap --> NextTurn("Still at threshold?")
+  Wrap --> NextTurn("Next turn at threshold?")
   NextTurn -->|No| Ready(["Resume turns"])
   NextTurn -->|"Yes (auto)"| Breaker
 ```
