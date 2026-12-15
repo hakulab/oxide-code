@@ -61,14 +61,8 @@ pub(crate) struct CredentialCache {
 
 #[derive(Default)]
 struct CacheState {
-    entry: Option<CachedCredential>,
+    entry: Option<ResolvedCredential>,
     generation: u64,
-}
-
-#[derive(Clone)]
-struct CachedCredential {
-    credential: ResolvedCredential,
-    from_auth_command: bool,
 }
 
 impl Default for CredentialCache {
@@ -114,16 +108,15 @@ impl CredentialCache {
         let mut guard = self.state.lock().await;
         let now = self.current_time();
         if let Some(cached) = &guard.entry
-            && cached.credential.is_fresh_at(now, EARLY_REFRESH_WINDOW)
+            && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
-            let from_auth_command = cached.from_auth_command;
             let generation = guard.generation;
-            let credential = cached.credential.clone();
+            let credential = cached.clone();
             drop(guard);
             let headers = build_request_headers(config, spec, Some(&credential))?;
             return Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command,
+                from_auth_command: true,
                 generation,
             });
         }
@@ -143,16 +136,15 @@ impl CredentialCache {
         let now = self.current_time();
         if guard.generation != failed_generation
             && let Some(cached) = &guard.entry
-            && cached.credential.is_fresh_at(now, EARLY_REFRESH_WINDOW)
+            && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
-            let from_auth_command = cached.from_auth_command;
             let generation = guard.generation;
-            let credential = cached.credential.clone();
+            let credential = cached.clone();
             drop(guard);
             let headers = build_request_headers(config, spec, Some(&credential))?;
             return Ok(ResolvedRequestAuth {
                 headers,
-                from_auth_command,
+                from_auth_command: true,
                 generation,
             });
         }
@@ -172,10 +164,7 @@ impl CredentialCache {
             let headers = build_request_headers(config, spec, Some(&credential))?;
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
-            guard.entry = from_auth_command.then_some(CachedCredential {
-                credential,
-                from_auth_command,
-            });
+            guard.entry = from_auth_command.then_some(credential);
             Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command,
