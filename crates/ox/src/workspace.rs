@@ -27,12 +27,12 @@ use tokio::sync::mpsc;
 
 pub(crate) use self::callback::WorkspaceHostCallback;
 use self::plugins::{
-    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver,
-    collect_plugin_prompt_sections, spawn_plugins_and_hooks, spawn_plugins_best_effort,
+    PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver, spawn_plugins_and_hooks,
+    spawn_plugins_best_effort,
 };
 pub(crate) use self::plugins::{
-    SubagentWiring, build_tool_registry, fold_configured_plugins, resolve_effective_plugins,
-    resolve_official_plugin_binary, shutdown_plugins,
+    SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, fold_configured_plugins,
+    resolve_effective_plugins, resolve_official_plugin_binary, shutdown_plugins,
 };
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
@@ -69,6 +69,16 @@ pub(crate) struct AssembleAgentInputs {
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) team_event_tx: Option<mpsc::UnboundedSender<TeamEvent>>,
+}
+
+pub(crate) struct BuildAgentInputs<'a> {
+    pub(crate) workdir: PathBuf,
+    pub(crate) trust: TrustDecision,
+    pub(crate) agent_cfg: AgentConfig,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) skills: Arc<SkillRegistry>,
+    pub(crate) plugins: &'a WorkspacePlugins,
+    pub(crate) prompt_sections: Vec<PromptSection>,
 }
 
 pub(crate) struct PluginReloadInputs<'a> {
@@ -202,14 +212,15 @@ impl WorkspaceRuntime {
         plugins.host_callback.set_base_spawner(spawner);
         plugins.host_callback.set_team(team.clone());
 
-        let mut agent = self.build_agent(
-            self.workdir.clone(),
-            self.trust,
-            inputs.agent_cfg,
+        let mut agent = self.build_agent(BuildAgentInputs {
+            workdir: self.workdir.clone(),
+            trust: self.trust,
+            agent_cfg: inputs.agent_cfg,
             tools,
-            inputs.skills,
-            &plugins,
-        );
+            skills: inputs.skills,
+            plugins: &plugins,
+            prompt_sections: plugins.prompt_sections.clone(),
+        });
         agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
         if let Some(handler) = inputs.permission_handler {
             agent = agent.with_permission_handler(handler);
@@ -303,15 +314,16 @@ impl WorkspaceRuntime {
         (clients, failed)
     }
 
-    pub(crate) fn build_agent(
-        &self,
-        workdir: PathBuf,
-        trust: TrustDecision,
-        mut agent_cfg: AgentConfig,
-        tools: Arc<ToolRegistry>,
-        skills: Arc<SkillRegistry>,
-        plugins: &WorkspacePlugins,
-    ) -> Agent {
+    pub(crate) fn build_agent(&self, inputs: BuildAgentInputs<'_>) -> Agent {
+        let BuildAgentInputs {
+            workdir,
+            trust,
+            mut agent_cfg,
+            tools,
+            skills,
+            plugins,
+            prompt_sections,
+        } = inputs;
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
                 workdir: workdir.clone(),
@@ -320,7 +332,7 @@ impl WorkspaceRuntime {
                 instruction_files: self.runtime.extensions.instruction_files.clone(),
                 explicit_system: agent_cfg.system.clone(),
                 skills: Arc::clone(&skills),
-                plugin_sections: plugins.prompt_sections.clone(),
+                plugin_sections: prompt_sections,
                 prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             });
         agent_cfg.system = system;

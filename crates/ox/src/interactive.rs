@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
-use ox_acp::AcpSession;
+use ox_acp::{AcpSession, AcpSessionRequest};
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
@@ -26,9 +26,10 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, SessionMode, open_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, PluginChannels, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback,
-    WorkspacePlugins, WorkspaceRuntime, build_tool_registry, discover_skills,
-    resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
+    AssembleAgentInputs, BuildAgentInputs, PluginChannels, PluginReloadInputs, SubagentWiring,
+    WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
+    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -37,17 +38,18 @@ pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let plugins = ws.start_plugins(PluginChannels::default()).await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
-    let factory = AcpSessionFactory {
+    let factory = Arc::new(AcpSessionFactory {
         ws,
         plugins,
         explicit_system: acp.provider.system,
         cli_reasoning_effort: acp.provider.reasoning_effort,
         max_turns: acp.max_turns,
         trust_flag: acp.trust,
-    };
+    });
 
-    let result = ox_acp::run_stdio(attachment_max_bytes, move |session_cwd| {
-        factory.create_session(session_cwd)
+    let result = ox_acp::run_stdio(attachment_max_bytes, move |req| {
+        let factory = Arc::clone(&factory);
+        async move { factory.create_session(req).await }
     })
     .await;
 
@@ -65,8 +67,8 @@ struct AcpSessionFactory {
 }
 
 impl AcpSessionFactory {
-    fn create_session(&self, session_cwd: Option<PathBuf>) -> Result<AcpSession> {
-        let workdir = match session_cwd {
+    async fn create_session(&self, req: AcpSessionRequest) -> Result<AcpSession> {
+        let workdir = match req.cwd {
             Some(dir) => resolve_workdir(Some(dir))?,
             None => self.ws.workdir.clone(),
         };
@@ -96,6 +98,9 @@ impl AcpSessionFactory {
             .runtime
             .agent_config(self.explicit_system.clone(), self.max_turns);
         agent_cfg.reasoning_effort = reasoning_effort;
+        let prompt_sections =
+            collect_plugin_prompt_sections(&self.plugins.clients, &workdir, trust_decision).await;
+        let permission_handler = req.permission_handler;
         let (tools, spawner) = build_tool_registry(
             &self.plugins.clients,
             &skills,
@@ -109,7 +114,7 @@ impl AcpSessionFactory {
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
                 profiles: Arc::new(profiles),
-                permission_handler: None,
+                permission_handler: Some(Arc::clone(&permission_handler)),
                 mailbox: None,
                 session_store: None,
                 team: None,
@@ -121,14 +126,24 @@ impl AcpSessionFactory {
             Arc::clone(&tools),
             spawner.clone(),
         );
-        let agent = self.ws.build_agent(
-            workdir.clone(),
-            trust_decision,
-            agent_cfg,
-            Arc::clone(&tools),
-            skills,
-            &self.plugins,
-        );
+        self.plugins
+            .host_callback
+            .set_permission_handler(Arc::clone(&permission_handler));
+        let mut agent = self
+            .ws
+            .build_agent(BuildAgentInputs {
+                workdir: workdir.clone(),
+                trust: trust_decision,
+                agent_cfg,
+                tools: Arc::clone(&tools),
+                skills,
+                plugins: &self.plugins,
+                prompt_sections,
+            })
+            .with_shared_session_id(self.plugins.host_callback.session_id_handle())
+            .with_permission_handler(Arc::clone(&permission_handler));
+        let session_id = req.session_id;
+        agent.set_session_id(&session_id);
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
             host_callback.update_session_context(
@@ -137,6 +152,8 @@ impl AcpSessionFactory {
                 Arc::clone(&tools),
                 spawner.clone(),
             );
+            host_callback.set_permission_handler(Arc::clone(&permission_handler));
+            host_callback.set_session_id(Some(session_id.clone()));
         }))
     }
 }
@@ -657,7 +674,12 @@ mod tests {
         };
 
         _ = factory
-            .create_session(None)
+            .create_session(ox_acp::AcpSessionRequest {
+                session_id: "test-session".to_owned(),
+                cwd: None,
+                permission_handler: Arc::new(AllowAllPermissionHandler),
+            })
+            .await
             .expect("create_session should succeed");
 
         let val = host_callback
@@ -715,6 +737,18 @@ mod tests {
             None,
             None,
         ));
+        let allow_load_skill = HookRunner::new(vec![ox_core::hooks::HookConfig {
+            event: ox_core::hooks::HookEvent::PermissionRequest,
+            matchers: vec!["load_skill".to_owned()],
+            command: vec![
+                "sh".to_owned(),
+                "-c".to_owned(),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#.to_owned(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: ox_core::hooks::HookErrorPolicy::default(),
+        }]);
+        host_callback.set_hooks(allow_load_skill.clone());
         let factory = AcpSessionFactory {
             ws: WorkspaceRuntime {
                 workdir: dir_a.path().to_path_buf(),
@@ -724,7 +758,7 @@ mod tests {
             },
             plugins: WorkspacePlugins {
                 host_callback: Arc::clone(&host_callback),
-                hook_runner: HookRunner::new(Vec::new()),
+                hook_runner: allow_load_skill,
                 clients: Vec::new(),
                 prompt_sections: Vec::new(),
                 attachment_resolver: None,
@@ -760,6 +794,18 @@ mod tests {
         client.finish().await;
     }
 
+    struct AllowAllPermissionHandler;
+
+    #[async_trait::async_trait]
+    impl ox_core::agent::PermissionHandler for AllowAllPermissionHandler {
+        async fn check(
+            &self,
+            _request: &ox_core::agent::PermissionRequest<'_>,
+        ) -> ox_core::hooks::PermissionDecision {
+            ox_core::hooks::PermissionDecision::Allow
+        }
+    }
+
     struct AcpTestClient {
         tx: tokio::io::DuplexStream,
         rx: tokio::io::BufReader<tokio::io::DuplexStream>,
@@ -768,11 +814,13 @@ mod tests {
 
     impl AcpTestClient {
         fn spawn(factory: AcpSessionFactory) -> Self {
+            let factory = Arc::new(factory);
             let (tx, server_rx) = tokio::io::duplex(16 * 1024);
             let (server_tx, client_rx) = tokio::io::duplex(16 * 1024);
             let server = tokio::spawn(async move {
-                ox_acp::serve_stdio(server_rx, server_tx, 1024, move |cwd| {
-                    factory.create_session(cwd)
+                ox_acp::serve_stdio(server_rx, server_tx, 1024, move |req| {
+                    let factory = Arc::clone(&factory);
+                    async move { factory.create_session(req).await }
                 })
                 .await
             });

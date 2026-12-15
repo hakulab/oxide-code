@@ -1,5 +1,9 @@
 //! Offline two-process integration test for cross-process `ox` peer discovery and messaging.
 
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
 mod common;
 
 use std::path::{Path, PathBuf};

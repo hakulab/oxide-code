@@ -177,7 +177,9 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
 async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
     use ox_core::agent::PermissionHandler;
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
-    use ox_core::permissions::{PermissionGateContext, evaluate_tool_permission};
+    use ox_core::permissions::{
+        PermissionGateContext, PermissionRequest, evaluate_tool_permission,
+    };
     use serde_json::json;
 
     use crate::permissions::permission_channel;
@@ -212,9 +214,8 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
                 hooks: &hooks,
                 handler: Some(handler.as_ref()),
             };
-            evaluate_tool_permission(&ctx, "bash", &args, None)
-                .await
-                .decision
+            let request = PermissionRequest::new("bash", &args);
+            evaluate_tool_permission(&ctx, &request).await.decision
         })
     };
 

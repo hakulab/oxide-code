@@ -1,0 +1,154 @@
+//! Bidirectional ACP permission bridge and tool presentation metadata.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use ox_core::agent::{PermissionHandler, PermissionRequest};
+use ox_core::hooks::PermissionDecision;
+use serde_json::Value;
+use tokio::sync::{mpsc, oneshot};
+
+/// Pending permission request awaiting an ACP `session/request_permission` response.
+#[derive(Debug)]
+pub(crate) struct PendingAcpPermission {
+    pub(crate) tool_call_id: Option<String>,
+    pub(crate) tool_name: String,
+    pub(crate) arguments: Value,
+    pub(crate) reason: Option<String>,
+    pub(crate) summary: Option<String>,
+    pub(crate) read_only: Option<bool>,
+    reply_tx: oneshot::Sender<PermissionDecision>,
+}
+
+impl PendingAcpPermission {
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.reply_tx.is_closed()
+    }
+
+    pub(crate) fn respond(self, decision: PermissionDecision) {
+        _ = self.reply_tx.send(decision);
+    }
+}
+
+/// [`PermissionHandler`] forwarding tool approval requests to the ACP stdio event loop.
+#[derive(Debug)]
+pub(crate) struct AcpPermissionHandler {
+    tx: mpsc::UnboundedSender<PendingAcpPermission>,
+}
+
+#[async_trait]
+impl PermissionHandler for AcpPermissionHandler {
+    fn handles_unspecified(&self) -> bool {
+        true
+    }
+
+    async fn check(&self, request: &PermissionRequest<'_>) -> PermissionDecision {
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let pending = PendingAcpPermission {
+            tool_call_id: request.tool_call_id.map(str::to_owned),
+            tool_name: request.tool_name.to_owned(),
+            arguments: request.arguments.clone(),
+            reason: request.reason.map(str::to_owned),
+            summary: request.summary.map(str::to_owned),
+            read_only: request.read_only,
+            reply_tx,
+        };
+        if self.tx.send(pending).is_err() {
+            return PermissionDecision::Deny;
+        }
+        reply_rx.await.unwrap_or(PermissionDecision::Deny)
+    }
+}
+
+/// Creates a paired [`AcpPermissionHandler`] and receiver for an ACP session.
+pub(crate) fn permission_channel() -> (
+    Arc<AcpPermissionHandler>,
+    mpsc::UnboundedReceiver<PendingAcpPermission>,
+) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    (Arc::new(AcpPermissionHandler { tx }), rx)
+}
+
+/// Maps an `ox` tool name and optional `read_only` hint to an ACP `ToolKind` string.
+#[must_use]
+pub(crate) fn classify_tool_kind(name: &str, read_only: Option<bool>) -> &'static str {
+    match name {
+        "read" | "bash_output" | "load_skill" | "load_tool_schemas" | "list_peers" => "read",
+        "glob" | "grep" => "search",
+        "edit" | "write" => "edit",
+        "bash" | "bash_stop" => "execute",
+        _ if read_only == Some(true) => "read",
+        _ => "other",
+    }
+}
+
+/// Formats a human-readable ACP tool title from `name` and an optional argument `summary`.
+#[must_use]
+pub(crate) fn format_tool_title(name: &str, summary: Option<&str>) -> String {
+    match summary.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(summary) => format!("{name}: {summary}"),
+        None => name.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ox_core::agent::{PermissionHandler as _, PermissionRequest};
+    use ox_core::hooks::PermissionDecision;
+    use serde_json::json;
+
+    use super::{classify_tool_kind, format_tool_title, permission_channel};
+
+    #[test]
+    fn classify_tool_kind_maps_known_tools_and_fallbacks() {
+        let cases = [
+            ("read", None, "read"),
+            ("bash_output", None, "read"),
+            ("load_skill", None, "read"),
+            ("load_tool_schemas", None, "read"),
+            ("list_peers", None, "read"),
+            ("glob", None, "search"),
+            ("grep", None, "search"),
+            ("edit", None, "edit"),
+            ("write", None, "edit"),
+            ("bash", None, "execute"),
+            ("bash_stop", None, "execute"),
+            ("custom_reader", Some(true), "read"),
+            ("custom_writer", Some(false), "other"),
+            ("custom_unknown", None, "other"),
+        ];
+
+        for (name, read_only, expected) in cases {
+            assert_eq!(
+                classify_tool_kind(name, read_only),
+                expected,
+                "kind mismatch for {name} (read_only={read_only:?})"
+            );
+        }
+    }
+
+    #[test]
+    fn format_tool_title_includes_non_empty_summary() {
+        assert_eq!(
+            format_tool_title("read", Some("src/main.rs")),
+            "read: src/main.rs"
+        );
+        assert_eq!(
+            format_tool_title("bash", Some("  cargo test  ")),
+            "bash: cargo test"
+        );
+        assert_eq!(format_tool_title("read", Some("   ")), "read");
+        assert_eq!(format_tool_title("read", None), "read");
+    }
+
+    #[tokio::test]
+    async fn acp_permission_handler_fails_closed_when_channel_closes() {
+        let (handler, rx) = permission_channel();
+        assert!(handler.handles_unspecified());
+        drop(rx);
+
+        let args = json!({ "command": "ls" });
+        let req = PermissionRequest::new("bash", &args);
+        assert_eq!(handler.check(&req).await, PermissionDecision::Deny);
+    }
+}

@@ -2022,12 +2022,7 @@ struct CountingSubagentPermissionHandler {
 
 #[async_trait]
 impl PermissionHandler for CountingSubagentPermissionHandler {
-    async fn check(
-        &self,
-        _tool_name: &str,
-        _arguments: &Value,
-        _reason: Option<&str>,
-    ) -> PermissionDecision {
+    async fn check(&self, _request: &crate::agent::PermissionRequest<'_>) -> PermissionDecision {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.decision
     }

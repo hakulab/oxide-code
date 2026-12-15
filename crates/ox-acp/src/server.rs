@@ -1,25 +1,38 @@
 use std::collections::HashMap;
+use std::future::Future;
+use std::io;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
 use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken, RunOptions};
 use ox_core::client::StopReason;
+use ox_core::compaction::CompactionTrigger;
+use ox_core::hooks::PermissionDecision;
 use ox_core::message::{Message, Role};
+use ox_core::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
 use ox_jsonrpc::{
-    Notification as RpcNotification, Request as RpcRequest, Response as RpcResponse, RpcError,
+    CANCEL_REQUEST_METHOD, Notification as RpcNotification, Request as RpcRequest,
+    Response as RpcResponse, RpcError,
 };
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::sync::mpsc;
 
-use crate::AcpSession;
+use crate::permissions::{
+    PendingAcpPermission, classify_tool_kind, format_tool_title, permission_channel,
+};
 use crate::prompt::PromptInput;
+use crate::{AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
+const CANCEL_REQUEST_UNDERSCORE_METHOD: &str = "$/cancel_request";
+const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub(crate) async fn serve_stdio<R, W, F>(
+pub(crate) async fn serve_stdio<R, W, F, Fut>(
     reader: R,
     writer: W,
     attachment_max_bytes: usize,
@@ -28,16 +41,19 @@ pub(crate) async fn serve_stdio<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
+    F: FnMut(AcpSessionRequest) -> Fut,
+    Fut: Future<Output = Result<AcpSession>>,
 {
     let mut server = Server {
         reader: BufReader::new(reader),
         line_buf: Vec::new(),
         writer,
+        output_closed: false,
         attachment_max_bytes,
         factory,
         sessions: HashMap::new(),
-        next_session_id: 1,
+        client_session_caps: ClientSessionCapabilities::default(),
+        next_perm_request_id: 1,
     };
     server.run().await
 }
@@ -45,27 +61,44 @@ where
 struct SessionState {
     session: AcpSession,
     messages: Vec<Message>,
+    permission_rx: Option<mpsc::UnboundedReceiver<PendingAcpPermission>>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct ClientSessionCapabilities {
+    compaction: bool,
+    notices: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteStatus {
+    Written,
+    Closed,
 }
 
 struct Server<R, W, F> {
     reader: BufReader<R>,
     line_buf: Vec<u8>,
     writer: W,
+    output_closed: bool,
     attachment_max_bytes: usize,
     factory: F,
     sessions: HashMap<String, SessionState>,
-    next_session_id: u64,
+    client_session_caps: ClientSessionCapabilities,
+    next_perm_request_id: u64,
 }
 
-impl<R, W, F> Server<R, W, F>
+impl<R, W, F, Fut> Server<R, W, F>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: FnMut(Option<PathBuf>) -> Result<AcpSession>,
+    F: FnMut(AcpSessionRequest) -> Fut,
+    Fut: Future<Output = Result<AcpSession>>,
 {
     async fn run(&mut self) -> Result<()> {
-        while let Some(line) =
-            ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf).await?
+        while !self.output_closed
+            && let Some(line) =
+                ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf).await?
         {
             if self.handle_line(&line).await? {
                 break;
@@ -76,25 +109,32 @@ where
 
     async fn handle_line(&mut self, line: &str) -> Result<bool> {
         let Some(req) = self.parse_request(line).await? else {
-            return Ok(false);
+            return Ok(self.output_closed);
         };
 
         match req.method.as_str() {
             "initialize" => {
-                self.handle_initialize(req.id).await?;
-                Ok(false)
+                self.handle_initialize(req.id, req.params).await?;
+                Ok(self.output_closed)
             }
 
             "session/new" => {
                 self.handle_session_new(req.id, req.params).await?;
-                Ok(false)
+                Ok(self.output_closed)
             }
 
             "session/prompt" => self.handle_session_prompt(req.id, req.params).await,
 
             "session/cancel" => {
                 self.handle_session_cancel(req.id, req.params).await?;
-                Ok(false)
+                Ok(self.output_closed)
+            }
+
+            CANCEL_REQUEST_UNDERSCORE_METHOD | CANCEL_REQUEST_METHOD => {
+                if let Some(id) = req.id {
+                    _ = self.write_result(id, json!({})).await?;
+                }
+                Ok(self.output_closed)
             }
 
             "shutdown" => {
@@ -103,30 +143,45 @@ where
             }
 
             other => {
-                self.write_error(req.id, RpcError::method_not_found(other))
+                _ = self
+                    .write_error(req.id, RpcError::method_not_found(other))
                     .await?;
-                Ok(false)
+                Ok(self.output_closed)
             }
         }
     }
 
-    async fn handle_initialize(&mut self, id: Option<Value>) -> Result<()> {
+    async fn handle_initialize(&mut self, id: Option<Value>, params: Option<Value>) -> Result<()> {
+        if let Some(raw_params) = params
+            && !raw_params.is_null()
+            && let Ok(parsed) = serde_json::from_value::<InitializeParams>(raw_params)
+            && let Some(caps) = parsed.client_capabilities
+            && let Some(session) = caps.session
+        {
+            self.client_session_caps = ClientSessionCapabilities {
+                compaction: session.compaction.unwrap_or(false),
+                notices: session.notices.unwrap_or(false),
+            };
+        }
+
         if let Some(id) = id {
             let result = json!({
                 "protocolVersion": ACP_PROTOCOL_VERSION,
-                "serverInfo": {
+                "agentInfo": {
                     "name": "ox",
                     "version": env!("CARGO_PKG_VERSION"),
                 },
-                "capabilities": {
+                "agentCapabilities": {
+                    "loadSession": false,
                     "promptCapabilities": {
                         "embeddedContext": true,
                         "image": true,
                         "audio": true,
                     },
                 },
+                "authMethods": [],
             });
-            self.write_result(id, result).await?;
+            _ = self.write_result(id, result).await?;
         }
         Ok(())
     }
@@ -137,37 +192,45 @@ where
                 Ok(parsed) => parsed,
 
                 Err(err) => {
-                    self.write_error(id, err).await?;
+                    _ = self.write_error(id, err).await?;
                     return Ok(());
                 }
             };
 
-        let mut session = match (self.factory)(parsed.cwd) {
+        let session_id = ox_core::session::generate_session_id();
+        let (permission_handler, permission_rx) = permission_channel();
+        let req = AcpSessionRequest {
+            session_id: session_id.clone(),
+            cwd: parsed.cwd,
+            permission_handler,
+        };
+        let mut session = match (self.factory)(req).await {
             Ok(session) => session,
 
             Err(err) => {
-                self.write_error(
-                    id,
-                    RpcError::internal_error(format!("failed to create agent: {err}")),
-                )
-                .await?;
+                _ = self
+                    .write_error(
+                        id,
+                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                    )
+                    .await?;
                 return Ok(());
             }
         };
 
-        let session_id = format!("session-{}", self.next_session_id);
-        self.next_session_id += 1;
         session.agent_mut().set_session_id(&session_id);
         self.sessions.insert(
             session_id.clone(),
             SessionState {
                 session,
                 messages: Vec::new(),
+                permission_rx: Some(permission_rx),
             },
         );
 
         if let Some(id) = id {
-            self.write_result(id, json!({ "sessionId": session_id }))
+            _ = self
+                .write_result(id, json!({ "sessionId": session_id }))
                 .await?;
         }
         Ok(())
@@ -180,29 +243,51 @@ where
     ) -> Result<bool> {
         let Some((session_id, messages)) = self.prepare_prompt_turn(id.as_ref(), params).await?
         else {
-            return Ok(false);
+            return Ok(self.output_closed);
         };
 
         let cancel = CancellationToken::new();
-        let stream = {
+        let (stream, tools, mut permission_rx) = {
             let state = self
                 .sessions
                 .get_mut(&session_id)
                 .expect("session verified by prepare_prompt_turn");
             state.session.activate();
-            state
+            let tools = std::sync::Arc::clone(state.session.agent().tools());
+            let permission_rx = state
+                .permission_rx
+                .take()
+                .expect("session permission_rx present between prompts");
+            let stream = state
                 .session
                 .agent()
-                .run(messages, RunOptions::default().with_cancel(cancel.clone()))
+                .run(messages, RunOptions::default().with_cancel(cancel.clone()));
+            (stream, tools, permission_rx)
         };
 
-        match self
-            .drive_prompt_stream(&session_id, stream, cancel)
-            .await?
-        {
+        let outcome = self
+            .drive_prompt_stream(
+                &session_id,
+                id.as_ref(),
+                &tools,
+                stream,
+                &mut permission_rx,
+                cancel,
+            )
+            .await;
+
+        while let Ok(stale) = permission_rx.try_recv() {
+            stale.respond(PermissionDecision::Deny);
+        }
+
+        if let Some(state) = self.sessions.get_mut(&session_id) {
+            state.permission_rx = Some(permission_rx);
+        }
+
+        match outcome? {
             PromptOutcome::Error(err) => {
-                self.write_error(id, RpcError::internal_error(err)).await?;
-                Ok(false)
+                _ = self.write_error(id, RpcError::internal_error(err)).await?;
+                Ok(self.output_closed)
             }
 
             PromptOutcome::Done {
@@ -216,20 +301,41 @@ where
                     session.messages = updated;
                 }
 
-                if let Some(id) = id {
-                    self.write_result(id, json!({ "stopReason": stop_reason }))
-                        .await?;
-                }
-
                 match control {
-                    LoopControl::Continue => Ok(false),
+                    LoopControl::Continue => {
+                        if let Some(id) = id {
+                            _ = self
+                                .write_result(id, json!({ "stopReason": stop_reason }))
+                                .await?;
+                        }
+                        Ok(self.output_closed)
+                    }
 
-                    LoopControl::Shutdown(shutdown_id) => {
-                        if let Some(sid) = shutdown_id {
-                            self.write_result(sid, json!({})).await?;
+                    LoopControl::Eof => {
+                        if let Some(id) = id {
+                            _ = self
+                                .write_result(id, json!({ "stopReason": stop_reason }))
+                                .await?;
                         }
                         Ok(true)
                     }
+
+                    LoopControl::Shutdown(shutdown_id) => {
+                        if let Some(id) = id
+                            && self
+                                .write_result(id, json!({ "stopReason": stop_reason }))
+                                .await?
+                                == WriteStatus::Closed
+                        {
+                            return Ok(true);
+                        }
+                        if let Some(sid) = shutdown_id {
+                            _ = self.write_result(sid, json!({})).await?;
+                        }
+                        Ok(true)
+                    }
+
+                    LoopControl::OutputClosed => Ok(true),
                 }
             }
         }
@@ -240,6 +346,10 @@ where
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<()> {
+        if id.is_none() {
+            return Ok(());
+        }
+
         let Some(parsed) = self
             .parse_params::<SessionCancelParams>(id.as_ref(), params)
             .await?
@@ -248,23 +358,24 @@ where
         };
 
         if !self.sessions.contains_key(&parsed.session_id) {
-            self.write_error(
-                id,
-                RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-            )
-            .await?;
+            _ = self
+                .write_error(
+                    id,
+                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+                )
+                .await?;
             return Ok(());
         }
 
         if let Some(id) = id {
-            self.write_result(id, json!({})).await?;
+            _ = self.write_result(id, json!({})).await?;
         }
         Ok(())
     }
 
     async fn handle_shutdown(&mut self, id: Option<Value>) -> Result<()> {
         if let Some(id) = id {
-            self.write_result(id, json!({})).await?;
+            _ = self.write_result(id, json!({})).await?;
         }
         Ok(())
     }
@@ -279,11 +390,12 @@ where
         };
 
         let Some(session) = self.sessions.get(&parsed.session_id) else {
-            self.write_error(
-                id.cloned(),
-                RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
-            )
-            .await?;
+            _ = self
+                .write_error(
+                    id.cloned(),
+                    RpcError::invalid_params(format!("unknown session `{}`", parsed.session_id)),
+                )
+                .await?;
             return Ok(None);
         };
 
@@ -291,7 +403,8 @@ where
             Ok(content) => content,
 
             Err(err) => {
-                self.write_error(id.cloned(), RpcError::invalid_params(err))
+                _ = self
+                    .write_error(id.cloned(), RpcError::invalid_params(err))
                     .await?;
                 return Ok(None);
             }
@@ -309,13 +422,22 @@ where
     async fn drive_prompt_stream(
         &mut self,
         session_id: &str,
+        prompt_id: Option<&Value>,
+        tools: &ToolRegistry,
         mut stream: ox_core::agent::AgentEventStream,
+        perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
         cancel: CancellationToken,
     ) -> Result<PromptOutcome> {
-        loop {
+        let mut pending_permissions: HashMap<String, PendingAcpPermission> = HashMap::new();
+        let mut tool_titles: HashMap<String, String> = HashMap::new();
+
+        let cancel_control = loop {
             tokio::select! {
+                biased;
+
                 event = stream.next() => {
                     let Some(event) = event else {
+                        deny_all_pending(&mut pending_permissions);
                         return Ok(PromptOutcome::Done {
                             stop_reason: "end_turn",
                             final_messages: None,
@@ -325,6 +447,7 @@ where
 
                     match event {
                         AgentEvent::Done { reason, messages, .. } => {
+                            deny_all_pending(&mut pending_permissions);
                             return Ok(PromptOutcome::Done {
                                 stop_reason: map_stop_reason(&reason),
                                 final_messages: Some(messages),
@@ -332,49 +455,143 @@ where
                             });
                         }
 
-                        AgentEvent::Error(err) => return Ok(PromptOutcome::Error(err)),
+                        AgentEvent::Error(err) => {
+                            deny_all_pending(&mut pending_permissions);
+                            return Ok(PromptOutcome::Error(err));
+                        }
 
-                        other => self.write_agent_update(session_id, other).await?,
+                        other => {
+                            if self
+                                .write_agent_update(session_id, tools, &mut tool_titles, other)
+                                .await?
+                                == WriteStatus::Closed
+                            {
+                                break LoopControl::OutputClosed;
+                            }
+                        }
+                    }
+                }
+
+                Some(pending) = perm_rx.recv() => {
+                    if self
+                        .send_permission_request(session_id, pending, &mut pending_permissions)
+                        .await?
+                        == WriteStatus::Closed
+                    {
+                        break LoopControl::OutputClosed;
                     }
                 }
 
                 line = ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf) => {
                     let Some(line) = line? else {
-                        cancel.cancel();
-                        return Ok(PromptOutcome::Done {
-                            stop_reason: "cancelled",
-                            final_messages: None,
-                            control: LoopControl::Continue,
-                        });
+                        break LoopControl::Eof;
                     };
 
-                    match self.handle_in_flight_line(&line, session_id).await? {
+                    match self
+                        .handle_in_flight_line(
+                            &line,
+                            session_id,
+                            prompt_id,
+                            &mut pending_permissions,
+                        )
+                        .await?
+                    {
                         InFlightAction::Continue => {}
-
-                        InFlightAction::Cancel => {
-                            cancel.cancel();
-                            return Ok(PromptOutcome::Done {
-                                stop_reason: "cancelled",
-                                final_messages: None,
-                                control: LoopControl::Continue,
-                            });
-                        }
-
-                        InFlightAction::Shutdown(sid) => {
-                            cancel.cancel();
-                            return Ok(PromptOutcome::Done {
-                                stop_reason: "cancelled",
-                                final_messages: None,
-                                control: LoopControl::Shutdown(sid),
-                            });
-                        }
+                        InFlightAction::Cancel => break LoopControl::Continue,
+                        InFlightAction::Shutdown(sid) => break LoopControl::Shutdown(sid),
+                        InFlightAction::OutputClosed => break LoopControl::OutputClosed,
                     }
                 }
             }
-        }
+        };
+
+        Ok(cancel_and_drain(
+            &cancel,
+            &mut pending_permissions,
+            &mut stream,
+            perm_rx,
+            cancel_control,
+        )
+        .await)
     }
 
-    async fn write_agent_update(&mut self, session_id: &str, event: AgentEvent) -> Result<()> {
+    async fn send_permission_request(
+        &mut self,
+        session_id: &str,
+        pending: PendingAcpPermission,
+        pending_permissions: &mut HashMap<String, PendingAcpPermission>,
+    ) -> Result<WriteStatus> {
+        if pending.is_cancelled() {
+            return Ok(WriteStatus::Written);
+        }
+
+        let req_id = format!("ox-perm-{}", self.next_perm_request_id);
+        self.next_perm_request_id += 1;
+
+        let tool_call_id = pending
+            .tool_call_id
+            .clone()
+            .unwrap_or_else(|| req_id.clone());
+        let title = format_tool_title(&pending.tool_name, pending.summary.as_deref());
+        let kind = classify_tool_kind(&pending.tool_name, pending.read_only);
+
+        let mut tool_call = json!({
+            "toolCallId": tool_call_id,
+            "title": title,
+            "kind": kind,
+            "status": "pending",
+            "rawInput": pending.arguments,
+        });
+        if let Some(reason) = pending
+            .reason
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            tool_call["content"] = json!([{
+                "type": "content",
+                "content": { "type": "text", "text": reason },
+            }]);
+        }
+
+        let rpc_req = RpcRequest::new(
+            req_id.clone(),
+            "session/request_permission",
+            json!({
+                "sessionId": session_id,
+                "toolCall": tool_call,
+                "options": [
+                    {
+                        "optionId": "allow_once",
+                        "name": "Allow once",
+                        "kind": "allow_once",
+                    },
+                    {
+                        "optionId": "reject_once",
+                        "name": "Reject",
+                        "kind": "reject_once",
+                    },
+                ],
+            }),
+        );
+
+        let status = self.write_wire_message(&rpc_req).await?;
+        if status == WriteStatus::Closed {
+            pending.respond(PermissionDecision::Deny);
+            return Ok(WriteStatus::Closed);
+        }
+
+        pending_permissions.insert(req_id, pending);
+        Ok(WriteStatus::Written)
+    }
+
+    async fn write_agent_update(
+        &mut self,
+        session_id: &str,
+        tools: &ToolRegistry,
+        tool_titles: &mut HashMap<String, String>,
+        event: AgentEvent,
+    ) -> Result<WriteStatus> {
         match event {
             AgentEvent::TextDelta(text) => {
                 self.write_text_chunk(session_id, "agent_message_chunk", &text)
@@ -390,9 +607,17 @@ where
                 id: call_id,
                 name,
                 arguments,
-                ..
+                summary,
             } => {
-                self.write_tool_call_start(session_id, &call_id, &name, arguments)
+                let read_only = if name == LOAD_TOOL_SCHEMAS_NAME {
+                    Some(true)
+                } else {
+                    tools.get(&name).map(|tool| tool.spec().read_only)
+                };
+                let kind = classify_tool_kind(&name, read_only);
+                let title = format_tool_title(&name, summary.as_deref());
+                tool_titles.insert(call_id.clone(), title.clone());
+                self.write_tool_call_start(session_id, &call_id, &name, kind, &title, arguments)
                     .await
             }
 
@@ -403,18 +628,50 @@ where
                 is_error,
                 ..
             } => {
-                self.write_tool_call_result(session_id, &call_id, &name, &content, is_error)
+                let title = tool_titles
+                    .remove(&call_id)
+                    .unwrap_or_else(|| format_tool_title(&name, None));
+                self.write_tool_call_result(session_id, &call_id, &title, &content, is_error)
                     .await
+            }
+
+            AgentEvent::Compacting {
+                attempt,
+                max_attempts,
+            } => {
+                self.write_compacting(session_id, attempt, max_attempts)
+                    .await
+            }
+
+            AgentEvent::Compacted {
+                before_messages,
+                after_messages,
+                summary_chars,
+                trigger,
+            } => {
+                self.write_compacted(
+                    session_id,
+                    before_messages,
+                    after_messages,
+                    summary_chars,
+                    trigger,
+                )
+                .await
+            }
+
+            AgentEvent::CompactionFailed { error, attempts } => {
+                self.write_compaction_failed(session_id, &error, attempts)
+                    .await
+            }
+
+            AgentEvent::CompactionWarning(warning) => {
+                self.write_compaction_warning(session_id, &warning).await
             }
 
             AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringInjected { .. }
-            | AgentEvent::Compacting { .. }
-            | AgentEvent::Compacted { .. }
-            | AgentEvent::CompactionFailed { .. }
-            | AgentEvent::CompactionWarning(_)
             | AgentEvent::Done { .. }
-            | AgentEvent::Error(_) => Ok(()),
+            | AgentEvent::Error(_) => Ok(WriteStatus::Written),
         }
     }
 
@@ -422,30 +679,97 @@ where
         &mut self,
         line: &str,
         session_id: &str,
+        prompt_id: Option<&Value>,
+        pending_permissions: &mut HashMap<String, PendingAcpPermission>,
     ) -> Result<InFlightAction> {
-        let Some(req) = self.parse_request(line).await? else {
+        let value: Value = match serde_json::from_str(line) {
+            Ok(value) => value,
+
+            Err(err) => {
+                let err_resp = RpcResponse::err(
+                    Value::Null,
+                    RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
+                );
+                return Ok(
+                    if self.write_wire_message(&err_resp).await? == WriteStatus::Closed {
+                        InFlightAction::OutputClosed
+                    } else {
+                        InFlightAction::Continue
+                    },
+                );
+            }
+        };
+
+        if value.get("method").is_none() && value.get("id").is_some() {
+            match serde_json::from_value::<RpcResponse>(value) {
+                Ok(resp) => {
+                    if let Some(id_str) = resp.id.as_str()
+                        && let Some(pending) = pending_permissions.remove(id_str)
+                    {
+                        pending.respond(parse_permission_decision(&resp));
+                    } else {
+                        tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
+                    }
+                }
+
+                Err(err) => {
+                    tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
+                }
+            }
             return Ok(InFlightAction::Continue);
+        }
+
+        let Some(req) = self.parse_request(line).await? else {
+            return Ok(if self.output_closed {
+                InFlightAction::OutputClosed
+            } else {
+                InFlightAction::Continue
+            });
         };
 
         if req.method == "session/cancel" && is_cancel_for(req.params.as_ref(), session_id) {
-            if let Some(cancel_id) = req.id {
-                self.write_result(cancel_id, json!({})).await?;
+            if let Some(cancel_id) = req.id
+                && self.write_result(cancel_id, json!({})).await? == WriteStatus::Closed
+            {
+                return Ok(InFlightAction::OutputClosed);
             }
             return Ok(InFlightAction::Cancel);
+        }
+
+        if req.method == CANCEL_REQUEST_UNDERSCORE_METHOD || req.method == CANCEL_REQUEST_METHOD {
+            if let Some(cancel_id) = req.id
+                && self.write_result(cancel_id, json!({})).await? == WriteStatus::Closed
+            {
+                return Ok(InFlightAction::OutputClosed);
+            }
+            let target_field = if req.method == CANCEL_REQUEST_UNDERSCORE_METHOD {
+                "requestId"
+            } else {
+                "id"
+            };
+            if is_request_cancel_for(req.params.as_ref(), target_field, prompt_id) {
+                return Ok(InFlightAction::Cancel);
+            }
+            return Ok(InFlightAction::Continue);
         }
 
         if req.method == "shutdown" {
             return Ok(InFlightAction::Shutdown(req.id));
         }
 
-        self.write_error(
-            req.id,
-            RpcError::invalid_request(format!(
-                "cannot handle `{}` while a prompt is in flight",
-                req.method
-            )),
-        )
-        .await?;
+        if self
+            .write_error(
+                req.id,
+                RpcError::invalid_request(format!(
+                    "cannot handle `{}` while a prompt is in flight",
+                    req.method
+                )),
+            )
+            .await?
+            == WriteStatus::Closed
+        {
+            return Ok(InFlightAction::OutputClosed);
+        }
 
         Ok(InFlightAction::Continue)
     }
@@ -455,7 +779,7 @@ where
             Ok(req) => Ok(Some(req)),
 
             Err(err_resp) => {
-                ox_jsonrpc::write_message(&mut self.writer, &err_resp).await?;
+                _ = self.write_wire_message(&err_resp).await?;
                 Ok(None)
             }
         }
@@ -467,7 +791,8 @@ where
         params: Option<Value>,
     ) -> Result<Option<T>> {
         let Some(value) = params else {
-            self.write_error(id.cloned(), RpcError::invalid_params("missing params"))
+            _ = self
+                .write_error(id.cloned(), RpcError::invalid_params("missing params"))
                 .await?;
             return Ok(None);
         };
@@ -476,11 +801,12 @@ where
             Ok(parsed) => Ok(Some(parsed)),
 
             Err(err) => {
-                self.write_error(
-                    id.cloned(),
-                    RpcError::invalid_params(format!("invalid params: {err}")),
-                )
-                .await?;
+                _ = self
+                    .write_error(
+                        id.cloned(),
+                        RpcError::invalid_params(format!("invalid params: {err}")),
+                    )
+                    .await?;
                 Ok(None)
             }
         }
@@ -491,9 +817,9 @@ where
         session_id: &str,
         session_update: &str,
         text: &str,
-    ) -> Result<()> {
+    ) -> Result<WriteStatus> {
         if text.is_empty() {
-            return Ok(());
+            return Ok(WriteStatus::Written);
         }
         self.write_session_update(
             session_id,
@@ -510,14 +836,18 @@ where
         session_id: &str,
         call_id: &str,
         name: &str,
+        kind: &str,
+        title: &str,
         arguments: Value,
-    ) -> Result<()> {
+    ) -> Result<WriteStatus> {
         self.write_session_update(
             session_id,
             json!({
                 "sessionUpdate": "tool_call",
                 "toolCallId": call_id,
-                "title": name,
+                "kind": kind,
+                "title": title,
+                "name": name,
                 "status": "in_progress",
                 "rawInput": arguments,
             }),
@@ -529,25 +859,144 @@ where
         &mut self,
         session_id: &str,
         call_id: &str,
-        name: &str,
+        title: &str,
         content: &str,
         is_error: bool,
-    ) -> Result<()> {
+    ) -> Result<WriteStatus> {
         let status = if is_error { "failed" } else { "completed" };
-        self.write_session_update(
-            session_id,
-            json!({
-                "sessionUpdate": "tool_call_update",
-                "toolCallId": call_id,
-                "title": name,
-                "status": status,
-                "rawOutput": content,
-            }),
-        )
-        .await
+        let mut update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call_id,
+            "title": title,
+            "status": status,
+            "rawOutput": content,
+        });
+        if !content.is_empty() {
+            update["content"] = json!([{
+                "type": "content",
+                "content": { "type": "text", "text": content },
+            }]);
+        }
+        self.write_session_update(session_id, update).await
     }
 
-    async fn write_session_update(&mut self, session_id: &str, update: Value) -> Result<()> {
+    async fn write_compacting(
+        &mut self,
+        session_id: &str,
+        attempt: u32,
+        max_attempts: u32,
+    ) -> Result<WriteStatus> {
+        if self.client_session_caps.compaction {
+            self.write_session_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "compaction_update",
+                    "status": "in_progress",
+                    "attempt": attempt,
+                    "maxAttempts": max_attempts,
+                }),
+            )
+            .await
+        } else {
+            self.write_text_chunk(
+                session_id,
+                "agent_thought_chunk",
+                &format!(
+                    "[compaction] Compacting conversation (attempt {attempt}/{max_attempts})..."
+                ),
+            )
+            .await
+        }
+    }
+
+    async fn write_compacted(
+        &mut self,
+        session_id: &str,
+        before_messages: usize,
+        after_messages: usize,
+        summary_chars: usize,
+        trigger: CompactionTrigger,
+    ) -> Result<WriteStatus> {
+        if self.client_session_caps.compaction {
+            self.write_session_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "compaction_update",
+                    "status": "completed",
+                    "beforeMessages": before_messages,
+                    "afterMessages": after_messages,
+                    "summaryChars": summary_chars,
+                    "trigger": trigger.as_str(),
+                }),
+            )
+            .await
+        } else {
+            self.write_text_chunk(
+                session_id,
+                "agent_thought_chunk",
+                &format!("[compaction] Compacted {before_messages} messages to {after_messages}."),
+            )
+            .await
+        }
+    }
+
+    async fn write_compaction_failed(
+        &mut self,
+        session_id: &str,
+        error: &str,
+        attempts: u32,
+    ) -> Result<WriteStatus> {
+        if self.client_session_caps.compaction {
+            self.write_session_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "compaction_update",
+                    "status": "failed",
+                    "error": error,
+                    "attempts": attempts,
+                }),
+            )
+            .await
+        } else {
+            self.write_text_chunk(
+                session_id,
+                "agent_thought_chunk",
+                &format!("[compaction] Compaction failed after {attempts} attempt(s): {error}"),
+            )
+            .await
+        }
+    }
+
+    async fn write_compaction_warning(
+        &mut self,
+        session_id: &str,
+        warning: &str,
+    ) -> Result<WriteStatus> {
+        if self.client_session_caps.notices {
+            self.write_session_update(
+                session_id,
+                json!({
+                    "sessionUpdate": "notice",
+                    "level": "warning",
+                    "message": warning,
+                }),
+            )
+            .await
+        } else {
+            self.write_text_chunk(
+                session_id,
+                "agent_thought_chunk",
+                &format!("[compaction] {warning}"),
+            )
+            .await
+        }
+    }
+
+    async fn write_session_update(
+        &mut self,
+        session_id: &str,
+        update: Value,
+    ) -> Result<WriteStatus> {
         let notification = RpcNotification::new(
             "session/update",
             json!({
@@ -555,23 +1004,48 @@ where
                 "update": update,
             }),
         );
-        ox_jsonrpc::write_message(&mut self.writer, &notification).await?;
-        Ok(())
+        self.write_wire_message(&notification).await
     }
 
-    async fn write_result(&mut self, id: Value, result: Value) -> Result<()> {
+    async fn write_result(&mut self, id: Value, result: Value) -> Result<WriteStatus> {
         let response = RpcResponse::ok(id, result);
-        ox_jsonrpc::write_message(&mut self.writer, &response).await?;
-        Ok(())
+        self.write_wire_message(&response).await
     }
 
-    async fn write_error(&mut self, id: Option<Value>, error: RpcError) -> Result<()> {
+    async fn write_error(&mut self, id: Option<Value>, error: RpcError) -> Result<WriteStatus> {
         let Some(id) = id else {
-            return Ok(());
+            return Ok(if self.output_closed {
+                WriteStatus::Closed
+            } else {
+                WriteStatus::Written
+            });
         };
         let response = RpcResponse::err(id, error);
-        ox_jsonrpc::write_message(&mut self.writer, &response).await?;
-        Ok(())
+        self.write_wire_message(&response).await
+    }
+
+    async fn write_wire_message<T: Serialize + ?Sized>(
+        &mut self,
+        payload: &T,
+    ) -> Result<WriteStatus> {
+        if self.output_closed {
+            return Ok(WriteStatus::Closed);
+        }
+        match ox_jsonrpc::write_message(&mut self.writer, payload).await {
+            Ok(()) => Ok(WriteStatus::Written),
+
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
+                ) =>
+            {
+                self.output_closed = true;
+                Ok(WriteStatus::Closed)
+            }
+
+            Err(err) => Err(err.into()),
+        }
     }
 }
 
@@ -579,11 +1053,14 @@ enum InFlightAction {
     Continue,
     Cancel,
     Shutdown(Option<Value>),
+    OutputClosed,
 }
 
 enum LoopControl {
     Continue,
+    Eof,
     Shutdown(Option<Value>),
+    OutputClosed,
 }
 
 enum PromptOutcome {
@@ -593,6 +1070,81 @@ enum PromptOutcome {
         control: LoopControl,
     },
     Error(String),
+}
+
+async fn cancel_and_drain(
+    cancel: &CancellationToken,
+    pending_permissions: &mut HashMap<String, PendingAcpPermission>,
+    stream: &mut ox_core::agent::AgentEventStream,
+    perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
+    control: LoopControl,
+) -> PromptOutcome {
+    deny_all_pending(pending_permissions);
+    cancel.cancel();
+
+    let mut final_messages = None;
+    let drain_result = tokio::time::timeout(CANCEL_DRAIN_TIMEOUT, async {
+        loop {
+            tokio::select! {
+                biased;
+
+                event = stream.next() => {
+                    match event {
+                        Some(AgentEvent::Done { messages, .. }) => {
+                            final_messages = Some(messages);
+                            break;
+                        }
+
+                        Some(AgentEvent::Error(_)) | None => break,
+
+                        Some(_) => {}
+                    }
+                }
+
+                Some(pending) = perm_rx.recv() => {
+                    pending.respond(PermissionDecision::Deny);
+                }
+            }
+        }
+    })
+    .await;
+
+    if drain_result.is_err() {
+        tracing::debug!("timed out draining agent stream after cancellation");
+    }
+
+    PromptOutcome::Done {
+        stop_reason: "cancelled",
+        final_messages,
+        control,
+    }
+}
+
+fn deny_all_pending(pending_permissions: &mut HashMap<String, PendingAcpPermission>) {
+    for (_, pending) in pending_permissions.drain() {
+        pending.respond(PermissionDecision::Deny);
+    }
+}
+
+fn parse_permission_decision(response: &RpcResponse) -> PermissionDecision {
+    if response.error.is_some() {
+        return PermissionDecision::Deny;
+    }
+    let Some(outcome_obj) = response
+        .result
+        .as_ref()
+        .and_then(|result| result.get("outcome"))
+        .and_then(Value::as_object)
+    else {
+        return PermissionDecision::Deny;
+    };
+    let outcome = outcome_obj.get("outcome").and_then(Value::as_str);
+    let option_id = outcome_obj.get("optionId").and_then(Value::as_str);
+    if outcome == Some("selected") && option_id == Some("allow_once") {
+        PermissionDecision::Allow
+    } else {
+        PermissionDecision::Deny
+    }
 }
 
 fn map_stop_reason(reason: &AgentStopReason) -> &'static str {
@@ -608,6 +1160,32 @@ fn is_cancel_for(params: Option<&Value>, session_id: &str) -> bool {
         .and_then(|v| v.get("sessionId"))
         .and_then(Value::as_str)
         == Some(session_id)
+}
+
+fn is_request_cancel_for(params: Option<&Value>, field: &str, prompt_id: Option<&Value>) -> bool {
+    let Some(prompt_id) = prompt_id else {
+        return false;
+    };
+    params.and_then(|v| v.get(field)) == Some(prompt_id)
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitializeParams {
+    client_capabilities: Option<RawClientCapabilities>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawClientCapabilities {
+    session: Option<RawClientSessionCapabilities>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawClientSessionCapabilities {
+    compaction: Option<bool>,
+    notices: Option<bool>,
 }
 
 #[derive(Debug, Default, Deserialize)]

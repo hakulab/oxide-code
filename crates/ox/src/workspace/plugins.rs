@@ -507,7 +507,7 @@ pub(super) fn attach_optional_plugins(agent: Agent, plugins: &[Arc<PluginClient>
     }
 }
 
-pub(super) async fn collect_plugin_prompt_sections(
+pub(crate) async fn collect_plugin_prompt_sections(
     plugins: &[Arc<PluginClient>],
     workdir: &Path,
     trust: TrustDecision,

@@ -454,35 +454,5 @@ impl CliHarness {
 /// `cargo test -p ox` standalone.
 fn ensure_tools_plugin_built() {
     static BUILD: Once = Once::new();
-    BUILD.call_once(|| {
-        let plugin_bin = Path::new(ox_bin()).with_file_name("ox-plugin-tools");
-        if !plugin_bin.exists() {
-            let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-            let mut cmd = Command::new(cargo);
-            cmd.args(["build", "-p", "ox-plugin-tools", "--bin", "ox-plugin-tools"]);
-            if let Some(profile_dir) = plugin_bin.parent() {
-                if let Some(target_dir) = profile_dir.parent() {
-                    cmd.arg("--target-dir").arg(target_dir);
-                }
-                if let Some(profile) = profile_dir.file_name().and_then(std::ffi::OsStr::to_str) {
-                    match profile {
-                        "debug" => {}
-                        "release" => {
-                            cmd.arg("--release");
-                        }
-                        other => {
-                            cmd.args(["--profile", other]);
-                        }
-                    }
-                }
-            }
-            let status = cmd.status().expect("build ox-plugin-tools");
-            assert!(status.success(), "building ox-plugin-tools failed");
-            assert!(
-                plugin_bin.exists(),
-                "expected ox-plugin-tools binary at {}",
-                plugin_bin.display()
-            );
-        }
-    });
+    BUILD.call_once(|| crate::common::build_sibling_plugin("ox-plugin-tools"));
 }

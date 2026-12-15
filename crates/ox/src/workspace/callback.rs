@@ -12,8 +12,8 @@ use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::{
-    PermissionGateContext, evaluate_permission_request, evaluate_tool_permission,
-    format_permission_denied,
+    PermissionGateContext, PermissionRequest, evaluate_permission_request,
+    evaluate_tool_permission, format_permission_denied,
 };
 use ox_core::plugin::{
     HOST_METHOD_LOG, HostAskPermissionParams, HostAskPermissionResult, HostCallback,
@@ -111,7 +111,7 @@ impl WorkspaceHostCallback {
         self.write_state().trusted = trusted;
     }
 
-    pub(super) fn set_hooks(&self, hooks: HookRunner) {
+    pub(crate) fn set_hooks(&self, hooks: HookRunner) {
         self.write_state().hooks = Some(hooks);
     }
 
@@ -167,6 +167,13 @@ impl WorkspaceHostCallback {
 
     pub(crate) fn session_id_handle(&self) -> Arc<RwLock<Option<String>>> {
         Arc::clone(&self.session_id)
+    }
+
+    pub(crate) fn set_session_id(&self, session_id: Option<String>) {
+        *self
+            .session_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = session_id;
     }
 
     fn current_session_id(&self) -> Option<String> {
@@ -403,13 +410,9 @@ impl WorkspaceHostCallback {
             hooks: &hooks,
             handler: handler.as_deref(),
         };
-        let outcome = evaluate_permission_request(
-            &gate_ctx,
-            &perm.tool_name,
-            &perm.arguments,
-            perm.reason.as_deref(),
-        )
-        .await;
+        let request = PermissionRequest::new(&perm.tool_name, &perm.arguments)
+            .with_reason(perm.reason.as_deref());
+        let outcome = evaluate_permission_request(&gate_ctx, &request).await;
         let result = HostAskPermissionResult {
             decision: outcome.decision,
             reason: outcome.reason,
@@ -457,8 +460,8 @@ impl WorkspaceHostCallback {
             hooks: &hooks,
             handler: handler.as_deref(),
         };
-        let perm_outcome =
-            evaluate_tool_permission(&gate_ctx, &invoke.name, &invoke.arguments, None).await;
+        let perm_request = PermissionRequest::new(&invoke.name, &invoke.arguments);
+        let perm_outcome = evaluate_tool_permission(&gate_ctx, &perm_request).await;
         if perm_outcome.decision != PermissionDecision::Allow {
             let result = HostInvokeToolResult {
                 content: format_permission_denied(
@@ -2498,9 +2501,7 @@ mod tests {
     impl ox_core::agent::PermissionHandler for CountingCallbackHandler {
         async fn check(
             &self,
-            _tool_name: &str,
-            _arguments: &Value,
-            _reason: Option<&str>,
+            _request: &ox_core::agent::PermissionRequest<'_>,
         ) -> PermissionDecision {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.decision
