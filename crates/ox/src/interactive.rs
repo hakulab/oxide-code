@@ -118,10 +118,12 @@ impl AcpSessionFactory {
                 team: None,
             },
         );
-        self.plugins.host_callback.set_workdir(workdir.clone());
-        self.plugins.host_callback.set_trusted(Some(is_trusted));
-        self.plugins.host_callback.set_tools(Arc::clone(&tools));
-        self.plugins.host_callback.set_base_spawner(spawner.clone());
+        self.plugins.host_callback.update_session_context(
+            workdir.clone(),
+            Some(is_trusted),
+            Arc::clone(&tools),
+            spawner.clone(),
+        );
         let agent = self.ws.build_agent(
             workdir.clone(),
             trust_decision,
@@ -132,10 +134,12 @@ impl AcpSessionFactory {
         );
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
-            host_callback.set_workdir(workdir.clone());
-            host_callback.set_trusted(Some(is_trusted));
-            host_callback.set_tools(Arc::clone(&tools));
-            host_callback.set_base_spawner(spawner.clone());
+            host_callback.update_session_context(
+                workdir.clone(),
+                Some(is_trusted),
+                Arc::clone(&tools),
+                spawner.clone(),
+            );
         }))
     }
 }
@@ -190,10 +194,9 @@ async fn build_chat_agent(
         open_optional_session_store(session_mode.as_ref(), chat.session.session_db)?;
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (task_event_tx, _task_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (team_event_tx, team_event_rx) = tokio::sync::mpsc::unbounded_channel();
-    let mailbox = Arc::new(AgentMailbox::new());
-    let (initial_steering_tx, _initial_steering_rx) = steering_channel();
-    let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
+    let (mailbox, mailbox_notify) = init_root_mailbox();
     let assembled = ws
         .assemble_agent(AssembleAgentInputs {
             agent_cfg,
@@ -202,6 +205,7 @@ async fn build_chat_agent(
             channels: PluginChannels {
                 hint: Some(hint_tx),
                 lifecycle: Some(lifecycle_tx.clone()),
+                task_event: Some(task_event_tx),
             },
             permission_handler: Some(Arc::clone(&permission_handler)),
             mailbox: Some(Arc::clone(&mailbox)),
@@ -271,6 +275,13 @@ async fn build_chat_agent(
         active_plugins: Arc::clone(&active_plugins),
     });
     Ok((agent, app.with_plugin_reloader(reloader), active_plugins))
+}
+
+fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (initial_steering_tx, _initial_steering_rx) = steering_channel();
+    let notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
+    (mailbox, notify)
 }
 
 fn open_optional_session_store(

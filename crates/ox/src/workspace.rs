@@ -14,7 +14,9 @@ use ox_core::attachments::AttachmentResolver;
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
-use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginManager};
+use ox_core::plugin::{
+    PluginClient, PluginHint, PluginLifecycleEvent, PluginManager, PluginTaskEvent,
+};
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
@@ -56,6 +58,7 @@ pub(crate) struct AssembledAgent {
 pub(crate) struct PluginChannels {
     pub(crate) hint: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     pub(crate) lifecycle: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    pub(crate) task_event: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
 }
 
 pub(crate) struct AssembleAgentInputs<'a> {
@@ -134,6 +137,7 @@ impl WorkspaceRuntime {
             model_resolver: Some(model_resolver),
             hint_tx: channels.hint,
             lifecycle_tx: channels.lifecycle,
+            task_event_tx: channels.task_event,
         })
         .await?;
         host_callback.set_trusted(Some(self.trust == TrustDecision::Allowed));
@@ -233,6 +237,7 @@ impl WorkspaceRuntime {
         agent: &mut Agent,
         inputs: PluginReloadInputs<'_>,
     ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
+        inputs.host_callback.fail_all_tasks("plugin reloaded");
         shutdown_plugins(inputs.old_clients).await;
 
         let (clients, failed) = spawn_plugins_best_effort(
@@ -245,7 +250,6 @@ impl WorkspaceRuntime {
 
         let hook_runner =
             HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
-        inputs.host_callback.set_hooks(hook_runner.clone());
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
@@ -270,12 +274,13 @@ impl WorkspaceRuntime {
                 team: inputs.team.clone(),
             },
         );
-        inputs.host_callback.set_tools(Arc::clone(&tools));
-        inputs.host_callback.set_base_spawner(spawner);
-        inputs.host_callback.set_team(inputs.team);
-        inputs
-            .host_callback
-            .set_trusted(Some(self.trust == TrustDecision::Allowed));
+        inputs.host_callback.update_reloaded_runtime(
+            hook_runner.clone(),
+            Arc::clone(&tools),
+            spawner,
+            inputs.team,
+            Some(self.trust == TrustDecision::Allowed),
+        );
 
         let prompt_sections =
             collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;

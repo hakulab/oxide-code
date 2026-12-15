@@ -359,6 +359,8 @@ async fn run_reader<R>(
             break;
         }
     }
+
+    callback.handle_disconnect().await;
 }
 
 async fn dispatch_host_message(

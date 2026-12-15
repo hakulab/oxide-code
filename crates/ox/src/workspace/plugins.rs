@@ -15,7 +15,7 @@ use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginManager,
-    PromptSectionsParams, register_plugin_tools, resolve_plugin_binary_in,
+    PluginTaskEvent, PromptSectionsParams, register_plugin_tools, resolve_plugin_binary_in,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::session::SessionStore;
@@ -278,6 +278,7 @@ pub(super) struct PluginSpawnInputs<'a> {
     pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
     pub(super) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     pub(super) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    pub(super) task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
 }
 
 pub(super) async fn spawn_plugins_and_hooks(
@@ -287,13 +288,16 @@ pub(super) async fn spawn_plugins_and_hooks(
     HookRunner,
     Vec<Arc<PluginClient>>,
 )> {
-    let callback = Arc::new(WorkspaceHostCallback::new(
-        inputs.workdir.to_path_buf(),
-        Arc::clone(inputs.wire),
-        inputs.wire_model.to_owned(),
-        inputs.model_resolver,
-        inputs.hint_tx,
-    ));
+    let callback = Arc::new(
+        WorkspaceHostCallback::new(
+            inputs.workdir.to_path_buf(),
+            Arc::clone(inputs.wire),
+            inputs.wire_model.to_owned(),
+            inputs.model_resolver,
+            inputs.hint_tx,
+        )
+        .with_task_event_sender(inputs.task_event_tx),
+    );
     let clients = spawn_plugins(
         inputs.plugins,
         Arc::clone(&callback),
