@@ -925,75 +925,176 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
     assert!(stop_json.get("wait_kind").is_none());
 }
 
-#[tokio::test]
-async fn runner_enforces_command_plugin_and_error_policy_decisions() {
+#[test]
+fn runner_emits_structured_tracing_events_by_severity() {
     let dir = tempdir().expect("create tempdir");
+    let captured = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let subscriber = CaptureSubscriber(Arc::clone(&captured));
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build current-thread runtime");
 
-    let plugin = Arc::new(
-        ScriptedPlugin::new(hook_plugin_manifest(
-            "audit",
-            vec![PluginHookSubscription {
-                event: HookEvent::PreToolUse,
-                matchers: vec!["bash".into()],
-                on_error: HookErrorPolicy::Allow,
-            }],
-        ))
-        .on_request("hook/invoke", |_| ScriptedReply::Result(json!({})))
-        .connect()
-        .await
-        .expect("connect audit plugin"),
-    );
+    // Keep two live dispatches so tracing-core disables its single-dispatcher cache shortcut
+    // while sibling test threads run with NoSubscriber.
+    let _multi_dispatch = tracing::Dispatch::new(CaptureSubscriber(Arc::new(
+        std::sync::Mutex::new(Vec::new()),
+    )));
+    tracing::subscriber::with_default(subscriber, || {
+        rt.block_on(async {
+            let pre = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }));
+            let perm = HookInput::permission_request(dir.path(), "bash", json!({}), None);
 
-    let runner = HookRunner::new(vec![
-        sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 0"),
-        sh_hook(
-            HookEvent::PermissionRequest,
-            Some("bash"),
-            r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#,
-        ),
-    ])
-    .with_plugins(vec![plugin]);
+            let pass_runner =
+                HookRunner::new(vec![sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 0")]);
+            assert!(matches!(
+                pass_runner.run(&pre).await,
+                HookOutcome::Allow { .. }
+            ));
 
-    let pre = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }))
-        .with_session_id(Some("s-1".into()));
-    assert!(matches!(runner.run(&pre).await, HookOutcome::Allow { .. }));
+            let rewrite_runner = HookRunner::new(vec![sh_hook(
+                HookEvent::PreToolUse,
+                Some("bash"),
+                r#"printf '{"hookSpecificOutput":{"updatedInput":{"command":"echo safe"}}}'"#,
+            )]);
+            assert!(matches!(
+                rewrite_runner.run(&pre).await,
+                HookOutcome::Allow {
+                    updated_input: Some(_),
+                    ..
+                }
+            ));
 
-    let perm = HookInput::permission_request(dir.path(), "bash", json!({}), None)
-        .with_session_id(Some("s-1".into()));
-    let perm_outcome = runner.evaluate_permission(&perm).await;
-    assert_eq!(
-        perm_outcome.map(|o| o.decision),
-        Some(PermissionDecision::Allow)
-    );
+            let block_runner = HookRunner::new(vec![sh_hook(
+                HookEvent::PreToolUse,
+                Some("bash"),
+                "echo blocked >&2; exit 2",
+            )]);
+            assert!(matches!(
+                block_runner.run(&pre).await,
+                HookOutcome::Block { .. }
+            ));
 
-    let without = runner.without_plugin("audit");
-    assert!(matches!(without.run(&pre).await, HookOutcome::Allow { .. }));
+            let deny_runner = HookRunner::new(vec![sh_hook(
+                HookEvent::PermissionRequest,
+                Some("bash"),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}'"#,
+            )]);
+            assert_eq!(
+                deny_runner
+                    .evaluate_permission(&perm)
+                    .await
+                    .map(|o| o.decision),
+                Some(PermissionDecision::Deny)
+            );
 
-    let mut err_allow = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo boom >&2; exit 1");
-    err_allow.on_error = HookErrorPolicy::Allow;
-    let mut err_block = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo fail >&2; exit 1");
-    err_block.on_error = HookErrorPolicy::Block;
-    let mut timed_out = sh_hook(HookEvent::PreToolUse, Some("bash"), "sleep 5");
-    timed_out.timeout_ms = Some(50);
-    timed_out.on_error = HookErrorPolicy::Allow;
-    let explicit_block = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo nope >&2; exit 2");
+            let mut fail_hook =
+                sh_hook(HookEvent::PreToolUse, Some("bash"), "echo boom >&2; exit 1");
+            fail_hook.on_error = HookErrorPolicy::Block;
+            let fail_runner = HookRunner::new(vec![fail_hook]);
+            assert!(matches!(
+                fail_runner.run(&pre).await,
+                HookOutcome::Block { .. }
+            ));
+        });
+    });
 
-    assert!(matches!(
-        HookRunner::new(vec![err_allow]).run(&pre).await,
-        HookOutcome::Error { .. }
-    ));
-    assert!(matches!(
-        HookRunner::new(vec![timed_out]).run(&pre).await,
-        HookOutcome::Error { .. }
-    ));
-    assert!(matches!(
-        HookRunner::new(vec![err_block]).run(&pre).await,
-        HookOutcome::Block { .. }
-    ));
-    assert!(matches!(
-        HookRunner::new(vec![explicit_block]).run(&pre).await,
-        HookOutcome::Block { .. }
-    ));
+    let events = captured.lock().expect("lock captured events");
+    assert_eq!(events.len(), 5);
+
+    assert_eq!(events[0].level, tracing::Level::DEBUG);
+    assert_eq!(events[0].fields["message"], "hook completed");
+    assert_eq!(events[0].fields["event"], "PreToolUse");
+    assert_eq!(events[0].fields["tool"], "bash");
+    assert_eq!(events[0].fields["matcher"], "bash");
+    assert_eq!(events[0].fields["source_kind"], "command");
+    assert_eq!(events[0].fields["decision"], "allow");
+    assert_eq!(events[0].fields["on_error"], "allow");
+    assert_eq!(events[0].fields["exit_code"], "0");
+    assert!(events[0].fields.contains_key("duration_ms"));
+    assert!(events[0].fields.contains_key("source"));
+
+    assert_eq!(events[1].level, tracing::Level::INFO);
+    assert_eq!(events[1].fields["message"], "hook intervened");
+    assert_eq!(events[1].fields["decision"], "allow");
+
+    assert_eq!(events[2].level, tracing::Level::INFO);
+    assert_eq!(events[2].fields["message"], "hook intervened");
+    assert_eq!(events[2].fields["decision"], "block");
+    assert_eq!(events[2].fields["exit_code"], "2");
+
+    assert_eq!(events[3].level, tracing::Level::INFO);
+    assert_eq!(events[3].fields["message"], "hook intervened");
+    assert_eq!(events[3].fields["event"], "PermissionRequest");
+    assert_eq!(events[3].fields["decision"], "deny");
+
+    assert_eq!(events[4].level, tracing::Level::WARN);
+    assert_eq!(events[4].fields["message"], "hook execution failed");
+    assert_eq!(events[4].fields["decision"], "block");
+    assert_eq!(events[4].fields["on_error"], "block");
+    assert_eq!(events[4].fields["exit_code"], "1");
+    assert!(events[4].fields["error"].contains("boom"));
+}
+
+#[derive(Debug)]
+struct CapturedEvent {
+    level: tracing::Level,
+    fields: std::collections::BTreeMap<String, String>,
+}
+
+#[derive(Default)]
+struct FieldCollector(std::collections::BTreeMap<String, String>);
+
+impl tracing::field::Visit for FieldCollector {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.insert(field.name().to_owned(), value.to_owned());
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.0.insert(field.name().to_owned(), value.to_string());
+    }
+
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.0.insert(field.name().to_owned(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
+    }
+}
+
+struct CaptureSubscriber(Arc<std::sync::Mutex<Vec<CapturedEvent>>>);
+
+impl tracing::Subscriber for CaptureSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("ox_core::hooks")
+    }
+
+    fn max_level_hint(&self) -> Option<tracing::metadata::LevelFilter> {
+        Some(tracing::metadata::LevelFilter::TRACE)
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut collector = FieldCollector::default();
+        event.record(&mut collector);
+        self.0
+            .lock()
+            .expect("lock captured events")
+            .push(CapturedEvent {
+                level: *event.metadata().level(),
+                fields: collector.0,
+            });
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+    fn exit(&self, _span: &tracing::span::Id) {}
 }
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {

@@ -142,13 +142,7 @@ When `matchers` is omitted, empty, or contains `"*"`, the hook matches every inv
 
 ## Diagnostic Logging
 
-`ox` emits a structured `tracing` event to `$XDG_STATE_HOME/ox/logs/ox.log` for each matching command and plugin hook invocation (see [Logging]). Events are grouped by severity:
-
-- **`warn`**: Hook execution failures (non-zero exit status other than `2`, timeout, spawn or I/O error, or plugin RPC error).
-- **`info`**: Hook interventions (`block`, `deny`, or modified `updatedInput` on `PreToolUse`).
-- **`debug`**: Normal pass-through outcomes (`allow`, `ask`, or no decision). Set `OX_LOG=ox_core::hooks=debug` to record pass-through invocations.
-
-Each event records `event`, `tool`, `matcher`, `source_kind`, `source`, `decision`, `duration_ms`, `exit_code`, `error`, and `on_error`.
+`ox` writes a structured event to `$XDG_STATE_HOME/ox/logs/ox.log` for each matching command and plugin hook invocation, following [Logging]. Failures are logged at `warn`, interventions (blocks, denials, and rewritten inputs) at `info`, and normal pass-through outcomes at `debug`. Set `OX_LOG=ox_core::hooks=debug` when troubleshooting pass-through invocations.
 
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
 

@@ -519,14 +519,7 @@ impl HookRunner {
             let executed = raw.map_err(|err| err.to_string());
             let error = executed.as_ref().err().cloned();
             let outcome = extract_permission_outcome(executed, hook.on_error);
-            let decision = permission_log_decision(outcome.as_ref(), error.is_some());
-            let intervened = matches!(
-                outcome,
-                Some(PermissionHookOutcome {
-                    decision: PermissionDecision::Deny,
-                    ..
-                })
-            );
+            let (decision, intervened) = permission_log_outcome(outcome.as_ref(), error.is_some());
             log_hook_execution(
                 input,
                 &HookLogMeta {
@@ -562,14 +555,8 @@ impl HookRunner {
                 let duration_ms = elapsed_millis(started);
                 let error = executed.as_ref().err().cloned();
                 let outcome = extract_permission_outcome(executed, sub.on_error);
-                let decision = permission_log_decision(outcome.as_ref(), error.is_some());
-                let intervened = matches!(
-                    outcome,
-                    Some(PermissionHookOutcome {
-                        decision: PermissionDecision::Deny,
-                        ..
-                    })
-                );
+                let (decision, intervened) =
+                    permission_log_outcome(outcome.as_ref(), error.is_some());
                 log_hook_execution(
                     input,
                     &HookLogMeta {
@@ -615,48 +602,30 @@ fn log_hook_execution(input: &HookInput, meta: &HookLogMeta<'_>) {
     let on_error = hook_error_policy_name(meta.on_error);
     let error = meta.error.as_deref();
 
+    macro_rules! emit {
+        ($level:ident, $msg:literal) => {
+            tracing::$level!(
+                event,
+                tool,
+                matcher,
+                source_kind = meta.source_kind,
+                source = %meta.source,
+                decision = meta.decision,
+                duration_ms = meta.duration_ms,
+                exit_code = meta.exit_code,
+                error,
+                on_error,
+                $msg
+            );
+        };
+    }
+
     if error.is_some() {
-        tracing::warn!(
-            event,
-            tool,
-            matcher,
-            source_kind = meta.source_kind,
-            source = %meta.source,
-            decision = meta.decision,
-            duration_ms = meta.duration_ms,
-            exit_code = meta.exit_code,
-            error,
-            on_error,
-            "hook execution failed"
-        );
+        emit!(warn, "hook execution failed");
     } else if meta.intervened {
-        tracing::info!(
-            event,
-            tool,
-            matcher,
-            source_kind = meta.source_kind,
-            source = %meta.source,
-            decision = meta.decision,
-            duration_ms = meta.duration_ms,
-            exit_code = meta.exit_code,
-            error,
-            on_error,
-            "hook intervened"
-        );
+        emit!(info, "hook intervened");
     } else {
-        tracing::debug!(
-            event,
-            tool,
-            matcher,
-            source_kind = meta.source_kind,
-            source = %meta.source,
-            decision = meta.decision,
-            duration_ms = meta.duration_ms,
-            exit_code = meta.exit_code,
-            error,
-            on_error,
-            "hook completed"
-        );
+        emit!(debug, "hook completed");
     }
 }
 
@@ -852,25 +821,25 @@ const fn is_blocking_event(event: HookEvent) -> bool {
     )
 }
 
-fn permission_log_decision(
+fn permission_log_outcome(
     outcome: Option<&PermissionHookOutcome>,
     had_error: bool,
-) -> &'static str {
+) -> (&'static str, bool) {
     match outcome {
         Some(PermissionHookOutcome {
             decision: PermissionDecision::Allow,
             ..
-        }) => "allow",
+        }) => ("allow", false),
         Some(PermissionHookOutcome {
             decision: PermissionDecision::Deny,
             ..
-        }) => "deny",
+        }) => ("deny", true),
         Some(PermissionHookOutcome {
             decision: PermissionDecision::Ask,
             ..
-        }) => "ask",
-        None if had_error => "error",
-        None => "none",
+        }) => ("ask", false),
+        None if had_error => ("error", false),
+        None => ("none", false),
     }
 }
 

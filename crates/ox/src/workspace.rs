@@ -35,11 +35,6 @@ pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
 use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
 
-#[derive(Clone, Default)]
-pub(crate) struct RuntimeWiring {
-    pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
-}
-
 pub(crate) struct WorkspacePlugins {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
     pub(crate) hook_runner: HookRunner,
@@ -60,7 +55,7 @@ pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) skills: &'a Arc<SkillRegistry>,
     pub(crate) state_db_path: Option<&'a Path>,
     pub(crate) explicit_system: Option<&'a str>,
-    pub(crate) runtime_wiring: &'a RuntimeWiring,
+    pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
 }
 
@@ -139,11 +134,11 @@ impl WorkspaceRuntime {
         skills: Arc<SkillRegistry>,
         state_db_path: Option<&Path>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-        runtime_wiring: RuntimeWiring,
+        permission_handler: Option<Arc<dyn PermissionHandler>>,
         mailbox: Option<Arc<AgentMailbox>>,
     ) -> Result<AssembledAgent> {
         let plugins = self.start_plugins(state_db_path, hint_tx).await?;
-        if let Some(handler) = &runtime_wiring.permission_handler {
+        if let Some(handler) = &permission_handler {
             plugins
                 .host_callback
                 .set_permission_handler(Arc::clone(handler));
@@ -166,7 +161,7 @@ impl WorkspaceRuntime {
                 hooks: &plugins.hook_runner,
                 model_resolver,
                 profiles,
-                permission_handler: runtime_wiring.permission_handler.clone(),
+                permission_handler: permission_handler.clone(),
                 mailbox,
             },
         );
@@ -182,7 +177,7 @@ impl WorkspaceRuntime {
             &plugins,
         );
         agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
-        if let Some(handler) = runtime_wiring.permission_handler {
+        if let Some(handler) = permission_handler {
             agent = agent.with_permission_handler(handler);
         }
 
@@ -227,7 +222,7 @@ impl WorkspaceRuntime {
                 hooks: &hook_runner,
                 model_resolver,
                 profiles,
-                permission_handler: inputs.runtime_wiring.permission_handler.clone(),
+                permission_handler: inputs.permission_handler,
                 mailbox: inputs.mailbox,
             },
         );
