@@ -70,10 +70,7 @@ where
                 Ok(parsed) => {
                     config_db_path = parsed.config.and_then(|cfg| cfg.db_path);
                     store = None;
-                    match serialize_rpc_value(&plugin_manifest(), "plugin manifest") {
-                        Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
-                        Err(err) => DispatchAction::Reply(Response::err(id, err)),
-                    }
+                    DispatchAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
                 }
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -82,14 +79,11 @@ where
                 let result = CommandListResult {
                     commands: vec![stats_command()],
                 };
-                match serialize_rpc_value(&result, "command list") {
-                    Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
-                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
-                }
+                DispatchAction::Reply(Response::ok_serialize(id, &result))
             }
 
             "command/invoke" => match handle_command_invoke(params, config_db_path.as_deref()) {
-                Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
@@ -159,18 +153,10 @@ fn stats_command() -> PluginCommand {
     }
 }
 
-fn serialize_rpc_value<T: serde::Serialize>(
-    value: &T,
-    label: &str,
-) -> std::result::Result<Value, RpcError> {
-    serde_json::to_value(value)
-        .map_err(|err| RpcError::internal_error(format!("failed to serialize {label}: {err}")))
-}
-
 fn handle_command_invoke(
     params: Value,
     config_db_path: Option<&Path>,
-) -> std::result::Result<Value, RpcError> {
+) -> std::result::Result<PluginCommandOutput, RpcError> {
     let invoke: CommandInvokeParams = serde_json::from_value(params)
         .map_err(|err| RpcError::invalid_params(format!("invalid command/invoke params: {err}")))?;
 
@@ -204,18 +190,17 @@ fn handle_command_invoke(
             invoke.context.session_context.as_ref(),
             &render_ctx,
         );
-        Some(serialize_rpc_value(&stats_view, "stats view")?)
+        Some(serde_json::to_value(&stats_view).map_err(|err| {
+            RpcError::internal_error(format!("failed to serialize stats view: {err}"))
+        })?)
     };
 
-    serialize_rpc_value(
-        &PluginCommandOutput {
-            content,
-            description: Some(description),
-            mode: PluginCommandOutputMode::Markdown,
-            view,
-        },
-        "command output",
-    )
+    Ok(PluginCommandOutput {
+        content,
+        description: Some(description),
+        mode: PluginCommandOutputMode::Markdown,
+        view,
+    })
 }
 
 fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String> {

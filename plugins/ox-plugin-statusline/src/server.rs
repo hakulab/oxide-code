@@ -109,13 +109,7 @@ async fn dispatch_request(
                 }
             };
             match engine.render(&input).await {
-                Ok(output) => match serde_json::to_value(output) {
-                    Ok(val) => DispatchAction::Reply(Response::ok(id, val)),
-                    Err(err) => DispatchAction::Reply(Response::err(
-                        id,
-                        RpcError::internal_error(err.to_string()),
-                    )),
-                },
+                Ok(output) => DispatchAction::Reply(Response::ok_serialize(id, &output)),
                 Err(msg) => DispatchAction::Reply(Response::err(id, RpcError::invalid_params(msg))),
             }
         }

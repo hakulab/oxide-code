@@ -12,7 +12,7 @@ use ox_protocol::plugin::{
     METHOD_TASK_CANCEL, PROTOCOL_VERSION, PluginCapabilities, PluginManifest, TaskCancelParams,
     TaskCancelResult, ToolCallParams,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_util::sync::CancellationToken;
@@ -66,11 +66,7 @@ fn dispatch_request(
 
     match req.method.as_str() {
         "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
-            Ok(_) => ConcurrentAction::Reply(serialize_rpc_value(
-                id,
-                &plugin_manifest(),
-                "plugin manifest",
-            )),
+            Ok(_) => ConcurrentAction::Reply(Response::ok_serialize(id, &plugin_manifest())),
             Err(err) => ConcurrentAction::Reply(Response::err(id, err)),
         },
 
@@ -153,10 +149,8 @@ fn dispatch_tool_call(
             Response::err(id, RpcError::request_cancelled("request cancelled"))
         } else {
             match result {
-                Ok(output) => serialize_rpc_value(id, &output, "tool output"),
-                Err(err) => {
-                    serialize_rpc_value(id, &ToolOutput::error(err.to_string()), "tool output")
-                }
+                Ok(output) => Response::ok_serialize(id, &output),
+                Err(err) => Response::ok_serialize(id, &ToolOutput::error(err.to_string())),
             }
         }
     }))
@@ -183,7 +177,7 @@ fn dispatch_task_cancel(
             task_store.cancel_task(&parsed.task_id).await,
             tasks::CancelTaskOutcome::Cancelled
         );
-        serialize_rpc_value(id, &TaskCancelResult { cancelled }, "task cancel result")
+        Response::ok_serialize(id, &TaskCancelResult { cancelled })
     }))
 }
 
@@ -240,16 +234,6 @@ async fn dispatch_tool(
         "bash_output" => tasks::execute_output(ctx, args).await,
         "bash_stop" => tasks::execute_stop(ctx, args).await,
         other => Err(ToolError::InvalidArgs(format!("unknown tool: {other}"))),
-    }
-}
-
-fn serialize_rpc_value<T: Serialize>(id: Value, value: &T, label: &str) -> Response {
-    match serde_json::to_value(value) {
-        Ok(encoded) => Response::ok(id, encoded),
-        Err(err) => Response::err(
-            id,
-            RpcError::internal_error(format!("failed to serialize {label}: {err}")),
-        ),
     }
 }
 
