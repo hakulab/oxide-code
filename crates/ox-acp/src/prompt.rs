@@ -1,3 +1,6 @@
+//! ACP `session/prompt` content block decoding, attachment size validation, and `file://` URI
+//! handling.
+
 use std::path::PathBuf;
 
 use ox_core::attachments::load_attachment_from_path;
@@ -69,6 +72,7 @@ impl PromptBlock {
             Self::Text { text } => Ok(ContentBlock::Text { text }),
 
             Self::Image { data, mime_type } | Self::Audio { data, mime_type } => {
+                validate_inline_base64_size(&data, attachment_max_bytes)?;
                 Ok(ContentBlock::Attachment {
                     media_type: mime_type,
                     filename: None,
@@ -79,13 +83,16 @@ impl PromptBlock {
             Self::Resource { resource } => match (resource.text, resource.blob) {
                 (Some(text), None) => Ok(ContentBlock::Text { text }),
 
-                (None, Some(blob)) => Ok(ContentBlock::Attachment {
-                    media_type: resource
-                        .mime_type
-                        .unwrap_or_else(|| "application/octet-stream".to_owned()),
-                    filename: filename_from_uri(&resource.uri),
-                    source: AttachmentSource::Base64 { data: blob },
-                }),
+                (None, Some(blob)) => {
+                    validate_inline_base64_size(&blob, attachment_max_bytes)?;
+                    Ok(ContentBlock::Attachment {
+                        media_type: resource
+                            .mime_type
+                            .unwrap_or_else(|| "application/octet-stream".to_owned()),
+                        filename: filename_from_uri(&resource.uri),
+                        source: AttachmentSource::Base64 { data: blob },
+                    })
+                }
 
                 _ => {
                     Err("embedded resource must provide exactly one of `text` or `blob`".to_owned())
@@ -117,6 +124,38 @@ impl PromptBlock {
             }
         }
     }
+}
+
+fn validate_inline_base64_size(data: &str, max_bytes: usize) -> Result<(), String> {
+    let decoded_bytes = decoded_base64_len(data);
+    if decoded_bytes > max_bytes {
+        return Err(format!(
+            "attachment ({decoded_bytes} bytes) exceeds max size ({max_bytes} bytes)"
+        ));
+    }
+    Ok(())
+}
+
+fn decoded_base64_len(data: &str) -> usize {
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    let non_ws = trimmed.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+    let padding = trimmed
+        .bytes()
+        .rev()
+        .filter(|b| !b.is_ascii_whitespace())
+        .take_while(|&b| b == b'=')
+        .count()
+        .min(2);
+    let full_quads = non_ws / 4;
+    let tail_bytes = match non_ws % 4 {
+        2 => 1,
+        3 => 2,
+        _ => 0,
+    };
+    (full_quads * 3 + tail_bytes).saturating_sub(padding)
 }
 
 fn filename_from_uri(uri: &str) -> Option<String> {
@@ -174,6 +213,9 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    //! ACP `session/prompt` content block decoding, attachment size validation, and `file://` URI
+    //! handling.
+
     use std::path::PathBuf;
 
     use ox_core::message::{AttachmentSource, ContentBlock};
@@ -181,6 +223,55 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{PromptBlock, PromptInput, filename_from_uri, parse_file_uri};
+
+    #[test]
+    fn inline_base64_blocks_enforce_attachment_max_bytes() {
+        // "aGVsbG8=" decodes to 5 bytes ("hello").
+        let cases = [
+            (
+                "image",
+                json!({
+                    "type": "image",
+                    "data": "aGVsbG8=",
+                    "mimeType": "image/png"
+                }),
+            ),
+            (
+                "audio",
+                json!({
+                    "type": "audio",
+                    "data": "aGVsbG8=",
+                    "mimeType": "audio/wav"
+                }),
+            ),
+            (
+                "resource.blob",
+                json!({
+                    "type": "resource",
+                    "resource": {
+                        "uri": "file:///tmp/payload.bin",
+                        "blob": "aGVsbG8="
+                    }
+                }),
+            ),
+        ];
+
+        for (label, payload) in cases {
+            let exact: PromptBlock = serde_json::from_value(payload.clone()).expect("valid block");
+            exact
+                .into_content_block(5)
+                .unwrap_or_else(|err| panic!("{label} at exact limit should succeed: {err}"));
+
+            let oversized: PromptBlock = serde_json::from_value(payload).expect("valid block");
+            let err = oversized
+                .into_content_block(4)
+                .expect_err("payload exceeding attachment_max_bytes must fail");
+            assert!(
+                err.contains("5 bytes") && err.contains("4 bytes"),
+                "unexpected error for {label}: {err}"
+            );
+        }
+    }
 
     #[test]
     fn embedded_resource_blob_defaults_mime_type_to_octet_stream_and_rejects_invalid_variants() {

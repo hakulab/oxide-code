@@ -1,3 +1,5 @@
+//! ACP JSON-RPC 2.0 stdio server loop, session lifecycle, and streaming update emitter.
+
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
