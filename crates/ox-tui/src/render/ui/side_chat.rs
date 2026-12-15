@@ -214,7 +214,7 @@ fn render_side_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    render_entries(
+    _ = render_entries(
         EntriesView {
             entries: &side.entries,
             hidden_turns: 0,

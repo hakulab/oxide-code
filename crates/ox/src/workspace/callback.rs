@@ -1193,6 +1193,7 @@ mod tests {
             ResolvedModelTarget {
                 wire: Arc::clone(&resolved_wire) as Arc<dyn Wire>,
                 model: TEST_MODEL.to_owned(),
+                display_name: None,
                 context_window: Some(4096),
                 max_output_tokens: Some(512),
                 reasoning_effort: None,

@@ -1,0 +1,51 @@
+---
+source: crates/ox-tui/src/render/ui/tests/fullscreen.rs
+expression: combined
+---
+=== strip with model ===
+Type a prompt below and press Enter to begin (/help for commands).              
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+❯ Ask anything... (/help)                                                       
+────────────────────────────────────────────────────────────────────────────────
+⣾ reviewer (Test Display Model): Check diff for race conditions · ✓ tester (tes…
+
+
+=== preview ===
+reviewer · explorer · Test Display Model · running · 2 turns               [1/2]
+────────────────────────────────────────────────────────────────────────────────
+Check diff for race conditions                                                  
+▸  ✓ read src/lib.rs  1 line                                                    
+                                                                                
+Found no race conditions.                                                       
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+←/→ switch · ↑/↓ scroll · Ctrl+O expand · m message · k kill · Esc close        
+
+
+=== inline message ===
+reviewer · explorer · Test Display Model · running · 2 turns               [1/2]
+────────────────────────────────────────────────────────────────────────────────
+Check diff for race conditions                                                  
+▸  ✓ read src/lib.rs  1 line                                                    
+                                                                                
+Found no race conditions.                                                       
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+                                                                                
+────────────────────────────────────────────────────────────────────────────────
+Message reviewer: Also check error paths_  (Enter send · Esc cancel)

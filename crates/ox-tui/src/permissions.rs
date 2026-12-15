@@ -21,6 +21,21 @@ pub struct PendingPermissionRequest {
 }
 
 impl PendingPermissionRequest {
+    #[cfg(test)]
+    pub(crate) fn new(
+        tool_name: impl Into<String>,
+        arguments: Value,
+        reason: Option<String>,
+        reply_tx: oneshot::Sender<PermissionDecision>,
+    ) -> Self {
+        Self {
+            tool_name: tool_name.into(),
+            arguments,
+            reason,
+            reply_tx,
+        }
+    }
+
     /// Returns `true` when the awaiting tool call has already dropped its reply channel.
     pub fn is_cancelled(&self) -> bool {
         self.reply_tx.is_closed()

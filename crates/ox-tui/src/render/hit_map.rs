@@ -34,6 +34,16 @@ pub(crate) enum PluginViewFooterAction {
     Close,
 }
 
+/// Clickable footer actions in fullscreen subagent preview mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SubagentPreviewFooterAction {
+    SwitchNext,
+    ToggleExpand,
+    Message,
+    Kill,
+    Close,
+}
+
 /// Interactive UI target mapped to a rendered screen rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitTarget {
@@ -57,6 +67,8 @@ pub(crate) enum HitTarget {
     PluginViewTab(usize),
     PluginViewFilter(usize),
     PluginViewAction(PluginViewFooterAction),
+    SubagentPreviewBodyPane,
+    SubagentPreviewAction(SubagentPreviewFooterAction),
     TranscriptPane,
     SideChatPane,
     TranscriptToggleExpand,

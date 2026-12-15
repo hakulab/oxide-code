@@ -275,6 +275,8 @@ pub struct SpawnRun {
     pub stream: AgentEventStream,
     /// Persisted session identifier when the run is backed by a [`SessionStore`].
     pub session_id: Option<String>,
+    /// Resolved human-friendly model display name (falling back to wire model identifier).
+    pub model: String,
 }
 
 /// Persisted session fork returned by [`AgentSpawner::fork_session`].
@@ -525,6 +527,7 @@ impl AgentSpawner {
         let SpawnRun {
             mut stream,
             session_id,
+            model: _,
         } = self.spawn_stream(spec, options)?;
 
         let mut usage = Usage::default();
@@ -625,6 +628,7 @@ impl AgentSpawner {
             spec.reasoning_effort,
         )?;
 
+        let resolved_model_display = target.display_model().to_owned();
         let config = self.build_agent_config(&spec, &target);
 
         let persisted_session_id =
@@ -676,6 +680,7 @@ impl AgentSpawner {
         Ok(SpawnRun {
             stream,
             session_id: persisted_session_id,
+            model: resolved_model_display,
         })
     }
 
@@ -791,6 +796,7 @@ impl AgentSpawner {
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
             model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
+            display_name: None,
             context_window: self.default_context_window,
             max_output_tokens: self.default_max_output_tokens,
             reasoning_effort: resolved_effort.or(self.default_reasoning_effort),

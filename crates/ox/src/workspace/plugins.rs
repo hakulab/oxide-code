@@ -1070,6 +1070,7 @@ mod tests {
                 ox_core::subagent::ResolvedModelTarget {
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
+                    display_name: None,
                     context_window: None,
                     max_output_tokens: None,
                     reasoning_effort: None,
@@ -1137,6 +1138,7 @@ mod tests {
                 ox_core::subagent::ResolvedModelTarget {
                     wire: Arc::clone(&wire),
                     model: TEST_MODEL.to_owned(),
+                    display_name: None,
                     context_window: None,
                     max_output_tokens: None,
                     reasoning_effort: None,

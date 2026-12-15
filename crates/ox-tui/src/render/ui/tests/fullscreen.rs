@@ -298,3 +298,141 @@ fn resume_state(app: &App) -> &ResumeState {
         _ => panic!("expected FullscreenMode::Resume"),
     }
 }
+
+#[test]
+fn fullscreen_subagent_preview_snapshot() {
+    let mut app = test_app();
+    app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "reviewer".into(),
+            description: "Check diff for race conditions".into(),
+            profile: Some("explorer".into()),
+            model: "Test Display Model".into(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+            state: ox_core::subagent::TeammateState::Running,
+            turns: 2,
+            session_id: None,
+        },
+    ));
+    app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "tester".into(),
+            description: "Run test suite".into(),
+            profile: None,
+            model: ox_core::test_support::TEST_MODEL.into(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
+            state: ox_core::subagent::TeammateState::Completed,
+            turns: 1,
+            session_id: None,
+        },
+    ));
+    app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
+        name: "reviewer".into(),
+        event: ox_core::agent::AgentEvent::ToolCallStart {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({"path": "src/lib.rs"}),
+            summary: Some("src/lib.rs".into()),
+        },
+    });
+    app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
+        name: "reviewer".into(),
+        event: ox_core::agent::AgentEvent::ToolResult {
+            call_id: "c1".into(),
+            name: "read".into(),
+            content: "fn main() {}\n".into(),
+            is_error: false,
+            display: None,
+        },
+    });
+    app.apply_team_event(ox_core::subagent::TeamEvent::AgentEvent {
+        name: "reviewer".into(),
+        event: ox_core::agent::AgentEvent::TextDelta("Found no race conditions.".into()),
+    });
+
+    let strip_frame = render_to_string(&app, 80, 12);
+
+    assert!(app.open_subagent_preview(0));
+    let preview_frame = render_to_string(&app, 80, 14);
+
+    app.handle_key(key(KeyCode::Char('m')));
+    type_text(&mut app, "Also check error paths");
+    let message_frame = render_to_string(&app, 80, 14);
+
+    let combined = format!(
+        "=== strip with model ===\n{strip_frame}\n\n=== preview ===\n{preview_frame}\n\n=== inline message ===\n{message_frame}"
+    );
+    insta::assert_snapshot!(combined);
+}
+
+#[test]
+fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
+    let mut app = test_app();
+    let cases = [
+        ("running-empty", ox_core::subagent::TeammateState::Running),
+        ("waiting-empty", ox_core::subagent::TeammateState::Waiting),
+        ("done-empty", ox_core::subagent::TeammateState::Completed),
+        (
+            "cancelled-empty",
+            ox_core::subagent::TeammateState::Cancelled,
+        ),
+        (
+            "failed-empty",
+            ox_core::subagent::TeammateState::Failed("timeout".into()),
+        ),
+    ];
+    for (name, state) in cases {
+        app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+            ox_core::subagent::TeammateSnapshot {
+                name: name.into(),
+                description: String::new(),
+                profile: None,
+                model: ox_core::test_support::TEST_MODEL.into(),
+                lifecycle: ox_core::subagent::SpawnLifecycle::Persistent,
+                state,
+                turns: 1,
+                session_id: None,
+            },
+        ));
+    }
+
+    assert!(app.open_subagent_preview(0));
+    let running_frame = render_to_string(&app, 80, 10);
+    assert!(running_frame.contains("Waiting for output..."));
+    assert!(running_frame.contains("1 turn"));
+
+    app.set_subagent_preview_notice("Sent message to running-empty");
+    let notice_frame = render_to_string(&app, 80, 10);
+    assert!(notice_frame.contains("Sent message to running-empty"));
+
+    app.handle_key(key(KeyCode::Char('m')));
+    type_text(
+        &mut app,
+        "this is a very long follow-up message ending in TAIL_MARKER",
+    );
+    let narrow_draft_frame = render_to_string(&app, 42, 10);
+    assert!(
+        narrow_draft_frame.contains("TAIL_MARKER_"),
+        "expected trailing cursor window in narrow draft footer:\n{narrow_draft_frame}"
+    );
+    app.handle_key(key(KeyCode::Esc));
+
+    for expected in ["waiting", "completed", "cancelled", "failed: timeout"] {
+        app.handle_key(key(KeyCode::Right));
+        let frame = render_to_string(&app, 80, 10);
+        assert!(
+            frame.contains(expected),
+            "missing `{expected}` in:\n{frame}"
+        );
+        if expected != "waiting" {
+            assert!(frame.contains("No transcript output captured."));
+        }
+    }
+
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let ascii_cfg = resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new())
+        .expect("resolve ascii preset");
+    app = app.with_tui_config(ascii_cfg);
+    let ascii_frame = render_to_string(&app, 80, 10);
+    assert!(ascii_frame.contains("<-/-> switch"));
+}

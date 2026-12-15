@@ -9,6 +9,7 @@ use super::{App, AppAction, FullscreenMode, LastClick};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
     HitTarget, PluginViewFooterAction, ResumeFooterAction, RewindFooterAction,
+    SubagentPreviewFooterAction,
 };
 
 /// Maximum interval between two left-clicks on the same target to trigger a double-click action.
@@ -60,7 +61,65 @@ impl App {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse),
+            Some(FullscreenMode::SubagentPreview(_)) => self.handle_subagent_preview_mouse(mouse),
             None => None,
+        }
+    }
+
+    fn handle_subagent_preview_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+        let step = self.tui_config.input.mouse.scroll_lines;
+        match mouse.kind {
+            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
+                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                    state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
+                }
+                None
+            }
+
+            MouseEventKind::Down(MouseButton::Left) => {
+                self.last_click = None;
+                let hit = self.hit_map().borrow().hit_test(mouse.column, mouse.row);
+                match hit {
+                    Some(
+                        HitTarget::TranscriptToggleExpand
+                        | HitTarget::SubagentPreviewAction(SubagentPreviewFooterAction::ToggleExpand),
+                    ) => {
+                        if let Some(FullscreenMode::SubagentPreview(state)) =
+                            self.fullscreen.as_mut()
+                        {
+                            state.expanded = !state.expanded;
+                        }
+                        None
+                    }
+
+                    Some(HitTarget::SubagentPreviewAction(
+                        SubagentPreviewFooterAction::SwitchNext,
+                    )) => {
+                        self.switch_subagent_preview(1);
+                        None
+                    }
+
+                    Some(HitTarget::SubagentPreviewAction(
+                        SubagentPreviewFooterAction::Message,
+                    )) => {
+                        self.start_subagent_preview_message();
+                        None
+                    }
+
+                    Some(HitTarget::SubagentPreviewAction(SubagentPreviewFooterAction::Kill)) => {
+                        self.cancel_previewed_subagent()
+                    }
+
+                    Some(HitTarget::SubagentPreviewAction(SubagentPreviewFooterAction::Close)) => {
+                        self.close_subagent_preview();
+                        None
+                    }
+
+                    _ => None,
+                }
+            }
+
+            _ => None,
         }
     }
 
@@ -474,7 +533,7 @@ impl App {
                 }
                 match hit {
                     Some(HitTarget::SubagentChip(idx)) => {
-                        _ = self.focus_subagent_strip_at(idx);
+                        _ = self.open_subagent_preview(idx);
                     }
                     Some(HitTarget::TranscriptToggleExpand) => {
                         self.unfocus_subagent_strip();

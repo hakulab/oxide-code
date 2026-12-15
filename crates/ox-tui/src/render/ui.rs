@@ -7,6 +7,7 @@ mod overlay;
 mod plugin_view;
 mod resume;
 mod side_chat;
+mod subagent_preview;
 mod tool_call;
 mod transcript;
 
@@ -438,6 +439,21 @@ fn render_fullscreen(
                 hits,
             );
         }
+
+        FullscreenMode::SubagentPreview(state) => {
+            subagent_preview::render_subagent_preview(
+                subagent_preview::SubagentPreviewRenderCtx {
+                    app,
+                    state,
+                    render: ctx,
+                    config,
+                },
+                frame,
+                content_area,
+                footer_area,
+                hits,
+            );
+        }
     }
 }
 
@@ -842,6 +858,7 @@ fn build_subagent_chip_spans(
 ) -> Vec<Span<'static>> {
     let ok_glyph = &config.glyphs.tool_ok;
     let error_glyph = &config.glyphs.tool_error;
+    let model_suffix = (!subagent.model.is_empty()).then(|| format!(" ({})", subagent.model));
     let mut spans = Vec::new();
     match &subagent.state {
         SubagentState::Running(activity) => {
@@ -853,6 +870,9 @@ fn build_subagent_chip_spans(
                 subagent.display_name.clone(),
                 ctx.theme.overlay.title,
             ));
+            if let Some(model) = model_suffix {
+                spans.push(Span::styled(model, ctx.theme.chrome.muted));
+            }
             let detail = if activity.is_empty() {
                 subagent.description.as_str()
             } else {
@@ -868,6 +888,9 @@ fn build_subagent_chip_spans(
                 subagent.display_name.clone(),
                 ctx.theme.chrome.muted,
             ));
+            if let Some(model) = model_suffix {
+                spans.push(Span::styled(model, ctx.theme.chrome.muted));
+            }
             spans.push(Span::styled(" (waiting)", ctx.theme.chrome.muted));
         }
 
@@ -877,6 +900,9 @@ fn build_subagent_chip_spans(
                 subagent.display_name.clone(),
                 ctx.theme.chrome.muted,
             ));
+            if let Some(model) = model_suffix {
+                spans.push(Span::styled(model, ctx.theme.chrome.muted));
+            }
         }
 
         SubagentState::Cancelled => {
@@ -888,6 +914,9 @@ fn build_subagent_chip_spans(
                 subagent.display_name.clone(),
                 ctx.theme.chrome.muted,
             ));
+            if let Some(model) = model_suffix {
+                spans.push(Span::styled(model, ctx.theme.chrome.muted));
+            }
             spans.push(Span::styled(" (cancelled)", ctx.theme.chrome.muted));
         }
 
@@ -900,6 +929,9 @@ fn build_subagent_chip_spans(
                 subagent.display_name.clone(),
                 ctx.theme.tool.error,
             ));
+            if let Some(model) = model_suffix {
+                spans.push(Span::styled(model, ctx.theme.chrome.muted));
+            }
         }
     }
 
