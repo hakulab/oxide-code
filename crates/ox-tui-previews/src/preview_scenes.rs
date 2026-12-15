@@ -349,7 +349,10 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
     app.set_elapsed_turn_secs_override(Some(2));
     app.open_overlay(Overlay::permission(
         "Permission Required",
-        "Allow tool `bash` to run?\n\n`{\"command\":\"cargo test -p ox-tui-previews --test tui_previews\"}`",
+        indoc! {r#"
+            Allow tool `bash` to run?
+
+            `{"command":"cargo test -p ox-tui-previews --test tui_previews"}`"#},
     ));
 
     render_app_svg(

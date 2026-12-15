@@ -429,7 +429,7 @@ fn record_scene_4_summary_and_command(
     app.set_input("/stats:stats".to_owned());
     recorder.capture(app, 750);
 
-    // Execute `/stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
+    // Execute `/stats:stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
     recorder.capture(app, 4200);
