@@ -121,7 +121,7 @@ impl App {
         }
         let unit = if attempts == 1 { "attempt" } else { "attempts" };
         self.transcript.push_system_message(format!(
-            "Automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting; automatic compaction is paused until context usage drops below the threshold or you run /compact."
+            "Automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold or you run /compact."
         ));
     }
 

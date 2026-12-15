@@ -640,7 +640,7 @@ impl LoopState {
                 {
                     _ = self.ctx.tx.send(AgentEvent::CompactionWarning(format!(
                         "Post-compaction context usage ({context_fill} tokens) remains at or above \
-                         the threshold ({threshold} tokens), likely due to fixed prompt/tool \
+                         the threshold ({threshold} tokens), likely due to fixed prompt or tool \
                          overhead or a low threshold. Automatic compaction is paused until usage \
                          drops below the threshold or you run /compact."
                     )));

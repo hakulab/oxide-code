@@ -244,23 +244,6 @@ impl LoopState {
     }
 }
 
-fn retry_backoff_delay(attempt: u32) -> Duration {
-    let shift = attempt.saturating_sub(1).min(MAX_RETRY_BACKOFF_SHIFT);
-    Duration::from_secs(1u64 << shift)
-}
-
-async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
-    if let Some(token) = cancel {
-        tokio::select! {
-            () = token.cancelled() => false,
-            () = tokio::time::sleep(delay) => true,
-        }
-    } else {
-        tokio::time::sleep(delay).await;
-        true
-    }
-}
-
 async fn run_compaction_cancellable(
     runtime: &AgentRuntime,
     config: &AgentConfig,
@@ -276,6 +259,23 @@ async fn run_compaction_cancellable(
         }
     } else {
         Some(run_compaction(runtime, config, messages, trigger, focus).await)
+    }
+}
+
+fn retry_backoff_delay(attempt: u32) -> Duration {
+    let shift = attempt.saturating_sub(1).min(MAX_RETRY_BACKOFF_SHIFT);
+    Duration::from_secs(1u64 << shift)
+}
+
+async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
+    if let Some(token) = cancel {
+        tokio::select! {
+            () = token.cancelled() => false,
+            () = tokio::time::sleep(delay) => true,
+        }
+    } else {
+        tokio::time::sleep(delay).await;
+        true
     }
 }
 

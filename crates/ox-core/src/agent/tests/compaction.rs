@@ -828,23 +828,6 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
     }
 }
 
-fn low_usage_write_turn(path: &str) -> ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: "low-1".into(),
-            name: "write".into(),
-            arguments: json!({ "path": path, "content": "ok\n" }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens: 1_000,
-            output_tokens: 100,
-            ..Usage::default()
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
-}
-
 fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.context_window = Some(10_000);
@@ -881,4 +864,21 @@ fn compacted_session_fixture() -> SessionStore {
     assert_eq!(initial_active.len(), 3);
 
     store
+}
+
+fn low_usage_write_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "low-1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": "ok\n" }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            ..Usage::default()
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }

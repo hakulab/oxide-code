@@ -291,7 +291,7 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
                 let unit = if attempts == 1 { "attempt" } else { "attempts" };
                 writeln!(
                     self.stderr,
-                    "[compaction:error] automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting; automatic compaction is paused until context usage drops below the threshold."
+                    "[compaction:error] automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold."
                 )?;
                 Ok(())
             }
@@ -775,7 +775,7 @@ mod tests {
         === stderr ===
         [compacted] (auto) 8 -> 3 messages (180 chars summary)
         [compaction:warning] Post-compaction usage stayed high.
-        [compaction:error] automatic compaction failed after 3 attempts: timeout. Continuing without compacting; automatic compaction is paused until context usage drops below the threshold.
+        [compaction:error] automatic compaction failed after 3 attempts: timeout. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold.
         ");
     }
 
