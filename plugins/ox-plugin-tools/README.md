@@ -11,14 +11,14 @@ nix build '.#ox-plugin-tools'
 
 ## Provided Tools
 
-| Tool    | `display_arg` | `read_only` | Behavior                                                                                                                           |
-| ------- | ------------- | ----------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| `read`  | `path`        | `true`      | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks |
-| `write` | `path`        | `false`     | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates  |
-| `edit`  | `path`        | `false`     | Applies an atomic `edits` batch (with per-edit `replace_all`) with BOM / CRLF preservation and unified diff display                |
-| `glob`  | `pattern`     | `true`      | Finds files matching a glob pattern, respecting `.gitignore` / `.ignore`, skipping `.git/`, with `include_hidden` and `limit` caps |
-| `grep`  | `pattern`     | `true`      | Searches file contents by regex or `literal` string with `glob`, `case_insensitive`, `context`, `files_only`, and binary skipping  |
-| `bash`  | `command`     | `false`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files        |
+| Tool    | `display_arg` | `read_only` | Behavior                                                                                                                                                                                        |
+| ------- | ------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`  | `path`        | `true`      | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks                                                              |
+| `write` | `path`        | `false`     | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates                                                               |
+| `edit`  | `path`        | `false`     | Applies an atomic `edits` batch (with per-edit `replace_all`) with BOM / CRLF preservation and unified diff display                                                                             |
+| `glob`  | `pattern`     | `true`      | Finds files matching a relative glob pattern (bare patterns match recursively), respecting `.gitignore` / `.ignore`, skipping VCS dirs, with `include_hidden` (default `true`) and `limit` caps |
+| `grep`  | `pattern`     | `true`      | Searches text files line-by-line by Rust regex or `literal` string with `glob`, `case_insensitive`, `context`, `files_only`, `include_hidden`, per-file caps, and binary skipping               |
+| `bash`  | `command`     | `false`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files                                                                     |
 
 Shared behavior across these tools:
 

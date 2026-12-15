@@ -20,6 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -36,6 +37,12 @@ pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
 pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
+
+/// Version-control metadata directories always skipped by file walks.
+const VCS_DIRS: &[&str] = &[".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
+
+/// Maximum directory traversal depth for `glob` and `grep`.
+const MAX_WALK_DEPTH: usize = 64;
 
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
@@ -163,15 +170,63 @@ pub(crate) fn format_relative_display_path(base_prefix: Option<&str>, rel: &Path
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// Builds a deterministic `.gitignore` / `.ignore`-aware directory walker that always skips
-/// `.git` directories.
+/// Compiles a relative glob pattern for `glob` and `grep`, rejecting absolute paths, stripping
+/// leading `./` segments, and prepending `**/` to bare patterns without `/`.
+pub(crate) fn compile_glob_pattern(
+    pattern: &str,
+    field_name: &str,
+) -> Result<GlobMatcher, ToolError> {
+    if pattern.trim().is_empty() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{field_name} must not be empty"
+        )));
+    }
+    if Path::new(pattern).has_root() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{field_name} must be a relative glob pattern (set path to the directory)"
+        )));
+    }
+
+    let mut normalized = pattern;
+    while let Some(stripped) = normalized.strip_prefix("./") {
+        normalized = stripped;
+    }
+    if normalized.is_empty() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{field_name} must not be empty"
+        )));
+    }
+
+    let effective = if normalized.contains('/') || normalized.starts_with("**") {
+        normalized.to_owned()
+    } else {
+        format!("**/{normalized}")
+    };
+
+    GlobBuilder::new(&effective)
+        .literal_separator(true)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|err| ToolError::InvalidArgs(format!("invalid glob pattern: {err}")))
+}
+
+/// Builds a deterministic `.gitignore` / `.ignore`-aware directory walker that stays on a single
+/// filesystem, bounds traversal depth, and skips VCS metadata directories.
 pub(crate) fn build_file_walker(root: &Path, include_hidden: bool) -> ignore::WalkBuilder {
     let mut builder = ignore::WalkBuilder::new(root);
     builder
         .hidden(!include_hidden)
         .require_git(false)
+        .same_file_system(true)
+        .max_depth(Some(MAX_WALK_DEPTH))
         .sort_by_file_path(Ord::cmp)
-        .filter_entry(|entry| entry.depth() == 0 || entry.file_name() != ".git");
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| VCS_DIRS.contains(&name))
+        });
     builder
 }
 

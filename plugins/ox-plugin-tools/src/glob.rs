@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use std::io;
 use std::path::Path;
 
-use globset::{GlobBuilder, GlobMatcher};
+use globset::GlobMatcher;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -13,7 +13,8 @@ use tokio_util::sync::CancellationToken;
 use crate::display::clamped_text_block;
 use crate::{
     MAX_OUTPUT_BYTES, ToolContext, ToolDisplay, ToolError, ToolOutput, build_file_walker,
-    format_relative_display_path, format_search_summary, resolve_optional_path,
+    compile_glob_pattern, format_relative_display_path, format_search_summary,
+    resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 200;
@@ -26,8 +27,7 @@ struct GlobArgs {
     pattern: String,
     path: Option<String>,
     limit: Option<usize>,
-    #[serde(default)]
-    include_hidden: bool,
+    include_hidden: Option<bool>,
 }
 
 /// Returns the JSON manifest entry for the `glob` tool.
@@ -40,7 +40,7 @@ pub(crate) fn spec() -> Value {
             "properties": {
                 "pattern": {
                     "type": "string",
-                    "description": "Glob pattern to match file paths (for example, \"**/*.rs\" or \"src/*.toml\")."
+                    "description": "Relative glob pattern to match file paths (bare patterns such as \"*.rs\" match recursively)."
                 },
                 "path": {
                     "type": "string",
@@ -53,7 +53,7 @@ pub(crate) fn spec() -> Value {
                 },
                 "include_hidden": {
                     "type": "boolean",
-                    "description": "When true, include hidden files and directories (still skips .git). Defaults to false."
+                    "description": "When true, include hidden files and directories (still skips VCS directories such as .git). Defaults to true."
                 }
             },
             "required": ["pattern"],
@@ -70,19 +70,12 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let args: GlobArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
-    if args.pattern.trim().is_empty() {
-        return Err(ToolError::InvalidArgs("pattern must not be empty".into()));
-    }
     if args.limit == Some(0) {
         return Err(ToolError::InvalidArgs("limit must be >= 1".into()));
     }
 
     let (search_root, base_prefix) = resolve_optional_path(ctx, args.path.as_deref())?;
-    let matcher = GlobBuilder::new(&args.pattern)
-        .literal_separator(true)
-        .build()
-        .map_err(|err| ToolError::InvalidArgs(format!("invalid glob pattern: {err}")))?
-        .compile_matcher();
+    let matcher = compile_glob_pattern(&args.pattern, "pattern")?;
 
     let meta = tokio::fs::metadata(&search_root).await?;
     if !meta.is_dir() {
@@ -93,7 +86,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     }
 
     let limit = args.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
-    let include_hidden = args.include_hidden;
+    let include_hidden = args.include_hidden.unwrap_or(true);
     let cancel = ctx.cancel.clone();
     let walk_prefix = base_prefix.clone();
 
@@ -228,9 +221,10 @@ mod tests {
     use crate::test_support::{format_snapshot_matrix, format_tool_output};
 
     #[tokio::test]
-    async fn glob_respects_gitignore_ignore_and_hidden_settings() {
+    async fn glob_respects_gitignore_vcs_and_hidden_settings() {
         let dir = tempdir().expect("tempdir");
         fs::create_dir_all(dir.path().join(".git/objects")).expect("mkdir .git");
+        fs::create_dir_all(dir.path().join(".jj/repo")).expect("mkdir .jj");
         fs::create_dir_all(dir.path().join(".hidden")).expect("mkdir .hidden");
         fs::create_dir_all(dir.path().join("src")).expect("mkdir src");
         fs::create_dir_all(dir.path().join("ignored_dir")).expect("mkdir ignored_dir");
@@ -244,6 +238,7 @@ mod tests {
         .expect("write .gitignore");
         fs::write(dir.path().join(".ignore"), "skip.txt\n").expect("write .ignore");
         fs::write(dir.path().join(".git/HEAD"), "ref: refs/heads/main\n").expect("write HEAD");
+        fs::write(dir.path().join(".jj/repo/store"), "jj\n").expect("write jj store");
         fs::write(dir.path().join(".env"), "KEY=val\n").expect("write .env");
         fs::write(dir.path().join(".hidden/note.txt"), "secret\n").expect("write hidden note");
         fs::write(dir.path().join("src/lib.rs"), "pub fn a() {}\n").expect("write lib.rs");
@@ -256,18 +251,15 @@ mod tests {
         let default_out = execute(&ctx, json!({ "pattern": "**/*" }))
             .await
             .expect("default glob");
-        assert_eq!(default_out.content, "src/lib.rs");
-
-        let hidden_out = execute(&ctx, json!({ "pattern": "**/*", "include_hidden": true }))
-            .await
-            .expect("hidden glob");
-        let lines: Vec<&str> = hidden_out.content.lines().collect();
+        let lines: Vec<&str> = default_out.content.lines().collect();
         assert!(lines.contains(&".env"), "lines={lines:?}");
         assert!(lines.contains(&".hidden/note.txt"), "lines={lines:?}");
         assert!(lines.contains(&"src/lib.rs"), "lines={lines:?}");
         assert!(
-            !lines.iter().any(|line| line.starts_with(".git/")),
-            "must skip .git: {lines:?}"
+            !lines
+                .iter()
+                .any(|line| line.starts_with(".git/") || line.starts_with(".jj/")),
+            "must skip VCS dirs: {lines:?}"
         );
         assert!(
             !lines.iter().any(|line| line.contains("ignored_dir")),
@@ -277,6 +269,16 @@ mod tests {
             !lines.contains(&"debug.log") && !lines.contains(&"skip.txt"),
             "must respect .gitignore and .ignore: {lines:?}"
         );
+
+        let no_hidden = execute(&ctx, json!({ "pattern": "**/*", "include_hidden": false }))
+            .await
+            .expect("no-hidden glob");
+        assert_eq!(no_hidden.content, "src/lib.rs");
+
+        let bare = execute(&ctx, json!({ "pattern": "./*.rs" }))
+            .await
+            .expect("bare pattern with ./");
+        assert_eq!(bare.content, "src/lib.rs");
     }
 
     #[tokio::test]
@@ -320,6 +322,8 @@ mod tests {
 
         let cases = [
             ("blank pattern", json!({ "pattern": "   " })),
+            ("dot-slash only", json!({ "pattern": "./" })),
+            ("absolute pattern", json!({ "pattern": "/etc/*.conf" })),
             ("invalid glob", json!({ "pattern": "[unclosed" })),
             ("blank path", json!({ "pattern": "*.rs", "path": " " })),
             ("zero limit", json!({ "pattern": "*.rs", "limit": 0 })),

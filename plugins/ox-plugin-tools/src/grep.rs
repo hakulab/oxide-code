@@ -1,6 +1,7 @@
 //! `grep` tool for searching file contents with regular expressions or literal strings while
 //! respecting `.gitignore` and `.ignore` rules.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::fmt::Write as _;
 use std::fs::File;
@@ -8,7 +9,7 @@ use std::io::{self, BufRead as _, BufReader, Cursor, Read as _};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
-use globset::{GlobBuilder, GlobMatcher};
+use globset::GlobMatcher;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,13 +18,16 @@ use tokio_util::sync::CancellationToken;
 use crate::display::clamped_text_block;
 use crate::{
     MAX_OUTPUT_BYTES, ToolContext, ToolDisplay, ToolError, ToolOutput, build_file_walker,
-    format_relative_display_path, format_search_summary, resolve_optional_path,
+    compile_glob_pattern, format_relative_display_path, format_search_summary,
+    resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 100;
 const MAX_LIMIT: usize = 500;
+const MAX_MATCHES_PER_FILE: usize = 20;
 const MAX_CONTEXT: usize = 10;
 const MAX_LINE_BYTES: usize = 512;
+const MAX_WALK_FILE_SIZE: u64 = 4 * 1024 * 1024;
 const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 const TRUNCATION_FOOTER_RESERVE: usize = 128;
 
@@ -41,19 +45,20 @@ struct GrepArgs {
     limit: Option<usize>,
     #[serde(default)]
     files_only: bool,
+    include_hidden: Option<bool>,
 }
 
 /// Returns the JSON manifest entry for the `grep` tool.
 pub(crate) fn spec() -> Value {
     json!({
         "name": "grep",
-        "description": "Search file contents for a regular expression or literal string, respecting .gitignore and .ignore rules.",
+        "description": "Search file contents line-by-line using Rust regex syntax (single-line, no lookaround or backreferences) or a literal string, respecting .gitignore and .ignore rules.",
         "input_schema": {
             "type": "object",
             "properties": {
                 "pattern": {
                     "type": "string",
-                    "description": "Regular expression pattern to search for (or literal string when literal is true)."
+                    "description": "Single-line Rust regex pattern to search for (or literal string when literal is true). Multiline patterns containing newlines are rejected."
                 },
                 "path": {
                     "type": "string",
@@ -61,7 +66,7 @@ pub(crate) fn spec() -> Value {
                 },
                 "glob": {
                     "type": "string",
-                    "description": "Optional glob pattern to filter searched files (for example, \"*.rs\" or \"src/**/*.toml\")."
+                    "description": "Optional relative glob pattern to filter searched files (for example, \"*.rs\" or \"src/**/*.toml\")."
                 },
                 "case_insensitive": {
                     "type": "boolean",
@@ -85,6 +90,10 @@ pub(crate) fn spec() -> Value {
                 "files_only": {
                     "type": "boolean",
                     "description": "When true, return only matching file paths. Defaults to false."
+                },
+                "include_hidden": {
+                    "type": "boolean",
+                    "description": "When true, include hidden files and directories (still skips VCS directories such as .git). Defaults to true."
                 }
             },
             "required": ["pattern"],
@@ -104,6 +113,11 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     if args.pattern.is_empty() {
         return Err(ToolError::InvalidArgs("pattern must not be empty".into()));
     }
+    if args.pattern.contains(['\n', '\r']) {
+        return Err(ToolError::InvalidArgs(
+            "pattern must be single-line (newlines are not supported)".into(),
+        ));
+    }
     if args.limit == Some(0) {
         return Err(ToolError::InvalidArgs("limit must be >= 1".into()));
     }
@@ -120,12 +134,18 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         .map_err(|err| ToolError::InvalidArgs(format!("invalid regex pattern: {err}")))?;
 
     let glob_filter = match args.glob.as_deref() {
-        Some(pattern) => Some(compile_glob_filter(pattern)?),
+        Some(pattern) => Some(compile_glob_pattern(pattern, "glob")?),
         None => None,
     };
 
     let meta = tokio::fs::metadata(&search_root).await?;
     let is_dir = meta.is_dir();
+    if !is_dir && !meta.is_file() {
+        let display_root = base_prefix.as_deref().unwrap_or(".");
+        return Err(ToolError::InvalidArgs(format!(
+            "path is not a regular file or directory: {display_root}"
+        )));
+    }
 
     let params = SearchParams {
         root: search_root,
@@ -136,6 +156,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         context: args.context.unwrap_or(0).min(MAX_CONTEXT),
         limit: args.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT),
         files_only: args.files_only,
+        include_hidden: args.include_hidden.unwrap_or(true),
         cancel: ctx.cancel.clone(),
     };
 
@@ -160,6 +181,7 @@ struct SearchParams {
     context: usize,
     limit: usize,
     files_only: bool,
+    include_hidden: bool,
     cancel: CancellationToken,
 }
 
@@ -197,22 +219,6 @@ impl SearchState {
     }
 }
 
-fn compile_glob_filter(pattern: &str) -> Result<GlobMatcher, ToolError> {
-    if pattern.trim().is_empty() {
-        return Err(ToolError::InvalidArgs("glob must not be empty".into()));
-    }
-    let normalized = if pattern.contains('/') {
-        pattern.to_owned()
-    } else {
-        format!("**/{pattern}")
-    };
-    GlobBuilder::new(&normalized)
-        .literal_separator(true)
-        .build()
-        .map(|glob| glob.compile_matcher())
-        .map_err(|err| ToolError::InvalidArgs(format!("invalid glob pattern: {err}")))
-}
-
 fn run_search(params: &SearchParams) -> Result<SearchState, ToolError> {
     let mut state = SearchState::new();
 
@@ -239,7 +245,7 @@ fn run_search(params: &SearchParams) -> Result<SearchState, ToolError> {
         return Ok(state);
     }
 
-    let walker = build_file_walker(&params.root, false).build();
+    let walker = build_file_walker(&params.root, params.include_hidden).build();
     for entry in walker {
         if params.cancel.is_cancelled() {
             break;
@@ -248,6 +254,12 @@ fn run_search(params: &SearchParams) -> Result<SearchState, ToolError> {
             continue;
         };
         if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        if entry
+            .metadata()
+            .is_ok_and(|meta| meta.len() > MAX_WALK_FILE_SIZE)
+        {
             continue;
         }
         let Ok(rel) = entry.path().strip_prefix(&params.root) else {
@@ -287,7 +299,7 @@ fn search_file(
     let mut before_buf: VecDeque<(usize, String)> = VecDeque::with_capacity(params.context);
     let mut last_emitted_line: Option<usize> = None;
     let mut after_remaining = 0usize;
-    let mut file_has_match = false;
+    let mut file_matches = 0usize;
     let mut line_no = 0usize;
 
     loop {
@@ -302,9 +314,9 @@ fn search_file(
         line_no += 1;
 
         let line = decode_line(&raw, line_no == 1);
-        let is_match = params.regex.is_match(&line);
+        let first_match = params.regex.find(&line);
 
-        if is_match {
+        if let Some(matched) = first_match {
             if params.files_only {
                 if state.matched_files >= params.limit {
                     state.truncated = true;
@@ -314,6 +326,11 @@ fn search_file(
                     return Ok(ControlFlow::Break(()));
                 }
                 state.matched_files += 1;
+                return Ok(ControlFlow::Continue(()));
+            }
+
+            if params.is_dir && file_matches >= MAX_MATCHES_PER_FILE {
+                state.truncated = true;
                 return Ok(ControlFlow::Continue(()));
             }
 
@@ -338,7 +355,7 @@ fn search_file(
             }
 
             for (ctx_no, ctx_line) in before_buf.drain(..) {
-                let formatted = format_context_line(display_path, ctx_no, &ctx_line);
+                let formatted = format!("{display_path}-{ctx_no}-{ctx_line}");
                 if state.push_line(&formatted).is_break() {
                     if checkpoint > 0 {
                         state.body.truncate(checkpoint);
@@ -347,7 +364,12 @@ fn search_file(
                 }
             }
 
-            let formatted = format_match_line(display_path, line_no, &line);
+            let formatted = format_match_line(
+                display_path,
+                line_no,
+                &line,
+                (matched.start(), matched.end()),
+            );
             if state.push_line(&formatted).is_break() {
                 if checkpoint > 0 {
                     state.body.truncate(checkpoint);
@@ -356,10 +378,10 @@ fn search_file(
             }
             last_emitted_line = Some(line_no);
             state.matched_lines += 1;
-            if !file_has_match {
-                file_has_match = true;
+            if file_matches == 0 {
                 state.matched_files += 1;
             }
+            file_matches += 1;
             after_remaining = params.context;
         } else if after_remaining > 0 {
             let formatted = format_context_line(display_path, line_no, &line);
@@ -372,7 +394,7 @@ fn search_file(
             if before_buf.len() == params.context {
                 before_buf.pop_front();
             }
-            before_buf.push_back((line_no, line));
+            before_buf.push_back((line_no, truncate_line(&line, None)));
         }
     }
 
@@ -398,35 +420,69 @@ fn sniff_text_prefix(file: &mut File) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
-fn decode_line(raw: &[u8], is_first_line: bool) -> String {
-    let text = String::from_utf8_lossy(raw);
-    let line = text.strip_suffix('\n').unwrap_or(&text);
-    let line = line.strip_suffix('\r').unwrap_or(line);
-    let line = if is_first_line {
-        line.strip_prefix('\u{FEFF}').unwrap_or(line)
+fn decode_line(raw: &[u8], is_first_line: bool) -> Cow<'_, str> {
+    let trimmed = raw.strip_suffix(b"\n").unwrap_or(raw);
+    let trimmed = trimmed.strip_suffix(b"\r").unwrap_or(trimmed);
+    let trimmed = if is_first_line {
+        trimmed
+            .strip_prefix("\u{FEFF}".as_bytes())
+            .unwrap_or(trimmed)
     } else {
-        line
+        trimmed
     };
-    line.to_owned()
+    String::from_utf8_lossy(trimmed)
 }
 
-fn format_match_line(path: &str, line_no: usize, line: &str) -> String {
-    let bounded = truncate_line(line);
+fn format_match_line(path: &str, line_no: usize, line: &str, match_span: (usize, usize)) -> String {
+    let bounded = truncate_line(line, Some(match_span));
     format!("{path}:{line_no}:{bounded}")
 }
 
 fn format_context_line(path: &str, line_no: usize, line: &str) -> String {
-    let bounded = truncate_line(line);
+    let bounded = truncate_line(line, None);
     format!("{path}-{line_no}-{bounded}")
 }
 
-fn truncate_line(line: &str) -> String {
+fn truncate_line(line: &str, match_span: Option<(usize, usize)>) -> String {
     if line.len() <= MAX_LINE_BYTES {
         return line.to_owned();
     }
-    let end = line.floor_char_boundary(MAX_LINE_BYTES);
-    let prefix = &line[..end];
-    format!("{prefix}...")
+
+    let Some((m_start, m_end)) = match_span else {
+        let end = line.floor_char_boundary(MAX_LINE_BYTES);
+        let prefix = &line[..end];
+        return format!("{prefix}...");
+    };
+
+    if m_end <= MAX_LINE_BYTES {
+        let end = line.floor_char_boundary(MAX_LINE_BYTES);
+        let prefix = &line[..end];
+        return format!("{prefix}...");
+    }
+
+    let match_len = m_end.saturating_sub(m_start);
+    let half_pad = MAX_LINE_BYTES.saturating_sub(match_len) / 2;
+    let mut raw_start = m_start.saturating_sub(half_pad);
+    let raw_end = (raw_start + MAX_LINE_BYTES).min(line.len());
+    if raw_end == line.len() {
+        raw_start = line.len().saturating_sub(MAX_LINE_BYTES);
+    }
+
+    let start = line.ceil_char_boundary(raw_start);
+    let end = line.floor_char_boundary(raw_end);
+    let (start, end) = if start < end {
+        (start, end)
+    } else {
+        let fallback_start = line.floor_char_boundary(m_start);
+        let fallback_end =
+            line.floor_char_boundary((fallback_start + MAX_LINE_BYTES).min(line.len()));
+        (fallback_start, fallback_end)
+    };
+
+    let snippet = &line[start..end];
+    let lead = if start > 0 { "..." } else { "" };
+    let tail = if end < line.len() { "..." } else { "" };
+    format!("{lead}{snippet}{tail}")
 }
 
 fn build_grep_output(
@@ -706,19 +762,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn grep_truncates_overlong_matching_lines() {
+    async fn grep_truncates_overlong_matching_lines_around_match() {
         let dir = tempdir().expect("tempdir");
         let filler = "x".repeat(MAX_LINE_BYTES + 64);
-        let long = format!("prefix {filler} needle");
+        let long = format!("prefix {filler} needle suffix");
         fs::write(dir.path().join("long.txt"), format!("{long}\n")).expect("write long.txt");
 
         let ctx = ToolContext::new(dir.path());
         let out = execute(&ctx, json!({ "pattern": "needle" }))
             .await
             .expect("grep long line");
-        assert!(out.content.starts_with("long.txt:1:prefix "));
-        assert!(out.content.ends_with("..."));
+        assert!(out.content.starts_with("long.txt:1:..."));
+        assert!(out.content.contains("needle"), "content={}", out.content);
         assert!(out.content.len() < long.len());
+    }
+
+    #[tokio::test]
+    async fn grep_caps_matches_per_file_only_during_directory_walks() {
+        let dir = tempdir().expect("tempdir");
+        let noisy = (1..=30)
+            .map(|i| format!("hit line {i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(dir.path().join("a_noisy.txt"), format!("{noisy}\n")).expect("write noisy");
+        fs::write(dir.path().join("b_other.txt"), "hit in second file\n").expect("write other");
+
+        let ctx = ToolContext::new(dir.path());
+
+        let walk_out = execute(&ctx, json!({ "pattern": "hit" }))
+            .await
+            .expect("walk grep");
+        let noisy_count = walk_out
+            .content
+            .lines()
+            .filter(|line| line.starts_with("a_noisy.txt:"))
+            .count();
+        assert_eq!(noisy_count, MAX_MATCHES_PER_FILE);
+        assert!(
+            walk_out
+                .content
+                .contains("b_other.txt:1:hit in second file")
+        );
+        assert!(walk_out.content.contains("[Output truncated at "));
+
+        let single_out = execute(&ctx, json!({ "pattern": "hit", "path": "a_noisy.txt" }))
+            .await
+            .expect("single-file grep");
+        assert_eq!(single_out.content.lines().count(), 30);
     }
 
     #[tokio::test]
@@ -728,9 +818,14 @@ mod tests {
 
         let cases = [
             ("empty pattern", json!({ "pattern": "" })),
+            ("multiline pattern", json!({ "pattern": "foo\nbar" })),
             ("invalid regex", json!({ "pattern": "(unclosed" })),
             ("blank path", json!({ "pattern": "ok", "path": "  " })),
             ("blank glob", json!({ "pattern": "ok", "glob": "  " })),
+            (
+                "absolute glob",
+                json!({ "pattern": "ok", "glob": "/tmp/*.rs" }),
+            ),
             ("invalid glob", json!({ "pattern": "ok", "glob": "[bad" })),
             ("zero limit", json!({ "pattern": "ok", "limit": 0 })),
             ("unknown field", json!({ "pattern": "ok", "extra": 1 })),

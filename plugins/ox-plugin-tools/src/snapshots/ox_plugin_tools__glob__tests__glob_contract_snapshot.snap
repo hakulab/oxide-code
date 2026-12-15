@@ -21,12 +21,14 @@ status: ok
 content:
   src/lib.rs
   src/main.rs
+  src/nested/mod.rs
 display:
   summary: *.rs in src
-  preview: 2 files
+  preview: 3 files
   block[0]: text
     src/lib.rs
     src/main.rs
+    src/nested/mod.rs
 
 === truncated ===
 status: ok
