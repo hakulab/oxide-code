@@ -2,71 +2,64 @@
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 
 use super::tools::{inject_pinned_skills, preloaded_skills};
 use super::{
-    Agent, AgentConfig, AgentEvent, AgentRuntime, CompactionConfirmContext, LoopState, RunContext,
-    SystemPromptRefresher, append_system_context,
+    Agent, AgentConfig, AgentEvent, AgentRuntime, LoopState, SystemPromptRefresher,
+    append_system_context, is_cancelled,
 };
 use crate::compaction::{
     CompactRequest, CompactionError, CompactionOutcome, CompactionTrigger,
     MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS, attach_archive_pointer, compact_messages,
     find_cut_point, prune_deferred_tools,
 };
-use crate::config::CompactionMode;
 use crate::hooks::{HookInput, HookOutcome, HookRunner};
 use crate::message::Message;
 use crate::plugin::PluginManager;
 use crate::session::{SessionError, SessionStore};
 
-/// Minimum number of model turns required between automatic compaction attempts.
-pub const DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS: usize = 3;
+const MAX_RETRY_BACKOFF_SHIFT: u32 = 2;
 
-/// Per-run loop guard preventing repeated automatic compaction attempts when cooldown has not
-/// elapsed, usage remains above threshold after compaction, or compaction is locked for the run.
+/// Per-run high-water circuit breaker preventing repeated automatic compaction attempts when usage
+/// remains at or above the threshold after compaction or after exhausted retry attempts.
 #[derive(Debug, Default)]
 pub(super) struct AutoCompactionGuard {
-    last_attempt_turn: Option<usize>,
     awaiting_post_compaction_usage: bool,
     high_water_locked: bool,
-    locked_for_run: bool,
 }
 
 impl AutoCompactionGuard {
-    pub(super) fn can_attempt(&self, current_turn: usize) -> bool {
-        if self.locked_for_run || self.high_water_locked {
-            return false;
-        }
-        if let Some(last_turn) = self.last_attempt_turn
-            && current_turn.saturating_sub(last_turn) < DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS
-        {
-            return false;
-        }
-        true
+    pub(super) const fn can_attempt(&self) -> bool {
+        !self.high_water_locked
     }
 
-    pub(super) const fn record_compacted(&mut self, current_turn: usize) {
-        self.last_attempt_turn = Some(current_turn);
+    pub(super) const fn record_compacted(&mut self) {
         self.awaiting_post_compaction_usage = true;
     }
 
-    pub(super) const fn record_failed(&mut self, current_turn: usize) {
-        self.last_attempt_turn = Some(current_turn);
+    pub(super) const fn trip_high_water(&mut self) {
+        self.awaiting_post_compaction_usage = false;
+        self.high_water_locked = true;
     }
 
-    pub(super) const fn lock_for_run(&mut self) {
-        self.locked_for_run = true;
-    }
-
-    pub(super) const fn observe_turn_usage(&mut self, context_fill: u64, threshold: u64) {
+    /// Updates breaker state from the latest turn's `context_fill` against `threshold`.
+    ///
+    /// Returns `true` when post-compaction usage stayed at or above `threshold` and just tripped
+    /// the high-water breaker.
+    pub(super) const fn observe_turn_usage(&mut self, context_fill: u64, threshold: u64) -> bool {
         if context_fill < threshold {
             self.awaiting_post_compaction_usage = false;
             self.high_water_locked = false;
+            false
         } else if self.awaiting_post_compaction_usage {
             self.awaiting_post_compaction_usage = false;
             self.high_water_locked = true;
+            true
+        } else {
+            false
         }
     }
 }
@@ -121,7 +114,7 @@ impl Agent {
 
 impl LoopState {
     pub(super) async fn maybe_auto_compact(&mut self, cancel: Option<&CancellationToken>) {
-        if !self.config.compaction.auto_compaction_enabled() {
+        if !self.config.compaction.enabled {
             return;
         }
         let Some(context_window) = self.config.context_window else {
@@ -131,14 +124,12 @@ impl LoopState {
         if self.last_context_fill < threshold_tokens {
             return;
         }
-        if !self.auto_compaction_guard.can_attempt(self.turns) {
+        if !self.auto_compaction_guard.can_attempt() {
             return;
         }
-
-        let Some(cut) = find_cut_point(&self.messages, self.config.compaction.keep_recent_tokens)
-        else {
+        if find_cut_point(&self.messages, self.config.compaction.keep_recent_tokens).is_none() {
             return;
-        };
+        }
         if self
             .ctx
             .runtime
@@ -148,49 +139,68 @@ impl LoopState {
             .is_none()
         {
             tracing::warn!("automatic compaction skipped: no compaction plugin available");
-            self.auto_compaction_guard.lock_for_run();
+            self.auto_compaction_guard.trip_high_water();
             return;
         }
 
-        if self.config.compaction.effective_mode() == CompactionMode::Confirm {
-            let confirm_ctx = CompactionConfirmContext {
-                context_tokens: self.last_context_fill,
-                context_window,
-                threshold_tokens,
-                messages_to_compact: cut,
-                total_messages: self.messages.len(),
-            };
-            if !confirm_auto_compaction(
-                &self.ctx,
-                &confirm_ctx,
-                &mut self.auto_compaction_guard,
+        let max_attempts = self.config.compaction.effective_max_attempts();
+        for attempt in 1..=max_attempts {
+            if is_cancelled(cancel) {
+                return;
+            }
+
+            _ = self.ctx.tx.send(AgentEvent::Compacting {
+                attempt,
+                max_attempts,
+            });
+
+            let Some(result) = run_compaction_cancellable(
+                &self.ctx.runtime,
+                &self.config,
+                &self.messages,
+                CompactionTrigger::Auto,
+                None,
                 cancel,
             )
             .await
-            {
+            else {
                 return;
-            }
-        }
+            };
 
-        match run_compaction(
-            &self.ctx.runtime,
-            &self.config,
-            &self.messages,
-            CompactionTrigger::Auto,
-            None,
-        )
-        .await
-        {
-            Ok((next_messages, outcome)) => self.apply_auto_compaction(next_messages, outcome),
+            match result {
+                Ok((next_messages, outcome)) => {
+                    self.apply_auto_compaction(next_messages, outcome);
+                    return;
+                }
 
-            Err(CompactionError::NothingToCompact) => {}
+                Err(CompactionError::NothingToCompact) => return,
 
-            Err(err) => {
-                self.auto_compaction_guard.record_failed(self.turns);
-                tracing::warn!(
-                    error = %err,
-                    "auto-compaction failed, continuing without compacting"
-                );
+                Err(err) => {
+                    if attempt < max_attempts {
+                        let delay = retry_backoff_delay(attempt);
+                        tracing::warn!(
+                            attempt,
+                            max_attempts,
+                            delay_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                            error = %err,
+                            "auto-compaction attempt failed, retrying after backoff"
+                        );
+                        if !sleep_cancellable(delay, cancel).await {
+                            return;
+                        }
+                    } else {
+                        self.auto_compaction_guard.trip_high_water();
+                        tracing::warn!(
+                            attempts = max_attempts,
+                            error = %err,
+                            "auto-compaction failed after exhausting attempts, continuing without compacting"
+                        );
+                        _ = self.ctx.tx.send(AgentEvent::CompactionFailed {
+                            error: err.to_string(),
+                            attempts: max_attempts,
+                        });
+                    }
+                }
             }
         }
     }
@@ -224,7 +234,7 @@ impl LoopState {
             append_system_context(&mut self.config.system, session_ctx);
         }
         self.last_context_fill = 0;
-        self.auto_compaction_guard.record_compacted(self.turns);
+        self.auto_compaction_guard.record_compacted();
         _ = self.ctx.tx.send(AgentEvent::Compacted {
             before_messages: outcome.before_messages,
             after_messages: outcome.after_messages,
@@ -234,30 +244,39 @@ impl LoopState {
     }
 }
 
-async fn confirm_auto_compaction(
-    ctx: &RunContext,
-    confirm_ctx: &CompactionConfirmContext,
-    guard: &mut AutoCompactionGuard,
-    cancel: Option<&CancellationToken>,
-) -> bool {
-    let Some(handler) = &ctx.runtime.compaction_confirm_handler else {
-        tracing::warn!(
-            "auto-compaction confirmation required but no handler is attached, skipping"
-        );
-        guard.lock_for_run();
-        return false;
-    };
-    let confirmed = match cancel {
-        Some(token) => tokio::select! {
-            () = token.cancelled() => return false,
-            approved = handler.confirm(confirm_ctx) => approved,
-        },
-        None => handler.confirm(confirm_ctx).await,
-    };
-    if !confirmed {
-        guard.lock_for_run();
+fn retry_backoff_delay(attempt: u32) -> Duration {
+    let shift = attempt.saturating_sub(1).min(MAX_RETRY_BACKOFF_SHIFT);
+    Duration::from_secs(1u64 << shift)
+}
+
+async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
+    if let Some(token) = cancel {
+        tokio::select! {
+            () = token.cancelled() => false,
+            () = tokio::time::sleep(delay) => true,
+        }
+    } else {
+        tokio::time::sleep(delay).await;
+        true
     }
-    confirmed
+}
+
+async fn run_compaction_cancellable(
+    runtime: &AgentRuntime,
+    config: &AgentConfig,
+    messages: &[Message],
+    trigger: CompactionTrigger,
+    focus: Option<&str>,
+    cancel: Option<&CancellationToken>,
+) -> Option<Result<(Vec<Message>, CompactionOutcome), CompactionError>> {
+    if let Some(token) = cancel {
+        tokio::select! {
+            () = token.cancelled() => None,
+            result = run_compaction(runtime, config, messages, trigger, focus) => Some(result),
+        }
+    } else {
+        Some(run_compaction(runtime, config, messages, trigger, focus).await)
+    }
 }
 
 async fn run_compaction(

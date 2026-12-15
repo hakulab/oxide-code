@@ -7,7 +7,7 @@ Conversation compaction shrinks older turns into a structured `<compaction-summa
 
 Each compaction pass runs through these steps:
 
-1. Trigger automatically when context usage crosses the threshold (subject to `[compaction].mode`, cooldown, and loop guards), or manually via `/compact`.
+1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
 4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`).
@@ -24,16 +24,14 @@ Compaction runs either automatically or on demand:
   min(window * auto_compact_pct / 100, window - reserve_tokens)
   ```
 
-  Automatic behavior is governed by `[compaction].mode`:
+  When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 
-  - `auto` (default): Compacts automatically when usage reaches the threshold.
-  - `confirm`: Verifies a valid cut point and available compaction plugin, then prompts for confirmation before compacting. In interactive TUI sessions, this opens a confirmation overlay defaulting to `No`. Declining skips automatic compaction for the remainder of the current run. When no confirmation handler is attached (for example, headless runs), automatic compaction logs a warning and skips for the run.
-  - `manual`: Disables automatic compaction so compaction runs only when requested explicitly (such as `/compact`). Setting `enabled = false` is equivalent to `mode = "manual"`.
+  During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable short backoff (`1s`, `2s`, capped) while reporting progress in the TUI working spinner (`Compacting context...`, then `Compacting context (attempt N/M)...`).
 
-  To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run loop guard:
+  To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
 
-  - **Cooldown**: Automatic compaction waits at least `3` turns (`DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS`) between attempts.
-  - **High-water lock**: If the turn immediately following automatic compaction still reports usage at or above the threshold, further automatic compaction attempts pause until usage drops below the threshold.
+  - **Exhausted retries**: If all configured attempts fail, `ox` emits an error notice (in the TUI transcript or on `stderr` in `ox run`) and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
+  - **High-water post-compaction usage**: If the turn immediately following automatic compaction still reports usage at or above the threshold, `ox` emits a warning noting fixed prompt or tool overhead or a low threshold and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
 
 - **Manual**: Run `/compact [focus]` in the TUI at any time. Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
 
@@ -78,7 +76,7 @@ Critical session state is reconstructed deterministically alongside the model-ge
 - Optional user focus and `PreCompact` hook guidance.
 - The formatted `<active-skills>` and `<subagent-outputs>` blocks.
 
-Before persisting or inserting the returned summary into active history, `ox-core` ensures the `<compaction-summary>` framing is present and deterministically inserts any missing `<active-skills>` or `<subagent-outputs>` block before `</compaction-summary>`.
+Before persisting or inserting the returned summary into active history, `ox-core` ensures the `<compaction-summary>` framing is present and keeps the plugin's returned summary body intact. Each compaction plugin (such as `ox-plugin-compaction`) owns how it preserves or summarizes the forwarded `<active-skills>` and `<subagent-outputs>` blocks.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 

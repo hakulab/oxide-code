@@ -97,6 +97,13 @@ pub enum AppStatus {
     Streaming,
     /// Executing a tool call.
     RunningTool(String),
+    /// Automatically compacting conversation history.
+    Compacting {
+        /// One-based attempt number (`1..=max_attempts`).
+        attempt: u32,
+        /// Maximum number of attempts configured for automatic compaction.
+        max_attempts: u32,
+    },
 }
 
 /// Execution state of an active subagent shown in the live status strip.
@@ -387,7 +394,6 @@ pub(super) enum OverlayKind {
     SideQuestion,
     SideChatList { session_ids: Vec<String> },
     PermissionConfirm,
-    CompactionConfirm,
 }
 
 /// Active inline overlay paired with its completion handler metadata.

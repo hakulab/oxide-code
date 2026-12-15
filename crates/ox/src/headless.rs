@@ -286,6 +286,22 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
                 Ok(())
             }
 
+            AgentEvent::CompactionFailed { error, attempts } => {
+                self.ensure_newline()?;
+                let unit = if attempts == 1 { "attempt" } else { "attempts" };
+                writeln!(
+                    self.stderr,
+                    "[compaction:error] automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting; automatic compaction is paused until context usage drops below the threshold."
+                )?;
+                Ok(())
+            }
+
+            AgentEvent::CompactionWarning(warning) => {
+                self.ensure_newline()?;
+                writeln!(self.stderr, "[compaction:warning] {warning}")?;
+                Ok(())
+            }
+
             AgentEvent::Done {
                 reason,
                 turns,
@@ -319,7 +335,9 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
                 Ok(())
             }
 
-            AgentEvent::ThinkingDelta(_) | AgentEvent::TurnUsage(_) => Ok(()),
+            AgentEvent::ThinkingDelta(_)
+            | AgentEvent::TurnUsage(_)
+            | AgentEvent::Compacting { .. } => Ok(()),
         }
     }
 
@@ -722,11 +740,20 @@ mod tests {
     async fn render_agent_stream_reports_compaction_to_stderr() {
         let events = vec![
             AgentEvent::TextDelta("before".into()),
+            AgentEvent::Compacting {
+                attempt: 1,
+                max_attempts: 3,
+            },
             AgentEvent::Compacted {
                 before_messages: 8,
                 after_messages: 3,
                 summary_chars: 180,
                 trigger: CompactionTrigger::Auto,
+            },
+            AgentEvent::CompactionWarning("Post-compaction usage stayed high.".into()),
+            AgentEvent::CompactionFailed {
+                error: "timeout".into(),
+                attempts: 3,
             },
             AgentEvent::TextDelta("after".into()),
             AgentEvent::Done {
@@ -747,6 +774,8 @@ mod tests {
         after
         === stderr ===
         [compacted] (auto) 8 -> 3 messages (180 chars summary)
+        [compaction:warning] Post-compaction usage stayed high.
+        [compaction:error] automatic compaction failed after 3 attempts: timeout. Continuing without compacting; automatic compaction is paused until context usage drops below the threshold.
         ");
     }
 

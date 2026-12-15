@@ -409,7 +409,10 @@ where
 
             AgentEvent::TurnUsage(_)
             | AgentEvent::SteeringInjected { .. }
+            | AgentEvent::Compacting { .. }
             | AgentEvent::Compacted { .. }
+            | AgentEvent::CompactionFailed { .. }
+            | AgentEvent::CompactionWarning(_)
             | AgentEvent::Done { .. }
             | AgentEvent::Error(_) => Ok(()),
         }

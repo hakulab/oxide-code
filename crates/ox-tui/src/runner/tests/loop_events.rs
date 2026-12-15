@@ -1404,29 +1404,19 @@ async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
 }
 
 #[test]
-fn sync_agent_context_metadata_respects_compaction_mode() {
+fn sync_agent_context_metadata_respects_compaction_enabled() {
     use ox_core::agent::AgentConfig;
-    use ox_core::config::CompactionMode;
     use ox_core::test_support::TEST_MODEL;
 
     let cases = [
-        ("auto", true, CompactionMode::Auto, Some(80), Some(80_000)),
-        (
-            "confirm",
-            true,
-            CompactionMode::Confirm,
-            Some(80),
-            Some(80_000),
-        ),
-        ("manual", true, CompactionMode::Manual, None, None),
-        ("disabled", false, CompactionMode::Auto, None, None),
+        ("enabled", true, Some(80), Some(80_000)),
+        ("disabled", false, None, None),
     ];
 
-    for (label, enabled, mode, expected_pct, expected_tokens) in cases {
+    for (label, enabled, expected_pct, expected_tokens) in cases {
         let mut cfg = AgentConfig::new(TEST_MODEL);
         cfg.context_window = Some(100_000);
         cfg.compaction.enabled = enabled;
-        cfg.compaction.mode = mode;
         cfg.compaction.auto_compact_pct = 80;
         cfg.compaction.reserve_tokens = 10_000;
 
@@ -1445,83 +1435,6 @@ fn sync_agent_context_metadata_respects_compaction_mode() {
             "case `{label}`"
         );
     }
-}
-
-#[tokio::test]
-async fn run_loop_handles_compaction_confirm_receiver_and_cancels_on_exit() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use ox_core::agent::{CompactionConfirmContext, CompactionConfirmHandler as _};
-
-    use crate::compaction::compaction_confirm_channel;
-
-    let (handler, compaction_rx) = compaction_confirm_channel();
-    let mut app = test_app().with_compaction_confirm_receiver(compaction_rx);
-    let ctx = CompactionConfirmContext {
-        context_tokens: 85_000,
-        context_window: 100_000,
-        threshold_tokens: 80_000,
-        messages_to_compact: 10,
-        total_messages: 14,
-    };
-
-    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
-    let tx_render = std::sync::Mutex::new(Some(tx.clone()));
-    let stage = Arc::new(AtomicUsize::new(0));
-    let stage_render = Arc::clone(&stage);
-    let h2 = Arc::clone(&handler);
-    let c2 = ctx.clone();
-    let second_task = Arc::new(std::sync::Mutex::new(None));
-    let second_task_render = Arc::clone(&second_task);
-
-    let backend = QuitOnRenderBackend::close_on_render(80, 16, tx, move |text| {
-        if !text.contains("Compact Context?") {
-            return false;
-        }
-        match stage_render.load(Ordering::SeqCst) {
-            0 => {
-                stage_render.store(1, Ordering::SeqCst);
-                if let Some(sender) = tx_render.lock().expect("lock sender").take() {
-                    _ = sender.send(Ok(Event::Key(key('y'))));
-                }
-                let handler = Arc::clone(&h2);
-                let ctx = c2.clone();
-                let handle = tokio::spawn(async move { handler.confirm(&ctx).await });
-                *second_task_render.lock().expect("lock second task") = Some(handle);
-                false
-            }
-            1 => {
-                stage_render.store(2, Ordering::SeqCst);
-                true
-            }
-            _ => false,
-        }
-    });
-    let mut terminal = Terminal::new(backend).expect("create test terminal");
-
-    let h1 = Arc::clone(&handler);
-    let c1 = ctx.clone();
-    let first_task = tokio::spawn(async move { h1.confirm(&c1).await });
-
-    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
-    tokio::time::timeout(
-        RUN_LOOP_TEST_TIMEOUT,
-        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
-    )
-    .await
-    .expect("run_loop should exit once second confirm renders")
-    .expect("run_loop should succeed");
-
-    assert!(first_task.await.expect("join first confirm"));
-    let second_handle = second_task
-        .lock()
-        .expect("lock second task")
-        .take()
-        .expect("second confirm should have been spawned");
-    assert!(
-        !second_handle.await.expect("join second confirm"),
-        "pending compaction confirm must be declined when run_loop exits"
-    );
 }
 
 #[tokio::test]

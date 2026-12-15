@@ -337,7 +337,7 @@ Response:
 }
 ```
 
-If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it, and deterministically inserts any missing `<active-skills>` or `<subagent-outputs>` block before `</compaction-summary>`.
+If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it, leaving preservation or summarization of `active_skills` and `subagent_outputs` to the plugin.
 
 ## Host Callbacks
 

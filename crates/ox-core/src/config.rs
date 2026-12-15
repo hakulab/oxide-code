@@ -15,7 +15,7 @@ use crate::hooks::HookConfig;
 use crate::plugin::PluginConfig;
 
 pub use compaction::{
-    CompactionConfig, CompactionMode, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS,
+    CompactionConfig, DEFAULT_AUTO_COMPACT_PCT, DEFAULT_KEEP_RECENT_TOKENS, DEFAULT_MAX_ATTEMPTS,
     DEFAULT_RESERVE_TOKENS,
 };
 pub use loader::{LoadedConfig, PackageManifest, PackageRoot};
@@ -277,9 +277,6 @@ impl Config {
         if overlay.compaction.enabled != default_compaction.enabled {
             self.compaction.enabled = overlay.compaction.enabled;
         }
-        if overlay.compaction.mode != default_compaction.mode {
-            self.compaction.mode = overlay.compaction.mode;
-        }
         if overlay.compaction.auto_compact_pct != default_compaction.auto_compact_pct {
             self.compaction.auto_compact_pct = overlay.compaction.auto_compact_pct;
         }
@@ -288,6 +285,9 @@ impl Config {
         }
         if overlay.compaction.keep_recent_tokens != default_compaction.keep_recent_tokens {
             self.compaction.keep_recent_tokens = overlay.compaction.keep_recent_tokens;
+        }
+        if overlay.compaction.max_attempts != default_compaction.max_attempts {
+            self.compaction.max_attempts = overlay.compaction.max_attempts;
         }
         if overlay.compaction.prompt.is_some() {
             self.compaction.prompt = overlay.compaction.prompt;
