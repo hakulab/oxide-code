@@ -170,9 +170,15 @@ While mouse capture is enabled (see [`[tui.input.mouse]`][tui-input-mouse]), mou
 
 To select and copy text natively with your terminal emulator while mouse capture is active, hold `Shift` (or `Option` on macOS terminals) while dragging.
 
+## Notices and Startup
+
+A single-row notice bar renders below the input box whenever transient or persistent status pills are active and collapses to zero height when empty. It surfaces double-press quit confirmation, clipboard feedback, background plugin startup and reload spinners, automatic plugin restarts, unavailable plugins, and degraded or failed child services reported in plugin manifests. Clicking the notice pill opens the `/plugin` status overlay.
+
+Interactive TUI sessions enter immediately while configured plugins load concurrently in the background with a spinning `Loading plugins...` notice. Prompts submitted before startup finishes queue automatically and dispatch once plugins are ready, and pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft into an empty composer.
+
 ## Inline Overlays
 
-Interactive confirmations, pickers, and the command palette render inline between the transcript and the composer so the active conversation remains visible.
+Interactive confirmations, pickers, the command palette, and the `/plugin` status overlay render inline between the transcript and the composer so the active conversation remains visible. Running bare `/plugin` (or clicking the notice bar) opens a live scrollable panel listing every active, restarting, and unavailable plugin, indented child services, and `statusline` health, with `r` triggering a non-blocking reload in place.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

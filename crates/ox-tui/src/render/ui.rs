@@ -306,7 +306,7 @@ fn render_main_layout(
 
     let overlay_height = app
         .overlay()
-        .map(|overlay| overlay::overlay_height(overlay, ctx, root_area.height, ascii));
+        .map(|overlay| overlay::overlay_height(app, overlay, ctx, root_area.height, ascii));
     let pending_steering = app.pending_steering();
     let pending_steering_rows = pending_steering_height(&pending_steering);
 
@@ -350,6 +350,7 @@ fn render_main_layout(
             ResolvedSlot::Overlay => {
                 if let Some(overlay) = app.overlay() {
                     overlay::render_overlay(
+                        app,
                         overlay,
                         ctx,
                         overlay::OverlayChrome {

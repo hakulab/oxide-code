@@ -243,3 +243,37 @@ async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
         PermissionDecision::Deny
     );
 }
+
+#[test]
+fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
+    let mut app = test_app();
+
+    type_text(&mut app, "/plugin");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+
+    assert_eq!(app.handle_key(key('r')), Some(AppAction::ReloadPlugins));
+    assert!(
+        matches!(app.overlay(), Some(Overlay::PluginStatus { .. })),
+        "pressing r should keep the plugin status overlay open so reload progress updates live"
+    );
+    assert_eq!(
+        app.last_overlay_outcome(),
+        Some(&OverlayOutcome::ReloadPlugins)
+    );
+
+    assert_eq!(app.handle_key(key('q')), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
+
+    app.open_plugin_status_overlay();
+    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+    app.submit_user_message("busy".into(), Vec::new());
+    assert_eq!(app.handle_key(key('r')), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("Cannot reload plugins while the agent is busy.")
+    ));
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+}

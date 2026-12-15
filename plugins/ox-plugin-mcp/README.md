@@ -155,7 +155,7 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
   1. Connects to configured MCP servers in parallel, completing the MCP `initialize` / `notifications/initialized` handshake and calling `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts] within each server's `startup_timeout_ms` budget.
   2. Isolates per-server connection, discovery, and timeout failures by logging a structured warning and marking that server unavailable while keeping all healthy servers active. Only invalid configuration fails `initialize`.
   3. Marks discovered tools according to each server's effective `defer_tools` setting (default `true`).
-  4. Builds the `mcp_tools` prompt section for deferred tools and returns the aggregated `PluginManifest`.
+  4. Builds the `mcp_tools` prompt section for deferred tools, populates `services` with each server's `ready` or `failed` status, and returns the aggregated `PluginManifest`.
 
 - **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
 

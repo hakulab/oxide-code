@@ -382,7 +382,7 @@ impl App {
                         Overlay::Select { .. } | Overlay::Palette { .. } => {
                             active.overlay.move_selection(if up { -1 } else { 1 });
                         }
-                        Overlay::Info { .. } => {
+                        Overlay::Info { .. } | Overlay::PluginStatus { .. } => {
                             let step = self.tui_config.input.mouse.scroll_lines;
                             active.overlay.scroll_info(step, up);
                         }
@@ -522,6 +522,10 @@ impl App {
                 match hit {
                     Some(HitTarget::TaskChip(idx)) => {
                         _ = self.open_task_preview(idx);
+                    }
+                    Some(HitTarget::NoticeBar) => {
+                        self.unfocus_task_strip();
+                        self.open_plugin_status_overlay();
                     }
                     Some(HitTarget::TranscriptToggleExpand) => {
                         self.unfocus_task_strip();
