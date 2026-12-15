@@ -1090,6 +1090,7 @@ async fn mock_command_plugin(
         attachment_converters: Vec::new(),
         hints: Vec::new(),
         compaction: false,
+        services: Vec::new(),
     };
     tokio::spawn(async move {
         let mut reader = BufReader::new(server_read);

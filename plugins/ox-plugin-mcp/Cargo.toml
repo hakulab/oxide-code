@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
+futures-util.workspace = true
 indoc.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
@@ -27,6 +28,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["io-std", "net"] }
 tokio-util.workspace = true
 toml.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 ox-core.workspace = true

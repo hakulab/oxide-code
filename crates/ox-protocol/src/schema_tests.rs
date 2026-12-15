@@ -16,11 +16,11 @@ use crate::plugin::{
     InitializeParams, InputModality, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
     PermissionDecision, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
     PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
-    PluginHookSubscription, PluginManifest, PromptSection, PromptSectionsParams,
-    PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
-    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
-    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    PluginHookSubscription, PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection,
+    PromptSectionsParams, PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch,
+    ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams,
+    TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
@@ -103,6 +103,7 @@ fn negotiate_protocol_handles_explicit_supported_legacy_and_mismatches() {
         attachment_converters: Vec::new(),
         hints: Vec::new(),
         compaction: false,
+        services: Vec::new(),
     };
 
     let explicit_ok = base_manifest(Some(1), vec![1, 2]);
@@ -175,6 +176,10 @@ fn plugin_wire_types_tolerate_unknown_fields() {
     assert_tolerates_unknown::<PluginManifest>(
         "PluginManifest",
         json!({ "name": "demo", "version": "0.1.0" }),
+    );
+    assert_tolerates_unknown::<PluginServiceStatus>(
+        "PluginServiceStatus",
+        json!({ "name": "srv", "state": "ready" }),
     );
     assert_tolerates_unknown::<ToolDefinition>(
         "ToolDefinition",
@@ -469,6 +474,8 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<PluginHookResult>(&mut schemas, "PluginHookResult");
     insert_schema::<PluginHookSubscription>(&mut schemas, "PluginHookSubscription");
     insert_schema::<PluginManifest>(&mut schemas, "PluginManifest");
+    insert_schema::<PluginServiceState>(&mut schemas, "PluginServiceState");
+    insert_schema::<PluginServiceStatus>(&mut schemas, "PluginServiceStatus");
     insert_schema::<PromptSection>(&mut schemas, "PromptSection");
     insert_schema::<PromptSectionsParams>(&mut schemas, "PromptSectionsParams");
     insert_schema::<PromptSectionsResult>(&mut schemas, "PromptSectionsResult");

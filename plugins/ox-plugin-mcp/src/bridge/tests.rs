@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use indoc::indoc;
 use serde_json::{Value, json};
@@ -12,7 +13,7 @@ use wiremock::MockServer;
 use super::server::serve_with_ready;
 use super::{McpBridge, serve};
 use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
-use crate::protocol::{PluginManifest, RpcRequest};
+use crate::protocol::{PluginManifest, PluginServiceState, RpcRequest};
 use crate::test_support::MockMcpServerBuilder;
 
 #[tokio::test]
@@ -39,6 +40,7 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools,
         })
     };
@@ -101,6 +103,7 @@ async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }),
     );
@@ -155,6 +158,7 @@ async fn initialize_merges_inline_params_config_servers() {
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }),
     );
@@ -238,17 +242,18 @@ async fn initialize_rejects_invalid_inline_config() {
 }
 
 #[tokio::test]
-async fn initialize_failure_returns_internal_error_and_cleans_up_partial_clients() {
+async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
     let mut servers = BTreeMap::new();
     servers.insert(
         "a_good".to_owned(),
         McpServerConfig::Stdio(StdioServerConfig {
-            command: CommandSpec::List(mock_mcp_command("empty")),
+            command: CommandSpec::List(mock_mcp_command("echo")),
             args: Vec::new(),
             env: BTreeMap::new(),
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }),
     );
@@ -261,6 +266,7 @@ async fn initialize_failure_returns_internal_error_and_cleans_up_partial_clients
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }),
     );
@@ -273,11 +279,118 @@ async fn initialize_failure_returns_internal_error_and_cleans_up_partial_clients
         .handle_request(RpcRequest::new(1, "initialize", json!({})))
         .await;
     assert!(!should_exit);
-    let err = resp.expect("response").error.expect("error");
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    let tool_names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tool_names, vec!["a_good__echo"]);
+    assert_eq!(manifest.services.len(), 2);
+    assert_eq!(manifest.services[0].name, "a_good");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+    assert_eq!(manifest.services[0].summary.as_deref(), Some("1 tool"));
+    assert_eq!(manifest.services[0].error, None);
+    assert_eq!(manifest.services[1].name, "b_bad");
+    assert_eq!(manifest.services[1].state, PluginServiceState::Failed);
+    assert_eq!(manifest.services[1].summary, None);
+    assert!(
+        manifest.services[1]
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("b_bad"))
+    );
+    assert!(bridge.initialized);
+    assert!(bridge.clients.contains_key("a_good"));
+    assert!(bridge.failed_servers.contains_key("b_bad"));
+
+    let (call_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            "tool/call",
+            json!({ "name": "a_good__echo", "arguments": {} }),
+        ))
+        .await;
+    assert_eq!(
+        call_resp.expect("response").result.expect("result")["content"],
+        json!("stdio-ok")
+    );
+
+    let (failed_call_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            3,
+            "tool/call",
+            json!({ "name": "b_bad__ping", "arguments": {} }),
+        ))
+        .await;
+    let err = failed_call_resp.expect("response").error.expect("error");
     assert_eq!(err.code, ox_jsonrpc::INTERNAL_ERROR);
     assert!(err.message.contains("b_bad"));
-    assert!(!bridge.initialized);
-    assert!(bridge.clients.is_empty());
+    assert!(err.message.contains("unavailable"));
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_timeout() {
+    let mut servers = BTreeMap::new();
+    for name in ["slow_a", "slow_b"] {
+        servers.insert(
+            name.to_owned(),
+            McpServerConfig::Stdio(StdioServerConfig {
+                command: CommandSpec::List(vec!["sh".into(), "-c".into(), "sleep 5".into()]),
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                env_files: BTreeMap::new(),
+                clear_proxy: false,
+                timeout_ms: Some(30_000),
+                startup_timeout_ms: Some(250),
+                defer_tools: None,
+            }),
+        );
+    }
+    servers.insert(
+        "healthy".to_owned(),
+        McpServerConfig::Stdio(StdioServerConfig {
+            command: CommandSpec::List(mock_mcp_command("echo")),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            env_files: BTreeMap::new(),
+            clear_proxy: false,
+            timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
+            defer_tools: None,
+        }),
+    );
+
+    let mut bridge = McpBridge::new(McpConfig {
+        servers,
+        ..McpConfig::default()
+    });
+    let started = Instant::now();
+    let (resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let elapsed = started.elapsed();
+
+    let manifest: PluginManifest =
+        serde_json::from_value(resp.expect("response").result.expect("manifest"))
+            .expect("deserialize manifest");
+    let tool_names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(tool_names, vec!["healthy__echo"]);
+    assert_eq!(manifest.services.len(), 3);
+    assert_eq!(manifest.services[0].name, "healthy");
+    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+    assert_eq!(manifest.services[1].name, "slow_a");
+    assert_eq!(manifest.services[1].state, PluginServiceState::Failed);
+    assert_eq!(manifest.services[2].name, "slow_b");
+    assert_eq!(manifest.services[2].state, PluginServiceState::Failed);
+    assert!(bridge.failed_servers.contains_key("slow_a"));
+    assert!(bridge.failed_servers.contains_key("slow_b"));
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "expected parallel startup timeouts to finish quickly, took {elapsed:?}"
+    );
+
+    bridge.shutdown().await;
 }
 
 #[tokio::test]
@@ -366,6 +479,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }),
     );

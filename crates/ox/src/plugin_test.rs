@@ -1512,6 +1512,7 @@ mod tests {
             attachment_converters: Vec::new(),
             hints: Vec::new(),
             compaction: false,
+            services: Vec::new(),
         }
     }
 }

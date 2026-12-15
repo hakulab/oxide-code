@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use clap::Parser;
 use ox_plugin_mcp::{McpConfig, serve};
+use tracing_subscriber::EnvFilter;
 
 /// CLI arguments for `ox-plugin-mcp`.
 #[derive(Debug, Parser)]
@@ -33,6 +34,7 @@ struct Cli {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    init_tracing();
     let cli = Cli::parse();
     let mut config = match cli.config {
         Some(path) => McpConfig::from_file(&path)?,
@@ -47,4 +49,14 @@ async fn main() -> Result<()> {
 
     serve(tokio::io::stdin(), tokio::io::stdout(), config, cli.listen).await?;
     Ok(())
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .without_time()
+        .try_init();
 }

@@ -90,6 +90,7 @@ pub(crate) async fn mock_plugin(name: &str, commands: Vec<PluginCommand>) -> Arc
         attachment_converters: Vec::new(),
         hints: Vec::new(),
         compaction: false,
+        services: Vec::new(),
     };
     Arc::new(
         ScriptedPlugin::new(manifest)

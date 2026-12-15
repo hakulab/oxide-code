@@ -2340,6 +2340,49 @@
         "required": ["event"],
         "type": "object"
       },
+      "PluginServiceState": {
+        "description": "Health state of a managed sub-service reported by a plugin in its [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "ready",
+            "description": "Service initialized and is serving requests normally.",
+            "type": "string"
+          },
+          {
+            "const": "degraded",
+            "description": "Service is partially available or operating with warnings.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Service failed to initialize or is unavailable.",
+            "type": "string"
+          }
+        ]
+      },
+      "PluginServiceStatus": {
+        "description": "Status entry for a single sub-service managed by a plugin (for example an MCP server).",
+        "properties": {
+          "error": {
+            "description": "Optional failure or degradation detail.",
+            "type": ["string", "null"]
+          },
+          "name": {
+            "description": "Stable service identifier within the plugin.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/$defs/PluginServiceState",
+            "description": "Current health state of the service."
+          },
+          "summary": {
+            "description": "Optional concise summary (for example `\"5 tools\"`).",
+            "type": ["string", "null"]
+          }
+        },
+        "required": ["name", "state"],
+        "type": "object"
+      },
       "PromptSection": {
         "description": "A single named section within a system prompt.",
         "properties": {
@@ -2443,6 +2486,13 @@
         "minimum": 0,
         "type": ["integer", "null"]
       },
+      "services": {
+        "description": "Status of sub-services managed by this plugin (for example upstream MCP servers).",
+        "items": {
+          "$ref": "#/$defs/PluginServiceStatus"
+        },
+        "type": "array"
+      },
       "supported_protocol_versions": {
         "description": "All protocol versions supported by the plugin, when not pinning a single version.",
         "items": {
@@ -2467,6 +2517,75 @@
     },
     "required": ["name", "version"],
     "title": "PluginManifest",
+    "type": "object"
+  },
+  "PluginServiceState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Health state of a managed sub-service reported by a plugin in its [`PluginManifest`].",
+    "oneOf": [
+      {
+        "const": "ready",
+        "description": "Service initialized and is serving requests normally.",
+        "type": "string"
+      },
+      {
+        "const": "degraded",
+        "description": "Service is partially available or operating with warnings.",
+        "type": "string"
+      },
+      {
+        "const": "failed",
+        "description": "Service failed to initialize or is unavailable.",
+        "type": "string"
+      }
+    ],
+    "title": "PluginServiceState"
+  },
+  "PluginServiceStatus": {
+    "$defs": {
+      "PluginServiceState": {
+        "description": "Health state of a managed sub-service reported by a plugin in its [`PluginManifest`].",
+        "oneOf": [
+          {
+            "const": "ready",
+            "description": "Service initialized and is serving requests normally.",
+            "type": "string"
+          },
+          {
+            "const": "degraded",
+            "description": "Service is partially available or operating with warnings.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Service failed to initialize or is unavailable.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Status entry for a single sub-service managed by a plugin (for example an MCP server).",
+    "properties": {
+      "error": {
+        "description": "Optional failure or degradation detail.",
+        "type": ["string", "null"]
+      },
+      "name": {
+        "description": "Stable service identifier within the plugin.",
+        "type": "string"
+      },
+      "state": {
+        "$ref": "#/$defs/PluginServiceState",
+        "description": "Current health state of the service."
+      },
+      "summary": {
+        "description": "Optional concise summary (for example `\"5 tools\"`).",
+        "type": ["string", "null"]
+      }
+    },
+    "required": ["name", "state"],
+    "title": "PluginServiceStatus",
     "type": "object"
   },
   "PluginThemeInput": {
