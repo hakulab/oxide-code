@@ -213,7 +213,7 @@ impl App {
         let Some(side) = self.side_chat.as_mut() else {
             return false;
         };
-        self.subagents.unfocus();
+        self.tasks.unfocus();
         side.visible = true;
         side.focused = true;
         true

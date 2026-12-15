@@ -10,6 +10,7 @@ use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
 use ox_core::message::Message;
 use ox_core::plugin::PluginLifecycleEvent;
+use ox_core::subagent::TeammateState;
 use ox_core::test_support::TEST_MODEL;
 use ratatui::layout::Position;
 
@@ -17,13 +18,14 @@ use super::{
     ctrl, key, render_snapshot, render_snapshot_matrix, render_snapshot_with_cursor,
     render_to_string, render_with_cursor, shift, test_app, type_text,
 };
-use crate::app::{App, SubagentState, SubagentStatus};
+use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
-    GlyphFrames, InputBorderStyle, LayoutSlot, TuiConfig, load_builtin_tui_preset,
-    resolve_tui_config,
+    GlyphFrames, InputBorderStyle, LayoutSlot, TaskStripSegment, TuiConfig,
+    load_builtin_tui_preset, resolve_tui_config,
 };
+use crate::test_support::{plugin_task_started, spawn_subagent_event};
 
 #[test]
 fn render_shows_borderless_transcript_prompt_placeholder_and_status_bar() {
@@ -479,11 +481,11 @@ fn render_activity_indicator_hides_when_disabled_in_chrome_config() {
     });
     assert!(!app.needs_spinner());
 
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking diff",
+        TeammateState::Running,
+    ));
     assert!(app.needs_spinner());
 }
 
@@ -494,28 +496,20 @@ fn render_subagent_strip_appears_below_input_only_when_active() {
     assert!(!idle_screen.contains("reviewer"));
     assert!(!idle_screen.contains("waiting"));
 
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-2".into(),
-        role: "tester".into(),
-        state: SubagentState::Waiting,
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking diff",
+        TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event("tester", "", TeammateState::Waiting));
 
     let active = render_snapshot(&app, 80, 12);
 
     app.tick_spinner();
     let ticked_screen = render_to_string(&app, 80, 12);
-    assert!(ticked_screen.contains("⣽ reviewer: checking diff"));
+    assert!(ticked_screen.contains("⣽ reviewer 0s: checking diff"));
 
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running(String::new()),
-    });
+    app.apply_team_event(spawn_subagent_event("reviewer", "", TeammateState::Running));
     let compact = render_snapshot(&app, 80, 12);
 
     assert_snapshot!(render_snapshot_matrix([
@@ -523,9 +517,72 @@ fn render_subagent_strip_appears_below_input_only_when_active() {
         ("compact", compact),
     ]));
 
-    assert!(app.remove_subagent("sub-1"));
-    assert!(app.remove_subagent("sub-2"));
+    app.apply_team_event(ox_core::subagent::TeamEvent::StateChanged {
+        name: "reviewer".into(),
+        state: TeammateState::Completed,
+        turns: 1,
+        session_id: None,
+    });
+    app.apply_team_event(ox_core::subagent::TeamEvent::StateChanged {
+        name: "tester".into(),
+        state: TeammateState::Completed,
+        turns: 1,
+        session_id: None,
+    });
+    assert!(app.focus_task_strip());
+    app.handle_key(key('x'));
+    app.handle_key(key('x'));
     assert_eq!(render_snapshot(&app, 80, 12), idle_screen);
+}
+
+#[test]
+fn background_task_strip_respects_segments_config_and_omits_model_for_plugin_tasks() {
+    let mut cfg = TuiConfig::default();
+    cfg.tasks.segments = vec![TaskStripSegment::Model, TaskStripSegment::Summary];
+    let mut app = test_app().with_tui_config(cfg);
+    app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "reviewer".into(),
+            description: "audit code".into(),
+            profile: None,
+            model: "Claude".into(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        },
+    ));
+    app.apply_plugin_task_event(plugin_task_started(
+        "tools",
+        "bg-1",
+        "bash",
+        "cargo test",
+        Some("running workspace tests"),
+    ));
+
+    let screen = render_to_string(&app, 90, 12);
+    assert!(
+        screen.contains("reviewer (Claude): audit code"),
+        "expected model and summary without elapsed in:\n{screen}"
+    );
+    assert!(
+        screen.contains("cargo test: running workspace tests"),
+        "expected plugin task without model or elapsed in:\n{screen}"
+    );
+    assert!(
+        !screen.contains("0s"),
+        "elapsed segment should be omitted when not configured:\n{screen}"
+    );
+
+    let mut minimal_cfg = TuiConfig::default();
+    minimal_cfg.tasks.segments.clear();
+    app = app.with_tui_config(minimal_cfg);
+    let minimal = render_to_string(&app, 90, 12);
+    assert!(minimal.contains("reviewer"));
+    assert!(minimal.contains("cargo test"));
+    assert!(!minimal.contains("(Claude)"));
+    assert!(!minimal.contains("audit code"));
+    assert!(!minimal.contains("running workspace tests"));
 }
 
 #[test]

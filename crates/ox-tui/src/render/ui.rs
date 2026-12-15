@@ -7,7 +7,7 @@ mod overlay;
 mod plugin_view;
 mod resume;
 mod side_chat;
-mod subagent_preview;
+mod task_preview;
 mod tool_call;
 mod transcript;
 
@@ -26,8 +26,8 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr};
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{
-    App, AppStatus, FullscreenMode, RewindState, SubagentRecord, SubagentState,
-    format_attachment_label,
+    App, AppStatus, BackgroundTaskRecord, FullscreenMode, RewindState, TaskState,
+    format_attachment_label, format_elapsed_compact,
 };
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
@@ -35,7 +35,7 @@ use crate::render::statusline::{render_statusline, statusline_height};
 use crate::render::wrapping::{
     WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_raw_line_ranges,
 };
-use crate::style::config::{LayoutSlot, TuiConfig};
+use crate::style::config::{LayoutSlot, TaskStripSegment, TuiConfig};
 use crate::style::theme::RenderCtx;
 
 pub(super) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
@@ -176,15 +176,15 @@ const MAX_HINT_ROWS: u16 = 2;
 /// Maximum visual rows allocated to the queued steering strip above the input box.
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 
-/// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
-/// strip, transient contextual hint, live activity indicator, queued steering strip, and plugin
-/// unavailable badge.
+/// Resolved vertical slot entry, including optional inline overlay, completion popup, background
+/// task strip, transient contextual hint, live activity indicator, queued steering strip, and
+/// plugin unavailable badge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
     Overlay,
     CompletionPopup,
-    SubagentStrip,
+    BackgroundTaskStrip,
     ContextualHint,
     ActivityIndicator,
     PendingSteering,
@@ -195,7 +195,7 @@ struct LayoutPlanInputs<'a> {
     config: &'a TuiConfig,
     overlay_height: Option<u16>,
     completion: Option<&'a ActiveTrigger>,
-    has_subagents: bool,
+    has_tasks: bool,
     has_active_hint: bool,
     hint_height: u16,
     show_activity: bool,
@@ -313,7 +313,7 @@ fn render_main_layout(
         config,
         overlay_height,
         completion,
-        has_subagents: !app.subagents().is_empty(),
+        has_tasks: !app.background_tasks().is_empty(),
         has_active_hint: app.quit_confirm_hint().is_some() || app.active_hint().is_some(),
         hint_height,
         show_activity: (app.is_busy() && config.chrome.activity_indicator)
@@ -370,8 +370,8 @@ fn render_main_layout(
                 }
             }
 
-            ResolvedSlot::SubagentStrip => {
-                render_subagent_strip(app, ctx, config, frame, area, hits);
+            ResolvedSlot::BackgroundTaskStrip => {
+                render_background_task_strip(app, ctx, config, frame, area, hits);
             }
 
             ResolvedSlot::ActivityIndicator => {
@@ -440,9 +440,9 @@ fn render_fullscreen(
             );
         }
 
-        FullscreenMode::SubagentPreview(state) => {
-            subagent_preview::render_subagent_preview(
-                subagent_preview::SubagentPreviewRenderCtx {
+        FullscreenMode::TaskPreview(state) => {
+            task_preview::render_task_preview(
+                task_preview::TaskPreviewRenderCtx {
                     app,
                     state,
                     render: ctx,
@@ -515,7 +515,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         ),
     ];
     let below_input = [
-        (inputs.has_subagents, ResolvedSlot::SubagentStrip),
+        (inputs.has_tasks, ResolvedSlot::BackgroundTaskStrip),
         (show_unavailable, ResolvedSlot::PluginUnavailable),
     ];
     let extra = transient.iter().filter(|&&(active, _)| active).count()
@@ -576,7 +576,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
                 Constraint::Length(inputs.statusline_height)
             }
             ResolvedSlot::Configured(LayoutSlot::Header)
-            | ResolvedSlot::SubagentStrip
+            | ResolvedSlot::BackgroundTaskStrip
             | ResolvedSlot::ActivityIndicator
             | ResolvedSlot::PluginUnavailable => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
@@ -736,7 +736,7 @@ fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> 
     wrapped
 }
 
-fn render_subagent_strip(
+fn render_background_task_strip(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
@@ -745,32 +745,60 @@ fn render_subagent_strip(
     hits: &mut HitMap,
 ) {
     let width = usize::from(area.width);
-    if width == 0 {
+    let tasks = app.background_tasks();
+    if width == 0 || tasks.is_empty() {
         return;
     }
     let ascii = config.glyphs.is_ascii();
     let sep = &config.glyphs.status_separator;
+    let sep_w = sep.width();
     let running_glyph = config.glyphs.tool_running_frame(app.spinner_tick());
     let selected_idx = app
-        .is_subagent_strip_focused()
-        .then(|| app.selected_subagent_index())
+        .is_task_strip_focused()
+        .then(|| app.selected_task_index())
         .flatten();
+    let now = std::time::Instant::now();
+    let segments = &config.tasks.segments;
+    let has_summary_segment = segments.contains(&TaskStripSegment::Summary);
+
+    let mut elapsed_texts = Vec::with_capacity(tasks.len());
+    let mut summaries = Vec::with_capacity(tasks.len());
+    let mut summary_wants = Vec::with_capacity(tasks.len());
+    let mut total_core_w = sep_w.saturating_mul(tasks.len().saturating_sub(1));
+    for task in tasks {
+        let elapsed_text = format_elapsed_compact(task.elapsed(now));
+        let core_w = measure_task_chip_core_width(task, config, running_glyph, &elapsed_text);
+        total_core_w = total_core_w.saturating_add(core_w);
+        let summary = has_summary_segment.then(|| task.live_summary()).flatten();
+        let want = summary.as_deref().map_or(0, |s| 2 + s.width());
+        elapsed_texts.push(elapsed_text);
+        summaries.push(summary);
+        summary_wants.push(want);
+    }
+
+    let remaining_w = width.saturating_sub(total_core_w);
+    let summary_budgets = allocate_summary_budgets(&summary_wants, remaining_w);
+
     let mut spans = Vec::new();
-    let mut chip_ranges = Vec::with_capacity(app.subagents().len());
+    let mut chip_ranges = Vec::with_capacity(tasks.len());
     let mut col_offset = 0;
 
-    for (idx, subagent) in app.subagents().iter().enumerate() {
+    for (idx, task) in tasks.iter().enumerate() {
         if idx > 0 {
             spans.push(Span::styled(sep.clone(), ctx.theme.chrome.muted));
-            col_offset += sep.width();
+            col_offset += sep_w;
         }
-        let chip_spans = build_subagent_chip_spans(
-            subagent,
+        let chip_spans = build_task_chip_spans(TaskChipView {
+            task,
             ctx,
             config,
             running_glyph,
-            selected_idx == Some(idx),
-        );
+            elapsed_text: &elapsed_texts[idx],
+            summary: summaries[idx].as_deref(),
+            summary_budget: summary_budgets[idx],
+            selected: selected_idx == Some(idx),
+            ascii,
+        });
         let chip_w: usize = chip_spans.iter().map(Span::width).sum();
         chip_ranges.push((idx, col_offset, chip_w));
         col_offset += chip_w;
@@ -803,12 +831,99 @@ fn render_subagent_strip(
                 0,
                 start,
                 chip_w.min(visible_limit - start),
-                HitTarget::SubagentChip(idx),
+                HitTarget::TaskChip(idx),
             );
         }
     }
 
     frame.render_widget(Paragraph::new(Line::from(rendered_spans)), area);
+}
+
+fn measure_task_chip_core_width(
+    task: &BackgroundTaskRecord,
+    config: &TuiConfig,
+    running_glyph: &str,
+    elapsed_text: &str,
+) -> usize {
+    let icon_w = match &task.state {
+        TaskState::Running(_) => running_glyph.width() + 1,
+        TaskState::Waiting => 0,
+        TaskState::Completed => config.glyphs.tool_ok.width() + 1,
+        TaskState::Cancelled | TaskState::Failed(_) => config.glyphs.tool_error.width() + 1,
+    };
+    let mut width = icon_w + task.name.width();
+    for &segment in &config.tasks.segments {
+        match segment {
+            TaskStripSegment::Model => {
+                if let Some(model) = task.model() {
+                    width += 3 + model.width();
+                }
+            }
+            TaskStripSegment::Elapsed => {
+                width += 1 + elapsed_text.width();
+            }
+            TaskStripSegment::Summary => {}
+        }
+    }
+    match &task.state {
+        TaskState::Waiting => width += " (waiting)".width(),
+        TaskState::Cancelled => width += " (cancelled)".width(),
+        TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
+    }
+    width
+}
+
+fn allocate_summary_budgets(wants: &[usize], available: usize) -> Vec<usize> {
+    let mut budgets = vec![0; wants.len()];
+    if available == 0 || wants.iter().all(|&w| w == 0) {
+        return budgets;
+    }
+    let mut remaining = available;
+    let mut active: Vec<usize> = wants
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &w)| (w > 0).then_some(i))
+        .collect();
+    while !active.is_empty() && remaining > 0 {
+        let share = remaining / active.len();
+        if share == 0 {
+            for &idx in &active {
+                if remaining == 0 {
+                    break;
+                }
+                let take = (wants[idx] - budgets[idx]).min(1);
+                budgets[idx] += take;
+                remaining -= take;
+            }
+            break;
+        }
+        let mut next_active = Vec::new();
+        for &idx in &active {
+            let need = wants[idx] - budgets[idx];
+            if need <= share {
+                budgets[idx] += need;
+                remaining -= need;
+            } else {
+                budgets[idx] += share;
+                remaining -= share;
+                next_active.push(idx);
+            }
+        }
+        if next_active.len() == active.len() {
+            for &idx in &next_active {
+                if remaining == 0 {
+                    break;
+                }
+                if budgets[idx] < wants[idx] {
+                    budgets[idx] += 1;
+                    remaining -= 1;
+                }
+            }
+            break;
+        }
+        active = next_active;
+    }
+    budgets
 }
 
 fn truncate_styled_spans(
@@ -849,90 +964,98 @@ fn truncate_styled_spans(
     out
 }
 
-fn build_subagent_chip_spans(
-    subagent: &SubagentRecord,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    running_glyph: &str,
+#[derive(Clone, Copy)]
+struct TaskChipView<'a> {
+    task: &'a BackgroundTaskRecord,
+    ctx: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    running_glyph: &'a str,
+    elapsed_text: &'a str,
+    summary: Option<&'a str>,
+    summary_budget: usize,
     selected: bool,
-) -> Vec<Span<'static>> {
+    ascii: bool,
+}
+
+fn build_task_chip_spans(view: TaskChipView<'_>) -> Vec<Span<'static>> {
+    let TaskChipView {
+        task,
+        ctx,
+        config,
+        running_glyph,
+        elapsed_text,
+        summary,
+        summary_budget,
+        selected,
+        ascii,
+    } = view;
     let ok_glyph = &config.glyphs.tool_ok;
     let error_glyph = &config.glyphs.tool_error;
-    let model_suffix = (!subagent.model.is_empty()).then(|| format!(" ({})", subagent.model));
     let mut spans = Vec::new();
-    match &subagent.state {
-        SubagentState::Running(activity) => {
+
+    match &task.state {
+        TaskState::Running(_) => {
             spans.push(Span::styled(
                 format!("{running_glyph} "),
                 ctx.theme.tool.running,
             ));
-            spans.push(Span::styled(
-                subagent.display_name.clone(),
-                ctx.theme.overlay.title,
-            ));
-            if let Some(model) = model_suffix {
-                spans.push(Span::styled(model, ctx.theme.chrome.muted));
-            }
-            let detail = if activity.is_empty() {
-                subagent.description.as_str()
-            } else {
-                activity.as_str()
-            };
-            if !detail.is_empty() {
-                spans.push(Span::styled(format!(": {detail}"), ctx.theme.chrome.muted));
-            }
+            spans.push(Span::styled(task.name.clone(), ctx.theme.overlay.title));
         }
-
-        SubagentState::Waiting => {
+        TaskState::Waiting => {
+            spans.push(Span::styled(task.name.clone(), ctx.theme.chrome.muted));
+        }
+        TaskState::Completed => {
+            spans.push(Span::styled(format!("{ok_glyph} "), ctx.theme.tool.ok));
+            spans.push(Span::styled(task.name.clone(), ctx.theme.chrome.muted));
+        }
+        TaskState::Cancelled => {
             spans.push(Span::styled(
-                subagent.display_name.clone(),
+                format!("{error_glyph} "),
                 ctx.theme.chrome.muted,
             ));
-            if let Some(model) = model_suffix {
-                spans.push(Span::styled(model, ctx.theme.chrome.muted));
+            spans.push(Span::styled(task.name.clone(), ctx.theme.chrome.muted));
+        }
+        TaskState::Failed(_) => {
+            spans.push(Span::styled(
+                format!("{error_glyph} "),
+                ctx.theme.tool.error,
+            ));
+            spans.push(Span::styled(task.name.clone(), ctx.theme.tool.error));
+        }
+    }
+
+    for &segment in &config.tasks.segments {
+        match segment {
+            TaskStripSegment::Model => {
+                if let Some(model) = task.model() {
+                    spans.push(Span::styled(format!(" ({model})"), ctx.theme.chrome.muted));
+                }
             }
+            TaskStripSegment::Elapsed => {
+                spans.push(Span::styled(
+                    format!(" {elapsed_text}"),
+                    ctx.theme.chrome.muted,
+                ));
+            }
+            TaskStripSegment::Summary => {
+                if let Some(detail) = summary
+                    && summary_budget >= 4
+                {
+                    let fitted = truncate_to_width(detail, summary_budget - 2, ascii);
+                    spans.push(Span::styled(format!(": {fitted}"), ctx.theme.chrome.muted));
+                }
+            }
+        }
+    }
+
+    match &task.state {
+        TaskState::Waiting => {
             spans.push(Span::styled(" (waiting)", ctx.theme.chrome.muted));
         }
-
-        SubagentState::Completed => {
-            spans.push(Span::styled(format!("{ok_glyph} "), ctx.theme.tool.ok));
-            spans.push(Span::styled(
-                subagent.display_name.clone(),
-                ctx.theme.chrome.muted,
-            ));
-            if let Some(model) = model_suffix {
-                spans.push(Span::styled(model, ctx.theme.chrome.muted));
-            }
-        }
-
-        SubagentState::Cancelled => {
-            spans.push(Span::styled(
-                format!("{error_glyph} "),
-                ctx.theme.chrome.muted,
-            ));
-            spans.push(Span::styled(
-                subagent.display_name.clone(),
-                ctx.theme.chrome.muted,
-            ));
-            if let Some(model) = model_suffix {
-                spans.push(Span::styled(model, ctx.theme.chrome.muted));
-            }
+        TaskState::Cancelled => {
             spans.push(Span::styled(" (cancelled)", ctx.theme.chrome.muted));
         }
-
-        SubagentState::Failed(_) => {
-            spans.push(Span::styled(
-                format!("{error_glyph} "),
-                ctx.theme.tool.error,
-            ));
-            spans.push(Span::styled(
-                subagent.display_name.clone(),
-                ctx.theme.tool.error,
-            ));
-            if let Some(model) = model_suffix {
-                spans.push(Span::styled(model, ctx.theme.chrome.muted));
-            }
-        }
+        TaskState::Running(_) | TaskState::Completed | TaskState::Failed(_) => {}
     }
 
     if selected {

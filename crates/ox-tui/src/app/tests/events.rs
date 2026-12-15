@@ -1,17 +1,23 @@
+use std::time::{Duration, Instant};
+
 use crossterm::event::KeyCode;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
+use ox_core::plugin::{
+    PluginTaskEvent, TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+};
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::TEST_MODEL;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 
 use super::super::{
-    AppAction, AppStatus, MAX_FINISHED_SUBAGENTS, MAX_SUBAGENT_PREVIEW_BYTES,
-    MAX_SUBAGENT_PREVIEW_ENTRIES, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
+    TaskId, TaskKind, TaskState, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 use super::{ctrl, key, test_app, type_text};
+use crate::test_support::plugin_task_started;
 
 #[test]
 fn new_initializes_idle_state() {
@@ -255,41 +261,6 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
 }
 
 #[test]
-fn subagent_status_upsert_remove_and_clear() {
-    let mut app = test_app();
-    assert_eq!(app.subagents(), []);
-
-    app.upsert_subagent(SubagentStatus {
-        id: "a1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
-    app.upsert_subagent(SubagentStatus {
-        id: "a2".into(),
-        role: "tester".into(),
-        state: SubagentState::Waiting,
-    });
-    assert_eq!(app.subagents().len(), 2);
-
-    // Upsert updates existing entry in place without duplicating.
-    app.upsert_subagent(SubagentStatus {
-        id: "a1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Waiting,
-    });
-    assert_eq!(app.subagents().len(), 2);
-    assert_eq!(app.subagents()[0].state, SubagentState::Waiting);
-
-    assert!(app.remove_subagent("a1"));
-    assert!(!app.remove_subagent("missing"));
-    assert_eq!(app.subagents().len(), 1);
-    assert_eq!(app.subagents()[0].name, "a2");
-
-    app.clear_subagents();
-    assert_eq!(app.subagents(), []);
-}
-
-#[test]
 fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_count() {
     let mut app = test_app();
 
@@ -298,50 +269,43 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         "audit crate",
         TeammateState::Running,
     )));
-    assert_eq!(app.subagents().len(), 1);
-    assert_eq!(app.active_subagent_count(), 1);
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.active_task_count(), 1);
     assert_eq!(app.statusline_input(80).active_subagents, Some(1));
     assert!(app.needs_spinner());
 
-    app.apply_team_event(TeamEvent::AgentEvent {
-        name: "agent-1".into(),
-        event: AgentEvent::ToolCallStart {
-            id: "call-0".into(),
-            name: "read_file".into(),
-            arguments: serde_json::json!({"path": "lib.rs"}),
-            summary: None,
-        },
-    });
-    assert_eq!(
-        app.subagents()[0].state,
-        SubagentState::Running("read_file".into())
-    );
-
-    for idx in 1..=(MAX_SUBAGENT_PREVIEW_ENTRIES + 20) {
+    for idx in 0..=(MAX_TASK_PREVIEW_ENTRIES + 20) {
+        let name = if idx == 0 { "read_file" } else { "grep" };
         app.apply_team_event(TeamEvent::AgentEvent {
             name: "agent-1".into(),
             event: AgentEvent::ToolCallStart {
                 id: format!("call-{idx}"),
-                name: "grep".into(),
+                name: name.into(),
                 arguments: serde_json::json!({}),
                 summary: None,
             },
         });
+        if idx == 0 {
+            assert_eq!(
+                app.background_tasks()[0].state,
+                TaskState::Running("read_file".into())
+            );
+        }
     }
     assert_eq!(
-        app.subagents()[0].entries.len(),
-        MAX_SUBAGENT_PREVIEW_ENTRIES
+        app.background_tasks()[0].entries.len(),
+        MAX_TASK_PREVIEW_ENTRIES
     );
 
-    let huge = "é".repeat(MAX_SUBAGENT_PREVIEW_BYTES);
+    let huge = "é".repeat(MAX_TASK_PREVIEW_BYTES);
     app.apply_team_event(TeamEvent::AgentEvent {
         name: "agent-1".into(),
         event: AgentEvent::TextDelta(huge),
     });
-    assert!(app.subagents()[0].preview_bytes() <= MAX_SUBAGENT_PREVIEW_BYTES);
+    assert!(app.background_tasks()[0].preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
     assert_eq!(
-        app.subagents()[0].state,
-        SubagentState::Running(String::new())
+        app.background_tasks()[0].state,
+        TaskState::Running(String::new())
     );
 
     app.apply_team_event(TeamEvent::StateChanged {
@@ -357,7 +321,7 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         TeammateState::Waiting,
     )));
     assert!(!app.needs_spinner());
-    for idx in 2..=(MAX_FINISHED_SUBAGENTS + 1) {
+    for idx in 2..=(MAX_FINISHED_TASKS + 1) {
         let name = format!("agent-{idx}");
         app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
             &name,
@@ -376,14 +340,19 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         });
     }
 
-    let names: Vec<&str> = app.subagents().iter().map(|r| r.name.as_str()).collect();
-    assert!(!names.contains(&"agent-1"));
-    assert!(names.contains(&"active-peer"));
-    assert_eq!(
-        app.subagents().iter().filter(|r| r.is_finished()).count(),
-        MAX_FINISHED_SUBAGENTS
-    );
-    assert_eq!(app.active_subagent_count(), 1);
+    let names: Vec<&str> = app
+        .background_tasks()
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert!(!names.contains(&"agent-1") && names.contains(&"active-peer"));
+    let finished = app
+        .background_tasks()
+        .iter()
+        .filter(|r| r.is_finished())
+        .count();
+    assert_eq!(finished, MAX_FINISHED_TASKS);
+    assert_eq!(app.active_task_count(), 1);
     assert_eq!(app.statusline_input(80).active_subagents, Some(1));
     assert!(!app.needs_spinner());
 
@@ -393,7 +362,7 @@ fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_c
         turns: 1,
         session_id: None,
     });
-    assert_eq!(app.active_subagent_count(), 0);
+    assert_eq!(app.active_task_count(), 0);
     assert_eq!(app.statusline_input(80).active_subagents, None);
     assert!(!app.needs_spinner());
 }
@@ -407,7 +376,7 @@ fn finished_retention_evicts_oldest_finished_rather_than_oldest_spawned() {
         "long job",
         TeammateState::Running,
     )));
-    for idx in 1..=MAX_FINISHED_SUBAGENTS {
+    for idx in 1..=MAX_FINISHED_TASKS {
         let name = format!("short-{idx}");
         app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
             &name,
@@ -429,19 +398,23 @@ fn finished_retention_evicts_oldest_finished_rather_than_oldest_spawned() {
         session_id: None,
     });
 
-    let names: Vec<&str> = app.subagents().iter().map(|r| r.name.as_str()).collect();
-    assert_eq!(names.len(), MAX_FINISHED_SUBAGENTS);
+    let names: Vec<&str> = app
+        .background_tasks()
+        .iter()
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(names.len(), MAX_FINISHED_TASKS);
     assert!(names.contains(&"agent-long"));
     assert!(!names.contains(&"short-1"));
     assert!(names.contains(&"short-2"));
 }
 
 #[test]
-fn subagent_strip_keyboard_focus_navigation_dismiss_and_cancel() {
+fn task_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     let mut app = test_app();
 
     app.handle_key(key(KeyCode::Down));
-    assert!(!app.is_subagent_strip_focused());
+    assert!(!app.is_task_strip_focused());
 
     app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
         "worker-1",
@@ -457,53 +430,53 @@ fn subagent_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     app.set_input("line1\nline2".into());
     app.handle_key(key(KeyCode::Up));
     app.handle_key(key(KeyCode::Down));
-    assert!(!app.is_subagent_strip_focused());
+    assert!(!app.is_task_strip_focused());
 
     app.handle_key(key(KeyCode::Down));
-    assert!(app.is_subagent_strip_focused());
-    assert_eq!(app.selected_subagent_index(), Some(0));
+    assert!(app.is_task_strip_focused());
+    assert_eq!(app.selected_task_index(), Some(0));
 
     app.handle_key(key(KeyCode::Char('a')));
-    assert!(app.is_subagent_strip_focused());
+    assert!(app.is_task_strip_focused());
     assert_eq!(app.input(), "line1\nline2");
 
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
-        Some(AppAction::CancelSubagent("worker-1".into()))
+        Some(AppAction::CancelTask(TaskId::Subagent("worker-1".into())))
     );
     assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
-    assert_eq!(app.subagents().len(), 2);
+    assert_eq!(app.background_tasks().len(), 2);
 
     app.handle_key(key(KeyCode::Right));
-    assert_eq!(app.selected_subagent_index(), Some(1));
+    assert_eq!(app.selected_task_index(), Some(1));
     app.handle_key(key(KeyCode::Right));
-    assert_eq!(app.selected_subagent_index(), Some(0));
+    assert_eq!(app.selected_task_index(), Some(0));
     app.handle_key(key(KeyCode::Left));
-    assert_eq!(app.selected_subagent_index(), Some(1));
+    assert_eq!(app.selected_task_index(), Some(1));
 
     assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
     assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
-    assert_eq!(app.subagents().len(), 1);
-    assert_eq!(app.selected_subagent_index(), Some(0));
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.selected_task_index(), Some(0));
 
     app.handle_key(key(KeyCode::Up));
-    assert!(!app.is_subagent_strip_focused());
+    assert!(!app.is_task_strip_focused());
 
     app.handle_key(key(KeyCode::Down));
-    assert!(app.is_subagent_strip_focused());
+    assert!(app.is_task_strip_focused());
     app.handle_key(key(KeyCode::Esc));
-    assert!(!app.is_subagent_strip_focused());
+    assert!(!app.is_task_strip_focused());
 }
 
-fn expect_subagent_preview(app: &super::super::App) -> &super::super::SubagentPreviewState {
+fn expect_task_preview(app: &super::super::App) -> &super::super::TaskPreviewState {
     match app.fullscreen() {
-        Some(super::super::FullscreenMode::SubagentPreview(state)) => state,
-        other => panic!("expected FullscreenMode::SubagentPreview, got {other:?}"),
+        Some(super::super::FullscreenMode::TaskPreview(state)) => state,
+        other => panic!("expected FullscreenMode::TaskPreview, got {other:?}"),
     }
 }
 
 #[test]
-fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit() {
+fn task_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit() {
     let mut app = test_app();
     app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
         "worker-1",
@@ -515,14 +488,14 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
         "finished task",
         TeammateState::Completed,
     )));
-    assert_eq!(app.subagents()[0].model, TEST_MODEL);
+    assert_eq!(app.background_tasks()[0].model(), Some(TEST_MODEL));
 
     app.handle_key(key(KeyCode::Down));
-    assert!(app.is_subagent_strip_focused());
+    assert!(app.is_task_strip_focused());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
-    assert!(!app.is_subagent_strip_focused());
-    let state = expect_subagent_preview(&app);
-    assert_eq!(state.agent_name, "worker-1");
+    assert!(!app.is_task_strip_focused());
+    let state = expect_task_preview(&app);
+    assert_eq!(state.task_id, TaskId::Subagent("worker-1".into()));
     assert!(!state.expanded);
     assert_eq!(state.scroll.get(), 0);
 
@@ -530,24 +503,24 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
     app.handle_key(key(KeyCode::Up));
     app.handle_key(key(KeyCode::PageUp));
     app.handle_key(key(KeyCode::Down));
-    assert_eq!(expect_subagent_preview(&app).scroll.get(), 8);
+    assert_eq!(expect_task_preview(&app).scroll.get(), 8);
     app.handle_key(key(KeyCode::Home));
-    assert_eq!(expect_subagent_preview(&app).scroll.get(), u16::MAX);
+    assert_eq!(expect_task_preview(&app).scroll.get(), u16::MAX);
     app.handle_key(key(KeyCode::End));
-    assert_eq!(expect_subagent_preview(&app).scroll.get(), 0);
+    assert_eq!(expect_task_preview(&app).scroll.get(), 0);
 
     app.handle_key(ctrl('o'));
-    assert!(expect_subagent_preview(&app).expanded);
+    assert!(expect_task_preview(&app).expanded);
 
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
-        Some(AppAction::CancelSubagent("worker-1".into()))
+        Some(AppAction::CancelTask(TaskId::Subagent("worker-1".into())))
     );
 
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
     type_text(&mut app, "draft");
     app.handle_key(key(KeyCode::Esc));
-    assert_eq!(expect_subagent_preview(&app).message_draft, None);
+    assert_eq!(expect_task_preview(&app).message_draft, None);
 
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
     type_text(&mut app, "check ");
@@ -562,21 +535,27 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
     );
 
     app.handle_key(key(KeyCode::Right));
-    assert_eq!(expect_subagent_preview(&app).agent_name, "worker-2");
+    assert_eq!(
+        expect_task_preview(&app).task_id,
+        TaskId::Subagent("worker-2".into())
+    );
     assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    assert_eq!(expect_subagent_preview(&app).message_draft, None);
+    assert_eq!(expect_task_preview(&app).message_draft, None);
     app.handle_key(key(KeyCode::Left));
-    assert_eq!(expect_subagent_preview(&app).agent_name, "worker-1");
+    assert_eq!(
+        expect_task_preview(&app).task_id,
+        TaskId::Subagent("worker-1".into())
+    );
 
     app.handle_key(key(KeyCode::Char('q')));
     assert!(app.fullscreen().is_none());
 
-    assert!(app.open_subagent_preview(0));
+    assert!(app.open_task_preview(0));
     app.handle_key(key(KeyCode::Esc));
     assert!(app.fullscreen().is_none());
 
-    assert!(app.open_subagent_preview(0));
+    assert!(app.open_task_preview(0));
     let (tx, _rx) = tokio::sync::oneshot::channel();
     app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
         "bash",
@@ -589,33 +568,150 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
 }
 
 #[test]
-fn subagent_preview_syncs_target_on_removal_and_closes_when_empty() {
+fn task_preview_syncs_target_on_eviction() {
     let mut app = test_app();
     app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
         "worker-1",
         "first",
-        TeammateState::Running,
+        TeammateState::Completed,
     )));
-    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
-        "worker-2",
-        "second",
-        TeammateState::Running,
-    )));
-    assert!(app.open_subagent_preview(0));
-    expect_subagent_preview(&app).scroll.set(5);
-    app.set_subagent_preview_notice("temporary notice");
-    app.handle_key(key(KeyCode::Char('m')));
-    type_text(&mut app, "pending");
+    assert!(app.open_task_preview(0));
+    expect_task_preview(&app).scroll.set(5);
+    app.set_task_preview_notice("temporary notice");
 
-    assert!(app.remove_subagent("worker-1"));
-    let state = expect_subagent_preview(&app);
-    assert_eq!(state.agent_name, "worker-2");
+    for idx in 2..=(MAX_FINISHED_TASKS + 1) {
+        app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+            &format!("worker-{idx}"),
+            "other",
+            TeammateState::Completed,
+        )));
+    }
+    let state = expect_task_preview(&app);
+    assert_ne!(state.task_id, TaskId::Subagent("worker-1".into()));
     assert_eq!(state.scroll.get(), 0);
     assert_eq!(state.message_draft, None);
     assert_eq!(state.notice, None);
+}
 
-    assert!(app.remove_subagent("worker-2"));
-    assert!(app.fullscreen().is_none());
+#[test]
+fn format_elapsed_compact_formats_seconds_minutes_and_hours() {
+    for (duration, expected) in [
+        (Duration::ZERO, "0s"),
+        (Duration::from_secs(14), "14s"),
+        (Duration::from_mins(2), "2m"),
+        (Duration::from_secs(135), "2m15s"),
+        (Duration::from_hours(1), "1h"),
+        (Duration::from_mins(65), "1h05m"),
+    ] {
+        assert_eq!(format_elapsed_compact(duration), expected);
+    }
+}
+
+#[test]
+fn plugin_task_events_track_elapsed_live_summary_shell_preview_and_disable_message() {
+    let mut app = test_app();
+    let t0 = Instant::now();
+    let t1 = t0 + Duration::from_secs(14);
+    let t2 = t0 + Duration::from_secs(135);
+
+    app.apply_plugin_task_event_at(
+        plugin_task_started(
+            "tools",
+            "bg-1",
+            "bash",
+            "cargo test",
+            Some("Run test suite"),
+        ),
+        t0,
+    );
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.active_task_count(), 1);
+    assert!(app.needs_spinner());
+    let task = &app.background_tasks()[0];
+    assert_eq!(task.model(), None);
+    assert_eq!(task.live_summary().as_deref(), Some("Run test suite"));
+    assert_eq!(task.elapsed(t1), Duration::from_secs(14));
+
+    let osc_chunk = concat!(
+        "compiling...\n\x1b]0;build title\x07\x1b[32m",
+        "running 42 tests \x1b]8;;https://example.com\x1b\\docs\x1b]8;;\x1b\\\x1b[0m\n\n"
+    );
+    app.apply_plugin_task_event_at(
+        PluginTaskEvent::Output {
+            plugin_name: "tools".into(),
+            params: TaskOutputParams {
+                task_id: "bg-1".into(),
+                stream: TaskOutputStream::Stdout,
+                chunk: osc_chunk.into(),
+            },
+        },
+        t1,
+    );
+    assert_eq!(
+        app.background_tasks()[0].live_summary().as_deref(),
+        Some("running 42 tests docs")
+    );
+    assert!(matches!(
+        app.background_tasks()[0].entries.as_slice(),
+        [TranscriptEntry::Shell { command, output, exit_code: None, .. }]
+            if command == "cargo test" && output.contains("running 42 tests")
+    ));
+
+    assert!(app.open_task_preview(0));
+    assert!(expect_task_preview(&app).expanded);
+    assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
+    assert_eq!(expect_task_preview(&app).message_draft, None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('k'))),
+        Some(AppAction::CancelTask(TaskId::Plugin {
+            plugin_name: "tools".into(),
+            task_id: "bg-1".into(),
+        }))
+    );
+
+    app.apply_plugin_task_event_at(
+        PluginTaskEvent::Output {
+            plugin_name: "tools".into(),
+            params: TaskOutputParams {
+                task_id: "bg-1".into(),
+                stream: TaskOutputStream::Stderr,
+                chunk: "x".repeat(MAX_TASK_PREVIEW_BYTES + 4096),
+            },
+        },
+        t1,
+    );
+    assert!(app.background_tasks()[0].preview_bytes() <= MAX_TASK_PREVIEW_BYTES);
+
+    app.apply_plugin_task_event_at(
+        PluginTaskEvent::Finished {
+            plugin_name: "tools".into(),
+            params: TaskFinishedParams {
+                task_id: "bg-1".into(),
+                state: TaskFinalState::Completed,
+                exit_code: Some(0),
+                summary: Some("42 passed".into()),
+            },
+        },
+        t1,
+    );
+    assert!(!app.needs_spinner());
+    assert_eq!(app.active_task_count(), 0);
+    assert_eq!(app.background_tasks()[0].state, TaskState::Completed);
+    assert_eq!(
+        app.background_tasks()[0].elapsed(t2),
+        Duration::from_secs(14)
+    );
+    assert!(matches!(
+        &app.background_tasks()[0].kind,
+        TaskKind::PluginTask { exit_code: Some(0), summary: Some(s), .. } if s == "42 passed"
+    ));
+    assert!(matches!(
+        app.background_tasks()[0].entries.as_slice(),
+        [TranscriptEntry::Shell {
+            exit_code: Some(0),
+            ..
+        }]
+    ));
 }
 
 fn spawn_snapshot(name: &str, description: &str, state: TeammateState) -> TeammateSnapshot {

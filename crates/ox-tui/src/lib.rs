@@ -13,10 +13,10 @@ pub(crate) mod test_support;
 pub mod transcript;
 
 pub use app::{
-    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, MAX_FINISHED_SUBAGENTS,
-    MAX_SUBAGENT_PREVIEW_BYTES, MAX_SUBAGENT_PREVIEW_ENTRIES, PendingAttachment,
-    PluginRestartStatus, QUIT_CONFIRM_WINDOW, SideChatState, SubagentPreviewState, SubagentRecord,
-    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    App, AppAction, AppStatus, BackgroundTaskRecord, DEFAULT_CLEAR_KEEP_TURNS, MAX_FINISHED_TASKS,
+    MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, PendingAttachment, PluginRestartStatus,
+    QUIT_CONFIRM_WINDOW, SideChatState, TaskId, TaskKind, TaskPreviewState, TaskState,
+    ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
@@ -63,10 +63,11 @@ pub use render::statusline::{
 pub use render::ui::render;
 pub use runner::{PluginReloadOutcome, PluginReloader, run_tui};
 pub use style::config::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiChromeConfig, TuiConfig,
-    TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig, TuiMouseConfig,
-    TuiPasteConfig, TuiPrefixesConfig, TuiTriggerConfig, builtin_tui_preset_names,
-    load_builtin_tui_preset, load_tui_preset_file, load_tui_preset_from_toml, resolve_tui_config,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment,
+    TuiChromeConfig, TuiConfig, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,
+    TuiMouseConfig, TuiPasteConfig, TuiPrefixesConfig, TuiTasksConfig, TuiTriggerConfig,
+    builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
+    load_tui_preset_from_toml, resolve_tui_config,
 };
 pub use style::theme::{
     ChromeTheme, CodeTheme, DiffTheme, MarkdownTheme, MessageTheme, OverlayTheme, RenderCtx,

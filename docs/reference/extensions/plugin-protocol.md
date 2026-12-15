@@ -96,7 +96,8 @@ Response:
       // All flags default to false when omitted
       "cancellation": true,
       "dynamic_commands": true,
-      "dynamic_prompt_sections": false
+      "dynamic_prompt_sections": false,
+      "background_tasks": false
     },
     "tools": [
       {
@@ -182,7 +183,7 @@ During `initialize`, the host resolves a shared protocol version from the plugin
 2. Otherwise, if `supported_protocol_versions` is non-empty, the host selects the highest version present in both lists and rejects startup if the sets are disjoint.
 3. Otherwise, the manifest is treated as a legacy v1 plugin (`[1]`) and accepted whenever the host supports v1.
 
-On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, and `capabilities.dynamic_prompt_sections`) default to `false` when omitted.
+On version mismatch, `ox-core` terminates the child process and returns `PluginError::IncompatibleProtocol`. Optional plugin capabilities (`capabilities.cancellation`, `capabilities.dynamic_commands`, `capabilities.dynamic_prompt_sections`, and `capabilities.background_tasks`) default to `false` when omitted.
 
 ### `shutdown`
 
@@ -232,6 +233,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 | [`prompt/sections`][prompt-sections]       | Return dynamic system prompt sections for `cwd`                                             |
 | [`attachment/convert`][attachment-convert] | Convert an unsupported attachment into wire-neutral blocks                                  |
 | [`compaction/compact`][compaction-compact] | Summarize older messages during automatic or manual compaction                              |
+| [`task/cancel`][task-cancel]               | Cancel an active plugin background task by plugin-local `task_id`                           |
 
 ## Plugin-to-Host Callbacks
 
@@ -250,6 +252,9 @@ Standardized `host/*` callback methods (see [Plugin Callbacks] for full request 
 | [`host/emit_hint`][host-emit-hint]       | Queue a dynamic contextual hint for the TUI hint bar             |
 | [`host/send_message`][host-send-message] | Deliver a direct or broadcast message through the agent mailbox  |
 | [`host/list_peers`][host-list-peers]     | List registered peer identifiers in the active agent mailbox     |
+| [`task/started`][task-started]           | Notify the host that a plugin background task has started        |
+| [`task/output`][task-output]             | Stream incremental stdout or stderr chunks for a background task |
+| [`task/finished`][task-finished]         | Notify the host that a plugin background task has terminated     |
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 
@@ -315,4 +320,8 @@ The harness stubs `host/*` callbacks deterministically without live network or L
 [Plugin Callbacks]: plugin-callbacks.md
 [Plugin Methods]: plugin-methods.md
 [prompt-sections]: plugin-methods.md#promptsections
+[task-cancel]: plugin-methods.md#taskcancel
+[task-finished]: plugin-callbacks.md#taskfinished
+[task-output]: plugin-callbacks.md#taskoutput
+[task-started]: plugin-callbacks.md#taskstarted
 [tool-call]: plugin-methods.md#toolcall

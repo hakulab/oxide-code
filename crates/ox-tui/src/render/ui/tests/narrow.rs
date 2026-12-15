@@ -4,16 +4,18 @@ use crossterm::event::KeyCode;
 use insta::assert_snapshot;
 use ox_core::agent::AgentEvent;
 use ox_core::message::Message;
+use ox_core::subagent::TeammateState;
 use ox_core::test_support::SessionSeed;
 
 use super::{
     key, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
     test_app_with_sessions, type_text,
 };
-use crate::app::{App, SubagentState, SubagentStatus};
+use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
 use crate::style::config::{LayoutSlot, TuiConfig};
+use crate::test_support::spawn_subagent_event;
 
 const NARROW_OVERLAY_WIDTHS: [u16; 6] = [20, 40, 50, 60, 80, 100];
 
@@ -29,16 +31,12 @@ fn narrow_header_subagent_strip_and_activity_indicator_truncate_gracefully() {
     let mut app = test_app()
         .with_cwd("/home/u/projects/oxide-code-workspace")
         .with_tui_config(cfg);
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("auditing narrow width rendering".into()),
-    });
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-2".into(),
-        role: "tester".into(),
-        state: SubagentState::Waiting,
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "auditing narrow width rendering",
+        TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event("tester", "", TeammateState::Waiting));
     app.submit_user_message("run checks".into(), Vec::new());
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "call_1".into(),

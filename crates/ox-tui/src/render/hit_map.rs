@@ -32,9 +32,9 @@ pub(crate) enum PluginViewFooterAction {
     Close,
 }
 
-/// Clickable footer actions in fullscreen subagent preview mode.
+/// Clickable footer actions in fullscreen background task preview mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SubagentPreviewFooterAction {
+pub(crate) enum TaskPreviewFooterAction {
     SwitchNext,
     ToggleExpand,
     Message,
@@ -63,13 +63,13 @@ pub(crate) enum HitTarget {
     PluginViewTab(usize),
     PluginViewFilter(usize),
     PluginViewAction(PluginViewFooterAction),
-    SubagentPreviewBodyPane,
-    SubagentPreviewAction(SubagentPreviewFooterAction),
+    TaskPreviewBodyPane,
+    TaskPreviewAction(TaskPreviewFooterAction),
     TranscriptPane,
     SideChatPane,
     TranscriptToggleExpand,
     AttachmentChip(usize),
-    SubagentChip(usize),
+    TaskChip(usize),
 }
 
 /// A single interactive screen region paired with its [`HitTarget`].

@@ -59,14 +59,14 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 
 ### History and Submission
 
-| Key                                  | Action Name       | Description                                                                                                                                                            |
-| ------------------------------------ | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Up`, `Ctrl+P`                       | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in session history        |
-| `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in session history, or focus the subagent strip when on the last line with background agents present |
-| `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over session prompt history                                                                                                            |
-| `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                              |
-| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                                                                                                     |
-| `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                           |
+| Key                                  | Action Name       | Description                                                                                                                                                       |
+| ------------------------------------ | ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Up`, `Ctrl+P`                       | `history-prev`    | Recall the latest queued steering message when the composer is empty, move up a line in multi-line input, or navigate to the previous prompt in session history   |
+| `Down`, `Ctrl+N`                     | `history-next`    | Move down a line in multi-line input, navigate to the next prompt in session history, or focus the background task strip when on the last line with tasks present |
+| `Ctrl+R`                             | `reverse-search`  | Open interactive reverse search over session prompt history                                                                                                       |
+| `Enter`                              | `submit`          | Submit prompt or slash command (or queue steering when the agent is busy)                                                                                         |
+| `Ctrl+Enter`                         | `steer-interrupt` | Interrupt the active turn and inject the current input as steering                                                                                                |
+| `Shift+Enter`, `Ctrl+J`, `Alt+Enter` | `insert-newline`  | Insert a literal newline in the input buffer                                                                                                                      |
 
 ## Overlays and Completion
 
@@ -86,17 +86,17 @@ The command palette and text input overlays support standard readline editing ch
 - **Character and word deletion**: `Ctrl+H`, `Ctrl+D`, `Ctrl+W`, `Alt+Backspace`, `Ctrl+Backspace`, `Alt+D`, `Ctrl+Delete`.
 - **Line kill**: `Ctrl+U`, `Ctrl+K`.
 
-## Subagent Strip
+## Background Task Strip
 
-When background subagents or persistent teammates are present, a chip strip renders below the composer showing each agent's status and resolved model display name. Press `Down` from the bottom line of the composer to move focus into the strip.
+When background subagents, persistent teammates, or plugin background tasks (such as background `bash` commands) are present, a unified chip strip renders below the composer showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and live truncated `summary`; see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to move focus into the strip.
 
-| Key              | Behavior                                                   |
-| ---------------- | ---------------------------------------------------------- |
-| `Left` / `Right` | Move selection between subagent chips                      |
-| `Enter`          | Open the fullscreen live preview for the selected subagent |
-| `k`              | Cancel the selected active subagent                        |
-| `x`              | Dismiss the selected finished subagent chip                |
-| `Up` / `Esc`     | Return keyboard focus to the composer                      |
+| Key              | Behavior                                               |
+| ---------------- | ------------------------------------------------------ |
+| `Left` / `Right` | Move selection between background task chips           |
+| `Enter`          | Open the fullscreen live preview for the selected task |
+| `k`              | Cancel the selected active subagent or plugin task     |
+| `x`              | Dismiss the selected finished task chip                |
+| `Up` / `Esc`     | Return keyboard focus to the composer                  |
 
 ## Fullscreen Modes
 
@@ -131,19 +131,19 @@ Opened with `/resume`.
 | Typing / `Backspace`  | Filter sessions by title, ID, model, or working directory                                                  |
 | `Esc`                 | Clear the active search query, or close the picker when the query is empty                                 |
 
-### Subagent Preview
+### Task Preview
 
-Opened by pressing `Enter` on a focused subagent strip chip or clicking a chip. Displays live streamed output from the agent's bounded preview buffer alongside its profile, model display name, state, turn count, and task description. Incoming permission confirmation prompts automatically close the preview so approval dialogs remain visible.
+Opened by pressing `Enter` on a focused background task strip chip or clicking a chip. Displays live streamed output from the task's bounded 128 KiB preview buffer alongside its state, elapsed duration, description, and kind-specific metadata (profile, model display name, and turn count for subagents; task kind and exit code for plugin tasks). Incoming permission confirmation prompts automatically close the preview so approval dialogs remain visible.
 
 | Key                   | Behavior                                                                                              |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
-| `Left` / `Right`      | Switch to the previous or next subagent                                                               |
-| `Up` / `Down`         | Scroll the preview transcript up or down by 1 line                                                    |
-| `PageUp` / `PageDown` | Scroll the preview transcript up or down by one page                                                  |
-| `Home` / `End`        | Jump to the top or bottom (live tail) of the preview transcript                                       |
-| `Ctrl+O`              | Toggle expanded thinking blocks and tool call details                                                 |
+| `Left` / `Right`      | Switch to the previous or next background task                                                        |
+| `Up` / `Down`         | Scroll the preview output up or down by 1 line                                                        |
+| `PageUp` / `PageDown` | Scroll the preview output up or down by one page                                                      |
+| `Home` / `End`        | Jump to the top or bottom (live tail) of the preview output                                           |
+| `Ctrl+O`              | Toggle expanded thinking blocks, tool call details, and shell output                                  |
 | `m`                   | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels) |
-| `k`                   | Cancel the viewed active subagent                                                                     |
+| `k`                   | Cancel the viewed active subagent or plugin task                                                      |
 | `Esc` / `q`           | Close the fullscreen preview                                                                          |
 
 ## Mouse
@@ -158,8 +158,8 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs                                     |
 | `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                         |
 | Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
-| Subagent strip        | Click subagent chip                   | Open the fullscreen live preview for that subagent                                                    |
-| Subagent preview      | Scroll wheel or click controls        | Scroll the preview transcript, toggle expanded tool calls, or trigger footer actions                  |
+| Background task strip | Click task chip                       | Open the fullscreen live preview for that background task                                             |
+| Task preview          | Scroll wheel or click controls        | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.
 
@@ -180,3 +180,4 @@ Separate multi-chord sequences with spaces. Modifier names are case-insensitive 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings
 [tui-input-mouse]: tui.md#tuiinputmouse
+[tui-tasks]: tui.md#tuitasks

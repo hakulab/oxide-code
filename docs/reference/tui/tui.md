@@ -36,7 +36,7 @@ density = "compact"
 | `ascii`   | Pure 7-bit ASCII prompt and glyphs for legacy or minimal terminals | [`ascii.toml`][preset-ascii]     |
 | `nerd`    | Nerd Font glyph set for patched terminal fonts                     | [`nerd.toml`][preset-nerd]       |
 
-Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, and `[hints]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
+Standalone preset files (`tui/<name>.toml`) omit the `[tui]` prefix and use `[layout]`, `[input]`, `[chrome]`, `[glyphs]`, `[hints]`, and `[tasks]` directly. They also support an optional top-level `inherits` field accepting a built-in preset name or a relative / absolute path to another preset file with cycle detection.
 
 ## Configuration Schema
 
@@ -125,17 +125,17 @@ See [`default.toml`][preset-default] and [`ascii.toml`][preset-ascii] for the bu
 
 All glyph fields default to the Unicode values in [`default.toml`][preset-default], with 7-bit ASCII and Nerd Font overrides in [`ascii.toml`][preset-ascii] and [`nerd.toml`][preset-nerd].
 
-| Field              | Type                 | Description                                                                                                             |
-| ------------------ | -------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `tool_collapsed`   | `string`             | Fold marker for collapsed tool calls, local shell outputs, and thinking blocks                                          |
-| `tool_expanded`    | `string`             | Fold marker for expanded tool calls and local shell outputs                                                             |
-| `tool_ok`          | `string`             | Status icon for successful tool calls                                                                                   |
-| `tool_error`       | `string`             | Status icon for failed tool calls                                                                                       |
-| `spinner`          | `string \| string[]` | Static glyph or animation frames for the activity indicator                                                             |
-| `tool_running`     | `string \| string[]` | Optional static glyph or animation frames for running tool calls and subagents (inherits `spinner` when unset or empty) |
-| `status_separator` | `string`             | Separator placed between statusline and header segments                                                                 |
-| `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                    |
-| `search`           | `string`             | Search input icon shown in the command palette                                                                          |
+| Field              | Type                 | Description                                                                                                                    |
+| ------------------ | -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `tool_collapsed`   | `string`             | Fold marker for collapsed tool calls, local shell outputs, and thinking blocks                                                 |
+| `tool_expanded`    | `string`             | Fold marker for expanded tool calls and local shell outputs                                                                    |
+| `tool_ok`          | `string`             | Status icon for successful tool calls                                                                                          |
+| `tool_error`       | `string`             | Status icon for failed tool calls                                                                                              |
+| `spinner`          | `string \| string[]` | Static glyph or animation frames for the activity indicator                                                                    |
+| `tool_running`     | `string \| string[]` | Optional static glyph or animation frames for running tool calls and background tasks (inherits `spinner` when unset or empty) |
+| `status_separator` | `string`             | Separator placed between statusline and header segments                                                                        |
+| `attachment`       | `string`             | Icon prefix rendered before pending attachment chips                                                                           |
+| `search`           | `string`             | Search input icon shown in the command palette                                                                                 |
 
 ### `[tui.hints]`
 
@@ -147,6 +147,22 @@ Controls contextual, rate-limited tips shown in the `hints` slot (or a transient
 | `max_shows_per_hint` | `integer` | `3`     | Maximum number of times each hint is shown before retiring |
 | `cooldown_secs`      | `integer` | `86400` | Per-hint cooldown in seconds before showing the same hint  |
 | `min_interval_secs`  | `integer` | `300`   | Minimum interval in seconds between showing any two hints  |
+
+### `[tui.tasks]`
+
+Controls the optional metadata segments rendered in the bottom background task strip after each task's fixed status icon and name.
+
+```toml
+[tui.tasks]
+# Default segment order
+segments = ["model", "elapsed", "summary"]
+```
+
+| Segment   | Description                                                                                                       |
+| --------- | ----------------------------------------------------------------------------------------------------------------- |
+| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)             |
+| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state         |
+| `summary` | Live activity or latest non-empty output line filling remaining strip width (gracefully truncated on narrow view) |
 
 ## Mouse Interaction
 

@@ -1,4 +1,4 @@
-//! Fullscreen live transcript preview for background subagents and persistent teammates.
+//! Fullscreen live output preview for background subagents, teammates, and plugin tasks.
 
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
@@ -9,29 +9,31 @@ use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::{EntriesView, render_entries};
 use super::{render_divider, split_fullscreen_content};
-use crate::app::{App, SubagentPreviewState, SubagentRecord, SubagentState};
-use crate::render::hit_map::{HitMap, HitTarget, SubagentPreviewFooterAction};
+use crate::app::{
+    App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
+};
+use crate::render::hit_map::{HitMap, HitTarget, TaskPreviewFooterAction};
 use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
 #[derive(Clone, Copy)]
-pub(super) struct SubagentPreviewRenderCtx<'a> {
+pub(super) struct TaskPreviewRenderCtx<'a> {
     pub(super) app: &'a App,
-    pub(super) state: &'a SubagentPreviewState,
+    pub(super) state: &'a TaskPreviewState,
     pub(super) render: RenderCtx<'a>,
     pub(super) config: &'a TuiConfig,
 }
 
-impl SubagentPreviewRenderCtx<'_> {
+impl TaskPreviewRenderCtx<'_> {
     fn ascii(self) -> bool {
         self.config.glyphs.is_ascii()
     }
 }
 
-/// Renders [`crate::app::FullscreenMode::SubagentPreview`] into `content_area` and `footer_area`.
-pub(super) fn render_subagent_preview(
-    view: SubagentPreviewRenderCtx<'_>,
+/// Renders [`crate::app::FullscreenMode::TaskPreview`] into `content_area` and `footer_area`.
+pub(super) fn render_task_preview(
+    view: TaskPreviewRenderCtx<'_>,
     frame: &mut Frame,
     content_area: Rect,
     footer_area: Rect,
@@ -41,11 +43,11 @@ pub(super) fn render_subagent_preview(
     let (header_area, top_divider, body_area, bottom_divider) =
         split_fullscreen_content(content_area);
 
-    let total = view.app.subagents().len();
-    let Some((index, record)) = view.app.subagent_preview_record(view.state) else {
+    let total = view.app.background_tasks().len();
+    let Some((index, record)) = view.app.task_preview_record(view.state) else {
         let line = Line::from(Span::styled(
             truncate_to_width(
-                "No active subagent selected.",
+                "No active task selected.",
                 usize::from(header_area.width),
                 ascii,
             ),
@@ -68,8 +70,8 @@ pub(super) fn render_subagent_preview(
 }
 
 fn render_header(
-    view: SubagentPreviewRenderCtx<'_>,
-    record: &SubagentRecord,
+    view: TaskPreviewRenderCtx<'_>,
+    record: &BackgroundTaskRecord,
     index: usize,
     total: usize,
     frame: &mut Frame,
@@ -97,24 +99,46 @@ fn render_header(
     };
 
     let sep = hint_separator(ascii);
-    let mut parts = vec![record.display_name.clone()];
-    if let Some(profile) = record.profile.as_deref().filter(|p| !p.is_empty()) {
-        parts.push(profile.to_owned());
+    let mut parts = vec![record.name.clone()];
+    match &record.kind {
+        TaskKind::Subagent {
+            profile,
+            model,
+            turns,
+            ..
+        } => {
+            if let Some(profile) = profile.as_deref().filter(|p| !p.is_empty()) {
+                parts.push(profile.to_owned());
+            }
+            if !model.is_empty() {
+                parts.push(model.clone());
+            }
+            parts.push(format_state_label(&record.state, view.config));
+            let turn_word = if *turns == 1 { "turn" } else { "turns" };
+            parts.push(format!("{turns} {turn_word}"));
+        }
+
+        TaskKind::PluginTask {
+            kind, exit_code, ..
+        } => {
+            if !kind.is_empty() && kind != &record.name {
+                parts.push(kind.clone());
+            }
+            parts.push(format_state_label(&record.state, view.config));
+            if let Some(code) = exit_code {
+                parts.push(format!("exit {code}"));
+            }
+        }
     }
-    if !record.model.is_empty() {
-        parts.push(record.model.clone());
-    }
-    parts.push(format_state_label(&record.state, view.config));
-    let turn_word = if record.turns == 1 { "turn" } else { "turns" };
-    parts.push(format!("{} {turn_word}", record.turns));
+    parts.push(format_elapsed_compact(record.elapsed_now()));
 
     let header_text = parts.join(sep);
     let fitted = truncate_to_width(&header_text, usize::from(left_area.width), ascii);
     let state_style = match record.state {
-        SubagentState::Running(_) => view.render.theme.overlay.title,
-        SubagentState::Completed => view.render.theme.tool.ok,
-        SubagentState::Failed(_) => view.render.theme.tool.error,
-        SubagentState::Waiting | SubagentState::Cancelled => view.render.theme.chrome.muted,
+        TaskState::Running(_) => view.render.theme.overlay.title,
+        TaskState::Completed => view.render.theme.tool.ok,
+        TaskState::Failed(_) => view.render.theme.tool.error,
+        TaskState::Waiting | TaskState::Cancelled => view.render.theme.chrome.muted,
     };
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(fitted, state_style))),
@@ -134,8 +158,8 @@ fn render_header(
 }
 
 fn render_body(
-    view: SubagentPreviewRenderCtx<'_>,
-    record: &SubagentRecord,
+    view: TaskPreviewRenderCtx<'_>,
+    record: &BackgroundTaskRecord,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -163,13 +187,13 @@ fn render_body(
     };
 
     if record.entries.is_empty() {
-        hits.push(transcript_area, HitTarget::SubagentPreviewBodyPane);
+        hits.push(transcript_area, HitTarget::TaskPreviewBodyPane);
         view.state.viewport_height.set(transcript_area.height);
         view.state.scroll.set(0);
         let placeholder = if record.is_active() {
             "Waiting for output..."
         } else {
-            "No transcript output captured."
+            "No output captured."
         };
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
@@ -187,9 +211,9 @@ fn render_body(
             hidden_turns: 0,
             scroll: view.state.scroll.get(),
             viewport_height: &view.state.viewport_height,
-            markdown_caches: view.app.subagent_preview_markdown_caches(),
+            markdown_caches: view.app.task_preview_markdown_caches(),
             spinner_tick: view.app.spinner_tick(),
-            pane_target: HitTarget::SubagentPreviewBodyPane,
+            pane_target: HitTarget::TaskPreviewBodyPane,
         },
         RenderCtx {
             expanded: view.state.expanded,
@@ -206,8 +230,8 @@ fn render_body(
 }
 
 fn render_footer(
-    view: SubagentPreviewRenderCtx<'_>,
-    record: Option<&SubagentRecord>,
+    view: TaskPreviewRenderCtx<'_>,
+    record: Option<&BackgroundTaskRecord>,
     total: usize,
     frame: &mut Frame,
     area: Rect,
@@ -220,7 +244,8 @@ fn render_footer(
     let ascii = view.ascii();
 
     if let Some(draft) = &view.state.message_draft {
-        render_message_draft_footer(view, draft, ascii, frame, area);
+        let recipient = record.map_or("agent", |r| r.name.as_str());
+        render_message_draft_footer(view, recipient, draft, ascii, frame, area);
         return;
     }
 
@@ -235,7 +260,8 @@ fn render_footer(
         return;
     }
 
-    let is_active = record.is_some_and(SubagentRecord::is_active);
+    let is_active = record.is_some_and(BackgroundTaskRecord::is_active);
+    let can_message = record.is_some_and(|r| r.is_active() && r.is_subagent());
     let expand_label = if view.state.expanded {
         "Ctrl+O collapse"
     } else {
@@ -256,37 +282,35 @@ fn render_footer(
     if total > 1 {
         items.push((
             HintItem::new(switch_label, 1),
-            Some(HitTarget::SubagentPreviewAction(
-                SubagentPreviewFooterAction::SwitchNext,
+            Some(HitTarget::TaskPreviewAction(
+                TaskPreviewFooterAction::SwitchNext,
             )),
         ));
     }
     items.push((HintItem::new(scroll_label, 4), None));
     items.push((
         HintItem::new(expand_label, 3),
-        Some(HitTarget::SubagentPreviewAction(
-            SubagentPreviewFooterAction::ToggleExpand,
+        Some(HitTarget::TaskPreviewAction(
+            TaskPreviewFooterAction::ToggleExpand,
         )),
     ));
-    if is_active {
+    if can_message {
         items.push((
             HintItem::new("m message", 2),
-            Some(HitTarget::SubagentPreviewAction(
-                SubagentPreviewFooterAction::Message,
+            Some(HitTarget::TaskPreviewAction(
+                TaskPreviewFooterAction::Message,
             )),
         ));
+    }
+    if is_active {
         items.push((
             HintItem::new("k kill", 2),
-            Some(HitTarget::SubagentPreviewAction(
-                SubagentPreviewFooterAction::Kill,
-            )),
+            Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Kill)),
         ));
     }
     items.push((
         HintItem::new("Esc close", 0),
-        Some(HitTarget::SubagentPreviewAction(
-            SubagentPreviewFooterAction::Close,
-        )),
+        Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)),
     ));
 
     render_interactive_hint_bar(
@@ -301,14 +325,15 @@ fn render_footer(
 }
 
 fn render_message_draft_footer(
-    view: SubagentPreviewRenderCtx<'_>,
+    view: TaskPreviewRenderCtx<'_>,
+    recipient: &str,
     draft: &str,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
     let width = usize::from(area.width);
-    let prefix = format!("Message {}: ", view.state.agent_name);
+    let prefix = format!("Message {recipient}: ");
     let draft_text = format!("{draft}_");
     let sep = hint_separator(ascii);
     let suffix = format!("  (Enter send{sep}Esc cancel)");
@@ -354,16 +379,16 @@ fn tail_to_width(text: &str, max_width: usize) -> String {
     text[start..].to_owned()
 }
 
-fn format_state_label(state: &SubagentState, config: &TuiConfig) -> String {
+fn format_state_label(state: &TaskState, config: &TuiConfig) -> String {
     match state {
-        SubagentState::Running(activity) if activity.is_empty() => "running".to_owned(),
-        SubagentState::Running(activity) => format!("running ({activity})"),
-        SubagentState::Waiting => "waiting".to_owned(),
-        SubagentState::Completed => format!("{} completed", config.glyphs.tool_ok),
-        SubagentState::Cancelled => "cancelled".to_owned(),
-        SubagentState::Failed(err) if err.is_empty() => {
+        TaskState::Running(activity) if activity.is_empty() => "running".to_owned(),
+        TaskState::Running(activity) => format!("running ({activity})"),
+        TaskState::Waiting => "waiting".to_owned(),
+        TaskState::Completed => format!("{} completed", config.glyphs.tool_ok),
+        TaskState::Cancelled => "cancelled".to_owned(),
+        TaskState::Failed(err) if err.is_empty() => {
             format!("{} failed", config.glyphs.tool_error)
         }
-        SubagentState::Failed(err) => format!("{} failed: {err}", config.glyphs.tool_error),
+        TaskState::Failed(err) => format!("{} failed: {err}", config.glyphs.tool_error),
     }
 }

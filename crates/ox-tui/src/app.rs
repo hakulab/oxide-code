@@ -8,7 +8,7 @@ mod resume;
 mod rewind;
 mod side_chat;
 mod state;
-mod subagents;
+mod tasks;
 mod types;
 
 use std::cell::{Cell, RefCell};
@@ -27,7 +27,8 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::plugin::{
-    PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, SessionContextSnapshot,
+    PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
+    SessionContextSnapshot,
 };
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
@@ -45,10 +46,10 @@ pub use self::side_chat::SideChatState;
 use self::state::{
     ActivityState, ComposerState, SessionMeta, StatuslineState, TranscriptState, UsageState,
 };
-use self::subagents::SubagentStripState;
-pub use self::subagents::{
-    MAX_FINISHED_SUBAGENTS, MAX_SUBAGENT_PREVIEW_BYTES, MAX_SUBAGENT_PREVIEW_ENTRIES,
-    SubagentRecord,
+use self::tasks::BackgroundTaskStripState;
+pub use self::tasks::{
+    BackgroundTaskRecord, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
+    TaskKind, format_elapsed_compact,
 };
 use self::types::{
     ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
@@ -56,8 +57,7 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
     PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState,
-    RewindState, SubagentPreviewState, SubagentState, SubagentStatus, ToolCallStatus,
-    TranscriptEntry,
+    RewindState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
@@ -108,10 +108,11 @@ pub struct App {
     side_chat: Option<SideChatState>,
     plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
-    subagents: SubagentStripState,
+    tasks: BackgroundTaskStripState,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
     plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+    plugin_task_event_rx: Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
     team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     restarting_plugins: Vec<PluginRestartStatus>,
     unavailable_plugins: BTreeSet<String>,
@@ -152,10 +153,11 @@ impl App {
             side_chat: None,
             plugin_view_generation: 0,
             last_overlay_outcome: None,
-            subagents: SubagentStripState::default(),
+            tasks: BackgroundTaskStripState::default(),
             hint_engine,
             plugin_hint_rx: None,
             plugin_lifecycle_rx: None,
+            plugin_task_event_rx: None,
             team_event_rx: None,
             restarting_plugins: Vec::new(),
             unavailable_plugins: BTreeSet::new(),
@@ -299,6 +301,23 @@ impl App {
     ) -> Self {
         self.plugin_lifecycle_rx = Some(rx);
         self
+    }
+
+    /// Attaches a receiver for live [`PluginTaskEvent`] updates from plugin background tasks.
+    #[must_use]
+    pub fn with_plugin_task_event_receiver(
+        mut self,
+        rx: mpsc::UnboundedReceiver<PluginTaskEvent>,
+    ) -> Self {
+        self.plugin_task_event_rx = Some(rx);
+        self
+    }
+
+    /// Takes the attached [`PluginTaskEvent`] receiver for the async runner event loop.
+    pub(crate) fn take_plugin_task_event_receiver(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<PluginTaskEvent>> {
+        self.plugin_task_event_rx.take()
     }
 
     /// Attaches a receiver for interactive tool permission approval prompts.
@@ -973,7 +992,7 @@ impl App {
                     }
                 )
             })
-            || self.subagents.has_running()
+            || self.tasks.has_running()
             || matches!(
                 self.overlay(),
                 Some(Overlay::Info {
@@ -1167,7 +1186,7 @@ impl App {
 
     fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
         self.last_click = None;
-        self.subagents.unfocus();
+        self.tasks.unfocus();
         self.overlay = Some(ActiveOverlay { overlay, kind });
     }
 
@@ -1271,7 +1290,7 @@ impl App {
     }
 
     fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
-        self.close_subagent_preview();
+        self.close_task_preview();
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
         let message = format_permission_prompt(&request);

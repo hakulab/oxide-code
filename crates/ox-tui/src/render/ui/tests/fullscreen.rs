@@ -352,7 +352,7 @@ fn fullscreen_subagent_preview_snapshot() {
 
     let strip_frame = render_to_string(&app, 80, 12);
 
-    assert!(app.open_subagent_preview(0));
+    assert!(app.open_task_preview(0));
     let preview_frame = render_to_string(&app, 80, 14);
 
     app.handle_key(key(KeyCode::Char('m')));
@@ -396,12 +396,12 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
         ));
     }
 
-    assert!(app.open_subagent_preview(0));
+    assert!(app.open_task_preview(0));
     let running_frame = render_to_string(&app, 80, 10);
     assert!(running_frame.contains("Waiting for output..."));
     assert!(running_frame.contains("1 turn"));
 
-    app.set_subagent_preview_notice("Sent message to running-empty");
+    app.set_task_preview_notice("Sent message to running-empty");
     let notice_frame = render_to_string(&app, 80, 10);
     assert!(notice_frame.contains("Sent message to running-empty"));
 
@@ -425,7 +425,7 @@ fn subagent_preview_renders_empty_states_notices_ascii_and_long_draft_tail() {
             "missing `{expected}` in:\n{frame}"
         );
         if expected != "waiting" {
-            assert!(frame.contains("No transcript output captured."));
+            assert!(frame.contains("No output captured."));
         }
     }
 

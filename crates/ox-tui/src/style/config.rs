@@ -557,7 +557,34 @@ impl Default for TuiHintsConfig {
     }
 }
 
-/// Resolved declarative TUI layout, input, chrome, glyph, and hint configuration.
+/// Optional metadata segment rendered after the fixed status icon and task name in the
+/// background task strip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskStripSegment {
+    /// Resolved model display name (omitted for plugin tasks that have no model).
+    Model,
+    /// Compact elapsed duration since task start (frozen on completion).
+    Elapsed,
+    /// Live activity, latest output line, or task description filling remaining width.
+    Summary,
+}
+
+/// Resolved background task strip settings for the TUI (`[tasks]`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TuiTasksConfig {
+    /// Ordered metadata segments rendered after the fixed status icon and task name.
+    pub segments: Vec<TaskStripSegment>,
+}
+
+impl Default for TuiTasksConfig {
+    fn default() -> Self {
+        DEFAULT_TUI_CONFIG.tasks.clone()
+    }
+}
+
+/// Resolved declarative TUI layout, input, chrome, glyph, hint, and task strip configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiConfig {
@@ -571,6 +598,8 @@ pub struct TuiConfig {
     pub glyphs: TuiGlyphsConfig,
     /// Contextual hint cadence and suppression settings.
     pub hints: TuiHintsConfig,
+    /// Background task strip segment layout.
+    pub tasks: TuiTasksConfig,
 }
 
 impl Default for TuiConfig {
@@ -668,6 +697,15 @@ pub fn resolve_tui_config(
         .context("invalid TUI configuration")?;
     config.input.chord_timeout_ms = config.input.chord_timeout_ms.max(50);
     config.input.mouse.scroll_lines = config.input.mouse.scroll_lines.max(1);
+    let mut seen = Vec::with_capacity(config.tasks.segments.len());
+    config.tasks.segments.retain(|seg| {
+        if seen.contains(seg) {
+            false
+        } else {
+            seen.push(*seg);
+            true
+        }
+    });
     Ok(config)
 }
 

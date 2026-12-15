@@ -29,7 +29,9 @@ use ox_core::compaction::{
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
-use ox_core::plugin::{PluginClient, PluginCommandOutput, PluginError, PluginHint};
+use ox_core::plugin::{
+    PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginTaskEvent,
+};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::subagent::{
@@ -553,12 +555,14 @@ struct BackgroundSenders {
     plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
     shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
+    task_cancel_notice: mpsc::UnboundedSender<String>,
 }
 
 struct BackgroundReceivers {
     plugin_cmd: mpsc::UnboundedReceiver<PluginCommandOutcome>,
     shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
+    task_cancel_notice: mpsc::UnboundedReceiver<String>,
 }
 
 impl BackgroundSenders {
@@ -566,16 +570,19 @@ impl BackgroundSenders {
         let (plugin_cmd_tx, plugin_cmd_rx) = mpsc::unbounded_channel();
         let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
         let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
+        let (task_cancel_notice_tx, task_cancel_notice_rx) = mpsc::unbounded_channel();
         (
             Self {
                 plugin_cmd: plugin_cmd_tx,
                 shell_cmd: shell_cmd_tx,
                 clipboard_paste: clipboard_paste_tx,
+                task_cancel_notice: task_cancel_notice_tx,
             },
             BackgroundReceivers {
                 plugin_cmd: plugin_cmd_rx,
                 shell_cmd: shell_cmd_rx,
                 clipboard_paste: clipboard_paste_rx,
+                task_cancel_notice: task_cancel_notice_rx,
             },
         )
     }
@@ -645,6 +652,7 @@ where
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let mut plugin_lifecycle_rx = app.take_plugin_lifecycle_receiver();
+    let mut plugin_task_event_rx = app.take_plugin_task_event_receiver();
     let mut team_event_rx = app.take_team_event_receiver();
     let mut permission_rx = app.take_permission_receiver();
     let mailbox_notify = app.take_mailbox_notify();
@@ -752,6 +760,11 @@ where
                 redraw.needs_redraw = true;
             }
 
+            Some(notice) = background_rx.task_cancel_notice.recv() => {
+                app.set_task_preview_notice(notice);
+                redraw.needs_redraw = true;
+            }
+
             maybe_hint = next_from_rx(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
                 handle_plugin_hint_event(maybe_hint, app, &mut plugin_hint_rx);
                 redraw.needs_redraw = true;
@@ -766,6 +779,12 @@ where
                     None => {
                         plugin_lifecycle_rx = None;
                     }
+                }
+            }
+
+            maybe_task = next_from_rx(&mut plugin_task_event_rx), if plugin_task_event_rx.is_some() => {
+                if let Some(immediate) = drain_plugin_task_events(maybe_task, app, &mut plugin_task_event_rx) {
+                    schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
                 }
             }
 
@@ -1194,6 +1213,43 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     }
 
     immediate
+}
+
+fn drain_plugin_task_events(
+    first: Option<PluginTaskEvent>,
+    app: &mut App,
+    rx: &mut Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+) -> Option<bool> {
+    let Some(first) = first else {
+        *rx = None;
+        return None;
+    };
+    let mut immediate = is_immediate_plugin_task_event(&first);
+    app.apply_plugin_task_event(first);
+    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
+        let Some(inner) = rx.as_mut() else {
+            break;
+        };
+        match inner.try_recv() {
+            Ok(next) => {
+                immediate |= is_immediate_plugin_task_event(&next);
+                app.apply_plugin_task_event(next);
+            }
+            Err(mpsc::error::TryRecvError::Empty) => break,
+            Err(mpsc::error::TryRecvError::Disconnected) => {
+                *rx = None;
+                break;
+            }
+        }
+    }
+    Some(immediate)
+}
+
+const fn is_immediate_plugin_task_event(event: &PluginTaskEvent) -> bool {
+    matches!(
+        event,
+        PluginTaskEvent::Started { .. } | PluginTaskEvent::Finished { .. }
+    )
 }
 
 fn drain_team_events(

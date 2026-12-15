@@ -3,15 +3,16 @@ use indoc::indoc;
 use insta::assert_snapshot;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
+use ox_core::subagent::TeammateState;
 
 use super::{
     ctrl, key, render_buffer, render_snapshot, render_snapshot_matrix, render_to_string, test_app,
     type_text,
 };
-use crate::app::{SubagentState, SubagentStatus};
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
 };
+use crate::test_support::spawn_subagent_event;
 
 #[test]
 fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
@@ -607,17 +608,17 @@ fn render_custom_tool_running_glyph_stays_static_across_ticks() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         summary: None,
     });
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking diff",
+        TeammateState::Running,
+    ));
 
     for _ in 0..3 {
         let screen = render_to_string(&app, 80, 14);
         assert!(screen.contains("▸  * bash"), "screen:\n{screen}");
         assert!(
-            screen.contains("* reviewer: checking diff"),
+            screen.contains("* reviewer 0s: checking diff"),
             "screen:\n{screen}"
         );
         app.tick_spinner();
@@ -641,11 +642,11 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
         arguments: serde_json::json!({ "command": "cargo test" }),
         summary: None,
     });
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking diff",
+        TeammateState::Running,
+    ));
 
     for (expected_spinner, expected_tool) in
         [("a", "◐"), ("b", "◓"), ("a", "◑"), ("b", "◒"), ("a", "◐")]
@@ -660,7 +661,7 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
             "expected tool spinner `{expected_tool}` in:\n{screen}"
         );
         assert!(
-            screen.contains(&format!("{expected_tool} reviewer: checking diff")),
+            screen.contains(&format!("{expected_tool} reviewer 0s: checking diff")),
             "expected subagent spinner `{expected_tool}` in:\n{screen}"
         );
         app.tick_spinner();

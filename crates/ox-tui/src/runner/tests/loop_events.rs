@@ -25,9 +25,9 @@ use super::{
     QuitOnRenderBackend, RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost,
     run_loop_with_noop_handlers, run_test_loop,
 };
-use crate::app::{App, AppStatus, SubagentState, SubagentStatus, TranscriptEntry};
+use crate::app::{App, AppStatus, TaskState, TranscriptEntry};
 use crate::render::statusline::StatusLineConfig;
-use crate::test_support::{buffer_text, ctrl, key, test_app};
+use crate::test_support::{buffer_text, ctrl, key, spawn_subagent_event, test_app};
 
 #[tokio::test]
 async fn run_loop_submits_prompt_streams_response_and_quits() {
@@ -851,7 +851,7 @@ async fn run_loop_flushes_pending_streaming_redraw_before_exit() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn run_loop_ticks_spinner_only_while_busy() {
     let mut idle_app = test_app();
     let mut idle_terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
@@ -904,20 +904,20 @@ async fn run_loop_ticks_spinner_only_while_busy() {
     assert!(busy_app.spinner_tick() >= 2);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn run_loop_ticks_spinner_while_subagent_running_even_when_idle() {
     let mut app = test_app();
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("checking diff".into()),
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking diff",
+        ox_core::subagent::TeammateState::Running,
+    ));
     assert_eq!(app.status(), &AppStatus::Idle);
     assert!(app.needs_spinner());
 
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let backend = QuitOnRenderBackend::new(80, 12, tx, |text| {
-        text.contains("⣻ reviewer: checking diff")
+        text.contains("⣻ reviewer 0s: checking diff")
     });
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
@@ -955,7 +955,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
             session_id: None,
         },
     ));
-    assert!(app.open_subagent_preview(0));
+    assert!(app.open_task_preview(0));
 
     let mut raw_events = vec![Ok(Event::Key(key('m')))];
     push_command_events(&mut raw_events, "focus on tests");
@@ -972,10 +972,10 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
     assert_eq!(inbox[0].to, "worker-1");
     assert_eq!(inbox[0].body, "focus on tests");
     match app.fullscreen() {
-        Some(crate::app::FullscreenMode::SubagentPreview(state)) => {
+        Some(crate::app::FullscreenMode::TaskPreview(state)) => {
             assert_eq!(state.notice.as_deref(), Some("Sent message to worker-1"));
         }
-        other => panic!("expected SubagentPreview, got {other:?}"),
+        other => panic!("expected TaskPreview, got {other:?}"),
     }
 
     mailbox.unregister("worker-1");
@@ -986,7 +986,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
         .await
         .expect("run_loop should report unknown peer error");
     match app.fullscreen() {
-        Some(crate::app::FullscreenMode::SubagentPreview(state)) => {
+        Some(crate::app::FullscreenMode::TaskPreview(state)) => {
             assert!(
                 state
                     .notice
@@ -996,7 +996,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
                 state.notice
             );
         }
-        other => panic!("expected SubagentPreview, got {other:?}"),
+        other => panic!("expected TaskPreview, got {other:?}"),
     }
 
     let mut no_mailbox_app = test_app();
@@ -1012,7 +1012,7 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
             session_id: None,
         },
     ));
-    assert!(no_mailbox_app.open_subagent_preview(0));
+    assert!(no_mailbox_app.open_task_preview(0));
     let mut unavail_events = vec![Ok(Event::Key(key('m')))];
     push_command_events(&mut unavail_events, "ping");
     let mut events = Box::pin(stream::iter(unavail_events));
@@ -1020,10 +1020,10 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
         .await
         .expect("run_loop should report mailbox unavailable");
     match no_mailbox_app.fullscreen() {
-        Some(crate::app::FullscreenMode::SubagentPreview(state)) => {
+        Some(crate::app::FullscreenMode::TaskPreview(state)) => {
             assert_eq!(state.notice.as_deref(), Some("mailbox unavailable"));
         }
-        other => panic!("expected SubagentPreview, got {other:?}"),
+        other => panic!("expected TaskPreview, got {other:?}"),
     }
 }
 
@@ -1941,7 +1941,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
     let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
 
     let driver = tokio::spawn(async move {
-        let waiting = format!("worker-1 ({TEST_MODEL}) (waiting)");
+        let waiting = format!("worker-1 ({TEST_MODEL}) 0s (waiting)");
         wait_for_frame(&mut frames_rx, &waiting).await;
 
         events_tx
@@ -1949,7 +1949,7 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
             .expect("send Down");
         events_tx.send(Ok(Event::Key(key('k')))).expect("send k");
 
-        let cancelled = format!("worker-1 ({TEST_MODEL}) (cancelled)");
+        let cancelled = format!("worker-1 ({TEST_MODEL}) 0s (cancelled)");
         wait_for_frame(&mut frames_rx, &cancelled).await;
         drop(events_tx);
     });
@@ -1964,14 +1964,126 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
     driver.await.expect("driver task");
     _ = team.shutdown_all().await;
 
-    assert_eq!(app.subagents().len(), 1);
-    assert_eq!(app.subagents()[0].name, agent_name);
-    assert_eq!(app.subagents()[0].state, SubagentState::Cancelled);
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.background_tasks()[0].name, agent_name);
+    assert_eq!(app.background_tasks()[0].state, TaskState::Cancelled);
     assert!(
-        app.subagents()[0]
+        app.background_tasks()[0]
             .entries
             .contains(&TranscriptEntry::Assistant("ready".into()))
     );
+}
+
+#[tokio::test]
+async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
+    use ox_core::plugin::{
+        METHOD_TASK_CANCEL, PluginCapabilities, PluginManifest, PluginTaskEvent, TaskFinalState,
+        TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+    };
+    use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
+
+    let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
+    let manifest = PluginManifest {
+        name: "tools".into(),
+        version: "0.1.0".into(),
+        protocol_version: None,
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities {
+            background_tasks: true,
+            ..PluginCapabilities::default()
+        },
+        tools: Vec::new(),
+        commands: Vec::new(),
+        hooks: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: Vec::new(),
+        compaction: false,
+        services: Vec::new(),
+    };
+    let plugin = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request(METHOD_TASK_CANCEL, move |params| {
+                let id = params["task_id"].as_str().unwrap_or_default().to_owned();
+                _ = cancel_tx.send(id);
+                ScriptedReply::Result(serde_json::json!({ "cancelled": true }))
+            })
+            .connect()
+            .await
+            .expect("connect scripted plugin"),
+    );
+
+    let (task_tx, task_rx) = mpsc::unbounded_channel();
+    let mut app = test_app()
+        .with_plugins(vec![Arc::clone(&plugin)])
+        .with_plugin_task_event_receiver(task_rx);
+
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(100, 14, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+
+    let driver = tokio::spawn(async move {
+        task_tx
+            .send(crate::test_support::plugin_task_started(
+                "tools",
+                "bg-42",
+                "bash",
+                "cargo test",
+                Some("Run tests"),
+            ))
+            .expect("send task started");
+        task_tx
+            .send(PluginTaskEvent::Output {
+                plugin_name: "tools".into(),
+                params: TaskOutputParams {
+                    task_id: "bg-42".into(),
+                    stream: TaskOutputStream::Stdout,
+                    chunk: "running 10 tests\n".into(),
+                },
+            })
+            .expect("send task output");
+
+        wait_for_frame(&mut frames_rx, "cargo test").await;
+        wait_for_frame(&mut frames_rx, "running 10 tests").await;
+
+        events_tx
+            .send(Ok(Event::Key(key(KeyCode::Down))))
+            .expect("send Down");
+        events_tx.send(Ok(Event::Key(key('k')))).expect("send k");
+
+        let cancelled_id = cancel_rx.recv().await.expect("receive task/cancel");
+        assert_eq!(cancelled_id, "bg-42");
+
+        task_tx
+            .send(PluginTaskEvent::Finished {
+                plugin_name: "tools".into(),
+                params: TaskFinishedParams {
+                    task_id: "bg-42".into(),
+                    state: TaskFinalState::Cancelled,
+                    exit_code: None,
+                    summary: None,
+                },
+            })
+            .expect("send task finished");
+
+        wait_for_frame(&mut frames_rx, "(cancelled)").await;
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should exit after event stream closes")
+    .expect("run_loop should succeed");
+    driver.await.expect("driver task");
+
+    assert_eq!(app.background_tasks().len(), 1);
+    assert_eq!(app.background_tasks()[0].state, TaskState::Cancelled);
 }
 
 async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {
