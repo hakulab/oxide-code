@@ -324,6 +324,64 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
 }
 
 #[test]
+fn apply_agent_event_compaction_spinner_failure_and_warning() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = test_app();
+    app.submit_user_message("long task".into(), Vec::new());
+
+    app.apply_agent_event(AgentEvent::Compacting {
+        attempt: 1,
+        max_attempts: 3,
+    });
+    assert_eq!(
+        app.status(),
+        &AppStatus::Compacting {
+            attempt: 1,
+            max_attempts: 3,
+        }
+    );
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("test terminal");
+    terminal
+        .draw(|frame| crate::render(&app, frame))
+        .expect("draw attempt 1");
+    let first_frame = crate::test_support::buffer_text(terminal.backend().buffer());
+    assert!(first_frame.contains("Compacting context..."));
+    assert!(!first_frame.contains("attempt 1/3"));
+
+    app.apply_agent_event(AgentEvent::Compacting {
+        attempt: 2,
+        max_attempts: 3,
+    });
+    terminal
+        .draw(|frame| crate::render(&app, frame))
+        .expect("draw attempt 2");
+    let retry_frame = crate::test_support::buffer_text(terminal.backend().buffer());
+    assert!(retry_frame.contains("Compacting context (attempt 2/3)..."));
+
+    app.apply_agent_event(AgentEvent::CompactionFailed {
+        error: "upstream timeout".into(),
+        attempts: 3,
+    });
+    assert_eq!(app.status(), &AppStatus::Thinking);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg))
+            if msg.contains("failed after 3 attempts: upstream timeout")
+                && msg.contains("/compact")
+    ));
+
+    app.apply_agent_event(AgentEvent::CompactionWarning(
+        "Post-compaction context usage remains high.".into(),
+    ));
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "Post-compaction context usage remains high."
+    ));
+}
+
+#[test]
 fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
     let mut app = test_app();
 

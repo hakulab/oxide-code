@@ -773,6 +773,16 @@ fn render_activity_indicator(
             AppStatus::Idle => return,
             AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
             AppStatus::RunningTool(name) => format!("Running {name}..."),
+            AppStatus::Compacting {
+                attempt,
+                max_attempts,
+            } => {
+                if *attempt <= 1 {
+                    "Compacting context...".to_owned()
+                } else {
+                    format!("Compacting context (attempt {attempt}/{max_attempts})...")
+                }
+            }
         }
     };
     let width = usize::from(area.width);

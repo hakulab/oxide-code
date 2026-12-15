@@ -2,7 +2,6 @@
 
 mod app;
 mod clipboard;
-mod compaction;
 mod hints;
 mod input;
 mod permissions;
@@ -22,10 +21,6 @@ pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
     copy_to_clipboard, detect_multiplexer, format_osc52, is_remote_session, is_ssh_session,
     read_clipboard, read_local_clipboard,
-};
-pub use compaction::{
-    CompactionRequestReceiver, PendingCompactionRequest, TuiCompactionConfirmHandler,
-    compaction_confirm_channel,
 };
 pub use hints::{
     ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, PLUGIN_HINT_MAX_CHARS,

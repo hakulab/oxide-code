@@ -700,7 +700,7 @@ fn extract_subagent_outputs_merges_prior_filters_errors_caps_count_and_escapes_a
 }
 
 #[tokio::test]
-async fn compact_messages_forwards_prompt_append_and_deterministically_inserts_missing_blocks() {
+async fn compact_messages_forwards_inputs_and_passes_through_plugin_summary() {
     let dir = tempdir().expect("create tempdir");
     let skills_dir = dir.path().join("skills");
     write_skill(&skills_dir, "rust", "Rust guide", "", "Use indoc.");
@@ -757,12 +757,16 @@ async fn compact_messages_forwards_prompt_append_and_deterministically_inserts_m
 
     let (_, outcome) = compact_messages(&req, &messages)
         .await
-        .expect("compaction with fallback preservation");
-    assert!(outcome.summary.contains("<active-skills>"));
-    assert!(outcome.summary.contains("Use indoc."));
-    assert!(outcome.summary.contains("<subagent-outputs>"));
-    assert!(outcome.summary.contains("All checks passed."));
-    assert!(outcome.summary.ends_with(SUMMARY_CLOSE_TAG));
+        .expect("compaction pass-through");
+    assert_eq!(
+        outcome.summary,
+        indoc! {"
+            <compaction-summary>
+            ## Goal
+            Minimal summary
+            </compaction-summary>"
+        }
+    );
 
     let sent = captured
         .lock()
@@ -770,6 +774,12 @@ async fn compact_messages_forwards_prompt_append_and_deterministically_inserts_m
         .clone()
         .expect("captured params");
     assert_eq!(sent["prompt_append"], "Keep architectural invariants.");
+    assert!(
+        sent["active_skills"]
+            .as_str()
+            .expect("active_skills string")
+            .contains("Use indoc.")
+    );
     assert!(
         sent["subagent_outputs"]
             .as_str()

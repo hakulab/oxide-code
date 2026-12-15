@@ -636,7 +636,6 @@ where
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
     let mut plugin_lifecycle_rx = app.take_plugin_lifecycle_receiver();
     let mut permission_rx = app.take_permission_receiver();
-    let mut compaction_confirm_rx = app.take_compaction_confirm_receiver();
     let mailbox_notify = app.take_mailbox_notify();
     let mut prompt_wait = PromptWaitTracker::new(app);
     let mut spinner_tick: Option<tokio::time::Interval> = None;
@@ -771,18 +770,6 @@ where
                 }
             }
 
-            maybe_compaction = next_from_rx(&mut compaction_confirm_rx), if compaction_confirm_rx.is_some() => {
-                match maybe_compaction {
-                    Some(request) => {
-                        app.enqueue_compaction_request(request);
-                        redraw.needs_redraw = true;
-                    }
-                    None => {
-                        compaction_confirm_rx = None;
-                    }
-                }
-            }
-
             () = wait_for_mailbox_notify(mailbox_notify.as_deref()), if mailbox_notify.is_some() && active_turn.stream.is_none() => {
                 if let Some(mailbox) = app.mailbox().cloned() {
                     let pending = mailbox.drain_inbox(ROOT_PEER_ID);
@@ -814,7 +801,6 @@ where
     }
 
     app.cancel_pending_permissions();
-    app.cancel_pending_compaction_confirms();
     Ok(())
 }
 
@@ -1251,7 +1237,13 @@ fn handle_agent_event(
     };
     let immediate = matches!(
         event,
-        AgentEvent::SteeringInjected { .. } | AgentEvent::Done { .. } | AgentEvent::Error(_)
+        AgentEvent::SteeringInjected { .. }
+            | AgentEvent::Compacting { .. }
+            | AgentEvent::Compacted { .. }
+            | AgentEvent::CompactionFailed { .. }
+            | AgentEvent::CompactionWarning(_)
+            | AgentEvent::Done { .. }
+            | AgentEvent::Error(_)
     );
     let mut pending_mail = Vec::new();
     match &event {
@@ -1301,7 +1293,10 @@ fn handle_agent_event(
             active_turn.reset_model_turn();
         }
 
-        AgentEvent::Compacted { .. } => {}
+        AgentEvent::Compacting { .. }
+        | AgentEvent::Compacted { .. }
+        | AgentEvent::CompactionFailed { .. }
+        | AgentEvent::CompactionWarning(_) => {}
 
         AgentEvent::Done { .. } => {
             prune_injected_peer_mail(app, active_turn);
@@ -1367,13 +1362,13 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
     app.set_auto_compact_threshold_pct(
         config
             .compaction
-            .auto_compaction_enabled()
+            .enabled
             .then_some(config.compaction.auto_compact_pct),
     );
     app.set_compaction_threshold_tokens(
         config
             .compaction
-            .auto_compaction_enabled()
+            .enabled
             .then(|| {
                 config
                     .context_window

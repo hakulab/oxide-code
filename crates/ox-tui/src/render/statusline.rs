@@ -60,6 +60,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         AppStatus::Thinking => "thinking".to_owned(),
         AppStatus::Streaming => "streaming".to_owned(),
         AppStatus::RunningTool(name) => format!("tool:{name}"),
+        AppStatus::Compacting { .. } => "compacting".to_owned(),
     };
     let display_name =
         (!app.model_display_name().is_empty()).then(|| app.model_display_name().to_owned());

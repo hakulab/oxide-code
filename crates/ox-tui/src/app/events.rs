@@ -47,6 +47,15 @@ impl App {
             Err(AgentEvent::SteeringInjected { message, .. }) => {
                 self.apply_steering_injected(message);
             }
+            Err(AgentEvent::Compacting {
+                attempt,
+                max_attempts,
+            }) => {
+                self.activity.set_busy(AppStatus::Compacting {
+                    attempt,
+                    max_attempts,
+                });
+            }
             Err(AgentEvent::Compacted {
                 before_messages,
                 after_messages,
@@ -58,6 +67,12 @@ impl App {
                 summary_chars,
                 trigger.as_str(),
             ),
+            Err(AgentEvent::CompactionFailed { error, attempts }) => {
+                self.apply_compaction_failed(&error, attempts);
+            }
+            Err(AgentEvent::CompactionWarning(warning)) => {
+                self.transcript.push_system_message(warning);
+            }
             Err(AgentEvent::Done {
                 reason,
                 turns,
@@ -91,9 +106,22 @@ impl App {
         summary_chars: usize,
         trigger_label: &str,
     ) {
+        if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
+            self.activity.set_busy(AppStatus::Thinking);
+        }
         self.usage.reset_context();
         self.transcript.push_system_message(format!(
             "Compacted context ({trigger_label}): {before_messages} -> {after_messages} messages ({summary_chars} chars summary)"
+        ));
+    }
+
+    fn apply_compaction_failed(&mut self, error: &str, attempts: u32) {
+        if matches!(self.activity.status(), AppStatus::Compacting { .. }) {
+            self.activity.set_busy(AppStatus::Thinking);
+        }
+        let unit = if attempts == 1 { "attempt" } else { "attempts" };
+        self.transcript.push_system_message(format!(
+            "Automatic compaction failed after {attempts} {unit}: {error}. Continuing without compacting, and automatic compaction is paused until context usage drops below the threshold or you run /compact."
         ));
     }
 
@@ -125,7 +153,6 @@ impl App {
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
         self.cancel_pending_permissions();
-        self.cancel_pending_compaction_confirms();
         cancel_running_tool_calls(&mut self.transcript.entries);
         self.transcript.push_system_message("Interrupted.");
         self.evaluate_hints();

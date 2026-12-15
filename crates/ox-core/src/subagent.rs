@@ -529,7 +529,10 @@ impl AgentSpawner {
                 | AgentEvent::ToolCallStart { .. }
                 | AgentEvent::ToolResult { .. }
                 | AgentEvent::SteeringInjected { .. }
-                | AgentEvent::Compacted { .. } => {}
+                | AgentEvent::Compacting { .. }
+                | AgentEvent::Compacted { .. }
+                | AgentEvent::CompactionFailed { .. }
+                | AgentEvent::CompactionWarning(_) => {}
             }
         }
 

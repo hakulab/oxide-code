@@ -699,8 +699,8 @@ pub(crate) async fn compact_messages(
         prompt_file: req.config.prompt_file.clone(),
         prompt_override: req.config.prompt.clone(),
         prompt_append,
-        active_skills: active_skills.clone(),
-        subagent_outputs: subagent_outputs.clone(),
+        active_skills,
+        subagent_outputs,
     };
 
     let result = compactor.compact(&params).await?;
@@ -710,11 +710,6 @@ pub(crate) async fn compact_messages(
     }
 
     let wrapped = ensure_summary_wrapped(trimmed);
-    let wrapped = ensure_preserved_blocks(
-        &wrapped,
-        active_skills.as_deref(),
-        subagent_outputs.as_deref(),
-    );
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
     next_messages.push(Message::user(wrapped.clone()));
@@ -740,45 +735,6 @@ fn ensure_summary_wrapped(trimmed: &str) -> String {
             {trimmed}
             {SUMMARY_CLOSE_TAG}"
         }
-    }
-}
-
-fn ensure_preserved_blocks(
-    summary: &str,
-    active_skills: Option<&str>,
-    subagent_outputs: Option<&str>,
-) -> String {
-    let mut missing = Vec::new();
-    if let Some(skills) = active_skills
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !summary.contains(ACTIVE_SKILLS_OPEN_TAG))
-    {
-        missing.push(skills);
-    }
-    if let Some(outputs) = subagent_outputs
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && !summary.contains(SUBAGENT_OUTPUTS_OPEN_TAG))
-    {
-        missing.push(outputs);
-    }
-    if missing.is_empty() {
-        return summary.to_owned();
-    }
-
-    let joined = missing.join("\n\n");
-    let Some(prefix) = summary.trim_end().strip_suffix(SUMMARY_CLOSE_TAG) else {
-        return formatdoc! {"
-            {summary}
-
-            {joined}"
-        };
-    };
-    let prefix = prefix.trim_end();
-    formatdoc! {"
-        {prefix}
-
-        {joined}
-        {SUMMARY_CLOSE_TAG}"
     }
 }
 

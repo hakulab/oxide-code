@@ -18,7 +18,6 @@ use tokio::sync::mpsc;
 pub use tokio_util::sync::CancellationToken;
 
 use self::compaction::AutoCompactionGuard;
-pub use self::compaction::DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS;
 use self::hooks::{
     last_role_text, run_session_end_hook, run_session_start_hooks, run_stop_hook, run_turn_end_hook,
 };
@@ -145,6 +144,13 @@ pub enum AgentEvent {
         /// Delivery mode used to inject the steering message.
         mode: SteeringMode,
     },
+    /// Automatic conversation compaction attempt is starting.
+    Compacting {
+        /// One-based attempt number (`1..=max_attempts`).
+        attempt: u32,
+        /// Maximum number of attempts configured for automatic compaction.
+        max_attempts: u32,
+    },
     /// Conversation history was compacted.
     Compacted {
         /// Number of messages before compaction.
@@ -156,6 +162,16 @@ pub enum AgentEvent {
         /// Trigger that initiated compaction.
         trigger: CompactionTrigger,
     },
+    /// Automatic compaction failed after exhausting its configured attempts.
+    CompactionFailed {
+        /// Underlying error from the final attempt.
+        error: String,
+        /// Total attempts made before pausing automatic compaction.
+        attempts: u32,
+    },
+    /// Non-fatal warning related to automatic compaction (for example when post-compaction usage
+    /// remains at or above the threshold).
+    CompactionWarning(String),
     /// Agent loop finished cleanly.
     Done {
         /// Why the loop stopped.
@@ -221,30 +237,6 @@ pub trait PermissionHandler: Send + Sync {
     ) -> PermissionDecision;
 }
 
-/// Context presented when requesting confirmation before automatic compaction.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CompactionConfirmContext {
-    /// Latest provider-reported context fill in tokens.
-    pub context_tokens: u64,
-    /// Model context window size in tokens.
-    pub context_window: u64,
-    /// Effective auto-compaction threshold in tokens.
-    pub threshold_tokens: u64,
-    /// Number of leading messages that will be summarized.
-    pub messages_to_compact: usize,
-    /// Total number of messages currently in conversation history.
-    pub total_messages: usize,
-}
-
-/// Confirmation handler consulted before automatic compaction when
-/// [`CompactionMode::Confirm`](crate::config::CompactionMode::Confirm) is active.
-#[async_trait]
-pub trait CompactionConfirmHandler: Send + Sync {
-    /// Returns `true` to proceed with automatic compaction or `false` to skip it for the
-    /// current run.
-    async fn confirm(&self, ctx: &CompactionConfirmContext) -> bool;
-}
-
 /// Callback invoked after compaction to rebuild the base system prompt.
 pub type SystemPromptRefresher = Arc<dyn Fn() -> Option<String> + Send + Sync>;
 
@@ -260,7 +252,6 @@ pub(super) struct AgentRuntime {
     pub(super) plugins: Option<Arc<PluginManager>>,
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
-    pub(super) compaction_confirm_handler: Option<Arc<dyn CompactionConfirmHandler>>,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
@@ -294,7 +285,6 @@ impl Agent {
                 plugins: None,
                 system_refresher: None,
                 permission_handler: None,
-                compaction_confirm_handler: None,
                 attachment_resolver: None,
                 session: None,
                 shared_session_id: None,
@@ -342,17 +332,6 @@ impl Agent {
     #[must_use]
     pub fn with_permission_handler(mut self, handler: Arc<dyn PermissionHandler>) -> Self {
         self.runtime.permission_handler = Some(handler);
-        self
-    }
-
-    /// Attaches a [`CompactionConfirmHandler`] consulted before automatic compaction when
-    /// [`CompactionMode::Confirm`](crate::config::CompactionMode::Confirm) is active.
-    #[must_use]
-    pub fn with_compaction_confirm_handler(
-        mut self,
-        handler: Arc<dyn CompactionConfirmHandler>,
-    ) -> Self {
-        self.runtime.compaction_confirm_handler = Some(handler);
         self
     }
 
@@ -655,8 +634,17 @@ impl LoopState {
             self.last_context_fill = context_fill;
             if let Some(window) = self.config.context_window {
                 let threshold = self.config.compaction.effective_threshold(window);
-                self.auto_compaction_guard
-                    .observe_turn_usage(context_fill, threshold);
+                if self
+                    .auto_compaction_guard
+                    .observe_turn_usage(context_fill, threshold)
+                {
+                    _ = self.ctx.tx.send(AgentEvent::CompactionWarning(format!(
+                        "Post-compaction context usage ({context_fill} tokens) remains at or above \
+                         the threshold ({threshold} tokens), likely due to fixed prompt or tool \
+                         overhead or a low threshold. Automatic compaction is paused until usage \
+                         drops below the threshold or you run /compact."
+                    )));
+                }
             }
         }
 

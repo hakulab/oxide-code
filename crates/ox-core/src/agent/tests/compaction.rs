@@ -1,31 +1,27 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use async_trait::async_trait;
 use futures_util::StreamExt as _;
 use indoc::indoc;
+use serde_json::json;
 use tempfile::tempdir;
 use tokio::sync::Notify;
 
 use super::super::compaction::AutoCompactionGuard;
-use super::super::{
-    AgentConfig, AgentEvent, CancellationToken, CompactionConfirmContext, CompactionConfirmHandler,
-    DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS, RunOptions,
-};
+use super::super::{AgentConfig, AgentEvent, CancellationToken, RunOptions};
 use super::{compactor_plugin, high_usage_write_turn, sh_hook, stub_file_tools_registry};
-use crate::client::Wire;
+use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
     CompactionError, CompactionTrigger, SUMMARY_OPEN_TAG, parse_compaction_summary,
 };
-use crate::config::CompactionMode;
 use crate::hooks::{HookEvent, HookRunner};
 use crate::message::Message;
 use crate::plugin::{PluginManager, PluginManifest, RpcError};
 use crate::session::{ForkPoint, RewindTarget, SessionStore};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
-    test_manifest, text_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedTurn, ScriptedWire, SessionSeed,
+    TEST_MODEL, events_turn, test_manifest, text_turn,
 };
 
 #[tokio::test]
@@ -493,254 +489,230 @@ fn post_compaction_rewind_to_user_message_invalidates_compaction_and_reloads_fro
     assert_eq!(active, vec![Message::user("u0")]);
 }
 
-struct CountingConfirmHandler {
-    approve: bool,
-    calls: Arc<AtomicUsize>,
-}
-
-#[async_trait]
-impl CompactionConfirmHandler for CountingConfirmHandler {
-    async fn confirm(&self, _ctx: &CompactionConfirmContext) -> bool {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        self.approve
-    }
-}
-
-struct BlockingConfirmHandler {
-    started: Arc<Notify>,
-}
-
-#[async_trait]
-impl CompactionConfirmHandler for BlockingConfirmHandler {
-    async fn confirm(&self, _ctx: &CompactionConfirmContext) -> bool {
-        self.started.notify_one();
-        std::future::pending::<bool>().await
-    }
-}
-
-#[tokio::test]
-async fn auto_compact_manual_mode_skips_auto_compaction() {
+#[tokio::test(start_paused = true)]
+async fn auto_compact_retries_transient_failure_and_succeeds() {
     let dir = tempdir().expect("create tempdir");
-    let wire = Arc::new(ScriptedWire::from_turns([
-        high_usage_write_turn("manual.txt"),
-        text_turn("Done."),
-    ]));
-    let mut cfg = auto_compact_config(true, 80);
-    cfg.compaction.mode = CompactionMode::Manual;
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_ref = Arc::clone(&attempts);
+    let flaky_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("flaky-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            let n = attempts_ref.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                ScriptedReply::Error(RpcError::internal_error("transient upstream timeout"))
+            } else {
+                ScriptedReply::Result(json!({ "summary": "## Goal\nRecovered summary" }))
+            }
+        })
+        .connect()
+        .await
+        .expect("connect flaky compactor"),
+    );
 
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("flaky.txt"),
+        text_turn("Recovered."),
+    ]));
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())
-        .config(cfg)
+        .config(auto_compact_config(true, 80))
         .build()
-        .with_plugins(compactor_plugin("## Goal\nUnused").await);
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![flaky_plugin])));
 
     let events: Vec<AgentEvent> = agent
         .run(
             vec![
                 Message::user("earlier"),
                 Message::assistant("reply"),
-                Message::user("write manual.txt"),
+                Message::user("write flaky.txt"),
             ],
             RunOptions::default(),
         )
         .collect()
         .await;
 
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    let compacting: Vec<(u32, u32)> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::Compacting {
+                attempt,
+                max_attempts,
+            } => Some((*attempt, *max_attempts)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(compacting, vec![(1, 3), (2, 3)]);
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted {
+            trigger: CompactionTrigger::Auto,
+            ..
+        }
+    )));
     assert!(
         !events
             .iter()
-            .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
+            .any(|ev| matches!(ev, AgentEvent::CompactionFailed { .. }))
     );
 }
 
-#[tokio::test]
-async fn auto_compact_confirm_mode_handles_approve_and_decline() {
-    for (approve, turns, expect_compacted) in [
-        (
-            true,
-            vec![
-                high_usage_write_turn("approve.txt"),
-                text_turn("Approved done."),
-            ],
-            true,
-        ),
-        (
-            false,
-            vec![
-                high_usage_write_turn("decline1.txt"),
-                high_usage_write_turn("decline2.txt"),
-                text_turn("Declined done."),
-            ],
-            false,
-        ),
-    ] {
-        let dir = tempdir().expect("create tempdir");
-        let calls = Arc::new(AtomicUsize::new(0));
-        let wire = Arc::new(ScriptedWire::from_turns(turns));
-        let mut cfg = auto_compact_config(true, 80);
-        cfg.compaction.mode = CompactionMode::Confirm;
+#[tokio::test(start_paused = true)]
+async fn auto_compact_exhausted_retries_emits_failure_trips_breaker_and_resets_below_threshold() {
+    let dir = tempdir().expect("create tempdir");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_ref = Arc::clone(&attempts);
+    let failing_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("failing-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            attempts_ref.fetch_add(1, Ordering::SeqCst);
+            ScriptedReply::Error(RpcError::internal_error("backend unavailable"))
+        })
+        .connect()
+        .await
+        .expect("connect failing compactor"),
+    );
 
-        let agent = AgentTestBuilder::new(dir.path())
-            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-            .tools(stub_file_tools_registry())
-            .config(cfg)
-            .build()
-            .with_plugins(compactor_plugin("## Goal\nConfirmed summary").await)
-            .with_compaction_confirm_handler(Arc::new(CountingConfirmHandler {
-                approve,
-                calls: Arc::clone(&calls),
-            }));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("f1.txt"),
+        high_usage_write_turn("f2.txt"),
+        low_usage_write_turn("low.txt"),
+        high_usage_write_turn("f3.txt"),
+        text_turn("Finished."),
+    ]));
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.compaction.max_attempts = 2;
 
-        let events: Vec<AgentEvent> = agent
-            .run(
-                vec![
-                    Message::user("earlier"),
-                    Message::assistant("reply"),
-                    Message::user("write confirm.txt"),
-                ],
-                RunOptions::default(),
-            )
-            .collect()
-            .await;
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])));
 
-        assert_eq!(calls.load(Ordering::SeqCst), 1, "approve={approve}");
-        assert_eq!(
-            events.iter().any(|ev| matches!(
-                ev,
-                AgentEvent::Compacted {
-                    trigger: CompactionTrigger::Auto,
-                    ..
-                }
-            )),
-            expect_compacted,
-            "approve={approve}"
-        );
-        if !approve {
-            let requests = wire.recorded_requests();
-            assert_eq!(requests.len(), 3, "declined run should finish all turns");
-            let last_messages = &requests[2].messages;
-            assert!(
-                last_messages.iter().all(|msg| {
-                    !serde_json::to_string(msg)
-                        .expect("serialize message")
-                        .contains(SUMMARY_OPEN_TAG)
-                }),
-                "declined compaction must not inject a compaction summary"
-            );
-            assert_eq!(last_messages[0], Message::user("earlier"));
-        }
-    }
-}
-
-#[tokio::test]
-async fn auto_compact_confirm_mode_handles_no_handler_and_cancel() {
-    {
-        let dir = tempdir().expect("create tempdir");
-        let wire = Arc::new(ScriptedWire::from_turns([
-            high_usage_write_turn("no_handler.txt"),
-            text_turn("No handler done."),
-        ]));
-        let mut cfg = auto_compact_config(true, 80);
-        cfg.compaction.mode = CompactionMode::Confirm;
-
-        let agent = AgentTestBuilder::new(dir.path())
-            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-            .tools(stub_file_tools_registry())
-            .config(cfg)
-            .build()
-            .with_plugins(compactor_plugin("## Goal\nUnused").await);
-
-        let events: Vec<AgentEvent> = agent
-            .run(
-                vec![
-                    Message::user("earlier"),
-                    Message::assistant("reply"),
-                    Message::user("write no_handler.txt"),
-                ],
-                RunOptions::default(),
-            )
-            .collect()
-            .await;
-
-        assert!(
-            !events
-                .iter()
-                .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
-        );
-    }
-
-    {
-        let dir = tempdir().expect("create tempdir");
-        let started = Arc::new(Notify::new());
-        let wire = Arc::new(ScriptedWire::from_turns([
-            high_usage_write_turn("cancel.txt"),
-            text_turn("Should not run"),
-        ]));
-        let mut cfg = auto_compact_config(true, 80);
-        cfg.compaction.mode = CompactionMode::Confirm;
-
-        let agent = AgentTestBuilder::new(dir.path())
-            .wire(Arc::clone(&wire) as Arc<dyn Wire>)
-            .tools(stub_file_tools_registry())
-            .config(cfg)
-            .build()
-            .with_plugins(compactor_plugin("## Goal\nUnused").await)
-            .with_compaction_confirm_handler(Arc::new(BlockingConfirmHandler {
-                started: Arc::clone(&started),
-            }));
-
-        let cancel = CancellationToken::new();
-        let cancel_clone = cancel.clone();
-        let mut stream = agent.run(
+    let events: Vec<AgentEvent> = agent
+        .run(
             vec![
                 Message::user("earlier"),
                 Message::assistant("reply"),
-                Message::user("write cancel.txt"),
+                Message::user("run turns"),
             ],
-            RunOptions::default().with_cancel(cancel),
-        );
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
 
-        let cancel_task = tokio::spawn(async move {
-            started.notified().await;
-            cancel_clone.cancel();
-        });
-
-        let events: Vec<AgentEvent> = stream.by_ref().collect().await;
-        cancel_task.await.expect("cancel task");
-        assert!(
-            !events
-                .iter()
-                .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
-        );
-        assert_eq!(wire.recorded_requests().len(), 1);
+    // 2 attempts after f1.txt (trips breaker -> skipped after f2.txt), reset after low.txt, then
+    // 2 more attempts after f3.txt.
+    assert_eq!(attempts.load(Ordering::SeqCst), 4);
+    let failures: Vec<(u32, &str)> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::CompactionFailed { error, attempts } => Some((*attempts, error.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(failures.len(), 2);
+    for (count, err) in failures {
+        assert_eq!(count, 2);
+        assert!(err.contains("backend unavailable"));
     }
+    assert_eq!(wire.recorded_requests().len(), 5);
+}
+
+#[tokio::test(start_paused = true)]
+async fn auto_compact_cancel_during_retry_backoff_aborts_immediately() {
+    let dir = tempdir().expect("create tempdir");
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let first_failed = Arc::new(Notify::new());
+    let attempts_ref = Arc::clone(&attempts);
+    let failed_notify = Arc::clone(&first_failed);
+    let failing_plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("cancel-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            attempts_ref.fetch_add(1, Ordering::SeqCst);
+            failed_notify.notify_one();
+            ScriptedReply::Error(RpcError::internal_error("transient error"))
+        })
+        .connect()
+        .await
+        .expect("connect cancel compactor"),
+    );
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("cancel.txt"),
+        text_turn("Should not run."),
+    ]));
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(auto_compact_config(true, 80))
+        .build()
+        .with_plugins(Arc::new(PluginManager::from_clients(vec![failing_plugin])));
+
+    let cancel = CancellationToken::new();
+    let cancel_clone = cancel.clone();
+    let mut stream = agent.run(
+        vec![
+            Message::user("earlier"),
+            Message::assistant("reply"),
+            Message::user("write cancel.txt"),
+        ],
+        RunOptions::default().with_cancel(cancel),
+    );
+
+    let cancel_task = tokio::spawn(async move {
+        first_failed.notified().await;
+        cancel_clone.cancel();
+    });
+
+    let events: Vec<AgentEvent> = stream.by_ref().collect().await;
+    cancel_task.await.expect("cancel task");
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert!(!events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::Compacted { .. } | AgentEvent::CompactionFailed { .. }
+    )));
+    assert_eq!(wire.recorded_requests().len(), 1);
 }
 
 #[test]
-fn auto_compaction_guard_enforces_cooldown_and_high_water_lock() {
+fn auto_compaction_guard_trips_on_high_water_and_resets_below_threshold() {
     let mut guard = AutoCompactionGuard::default();
-    assert!(guard.can_attempt(1));
+    assert!(guard.can_attempt());
 
-    guard.record_compacted(1);
-    guard.observe_turn_usage(4_000, 8_000);
-    assert!(!guard.can_attempt(2));
-    assert!(!guard.can_attempt(1 + DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS - 1));
-    assert!(guard.can_attempt(1 + DEFAULT_AUTO_COMPACT_COOLDOWN_TURNS));
+    guard.record_compacted();
+    assert!(!guard.observe_turn_usage(4_000, 8_000));
+    assert!(guard.can_attempt());
 
-    guard.record_compacted(4);
-    guard.observe_turn_usage(8_500, 8_000);
-    assert!(!guard.can_attempt(10));
+    guard.record_compacted();
+    assert!(guard.observe_turn_usage(8_500, 8_000));
+    assert!(!guard.can_attempt());
+    assert!(!guard.observe_turn_usage(9_000, 8_000));
+    assert!(!guard.can_attempt());
 
-    guard.observe_turn_usage(5_000, 8_000);
-    assert!(guard.can_attempt(10));
+    assert!(!guard.observe_turn_usage(5_000, 8_000));
+    assert!(guard.can_attempt());
 
-    guard.lock_for_run();
-    assert!(!guard.can_attempt(100));
+    guard.trip_high_water();
+    assert!(!guard.can_attempt());
+    assert!(!guard.observe_turn_usage(5_000, 8_000));
+    assert!(guard.can_attempt());
 }
 
 #[tokio::test]
-async fn auto_compact_high_water_loop_guard_prevents_repeated_compaction_across_turns() {
+async fn auto_compact_high_water_loop_guard_warns_and_prevents_repeated_compaction() {
     let dir = tempdir().expect("create tempdir");
     let wire = Arc::new(ScriptedWire::from_turns([
         high_usage_write_turn("f1.txt"),
@@ -784,8 +756,18 @@ async fn auto_compact_high_water_loop_guard_prevents_repeated_compaction_across_
         .count();
     assert_eq!(
         compact_count, 1,
-        "high-water lock should prevent repeated auto-compaction when usage stays above threshold"
+        "high-water breaker should prevent repeated auto-compaction when usage stays above threshold"
     );
+    let warnings: Vec<&str> = events
+        .iter()
+        .filter_map(|ev| match ev {
+            AgentEvent::CompactionWarning(msg) => Some(msg.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("remains at or above the threshold"));
+    assert!(warnings[0].contains("/compact"));
     assert_eq!(wire.recorded_requests().len(), 6);
 }
 
@@ -882,4 +864,21 @@ fn compacted_session_fixture() -> SessionStore {
     assert_eq!(initial_active.len(), 3);
 
     store
+}
+
+fn low_usage_write_turn(path: &str) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: "low-1".into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": "ok\n" }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens: 1_000,
+            output_tokens: 100,
+            ..Usage::default()
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
 }

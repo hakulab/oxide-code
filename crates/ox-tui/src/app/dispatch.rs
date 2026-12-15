@@ -362,11 +362,6 @@ impl App {
                 self.resolve_active_permission_choice(choice);
                 None
             }
-            (OverlayKind::CompactionConfirm, outcome) => {
-                let approved = matches!(outcome, OverlayOutcome::Confirmed(true));
-                self.resolve_active_compaction_confirm(approved);
-                None
-            }
             _ => None,
         };
         self.last_overlay_outcome = Some(outcome);
@@ -379,9 +374,6 @@ impl App {
         };
         if self.overlay.is_none() && self.active_permission.is_none() {
             self.promote_next_permission();
-        }
-        if self.overlay.is_none() && self.active_compaction_confirm.is_none() {
-            self.promote_next_compaction_confirm();
         }
         result
     }

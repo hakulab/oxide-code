@@ -169,7 +169,6 @@ async fn build_chat_agent(
     let state_db_path = state_store_db_path(state_store.as_ref());
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
-    let (compaction_confirm_handler, compaction_confirm_rx) = ox_tui::compaction_confirm_channel();
     let explicit_system = chat.workspace.provider.system;
     let agent_cfg = ws
         .runtime
@@ -192,9 +191,7 @@ async fn build_chat_agent(
             Some(Arc::clone(&mailbox)),
         )
         .await?;
-    let agent = assembled
-        .agent
-        .with_compaction_confirm_handler(compaction_confirm_handler);
+    let agent = assembled.agent;
     let plugins = assembled.plugins;
     let host_callback = assembled.host_callback;
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(plugins.clone()));
@@ -209,7 +206,6 @@ async fn build_chat_agent(
     ) {
         Ok(app) => app
             .with_permission_receiver(permission_rx)
-            .with_compaction_confirm_receiver(compaction_confirm_rx)
             .with_mailbox(Arc::clone(&mailbox), mailbox_notify),
 
         Err(err) => {

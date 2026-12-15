@@ -366,7 +366,10 @@ async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> Tur
             | AgentEvent::ToolCallStart { .. }
             | AgentEvent::ToolResult { .. }
             | AgentEvent::TurnUsage(_)
-            | AgentEvent::Compacted { .. } => {}
+            | AgentEvent::Compacting { .. }
+            | AgentEvent::Compacted { .. }
+            | AgentEvent::CompactionFailed { .. }
+            | AgentEvent::CompactionWarning(_) => {}
         }
     }
 

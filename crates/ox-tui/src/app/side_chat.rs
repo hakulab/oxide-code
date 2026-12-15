@@ -139,7 +139,10 @@ impl SideChatState {
             | Err(
                 AgentEvent::TurnUsage(_)
                 | AgentEvent::SteeringInjected { .. }
-                | AgentEvent::Compacted { .. },
+                | AgentEvent::Compacting { .. }
+                | AgentEvent::Compacted { .. }
+                | AgentEvent::CompactionFailed { .. }
+                | AgentEvent::CompactionWarning(_),
             ) => {}
 
             Err(
