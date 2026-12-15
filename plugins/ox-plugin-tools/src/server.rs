@@ -82,7 +82,11 @@ fn dispatch_request(
 
         "shutdown" => {
             task_store.cancel_all();
-            ConcurrentAction::Shutdown(Response::ok(id, json!({})))
+            let shutdown_tasks = Arc::clone(task_store);
+            ConcurrentAction::ShutdownAsync(Box::pin(async move {
+                shutdown_tasks.shutdown_all().await;
+                Response::ok(id, json!({}))
+            }))
         }
 
         other => ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other))),
@@ -573,6 +577,17 @@ mod tests {
         Notification(Notification),
     }
 
+    async fn send_rpc<W: tokio::io::AsyncWrite + Unpin>(
+        writer: &mut W,
+        id: &str,
+        method: &str,
+        params: Value,
+    ) {
+        write_message(writer, &Request::new(id, method, params))
+            .await
+            .expect("write rpc request");
+    }
+
     async fn read_wire_frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> WireFrame {
         let line = tokio::time::timeout(Duration::from_secs(5), read_line(reader))
             .await
@@ -818,17 +833,6 @@ mod tests {
         _ = fs::remove_file(output_path);
     }
 
-    async fn send_rpc<W: tokio::io::AsyncWrite + Unpin>(
-        writer: &mut W,
-        id: &str,
-        method: &str,
-        params: Value,
-    ) {
-        write_message(writer, &Request::new(id, method, params))
-            .await
-            .expect("write rpc request");
-    }
-
     #[tokio::test]
     async fn background_bash_stop_task_cancel_and_shutdown_terminate_process_groups() {
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
@@ -922,14 +926,15 @@ mod tests {
         log_paths.extend(task_c.output_path.clone());
 
         send_rpc(&mut client_write, "req-sd", "shutdown", json!({})).await;
-        loop {
-            match read_wire_frame(&mut client_lines).await {
-                WireFrame::Response(resp) if resp.id == json!("req-sd") => break,
-                _ => {}
-            }
-        }
+        let (_shutdown_val, finished_c) =
+            await_response_and_finished(&mut client_lines, "req-sd").await;
+        assert_eq!(finished_c.state, TaskFinalState::Cancelled);
+        assert_process_exits(
+            pid_c,
+            "shutdown must reap live background task before replying",
+        )
+        .await;
         server_task.await.expect("join").expect("server ok");
-        assert_process_exits(pid_c, "shutdown should reap live background task").await;
 
         for path in log_paths {
             _ = fs::remove_file(path);

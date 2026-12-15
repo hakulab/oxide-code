@@ -25,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use crate::bash::{DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, signal_name};
 use crate::display::clamped_text_block;
 use crate::{
-    DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, ToolContext, ToolDisplay, ToolError, ToolOutput,
-    sanitize_single_line,
+    DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay,
+    ToolError, ToolOutput, sanitize_single_line,
 };
 
 /// Maximum number of concurrently running background bash tasks.
@@ -150,12 +150,12 @@ impl BackgroundTaskStore {
         let mut slot = self.reserve_slot()?;
         let task_id = format!("bash-{}", self.next_id.fetch_add(1, Ordering::Relaxed) + 1);
 
-        let (log_file, output_path) = create_task_log_file(&task_id).await?;
+        let tmp_log = create_task_log_file(&task_id).await?;
         let mut cmd = build_shell_command(req.command, req.cwd);
-        let mut child = ProcessGroupChild::spawn(&mut cmd)?;
+        let child = ProcessGroupChild::spawn(&mut cmd)?;
 
-        let stdout = child.take_stdout().expect("stdout piped");
-        let stderr = child.take_stderr().expect("stderr piped");
+        let (std_file, output_path) = tmp_log.keep().map_err(|err| ToolError::Io(err.error))?;
+        let log_file = tokio::fs::File::from_std(std_file);
 
         let label = build_task_label(req.command, req.description.as_deref());
         let cancel = CancellationToken::new();
@@ -163,7 +163,7 @@ impl BackgroundTaskStore {
 
         let entry = Arc::new(TaskEntry {
             output_path: output_path.clone(),
-            cancel: cancel.clone(),
+            cancel,
             done_rx,
             state: StdMutex::new(TaskState {
                 status: TaskRunStatus::Running,
@@ -183,37 +183,27 @@ impl BackgroundTaskStore {
             output_path: Some(output_path.clone()),
             agent_id: req.agent_id,
         };
-        emit_notification(
-            req.notifications.as_ref(),
-            METHOD_TASK_STARTED,
-            &started_params,
-        );
 
-        let store = Arc::clone(self);
-        let monitor_entry = Arc::clone(&entry);
-        let monitor_id = task_id.clone();
-        let monitor_notifications = req.notifications;
-        let timeout_secs = req.timeout_secs;
-        let handle = tokio::spawn(async move {
-            run_background_task(
-                store,
-                monitor_id,
-                monitor_entry,
-                child,
-                stdout,
-                stderr,
-                log_file,
-                timeout_secs,
-                cancel,
-                monitor_notifications,
-                done_tx,
-            )
-            .await;
-        });
+        let run = BackgroundTaskRun {
+            store: Arc::clone(self),
+            task_id: task_id.clone(),
+            entry: Arc::clone(&entry),
+            child,
+            log_file,
+            timeout_secs: req.timeout_secs,
+            notifications: req.notifications.clone(),
+            done_tx,
+        };
 
         {
             let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
             inner.tasks.insert(task_id.clone(), entry);
+            emit_notification(
+                req.notifications.as_ref(),
+                METHOD_TASK_STARTED,
+                &started_params,
+            );
+            let handle = tokio::spawn(run_background_task(run));
             inner.handles.insert(task_id.clone(), handle);
         }
         slot.disarm();
@@ -251,7 +241,17 @@ impl BackgroundTaskStore {
         let mut done_rx = entry.done_rx.clone();
         _ = done_rx.wait_for(|done| *done).await;
 
-        CancelTaskOutcome::Cancelled
+        let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        match &state.status {
+            TaskRunStatus::Finished {
+                state: TaskFinalState::Cancelled,
+                ..
+            }
+            | TaskRunStatus::Running => CancelTaskOutcome::Cancelled,
+            TaskRunStatus::Finished { summary, .. } => {
+                CancelTaskOutcome::AlreadyFinished(summary.clone())
+            }
+        }
     }
 
     /// Signals cancellation to all currently running background tasks without blocking.
@@ -396,9 +396,11 @@ impl TailRingBuffer {
             return;
         }
         if data.len() >= self.max_bytes {
+            if !self.buf.is_empty() || data.len() > self.max_bytes {
+                self.truncated = true;
+            }
             self.buf.clear();
             self.buf.extend(&data[data.len() - self.max_bytes..]);
-            self.truncated = true;
             return;
         }
         let overflow = (self.buf.len() + data.len()).saturating_sub(self.max_bytes);
@@ -414,7 +416,16 @@ impl TailRingBuffer {
         let (first, second) = self.buf.as_slices();
         bytes.extend_from_slice(first);
         bytes.extend_from_slice(second);
-        String::from_utf8_lossy(&bytes).into_owned()
+        let mut slice = bytes.as_slice();
+        if self.truncated {
+            let skip = slice
+                .iter()
+                .take(3)
+                .take_while(|&&b| (b & 0xC0) == 0x80)
+                .count();
+            slice = &slice[skip..];
+        }
+        String::from_utf8_lossy(slice).into_owned()
     }
 }
 
@@ -478,19 +489,18 @@ impl LogFileWriter {
     }
 }
 
-async fn create_task_log_file(task_id: &str) -> Result<(tokio::fs::File, PathBuf), ToolError> {
+async fn create_task_log_file(task_id: &str) -> Result<tempfile::NamedTempFile, ToolError> {
     let prefix = format!("ox-{task_id}-");
-    let (std_file, path) = tokio::task::spawn_blocking(move || {
-        let tmp = tempfile::Builder::new()
+    let tmp = tokio::task::spawn_blocking(move || {
+        tempfile::Builder::new()
             .prefix(&prefix)
             .suffix(".log")
-            .tempfile()?;
-        tmp.keep().map_err(|err| err.error)
+            .tempfile()
     })
     .await
     .map_err(|err| ToolError::Io(std::io::Error::other(err)))??;
 
-    Ok((tokio::fs::File::from_std(std_file), path))
+    Ok(tmp)
 }
 
 fn build_task_label(command: &str, description: Option<&str>) -> String {
@@ -500,23 +510,31 @@ fn build_task_label(command: &str, description: Option<&str>) -> String {
     sanitize_single_line(command).unwrap_or_else(|| "bash".to_owned())
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "background task worker owns the process handle, stream pipes, log sink, and lifecycle channels"
-)]
-async fn run_background_task(
+struct BackgroundTaskRun {
     store: Arc<BackgroundTaskStore>,
     task_id: String,
     entry: Arc<TaskEntry>,
-    mut child: ProcessGroupChild,
-    stdout: tokio::process::ChildStdout,
-    stderr: tokio::process::ChildStderr,
+    child: ProcessGroupChild,
     log_file: tokio::fs::File,
     timeout_secs: Option<u64>,
-    cancel: CancellationToken,
     notifications: Option<NotificationSender>,
     done_tx: watch::Sender<bool>,
-) {
+}
+
+async fn run_background_task(run: BackgroundTaskRun) {
+    let BackgroundTaskRun {
+        store,
+        task_id,
+        entry,
+        mut child,
+        log_file,
+        timeout_secs,
+        notifications,
+        done_tx,
+    } = run;
+
+    let stdout = child.take_stdout().expect("stdout piped");
+    let stderr = child.take_stderr().expect("stderr piped");
     let log_writer = Arc::new(AsyncMutex::new(LogFileWriter::new(
         log_file,
         MAX_SPILL_BYTES,
@@ -541,7 +559,7 @@ async fn run_background_task(
 
     let termination = tokio::select! {
         biased;
-        () = cancel.cancelled() => {
+        () = entry.cancel.cancelled() => {
             child.terminate().await;
             drain_reader(&mut stdout_handle, DRAIN_TIMEOUT).await;
             drain_reader(&mut stderr_handle, DRAIN_TIMEOUT).await;
@@ -558,7 +576,7 @@ async fn run_background_task(
             Termination::TimedOut(timeout_secs.expect("timeout guard matched"))
         }
         status_res = async {
-            let _ = tokio::join!(&mut stdout_handle, &mut stderr_handle);
+            _ = tokio::join!(&mut stdout_handle, &mut stderr_handle);
             child.wait().await
         } => {
             match status_res {
@@ -683,29 +701,36 @@ fn drain_pending_utf8(pending: &mut Vec<u8>, flush_all: bool) -> Option<String> 
         return Some(text);
     }
 
-    match std::str::from_utf8(pending) {
-        Ok(valid) => {
-            let text = valid.to_owned();
-            pending.clear();
-            Some(text)
+    let total_len = pending.len();
+    let mut consumed = 0;
+    let mut output = String::new();
+
+    for chunk in pending.utf8_chunks() {
+        let valid = chunk.valid();
+        let invalid = chunk.invalid();
+        output.push_str(valid);
+        consumed += valid.len();
+
+        if invalid.is_empty() {
+            continue;
         }
-        Err(err) if err.error_len().is_none() => {
-            let valid_up_to = err.valid_up_to();
-            if valid_up_to == 0 {
-                return None;
-            }
-            let text = std::str::from_utf8(&pending[..valid_up_to])
-                .expect("prefix up to valid_up_to is valid UTF-8")
-                .to_owned();
-            pending.drain(..valid_up_to);
-            Some(text)
+
+        let at_end = consumed + invalid.len() == total_len;
+        let is_incomplete_prefix =
+            matches!(std::str::from_utf8(invalid), Err(err) if err.error_len().is_none());
+        if at_end && is_incomplete_prefix {
+            break;
         }
-        Err(_) => {
-            let text = String::from_utf8_lossy(pending).into_owned();
-            pending.clear();
-            Some(text)
-        }
+
+        output.push(char::REPLACEMENT_CHARACTER);
+        consumed += invalid.len();
     }
+
+    if consumed == 0 {
+        return None;
+    }
+    pending.drain(..consumed);
+    Some(output)
 }
 
 fn emit_task_output(
@@ -977,7 +1002,7 @@ fn format_task_output(
     if content.len() > MAX_OUTPUT_BYTES {
         let end = content.floor_char_boundary(MAX_OUTPUT_BYTES);
         content.truncate(end);
-        content.push_str("\n... [output truncated]");
+        content.push_str(TRUNCATION_NOTICE);
     }
 
     let mut display = ToolDisplay::default()
@@ -1041,6 +1066,11 @@ mod tests {
 
     #[test]
     fn tail_ring_buffer_retains_latest_bytes_and_marks_truncation() {
+        let mut exact = TailRingBuffer::new(4);
+        exact.push(b"1234");
+        assert!(!exact.truncated);
+        assert_eq!(exact.to_lossy_string(), "1234");
+
         let mut ring = TailRingBuffer::new(8);
         ring.push(b"1234");
         assert!(!ring.truncated);
@@ -1053,6 +1083,16 @@ mod tests {
         ring.push(b"0123456789ab");
         assert!(ring.truncated);
         assert_eq!(ring.to_lossy_string(), "456789ab");
+
+        let mut utf8_ring = TailRingBuffer::new(4);
+        utf8_ring.push("café!".as_bytes());
+        assert!(utf8_ring.truncated);
+        assert_eq!(utf8_ring.to_lossy_string(), "fé!");
+
+        let mut split_ring = TailRingBuffer::new(2);
+        split_ring.push("é!".as_bytes());
+        assert!(split_ring.truncated);
+        assert_eq!(split_ring.to_lossy_string(), "!");
     }
 
     #[test]
@@ -1072,6 +1112,18 @@ mod tests {
             Some("é")
         );
         assert_eq!(pending, Vec::<u8>::new());
+
+        let mut mixed = vec![0xFF, b'c', b'a', b'f', 0xC3];
+        let expected_mixed = format!("{}caf", char::REPLACEMENT_CHARACTER);
+        assert_eq!(
+            drain_pending_utf8(&mut mixed, false).as_deref(),
+            Some(expected_mixed.as_str())
+        );
+        assert_eq!(mixed, vec![0xC3]);
+
+        mixed.push(0xA9);
+        assert_eq!(drain_pending_utf8(&mut mixed, false).as_deref(), Some("é"));
+        assert_eq!(mixed, Vec::<u8>::new());
     }
 
     #[tokio::test]
