@@ -13,9 +13,10 @@ pub(crate) mod test_support;
 pub mod transcript;
 
 pub use app::{
-    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, PluginRestartStatus,
-    QUIT_CONFIRM_WINDOW, SideChatState, SubagentState, SubagentStatus, ToolCallStatus,
-    TranscriptEntry,
+    App, AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, MAX_FINISHED_SUBAGENTS,
+    MAX_SUBAGENT_PREVIEW_BYTES, MAX_SUBAGENT_PREVIEW_ENTRIES, PendingAttachment,
+    PluginRestartStatus, QUIT_CONFIRM_WINDOW, SideChatState, SubagentRecord, SubagentState,
+    SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,

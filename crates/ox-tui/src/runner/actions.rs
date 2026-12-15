@@ -78,6 +78,7 @@ where
             start_side_chat_turn(ctx.app, prompt, ctx.active_side, ctx.host);
         }
         AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
+        AppAction::CancelSubagent(name) => handle_cancel_subagent(ctx.app, &name),
         AppAction::ListSideChats => handle_side_list(ctx.app),
         AppAction::ListPeers => handle_list_peers(ctx.app).await,
         AppAction::SwitchSession(id) => {
@@ -137,6 +138,12 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_cancel_subagent(app: &App, name: &str) {
+    if let Some(team) = app.team() {
+        _ = team.cancel_agent(name);
+    }
 }
 
 fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {

@@ -3,11 +3,13 @@ use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_core::compaction::CompactionTrigger;
 use ox_core::message::Message;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::TEST_MODEL;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 
 use super::super::{
-    AppAction, AppStatus, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    AppAction, AppStatus, MAX_FINISHED_SUBAGENTS, MAX_SUBAGENT_PREVIEW_BYTES,
+    MAX_SUBAGENT_PREVIEW_ENTRIES, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 use super::{ctrl, key, test_app, type_text};
 
@@ -281,10 +283,228 @@ fn subagent_status_upsert_remove_and_clear() {
     assert!(app.remove_subagent("a1"));
     assert!(!app.remove_subagent("missing"));
     assert_eq!(app.subagents().len(), 1);
-    assert_eq!(app.subagents()[0].id, "a2");
+    assert_eq!(app.subagents()[0].name, "a2");
 
     app.clear_subagents();
     assert_eq!(app.subagents(), []);
+}
+
+#[test]
+fn team_events_enforce_preview_bounds_finished_retention_and_active_statusline_count() {
+    let mut app = test_app();
+
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "agent-1",
+        "audit crate",
+        TeammateState::Running,
+    )));
+    assert_eq!(app.subagents().len(), 1);
+    assert_eq!(app.active_subagent_count(), 1);
+    assert_eq!(app.statusline_input(80).active_subagents, Some(1));
+    assert!(app.needs_spinner());
+
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "agent-1".into(),
+        event: AgentEvent::ToolCallStart {
+            id: "call-0".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "lib.rs"}),
+            summary: None,
+        },
+    });
+    assert_eq!(
+        app.subagents()[0].state,
+        SubagentState::Running("read_file".into())
+    );
+
+    for idx in 1..=(MAX_SUBAGENT_PREVIEW_ENTRIES + 20) {
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "agent-1".into(),
+            event: AgentEvent::ToolCallStart {
+                id: format!("call-{idx}"),
+                name: "grep".into(),
+                arguments: serde_json::json!({}),
+                summary: None,
+            },
+        });
+    }
+    assert_eq!(
+        app.subagents()[0].entries.len(),
+        MAX_SUBAGENT_PREVIEW_ENTRIES
+    );
+
+    let huge = "é".repeat(MAX_SUBAGENT_PREVIEW_BYTES);
+    app.apply_team_event(TeamEvent::AgentEvent {
+        name: "agent-1".into(),
+        event: AgentEvent::TextDelta(huge),
+    });
+    assert!(app.subagents()[0].preview_bytes() <= MAX_SUBAGENT_PREVIEW_BYTES);
+    assert_eq!(
+        app.subagents()[0].state,
+        SubagentState::Running(String::new())
+    );
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "agent-1".into(),
+        state: TeammateState::Completed,
+        turns: 2,
+        session_id: Some("session-1".into()),
+    });
+    assert!(!app.needs_spinner());
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "active-peer",
+        "watching",
+        TeammateState::Waiting,
+    )));
+    assert!(!app.needs_spinner());
+    for idx in 2..=(MAX_FINISHED_SUBAGENTS + 1) {
+        let name = format!("agent-{idx}");
+        app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+            &name,
+            "task",
+            TeammateState::Running,
+        )));
+        app.apply_team_event(TeamEvent::StateChanged {
+            name,
+            state: if idx % 2 == 0 {
+                TeammateState::Completed
+            } else {
+                TeammateState::Failed("boom".into())
+            },
+            turns: 1,
+            session_id: None,
+        });
+    }
+
+    let names: Vec<&str> = app.subagents().iter().map(|r| r.name.as_str()).collect();
+    assert!(!names.contains(&"agent-1"));
+    assert!(names.contains(&"active-peer"));
+    assert_eq!(
+        app.subagents().iter().filter(|r| r.is_finished()).count(),
+        MAX_FINISHED_SUBAGENTS
+    );
+    assert_eq!(app.active_subagent_count(), 1);
+    assert_eq!(app.statusline_input(80).active_subagents, Some(1));
+    assert!(!app.needs_spinner());
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "active-peer".into(),
+        state: TeammateState::Cancelled,
+        turns: 1,
+        session_id: None,
+    });
+    assert_eq!(app.active_subagent_count(), 0);
+    assert_eq!(app.statusline_input(80).active_subagents, None);
+    assert!(!app.needs_spinner());
+}
+
+#[test]
+fn finished_retention_evicts_oldest_finished_rather_than_oldest_spawned() {
+    let mut app = test_app();
+
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "agent-long",
+        "long job",
+        TeammateState::Running,
+    )));
+    for idx in 1..=MAX_FINISHED_SUBAGENTS {
+        let name = format!("short-{idx}");
+        app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+            &name,
+            "quick job",
+            TeammateState::Running,
+        )));
+        app.apply_team_event(TeamEvent::StateChanged {
+            name,
+            state: TeammateState::Completed,
+            turns: 1,
+            session_id: None,
+        });
+    }
+
+    app.apply_team_event(TeamEvent::StateChanged {
+        name: "agent-long".into(),
+        state: TeammateState::Completed,
+        turns: 3,
+        session_id: None,
+    });
+
+    let names: Vec<&str> = app.subagents().iter().map(|r| r.name.as_str()).collect();
+    assert_eq!(names.len(), MAX_FINISHED_SUBAGENTS);
+    assert!(names.contains(&"agent-long"));
+    assert!(!names.contains(&"short-1"));
+    assert!(names.contains(&"short-2"));
+}
+
+#[test]
+fn subagent_strip_keyboard_focus_navigation_dismiss_and_cancel() {
+    let mut app = test_app();
+
+    app.handle_key(key(KeyCode::Down));
+    assert!(!app.is_subagent_strip_focused());
+
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-1",
+        "running task",
+        TeammateState::Running,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-2",
+        "done task",
+        TeammateState::Completed,
+    )));
+
+    app.set_input("line1\nline2".into());
+    app.handle_key(key(KeyCode::Up));
+    app.handle_key(key(KeyCode::Down));
+    assert!(!app.is_subagent_strip_focused());
+
+    app.handle_key(key(KeyCode::Down));
+    assert!(app.is_subagent_strip_focused());
+    assert_eq!(app.selected_subagent_index(), Some(0));
+
+    app.handle_key(key(KeyCode::Char('a')));
+    assert!(app.is_subagent_strip_focused());
+    assert_eq!(app.input(), "line1\nline2");
+
+    assert_eq!(
+        app.handle_key(key(KeyCode::Char('k'))),
+        Some(AppAction::CancelSubagent("worker-1".into()))
+    );
+    assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
+    assert_eq!(app.subagents().len(), 2);
+
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.selected_subagent_index(), Some(1));
+    app.handle_key(key(KeyCode::Right));
+    assert_eq!(app.selected_subagent_index(), Some(0));
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.selected_subagent_index(), Some(1));
+
+    assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
+    assert_eq!(app.handle_key(key(KeyCode::Char('x'))), None);
+    assert_eq!(app.subagents().len(), 1);
+    assert_eq!(app.selected_subagent_index(), Some(0));
+
+    app.handle_key(key(KeyCode::Up));
+    assert!(!app.is_subagent_strip_focused());
+
+    app.handle_key(key(KeyCode::Down));
+    assert!(app.is_subagent_strip_focused());
+    app.handle_key(key(KeyCode::Esc));
+    assert!(!app.is_subagent_strip_focused());
+}
+
+fn spawn_snapshot(name: &str, description: &str, state: TeammateState) -> TeammateSnapshot {
+    TeammateSnapshot {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        profile: Some("reviewer".to_owned()),
+        lifecycle: SpawnLifecycle::OneShot,
+        state,
+        turns: 0,
+        session_id: None,
+    }
 }
 
 #[test]

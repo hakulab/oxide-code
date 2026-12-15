@@ -61,6 +61,7 @@ pub(crate) enum HitTarget {
     SideChatPane,
     TranscriptToggleExpand,
     AttachmentChip(usize),
+    SubagentChip(usize),
 }
 
 /// A single interactive screen region paired with its [`HitTarget`].

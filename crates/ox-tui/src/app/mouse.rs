@@ -462,6 +462,7 @@ impl App {
                     )
                 };
                 if inside_side {
+                    self.unfocus_subagent_strip();
                     _ = self.focus_side_chat();
                     if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
                         self.transcript.expanded = !self.transcript.expanded;
@@ -472,15 +473,22 @@ impl App {
                     self.unfocus_side_chat();
                 }
                 match hit {
+                    Some(HitTarget::SubagentChip(idx)) => {
+                        _ = self.focus_subagent_strip_at(idx);
+                    }
                     Some(HitTarget::TranscriptToggleExpand) => {
+                        self.unfocus_subagent_strip();
                         self.transcript.expanded = !self.transcript.expanded;
                     }
                     Some(HitTarget::AttachmentChip(idx))
                         if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
                     {
+                        self.unfocus_subagent_strip();
                         self.composer.pending_attachments.remove(idx);
                     }
-                    _ => {}
+                    _ => {
+                        self.unfocus_subagent_strip();
+                    }
                 }
                 None
             }
