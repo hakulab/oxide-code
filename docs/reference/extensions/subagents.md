@@ -94,8 +94,8 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 
 Tool filtering enforces these invariants across parent and child agents:
 
-- **Read-only stripping**: When `read_only` is `true`, `write`, `edit`, and `bash` are stripped from the `ToolRegistry` before `allowed_tools` is applied.
-- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (registering `invoke_subagent` only when `tools` is unset or includes `"invoke_subagent"`), so subagents can never widen tool access beyond the parent session.
+- **Read-only stripping**: When `read_only` is `true`, side-effecting tools (`write`, `edit`, `bash`, `invoke_subagent`, and `send_message`) are stripped from the `ToolRegistry` before `allowed_tools` is applied, while read-only tools including `list_peers` remain available.
+- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (registering `invoke_subagent` and `send_message` only when `read_only` is `false` and `tools` is unset or includes them), so subagents can never widen tool access beyond the parent session.
 - **Recursive propagation**: When `invoke_subagent` is included in a child registry, `AgentSpawner` automatically re-registers it with `current_depth + 1` and the same model resolver, profiles, and skill registry.
 
 ## `invoke_subagent` Tool

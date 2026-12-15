@@ -214,7 +214,8 @@ pub(super) fn inject_steering(
     let count = queued.len();
     for (steering_msg, mode) in queued {
         let message = steering_msg.to_message();
-        if let Some((store, session_id)) = &ctx.runtime.session
+        if ctx.runtime.persist_steering_messages
+            && let Some((store, session_id)) = &ctx.runtime.session
             && let Err(err) = crate::lock_unpoisoned(store).append_message(session_id, &message)
         {
             _ = ctx.tx.send(AgentEvent::Error(err.to_string()));

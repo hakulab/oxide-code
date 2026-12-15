@@ -593,6 +593,103 @@ fn persistent_spawn_preserves_parent_compaction_while_oneshot_disables_it() {
 }
 
 #[tokio::test]
+async fn persistent_spawn_auto_compaction_persists_boundary_and_post_compaction_messages() {
+    use crate::client::ResponseEvent;
+    use crate::plugin::{PluginManager, PluginManifest};
+    use crate::test_support::{ScriptedPlugin, ScriptedReply, events_turn, test_manifest};
+
+    let dir = tempdir().unwrap();
+    let prior_history = vec![
+        Message::user("prior u0"),
+        Message::assistant("prior a0"),
+        Message::user("prior u1"),
+        Message::assistant("prior a1"),
+    ];
+    let store = SessionSeed::new("side-1")
+        .title("Side")
+        .messages(prior_history.clone())
+        .into_shared_store();
+
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("compactor")
+        })
+        .on_request("compaction/compact", |_| {
+            ScriptedReply::Result(json!({ "summary": "## Goal\nPersisted summary" }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor plugin"),
+    );
+    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        events_turn([
+            ResponseEvent::ToolCall {
+                id: "call_read".into(),
+                name: "read".into(),
+                arguments: json!({}),
+                thought_signature: None,
+            },
+            ResponseEvent::Usage(Usage {
+                input_tokens: 9_000,
+                output_tokens: 20,
+                ..Usage::default()
+            }),
+            ResponseEvent::Done(StopReason::ToolUse),
+        ]),
+        text_turn_with_usage("post-compaction reply", 100, 10),
+    ]));
+
+    let mut parent_cfg = AgentConfig::new(TEST_MODEL);
+    parent_cfg.context_window = Some(10_000);
+    parent_cfg.compaction.enabled = true;
+    parent_cfg.compaction.auto_compact_pct = 80;
+    parent_cfg.compaction.reserve_tokens = 1_000;
+    parent_cfg.compaction.keep_recent_tokens = 0;
+
+    let parent = Agent::new(
+        wire,
+        Arc::new(stub_registry(&["read"])),
+        ToolContext::new(dir.path()),
+        parent_cfg,
+    )
+    .with_plugins(plugins)
+    .with_session(Arc::clone(&store), "side-1");
+
+    let mut spec = SpawnSpec::new("follow-up prompt", dir.path());
+    spec.context = SpawnContext::Fork(prior_history);
+    spec.lifecycle = SpawnLifecycle::Persistent;
+    spec.persistence = SpawnPersistence::AttachSession("side-1".to_owned());
+
+    let result = AgentSpawner::from_agent(&parent)
+        .spawn(spec)
+        .await
+        .expect("persistent spawn with auto-compaction should succeed");
+    assert_eq!(result.text, "post-compaction reply");
+
+    let guard = store.lock().expect("lock store");
+    let compaction = guard
+        .latest_compaction("side-1")
+        .expect("load latest compaction")
+        .expect("auto-compaction boundary must be recorded");
+    assert!(compaction.summary.contains("Persisted summary"));
+
+    let reloaded = guard
+        .load_hydrated_active_messages("side-1")
+        .expect("reload active messages");
+    assert_eq!(
+        reloaded, result.messages,
+        "reloaded active messages after compaction must match returned history without loss or duplication"
+    );
+    assert_eq!(
+        reloaded.last(),
+        Some(&Message::assistant("post-compaction reply"))
+    );
+}
+
+#[tokio::test]
 async fn ephemeral_fork_inherits_system_prompt_without_tools_hooks_or_session_writes() {
     let dir = tempdir().unwrap();
     let marker = dir.path().join("hook_fired.txt");

@@ -254,6 +254,7 @@ pub(super) struct AgentRuntime {
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
+    pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
 }
 
@@ -287,6 +288,7 @@ impl Agent {
                 permission_handler: None,
                 attachment_resolver: None,
                 session: None,
+                persist_steering_messages: true,
                 shared_session_id: None,
             },
             config,
@@ -402,6 +404,15 @@ impl Agent {
 
     pub(crate) const fn skills(&self) -> &Arc<SkillRegistry> {
         &self.runtime.skills
+    }
+
+    pub(crate) const fn without_steering_persistence(mut self) -> Self {
+        self.runtime.persist_steering_messages = false;
+        self
+    }
+
+    pub(crate) fn plugins(&self) -> Option<&Arc<PluginManager>> {
+        self.runtime.plugins.as_ref()
     }
 
     pub(crate) fn attachment_resolver(&self) -> Option<&Arc<AttachmentResolver>> {

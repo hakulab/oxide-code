@@ -3,7 +3,7 @@
 mod common;
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
@@ -16,6 +16,30 @@ use wiremock::{Mock, MockServer, Request};
 use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_mock_config};
 
 const PEER_TEST_TIMEOUT: Duration = Duration::from_secs(15);
+
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn id(&self) -> u32 {
+        self.0.as_ref().expect("child still running").id()
+    }
+
+    fn wait_with_output(mut self) -> std::io::Result<Output> {
+        self.0
+            .take()
+            .expect("child still running")
+            .wait_with_output()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            _ = child.kill();
+            _ = child.wait();
+        }
+    }
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn two_ox_processes_discover_and_exchange_peer_messages() {
@@ -31,16 +55,18 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
     let (receiver_ready_rx, release_receiver_tx, receiver_turns) =
         mount_receiver_mock(&receiver_server).await;
 
-    let receiver_child = isolated_ox_cmd(dir.path(), &runtime_dir)
-        .args(["run", "-p", "start receiver", "--config"])
-        .arg(&receiver_cfg)
-        .args(["-C"])
-        .arg(dir.path())
-        .arg("--no-session")
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn receiver ox process");
+    let receiver_child = ChildGuard(Some(
+        isolated_ox_cmd(dir.path(), &runtime_dir)
+            .args(["run", "-p", "start receiver", "--config"])
+            .arg(&receiver_cfg)
+            .args(["-C"])
+            .arg(dir.path())
+            .arg("--no-session")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn receiver ox process"),
+    ));
     let receiver_pid = receiver_child.id();
 
     tokio::task::spawn_blocking(move || {
@@ -128,6 +154,13 @@ async fn two_ox_processes_discover_and_exchange_peer_messages() {
     );
 }
 
+fn write_named_config(dir: &Path, filename: &str, base_url: &str) -> PathBuf {
+    let default_path = write_mock_config(dir, "anthropic", base_url, "");
+    let target = dir.join(filename);
+    std::fs::rename(&default_path, &target).expect("rename mock config");
+    target
+}
+
 async fn mount_receiver_mock(
     server: &MockServer,
 ) -> (mpsc::Receiver<()>, mpsc::Sender<()>, Arc<AtomicUsize>) {
@@ -167,6 +200,41 @@ async fn mount_receiver_mock(
         .await;
 
     (ready_rx, release_tx, turns)
+}
+
+fn isolated_ox_cmd(home_dir: &Path, runtime_dir: &Path) -> Command {
+    let mut cmd = Command::new(ox_bin());
+    cmd.current_dir(home_dir)
+        .env("HOME", home_dir)
+        .env("XDG_CONFIG_HOME", home_dir.join("config"))
+        .env("XDG_DATA_HOME", home_dir.join("data"))
+        .env("XDG_STATE_HOME", home_dir.join("state"))
+        .env("XDG_CACHE_HOME", home_dir.join("cache"))
+        .env("XDG_RUNTIME_DIR", runtime_dir)
+        .env("OX_LOG", "error");
+    cmd
+}
+
+async fn run_sessions_live_json(home_dir: &Path, runtime_dir: &Path) -> Vec<Value> {
+    let home = home_dir.to_path_buf();
+    let runtime = runtime_dir.to_path_buf();
+    let output = tokio::task::spawn_blocking(move || {
+        isolated_ox_cmd(&home, &runtime)
+            .args(["sessions", "live", "--json"])
+            .output()
+            .expect("run ox sessions live --json")
+    })
+    .await
+    .expect("join sessions live");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "ox sessions live --json failed: stdout={stdout} stderr={stderr}"
+    );
+    serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("invalid JSON from ox sessions live --json: {err}\n{stdout}"))
 }
 
 async fn mount_sender_mock(server: &MockServer, target_peer_id: String) -> Arc<AtomicUsize> {
@@ -216,72 +284,6 @@ async fn mount_sender_mock(server: &MockServer, target_peer_id: String) -> Arc<A
     turns
 }
 
-fn write_named_config(dir: &Path, filename: &str, base_url: &str) -> PathBuf {
-    let default_path = write_mock_config(dir, "anthropic", base_url, "");
-    let target = dir.join(filename);
-    std::fs::rename(&default_path, &target).expect("rename mock config");
-    target
-}
-
-fn isolated_ox_cmd(home_dir: &Path, runtime_dir: &Path) -> Command {
-    let mut cmd = Command::new(ox_bin());
-    cmd.current_dir(home_dir)
-        .env("HOME", home_dir)
-        .env("XDG_CONFIG_HOME", home_dir.join("config"))
-        .env("XDG_DATA_HOME", home_dir.join("data"))
-        .env("XDG_STATE_HOME", home_dir.join("state"))
-        .env("XDG_CACHE_HOME", home_dir.join("cache"))
-        .env("XDG_RUNTIME_DIR", runtime_dir)
-        .env("OX_LOG", "error");
-    cmd
-}
-
-async fn run_ox_process(
-    home_dir: &Path,
-    runtime_dir: &Path,
-    config_path: &Path,
-    prompt: &str,
-) -> std::process::Output {
-    let home = home_dir.to_path_buf();
-    let runtime = runtime_dir.to_path_buf();
-    let config = config_path.to_path_buf();
-    let prompt = prompt.to_owned();
-    tokio::task::spawn_blocking(move || {
-        isolated_ox_cmd(&home, &runtime)
-            .args(["run", "-p", &prompt, "--config"])
-            .arg(&config)
-            .args(["-C"])
-            .arg(&home)
-            .arg("--no-session")
-            .output()
-            .expect("run ox process")
-    })
-    .await
-    .expect("join ox process")
-}
-
-async fn run_sessions_live_json(home_dir: &Path, runtime_dir: &Path) -> Vec<Value> {
-    let home = home_dir.to_path_buf();
-    let runtime = runtime_dir.to_path_buf();
-    let output = tokio::task::spawn_blocking(move || {
-        isolated_ox_cmd(&home, &runtime)
-            .args(["sessions", "live", "--json"])
-            .output()
-            .expect("run ox sessions live --json")
-    })
-    .await
-    .expect("join sessions live");
-
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        output.status.success(),
-        "ox sessions live --json failed: stdout={stdout} stderr={stderr}"
-    );
-    serde_json::from_str(&stdout)
-        .unwrap_or_else(|err| panic!("invalid JSON from ox sessions live --json: {err}\n{stdout}"))
-}
-
 fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
     let input_json = serde_json::to_string(input).expect("serialize tool input");
     sse_events(&[
@@ -322,4 +324,28 @@ fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
         ),
         ("message_stop", json!({ "type": "message_stop" })),
     ])
+}
+
+async fn run_ox_process(
+    home_dir: &Path,
+    runtime_dir: &Path,
+    config_path: &Path,
+    prompt: &str,
+) -> Output {
+    let home = home_dir.to_path_buf();
+    let runtime = runtime_dir.to_path_buf();
+    let config = config_path.to_path_buf();
+    let prompt = prompt.to_owned();
+    tokio::task::spawn_blocking(move || {
+        isolated_ox_cmd(&home, &runtime)
+            .args(["run", "-p", &prompt, "--config"])
+            .arg(&config)
+            .args(["-C"])
+            .arg(&home)
+            .arg("--no-session")
+            .output()
+            .expect("run ox process")
+    })
+    .await
+    .expect("join ox process")
 }

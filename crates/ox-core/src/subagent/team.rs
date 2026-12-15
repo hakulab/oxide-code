@@ -223,6 +223,7 @@ enum TurnOutcome {
     Done {
         turns: usize,
         messages: Vec<Message>,
+        compacted: bool,
     },
     Cancelled,
     Failed(String),
@@ -262,11 +263,17 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
         ctx.mailbox.prune_inbox_prefix(&ctx.name, steering_injected);
 
         let messages = match outcome {
-            TurnOutcome::Done { turns, messages } => {
-                if let Err(err) =
-                    ctx.spawner
-                        .persist_spawn_messages(session_id.as_deref(), &messages, prefix_len)
-                {
+            TurnOutcome::Done {
+                turns,
+                messages,
+                compacted,
+            } => {
+                if let Err(err) = ctx.spawner.persist_spawn_messages_with_compaction(
+                    session_id.as_deref(),
+                    &messages,
+                    prefix_len,
+                    compacted,
+                ) {
                     guard.finish(TeammateState::Failed(err.to_string()));
                     return;
                 }
@@ -328,15 +335,25 @@ async fn run_teammate_loop(ctx: TeammateContext, mut current_run: SpawnRun, mut 
 
 async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> (TurnOutcome, usize) {
     let mut steering_injected = 0usize;
+    let mut compacted = false;
 
     while let Some(event) = run.stream.next().await {
         match event {
             AgentEvent::SteeringInjected { .. } => steering_injected += 1,
 
+            AgentEvent::Compacted { .. } => compacted = true,
+
             AgentEvent::Done {
                 turns, messages, ..
             } => {
-                return (TurnOutcome::Done { turns, messages }, steering_injected);
+                return (
+                    TurnOutcome::Done {
+                        turns,
+                        messages,
+                        compacted,
+                    },
+                    steering_injected,
+                );
             }
 
             AgentEvent::Error(err) => {
@@ -354,7 +371,6 @@ async fn drive_turn_stream(mut run: SpawnRun, cancel: &CancellationToken) -> (Tu
             | AgentEvent::ToolResult { .. }
             | AgentEvent::TurnUsage(_)
             | AgentEvent::Compacting { .. }
-            | AgentEvent::Compacted { .. }
             | AgentEvent::CompactionFailed { .. }
             | AgentEvent::CompactionWarning(_) => {}
         }

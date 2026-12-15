@@ -98,7 +98,7 @@ type BoxedSideTurn<'a> = Box<
         + 'a,
 >;
 type BoxedPersistSide<'a> =
-    Box<dyn FnMut(Option<&str>, &[Message], usize) -> Result<(), String> + 'a>;
+    Box<dyn FnMut(Option<&str>, &[Message], usize, bool) -> Result<(), String> + 'a>;
 type BoxedRewind<'a> = Box<dyn FnMut(usize) -> Result<(), String> + 'a>;
 type BoxedEditor<'a, B> =
     Box<dyn FnMut(&mut Terminal<B>, &str) -> anyhow::Result<EditorOutcome> + 'a>;
@@ -139,7 +139,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
                     session_id,
                 })
             }),
-            persist_side_messages: Box::new(|_, _, _| Ok(())),
+            persist_side_messages: Box::new(|_, _, _, _| Ok(())),
             on_rewind: Box::new(|_| Ok(())),
             open_editor: Box::new(|_, initial| Ok(EditorOutcome::Updated(initial.to_owned()))),
             fork_session: Box::new(|_, _, _| Ok(None)),
@@ -194,8 +194,9 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         session_id: Option<&str>,
         messages: &[Message],
         prefix_len: usize,
+        compacted: bool,
     ) -> Result<(), String> {
-        (self.persist_side_messages)(session_id, messages, prefix_len)
+        (self.persist_side_messages)(session_id, messages, prefix_len, compacted)
     }
 
     fn on_rewind(&mut self, turn_index: usize) -> Result<(), String> {

@@ -26,6 +26,7 @@ use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookInput, HookRunner};
 use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::plugin::PluginManager;
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
@@ -307,6 +308,7 @@ pub struct AgentSpawner {
     current_depth: usize,
     hooks: HookRunner,
     skills: Arc<SkillRegistry>,
+    plugins: Option<Arc<PluginManager>>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
@@ -337,6 +339,7 @@ impl AgentSpawner {
             current_depth: 0,
             hooks: HookRunner::default(),
             skills: Arc::new(SkillRegistry::new()),
+            plugins: None,
             attachment_resolver: None,
             permission_handler: None,
             session_store: None,
@@ -365,6 +368,7 @@ impl AgentSpawner {
         spawner.default_max_output_tokens = config.max_output_tokens;
         spawner.default_reasoning_effort = config.reasoning_effort;
         spawner.default_compaction = config.compaction.clone();
+        spawner.plugins = agent.plugins().cloned();
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
         spawner.permission_handler = agent.permission_handler().cloned();
         spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
@@ -428,6 +432,13 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_skills(mut self, skills: Arc<SkillRegistry>) -> Self {
         self.skills = skills;
+        self
+    }
+
+    /// Attaches a [`PluginManager`] passed to every spawned [`Agent`].
+    #[must_use]
+    pub fn with_plugins(mut self, plugins: Arc<PluginManager>) -> Self {
+        self.plugins = Some(plugins);
         self
     }
 
@@ -502,6 +513,7 @@ impl AgentSpawner {
 
         let mut usage = Usage::default();
         let mut fallback_text = String::new();
+        let mut compacted = false;
         let mut outcome = Err(SpawnError::UnexpectedEnd);
 
         while let Some(event) = stream.next().await {
@@ -510,14 +522,19 @@ impl AgentSpawner {
 
                 AgentEvent::TurnUsage(turn_usage) => usage += turn_usage,
 
+                AgentEvent::Compacted { .. } => compacted = true,
+
                 AgentEvent::Done {
                     reason,
                     turns,
                     messages,
                 } => {
-                    if let Err(err) =
-                        self.persist_spawn_messages(session_id.as_deref(), &messages, prefix_len)
-                    {
+                    if let Err(err) = self.persist_spawn_messages_with_compaction(
+                        session_id.as_deref(),
+                        &messages,
+                        prefix_len,
+                        compacted,
+                    ) {
                         outcome = Err(err);
                         break;
                     }
@@ -548,7 +565,6 @@ impl AgentSpawner {
                 | AgentEvent::ToolResult { .. }
                 | AgentEvent::SteeringInjected { .. }
                 | AgentEvent::Compacting { .. }
-                | AgentEvent::Compacted { .. }
                 | AgentEvent::CompactionFailed { .. }
                 | AgentEvent::CompactionWarning(_) => {}
             }
@@ -620,6 +636,14 @@ impl AgentSpawner {
         if spec.fire_hooks {
             agent = agent.with_hooks(self.hooks.clone());
         }
+        if let Some(plugins) = &self.plugins {
+            agent = agent.with_plugins(Arc::clone(plugins));
+        }
+        if let (Some(store), Some(id)) = (&self.session_store, &persisted_session_id) {
+            agent = agent
+                .with_session(Arc::clone(store), id.clone())
+                .without_steering_persistence();
+        }
         if let Some(resolver) = &self.attachment_resolver {
             agent = agent.with_attachment_resolver(Arc::clone(resolver));
         }
@@ -671,11 +695,34 @@ impl AgentSpawner {
         messages: &[Message],
         prefix_len: usize,
     ) -> Result<(), SpawnError> {
+        self.persist_spawn_messages_with_compaction(session_id, messages, prefix_len, false)
+    }
+
+    /// Persists new messages from a completed spawn run into `session_id`.
+    ///
+    /// When `compacted` is `true`, skips the currently active persisted prefix (such as the
+    /// recorded compaction summary and any retained prior messages) instead of `prefix_len`
+    /// so post-compaction messages are neither dropped nor duplicated.
+    pub fn persist_spawn_messages_with_compaction(
+        &self,
+        session_id: Option<&str>,
+        messages: &[Message],
+        prefix_len: usize,
+        compacted: bool,
+    ) -> Result<(), SpawnError> {
         let (Some(store), Some(session_id)) = (&self.session_store, session_id) else {
             return Ok(());
         };
         let store = crate::lock_unpoisoned(store);
-        for message in messages.iter().skip(prefix_len) {
+        let skip = if compacted {
+            store
+                .load_active_messages(session_id)
+                .map_err(|err| SpawnError::SessionError(err.to_string()))?
+                .len()
+        } else {
+            prefix_len
+        };
+        for message in messages.iter().skip(skip) {
             store
                 .append_message(session_id, message)
                 .map_err(|err| SpawnError::SessionError(err.to_string()))?;

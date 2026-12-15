@@ -260,7 +260,7 @@ async fn side_chat_streams_concurrently_while_main_is_busy_and_persists_turns() 
                         session_id,
                     })
                 }),
-                persist_side_messages: Box::new(move |sid, messages, prefix_len| {
+                persist_side_messages: Box::new(move |sid, messages, prefix_len, _compacted| {
                     persist_to_store(&store_persist, sid, messages, prefix_len)
                 }),
                 ..TestHost::default()
@@ -547,7 +547,7 @@ async fn side_chat_handles_stream_errors_unexpected_eof_and_persistence_failures
                         session_id,
                     })
                 }),
-                persist_side_messages: Box::new(move |_, _, _| {
+                persist_side_messages: Box::new(move |_, _, _, _| {
                     if let Some(tx) = persist_done_tx.take() {
                         _ = tx.send(());
                     }

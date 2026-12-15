@@ -105,7 +105,7 @@ pub struct App {
     permission_rx: Option<PermissionRequestReceiver>,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
-    peer_handle: Option<PeerSessionHandle>,
+    peer_handle: Option<Box<PeerSessionHandle>>,
     active_permission: Option<(u64, PendingPermissionRequest)>,
     queued_permissions: VecDeque<PendingPermissionRequest>,
     next_permission_id: u64,
@@ -302,18 +302,18 @@ impl App {
     /// Attaches the active cross-process [`PeerSessionHandle`] for metadata sync and shutdown.
     #[must_use]
     pub fn with_peer_handle(mut self, handle: PeerSessionHandle) -> Self {
-        self.peer_handle = Some(handle);
+        self.peer_handle = Some(Box::new(handle));
         self
     }
 
     /// Returns a mutable reference to the attached [`PeerSessionHandle`], if any.
     pub(crate) fn peer_handle_mut(&mut self) -> Option<&mut PeerSessionHandle> {
-        self.peer_handle.as_mut()
+        self.peer_handle.as_deref_mut()
     }
 
     /// Takes the attached [`PeerSessionHandle`] for clean shutdown on runner exit.
     pub(crate) fn take_peer_handle(&mut self) -> Option<PeerSessionHandle> {
-        self.peer_handle.take()
+        self.peer_handle.take().map(|handle| *handle)
     }
 
     /// Registers all `user_invocable` skills from `skills` as slash commands and inline triggers.
