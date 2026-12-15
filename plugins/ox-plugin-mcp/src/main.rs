@@ -32,16 +32,6 @@ struct Cli {
     listen: Option<PathBuf>,
 }
 
-fn init_tracing() {
-    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
-    _ = tracing_subscriber::fmt()
-        .with_env_filter(filter)
-        .with_writer(std::io::stderr)
-        .with_ansi(false)
-        .without_time()
-        .try_init();
-}
-
 #[tokio::main]
 async fn main() -> Result<()> {
     init_tracing();
@@ -59,4 +49,14 @@ async fn main() -> Result<()> {
 
     serve(tokio::io::stdin(), tokio::io::stdout(), config, cli.listen).await?;
     Ok(())
+}
+
+fn init_tracing() {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .without_time()
+        .try_init();
 }

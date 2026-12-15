@@ -1079,8 +1079,11 @@ mod tests {
         assert_eq!(failed.len(), 1);
         assert_eq!(failed[0].0, "middle-broken");
 
-        shutdown_plugins(&clients).await;
+        _ = clients[0].shutdown().await;
         assert!(marker_a.exists());
+        assert!(!marker_c.exists());
+
+        _ = clients[1].shutdown().await;
         assert!(marker_c.exists());
     }
 

@@ -140,7 +140,21 @@ Response:
         "priority": 10 // defaults to 0
       }
     ],
-    "compaction": true // defaults to false
+    "compaction": true, // defaults to false
+    "services": [
+      {
+        "name": "remote",
+        "state": "ready", // "ready", "degraded", or "failed"
+        // Optional
+        "summary": "3 tools"
+      },
+      {
+        "name": "offline",
+        "state": "failed",
+        // Optional
+        "error": "connection refused"
+      }
+    ]
   }
 }
 ```
@@ -152,6 +166,13 @@ Each entry in `tools` accepts these optional fields:
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
+
+Each entry in `services` (`PluginServiceStatus`, optional and omitted when empty) reports the health of a sub-service managed by the plugin (for example an upstream MCP server):
+
+- `name` (`string`): Stable sub-service identifier within the plugin.
+- `state` (`"ready" | "degraded" | "failed"`, `PluginServiceState`): Current sub-service health state.
+- `summary` (`string`, optional): Concise readiness detail (for example `"3 tools"`).
+- `error` (`string`, optional): Failure or degradation detail when `state` is `"degraded"` or `"failed"`.
 
 #### Protocol Version and Capability Negotiation
 
