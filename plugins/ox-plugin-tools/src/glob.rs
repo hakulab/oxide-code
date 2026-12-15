@@ -6,6 +6,7 @@ use std::io;
 use std::path::Path;
 
 use globset::GlobMatcher;
+use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -30,12 +31,12 @@ struct GlobArgs {
     include_hidden: Option<bool>,
 }
 
-/// Returns the JSON manifest entry for the `glob` tool.
-pub(crate) fn spec() -> Value {
-    json!({
-        "name": "glob",
-        "description": "Find files matching a glob pattern under a directory, respecting .gitignore and .ignore rules.",
-        "input_schema": {
+/// Returns the manifest definition for the `glob` tool.
+pub(crate) fn spec() -> ToolDefinition {
+    ToolDefinition {
+        name: "glob".to_owned(),
+        description: "Find files matching a glob pattern under a directory, respecting .gitignore and .ignore rules.".to_owned(),
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "pattern": {
@@ -58,11 +59,11 @@ pub(crate) fn spec() -> Value {
             },
             "required": ["pattern"],
             "additionalProperties": false
-        },
-        "deferred": false,
-        "read_only": true,
-        "display_arg": "pattern"
-    })
+        }),
+        deferred: false,
+        read_only: true,
+        display_arg: Some("pattern".to_owned()),
+    }
 }
 
 /// Executes the `glob` tool with the given context and JSON arguments.

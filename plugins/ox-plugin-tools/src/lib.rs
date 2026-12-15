@@ -1,8 +1,8 @@
-//! Out-of-process core tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`) plugin for
-//! `oxide-code`.
+//! Out-of-process core tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`, `bash_output`,
+//! `bash_stop`) plugin for `oxide-code`.
 //!
-//! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared `FileTracker`
-//! and `$/cancelRequest` process-group cancellation.
+//! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared `FileTracker`,
+//! background bash task management, and `$/cancelRequest` process-group cancellation.
 
 mod bash;
 mod display;
@@ -12,6 +12,7 @@ mod glob;
 mod grep;
 mod read;
 mod server;
+mod tasks;
 #[cfg(test)]
 mod test_support;
 mod write;
@@ -21,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use globset::{GlobBuilder, GlobMatcher};
+use ox_jsonrpc::NotificationSender;
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -31,6 +33,7 @@ pub(crate) use self::display::{
     sanitize_single_line, truncate_display_text,
 };
 pub(crate) use self::file_tracker::FileTracker;
+pub(crate) use self::tasks::BackgroundTaskStore;
 
 /// Maximum tool output size in bytes before truncation.
 pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
@@ -105,8 +108,14 @@ impl ToolOutput {
 pub(crate) struct ToolContext {
     /// Working directory used to resolve relative paths and run commands.
     pub(crate) cwd: PathBuf,
+    /// Optional calling agent identifier forwarded from `tool/call`.
+    pub(crate) agent_id: Option<String>,
     /// Shared tracker enforcing read-before-edit and external drift detection.
     pub(crate) file_tracker: Arc<FileTracker>,
+    /// Shared store managing background bash tasks.
+    pub(crate) tasks: Arc<BackgroundTaskStore>,
+    /// Optional out-of-band JSON-RPC notification sender for `task/*` events.
+    pub(crate) notifications: Option<NotificationSender>,
     /// Cancellation token observed by long-running tools such as `bash`.
     pub(crate) cancel: CancellationToken,
 }
@@ -116,7 +125,10 @@ impl ToolContext {
     pub(crate) fn new(cwd: impl Into<PathBuf>) -> Self {
         Self {
             cwd: cwd.into(),
+            agent_id: None,
             file_tracker: Arc::new(FileTracker::new()),
+            tasks: Arc::new(BackgroundTaskStore::new()),
+            notifications: None,
             cancel: CancellationToken::new(),
         }
     }

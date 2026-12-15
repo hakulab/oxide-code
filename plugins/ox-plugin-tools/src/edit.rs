@@ -1,6 +1,7 @@
 //! `edit` tool for targeted text replacement in files with BOM / CRLF preservation, atomic edit
 //! batches, and unified diff display blocks.
 
+use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use similar::{ChangeTag, TextDiff};
@@ -34,12 +35,12 @@ struct ResolvedSpan {
     new_text: String,
 }
 
-/// Returns the JSON manifest entry for the `edit` tool.
-pub(crate) fn spec() -> Value {
-    json!({
-        "name": "edit",
-        "description": "Replace text in a file with an atomic batch of non-overlapping edits matched against the original file. The file must have been read and unchanged on disk.",
-        "input_schema": {
+/// Returns the manifest definition for the `edit` tool.
+pub(crate) fn spec() -> ToolDefinition {
+    ToolDefinition {
+        name: "edit".to_owned(),
+        description: "Replace text in a file with an atomic batch of non-overlapping edits matched against the original file. The file must have been read and unchanged on disk.".to_owned(),
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "path": {
@@ -73,10 +74,11 @@ pub(crate) fn spec() -> Value {
             },
             "required": ["path", "edits"],
             "additionalProperties": false
-        },
-        "deferred": false,
-        "display_arg": "path"
-    })
+        }),
+        deferred: false,
+        read_only: false,
+        display_arg: Some("path".to_owned()),
+    }
 }
 
 /// Applies an atomic batch of non-overlapping edits to a tracked file, preserving BOM and line

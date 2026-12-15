@@ -10,6 +10,7 @@ use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 
 use globset::GlobMatcher;
+use ox_protocol::plugin::ToolDefinition;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,12 +49,12 @@ struct GrepArgs {
     include_hidden: Option<bool>,
 }
 
-/// Returns the JSON manifest entry for the `grep` tool.
-pub(crate) fn spec() -> Value {
-    json!({
-        "name": "grep",
-        "description": "Search file contents line-by-line using Rust regex syntax (single-line, no lookaround or backreferences) or a literal string, respecting .gitignore and .ignore rules.",
-        "input_schema": {
+/// Returns the manifest definition for the `grep` tool.
+pub(crate) fn spec() -> ToolDefinition {
+    ToolDefinition {
+        name: "grep".to_owned(),
+        description: "Search file contents line-by-line using Rust regex syntax (single-line, no lookaround or backreferences) or a literal string, respecting .gitignore and .ignore rules.".to_owned(),
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "pattern": {
@@ -98,11 +99,11 @@ pub(crate) fn spec() -> Value {
             },
             "required": ["pattern"],
             "additionalProperties": false
-        },
-        "deferred": false,
-        "read_only": true,
-        "display_arg": "pattern"
-    })
+        }),
+        deferred: false,
+        read_only: true,
+        display_arg: Some("pattern".to_owned()),
+    }
 }
 
 /// Executes the `grep` tool with the given context and JSON arguments.
