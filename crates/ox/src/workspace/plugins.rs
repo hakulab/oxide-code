@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use ox_core::agent::{Agent, PermissionHandler};
@@ -18,6 +18,7 @@ use ox_core::plugin::{
     PromptSectionsParams, register_plugin_tools, resolve_plugin_binary_in,
 };
 use ox_core::prompt::PromptSection;
+use ox_core::session::SessionStore;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
 use ox_core::subagent::{
     AgentSpawner, InvokeSubagentTool, ModelResolver, TeamHandle, filter_tool_registry,
@@ -396,6 +397,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) profiles: Arc<BTreeMap<String, AgentProfile>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
+    pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) team: Option<Arc<TeamHandle>>,
 }
 
@@ -435,6 +437,9 @@ pub(crate) fn build_tool_registry(
     .with_profiles(subagent.profiles);
     if let Some(handler) = subagent.permission_handler {
         spawner = spawner.with_permission_handler(handler);
+    }
+    if let Some(store) = subagent.session_store {
+        spawner = spawner.with_session_store(store);
     }
     if let Some(team) = &subagent.team {
         spawner = spawner.with_team(team);
@@ -1084,6 +1089,7 @@ mod tests {
                     profiles: Arc::new(BTreeMap::new()),
                     permission_handler: None,
                     mailbox: None,
+                    session_store: None,
                     team: None,
                 },
             );
@@ -1152,6 +1158,7 @@ mod tests {
                     profiles: Arc::new(BTreeMap::new()),
                     permission_handler: None,
                     mailbox,
+                    session_store: None,
                     team: None,
                 },
             )

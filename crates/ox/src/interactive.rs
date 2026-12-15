@@ -10,7 +10,7 @@ use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
-use ox_core::session::generate_session_id;
+use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
 use ox_core::subagent::TeamHandle;
@@ -24,11 +24,11 @@ use crate::runtime::{
     ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
     resolve_workdir,
 };
-use crate::sessions::{SessionContext, open_session_store, prepare_session};
+use crate::sessions::{SessionContext, SessionMode, open_session_store, prepare_session};
 use crate::workspace::{
-    PluginChannels, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
-    WorkspaceRuntime, build_tool_registry, discover_skills, resolve_workspace_trust,
-    shutdown_plugins, start_peer_session_handle,
+    AssembleAgentInputs, PluginChannels, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback,
+    WorkspacePlugins, WorkspaceRuntime, build_tool_registry, discover_skills,
+    resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -112,6 +112,7 @@ impl AcpSessionFactory {
                 profiles: Arc::new(profiles),
                 permission_handler: None,
                 mailbox: None,
+                session_store: None,
                 team: None,
             },
         );
@@ -180,35 +181,34 @@ async fn build_chat_agent(
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
+    let session_mode = chat.session.to_mode();
+    let session_store =
+        open_optional_session_store(session_mode.as_ref(), chat.session.session_db)?;
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
     let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
-    let crate::workspace::AssembledAgent {
-        agent,
-        plugins,
-        host_callback,
-        team,
-    } = ws
-        .assemble_agent(
+    let assembled = ws
+        .assemble_agent(AssembleAgentInputs {
             agent_cfg,
-            Arc::clone(&skills),
-            state_db_path.as_deref(),
-            PluginChannels {
+            skills: Arc::clone(&skills),
+            state_db_path: state_db_path.as_deref(),
+            channels: PluginChannels {
                 hint: Some(hint_tx),
                 lifecycle: Some(lifecycle_tx.clone()),
-                team_event: None,
             },
-            Some(Arc::clone(&permission_handler)),
-            Some(Arc::clone(&mailbox)),
-        )
+            permission_handler: Some(Arc::clone(&permission_handler)),
+            mailbox: Some(Arc::clone(&mailbox)),
+            session_store: session_store.clone(),
+            team_event_tx: None,
+        })
         .await?;
-    let active_plugins: ActivePlugins = Arc::new(Mutex::new(plugins.clone()));
+    let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
 
     let setup = build_chat_app(
         &mut ws,
-        plugins.clone(),
+        assembled.plugins.clone(),
         hint_rx,
         lifecycle_rx,
         &skills,
@@ -218,22 +218,23 @@ async fn build_chat_agent(
         let mut app = app
             .with_permission_receiver(permission_rx)
             .with_mailbox(Arc::clone(&mailbox), mailbox_notify);
-        if let Some(team) = &team {
+        if let Some(team) = &assembled.team {
             app = app.with_team(Arc::clone(team));
         }
         attach_chat_session(
             app,
-            agent,
-            chat.session,
+            assembled.agent,
+            session_store.clone(),
+            session_mode.as_ref(),
             &ws.runtime.model.wire_model,
             &ws.workdir,
         )
     });
-    let (app, agent, session_title) = match setup {
+    let (mut app, agent, session_title) = match setup {
         Ok(attached) => attached,
 
         Err(err) => {
-            shutdown_team_and_plugins(team.as_ref(), &plugins).await;
+            shutdown_team_and_plugins(assembled.team.as_ref(), &assembled.plugins).await;
             return Err(err);
         }
     };
@@ -241,31 +242,39 @@ async fn build_chat_agent(
     let peer_session_id = app
         .session_id()
         .map_or_else(generate_session_id, str::to_owned);
-    let peer_handle = start_peer_session_handle(
+    if let Some(handle) = start_peer_session_handle(
         Arc::clone(&mailbox),
         peer_session_id,
         ws.workdir.clone(),
         session_title,
-    );
+    ) {
+        app = app.with_peer_handle(handle);
+    }
 
     let reloader: Arc<dyn PluginReloader> = Arc::new(WorkspacePluginReloader {
         ws: Arc::new(ws),
-        host_callback,
+        host_callback: assembled.host_callback,
         skills,
         state_db_path,
         explicit_system,
         permission_handler: Some(permission_handler),
         mailbox: Some(mailbox),
-        team,
+        session_store,
+        team: assembled.team,
         lifecycle_tx: Some(lifecycle_tx),
         active_plugins: Arc::clone(&active_plugins),
     });
-    let mut app = app.with_plugin_reloader(reloader);
-    if let Some(handle) = peer_handle {
-        app = app.with_peer_handle(handle);
-    }
+    Ok((agent, app.with_plugin_reloader(reloader), active_plugins))
+}
 
-    Ok((agent, app, active_plugins))
+fn open_optional_session_store(
+    session_mode: Option<&SessionMode>,
+    session_db: Option<PathBuf>,
+) -> Result<Option<Arc<Mutex<SessionStore>>>> {
+    session_mode
+        .map(|_| open_session_store(session_db))
+        .transpose()
+        .map(|store| store.map(|store| Arc::new(Mutex::new(store))))
 }
 
 fn open_state_store_gracefully() -> Option<StateStore> {
@@ -411,25 +420,30 @@ fn apply_optional_app_metadata(
 fn attach_chat_session(
     mut app: App,
     mut agent: Agent,
-    session: crate::SessionArgs,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
+    session_mode: Option<&SessionMode>,
     wire_model: &str,
     workdir: &std::path::Path,
 ) -> Result<(App, Agent, Option<String>)> {
-    let Some(session_mode) = session.to_mode() else {
+    let (Some(store), Some(session_mode)) = (session_store, session_mode) else {
         return Ok((app, agent, None));
     };
-    let store = open_session_store(session.session_db)?;
     let session_ctx = SessionContext {
         model: wire_model,
         workdir,
         prompt: "Interactive session",
     };
-    let active = prepare_session(&store, &session_mode, &session_ctx, std::io::sink())?;
+    let active = {
+        let guard = store
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        prepare_session(&guard, session_mode, &session_ctx, std::io::sink())?
+    };
     if !active.prior_messages.is_empty() {
         app = app.with_messages(active.prior_messages);
     }
     app = app.with_session_id(active.id.clone());
-    agent = agent.with_session(Arc::new(Mutex::new(store)), active.id);
+    agent = agent.with_session(store, active.id);
     Ok((app, agent, Some(active.title)))
 }
 
@@ -441,6 +455,7 @@ struct WorkspacePluginReloader {
     explicit_system: Option<String>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
     team: Option<Arc<TeamHandle>>,
     lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
     active_plugins: ActivePlugins,
@@ -468,6 +483,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     explicit_system: self.explicit_system.as_deref(),
                     permission_handler: self.permission_handler.clone(),
                     mailbox: self.mailbox.clone(),
+                    session_store: self.session_store.clone(),
                     team: self.team.clone(),
                     lifecycle_tx: self.lifecycle_tx.clone(),
                 },
@@ -1184,14 +1200,20 @@ mod tests {
             Message::user("prior prompt"),
             Message::assistant("prior reply"),
         ];
+        let reopened = Arc::new(std::sync::Mutex::new(
+            SessionStore::open(&db_path).expect("reopen session store"),
+        ));
+        let resume_mode = SessionArgs {
+            session: Some("session-42".to_owned()),
+            session_db: Some(db_path),
+            ..Default::default()
+        }
+        .to_mode();
         let (app, agent, title) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
-            SessionArgs {
-                session: Some("session-42".to_owned()),
-                session_db: Some(db_path),
-                ..Default::default()
-            },
+            Some(reopened),
+            resume_mode.as_ref(),
             TEST_MODEL,
             dir.path(),
         )
@@ -1205,7 +1227,8 @@ mod tests {
         let (ephemeral_app, ephemeral_agent, ephemeral_title) = attach_chat_session(
             App::new(TEST_MODEL),
             AgentTestBuilder::new(dir.path()).build(),
-            ephemeral_session_args(),
+            None,
+            ephemeral_session_args().to_mode().as_ref(),
             TEST_MODEL,
             dir.path(),
         )

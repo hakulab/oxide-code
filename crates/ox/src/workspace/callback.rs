@@ -1813,7 +1813,8 @@ mod tests {
             .expect("background invoke_subagent should succeed");
         let res: HostInvokeToolResult =
             serde_json::from_value(val).expect("deserialize invoke_subagent result");
-        assert!(!res.is_error, "unexpected error: {}", res.content);
+        let content = &res.content;
+        assert!(!res.is_error, "unexpected error: {content}");
         assert!(res.content.contains("dream-worker"));
 
         loop {
