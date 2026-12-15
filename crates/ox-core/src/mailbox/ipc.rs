@@ -6,17 +6,17 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use ox_jsonrpc::unix::{SocketGuard, bind_private_unix_listener, serve_unix_socket};
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
     atomic_write_private, ensure_private_dir, list_files_with_extension, read_optional,
-    set_private_file_mode,
 };
 use ox_sys::process::is_pid_alive;
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -409,6 +409,7 @@ pub struct PeerSessionHandle {
     mailbox: Arc<AgentMailbox>,
     record: PeerSessionRecord,
     record_path: PathBuf,
+    socket_guard: Option<SocketGuard>,
     cancel: CancellationToken,
     task: Option<JoinHandle<()>>,
 }
@@ -436,22 +437,14 @@ impl PeerSessionHandle {
         let record_path = registry.record_path(&session_id);
         let socket_path = registry.socket_path(&session_id);
 
-        if socket_path.exists() {
-            _ = fs::remove_file(&socket_path);
-        }
-
-        let listener = UnixListener::bind(&socket_path)?;
-        if let Err(err) = set_private_file_mode(&socket_path) {
-            _ = fs::remove_file(&socket_path);
-            return Err(err);
-        }
+        let (listener, socket_guard) = bind_private_unix_listener(&socket_path)?;
 
         let repo_root = detect_repo_root(&cwd);
         let pid = std::process::id();
         let record = PeerSessionRecord {
             session_id: session_id.clone(),
             pid,
-            socket_path: socket_path.clone(),
+            socket_path,
             cwd: cwd.clone(),
             repo_root: repo_root.clone(),
             title: title.clone(),
@@ -460,10 +453,7 @@ impl PeerSessionHandle {
 
         let serialized = serde_json::to_vec(&record)
             .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-        if let Err(err) = atomic_write_private(&record_path, &serialized) {
-            _ = fs::remove_file(&socket_path);
-            return Err(err);
-        }
+        atomic_write_private(&record_path, &serialized)?;
 
         let sender_meta = PeerSenderMeta {
             session_id,
@@ -478,18 +468,27 @@ impl PeerSessionHandle {
         let cancel = CancellationToken::new();
         let loop_cancel = cancel.clone();
         let target_peer_id = target_peer_id.into();
-        let task = tokio::spawn(run_accept_loop(
-            listener,
-            Arc::clone(&mailbox),
-            target_peer_id,
-            loop_cancel,
-        ));
+        let loop_mailbox = Arc::clone(&mailbox);
+        let task = tokio::spawn(async move {
+            if let Err(err) = serve_unix_socket(listener, None, Some(loop_cancel), move |stream| {
+                let mailbox = Arc::clone(&loop_mailbox);
+                let target_peer_id = target_peer_id.clone();
+                async move {
+                    handle_connection(stream, mailbox, &target_peer_id).await;
+                }
+            })
+            .await
+            {
+                tracing::debug!(error = %err, "peer IPC accept loop exited with error");
+            }
+        });
 
         Ok(Self {
             registry,
             mailbox,
             record,
             record_path,
+            socket_guard: Some(socket_guard),
             cancel,
             task: Some(task),
         })
@@ -571,10 +570,12 @@ impl PeerSessionHandle {
         )
     }
 
-    fn cleanup_files(&self) {
+    fn cleanup_files(&mut self) {
         if self.is_record_owned(&self.record_path) {
             _ = fs::remove_file(&self.record_path);
-            _ = fs::remove_file(&self.record.socket_path);
+            _ = self.socket_guard.take();
+        } else if let Some(mut guard) = self.socket_guard.take() {
+            guard.disarm();
         }
     }
 }
@@ -603,64 +604,11 @@ fn is_safe_session_id(session_id: &str) -> bool {
         && !session_id.contains('\0')
 }
 
-async fn run_accept_loop(
-    listener: UnixListener,
-    mailbox: Arc<AgentMailbox>,
-    target_peer_id: String,
-    cancel: CancellationToken,
-) {
-    loop {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => break,
-            accepted = listener.accept() => match accepted {
-                Ok((stream, _addr)) => {
-                    let mailbox = Arc::clone(&mailbox);
-                    let target_peer_id = target_peer_id.clone();
-                    tokio::spawn(async move {
-                        handle_connection(stream, mailbox, &target_peer_id).await;
-                    });
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "peer IPC accept error");
-                }
-            }
-        }
-    }
-}
-
 async fn handle_connection(
     mut stream: UnixStream,
     mailbox: Arc<AgentMailbox>,
     target_peer_id: &str,
 ) {
-    let expected_uid = rustix::process::geteuid().as_raw();
-    match stream.peer_cred() {
-        Ok(cred) if cred.uid() == expected_uid => {}
-        Ok(_) => {
-            _ = write_wire_frame(
-                &mut stream,
-                &PeerWireResponse::Error {
-                    code: "unauthorized".to_owned(),
-                    message: "peer UID mismatch".to_owned(),
-                },
-            )
-            .await;
-            return;
-        }
-        Err(err) => {
-            _ = write_wire_frame(
-                &mut stream,
-                &PeerWireResponse::Error {
-                    code: "unauthorized".to_owned(),
-                    message: format!("failed to verify peer credentials: {err}"),
-                },
-            )
-            .await;
-            return;
-        }
-    }
-
     let (read_half, mut write_half) = stream.split();
     let line = match tokio::time::timeout(SERVER_READ_TIMEOUT, read_capped_line(read_half)).await {
         Ok(Ok(Some(line))) => line,
