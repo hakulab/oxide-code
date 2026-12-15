@@ -719,3 +719,26 @@ async fn text_attachments_reject_invalid_base64_and_utf8() {
         Err(AttachmentError::InvalidText { ref media_type, .. }) if media_type == "text/markdown"
     ));
 }
+
+#[test]
+fn decoded_base64_len_handles_empty_padding_no_padding_and_whitespace() {
+    let cases = [
+        ("empty", "", 0),
+        ("whitespace only", "  \n\t\r\n ", 0),
+        ("double padding", "YQ==", 1),
+        ("single padding", "YWI=", 2),
+        ("full quad", "aW1n", 3),
+        ("hello", "aGVsbG8=", 5),
+        ("no padding 1 byte", "YQ", 1),
+        ("no padding 2 bytes", "YWI", 2),
+        ("multiline whitespace", " aGVs\r\n bG8= \n", 5),
+    ];
+
+    for (label, input, expected) in cases {
+        assert_eq!(
+            decoded_base64_len(input),
+            expected,
+            "decoded_base64_len case: {label}"
+        );
+    }
+}
