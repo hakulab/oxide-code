@@ -217,7 +217,7 @@ async fn build_chat_agent(
         skills: Arc::clone(&skills),
         channels: PluginChannels {
             hint: Some(hint_tx),
-            lifecycle: Some(lifecycle_tx.clone()),
+            lifecycle: None,
             task_event: Some(task_event_tx),
         },
         permission_handler: Some(Arc::clone(&permission_handler)),

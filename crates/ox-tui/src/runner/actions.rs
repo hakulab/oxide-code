@@ -19,10 +19,10 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::{
-    ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
-    LoopContext, LoopControl, PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome,
-    PreparedPluginPayload, RunnerHost, ShellCommandOutcome, prune_injected_peer_mail,
-    reload_plugins_in_place,
+    ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
+    EditorOutcome, LoopContext, LoopControl, PluginCommandOutcome, PluginLoadOutcome,
+    PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ShellCommandOutcome,
+    prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{App, AppAction, PluginLoadKind, TaskId};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
@@ -131,6 +131,7 @@ where
         AppAction::Quit => {
             ctx.active_btw.cancel_and_clear();
             ctx.active_side.cancel_and_clear();
+            ctx.active_plugin_load.abort_and_clear();
             ctx.shell_cancel.cancel();
             return Ok(LoopControl::Break);
         }
@@ -164,6 +165,7 @@ where
         ctx.app,
         ctx.host,
         &ctx.background_tx.plugin_load,
+        ctx.active_plugin_load,
         PluginLoadKind::Reload,
     );
 }
@@ -1037,6 +1039,7 @@ pub(super) fn spawn_plugin_load<B, H>(
     app: &mut App,
     host: &H,
     tx: &mpsc::UnboundedSender<PluginLoadOutcome>,
+    active_plugin_load: &mut ActivePluginLoad,
     kind: PluginLoadKind,
 ) -> bool
 where
@@ -1061,14 +1064,14 @@ where
 
     app.begin_plugin_load(kind);
     let tx = tx.clone();
-    if let Some(reloader) = reloader {
+    let handle = if let Some(reloader) = reloader {
         tokio::spawn(async move {
             let prepared = reloader.prepare().await;
             _ = tx.send(PluginLoadOutcome {
                 kind,
                 payload: PreparedPluginPayload::Prepared(prepared),
             });
-        });
+        })
     } else {
         let current_plugins = app.plugins().to_vec();
         tokio::spawn(async move {
@@ -1077,8 +1080,9 @@ where
                 kind,
                 payload: PreparedPluginPayload::InPlace(outcome),
             });
-        });
-    }
+        })
+    };
+    active_plugin_load.set(handle);
     true
 }
 

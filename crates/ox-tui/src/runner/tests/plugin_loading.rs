@@ -510,3 +510,147 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
     assert_eq!(app.plugins()[0].manifest().name, "beta");
     assert!(app.notices().get("plugins.loading").is_none());
 }
+
+#[tokio::test]
+async fn prepare_error_clears_loading_notice_surfaces_error_and_dispatches_queued_submit() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let (reloader, mut started_rx) = FakePluginReloader::new(vec![gate_rx]);
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let (turn_tx, mut turn_rx) = mpsc::unbounded_channel::<Vec<String>>();
+
+    let mut terminal = Terminal::new(SnapshotBackend::new(100, 24, frames_tx)).expect("terminal");
+    let mut app = App::new(TEST_MODEL).with_startup_plugin_load(true);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let reloader_for_apply = Arc::clone(&reloader);
+
+    let driver = async {
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+            .await
+            .expect("prepare should start")
+            .expect("prepare started signal");
+        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+
+        send_text(&event_tx, "proceed anyway");
+        _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Loading plugins (message queued)...")
+        })
+        .await;
+
+        gate_tx
+            .send(Err(anyhow::anyhow!("plugin discovery failed")))
+            .expect("release prepare gate with error");
+
+        let dispatched = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, turn_rx.recv())
+            .await
+            .expect("queued submit should dispatch after prepare error")
+            .expect("turn payload");
+        assert_eq!(dispatched, vec!["proceed anyway"]);
+
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            !frame.contains("Loading plugins")
+                && frame.contains("failed to load plugins: plugin discovery failed")
+                && frame.contains("reply")
+        })
+        .await;
+        send_quit(&event_tx);
+    };
+
+    let host = TestHost {
+        start_turn: Box::new(
+            move |messages: Vec<Message>, _rx: SteeringReceiver, _cancel: CancellationToken| {
+                _ = turn_tx.send(message_texts(&messages));
+                Box::pin(stream::iter([
+                    AgentEvent::TextDelta("reply".into()),
+                    AgentEvent::Done {
+                        messages,
+                        reason: AgentStopReason::Completed(StopReason::EndTurn),
+                        turns: 1,
+                    },
+                ])) as AgentEventStream
+            },
+        ),
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_prepared_plugins: Box::new(move |prepared| {
+            reloader_for_apply.apply(&mut agent, prepared)
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert_eq!(reloader.apply_count(), 0);
+    assert!(app.plugins().is_empty());
+    assert!(app.pending_submit().is_none());
+    assert!(app.notices().get("plugins.loading").is_none());
+}
+
+#[tokio::test]
+async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_details() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let alpha = mock_named_plugin("alpha").await;
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let (reloader, mut started_rx) = FakePluginReloader::new(vec![gate_rx]);
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let mut terminal = Terminal::new(SnapshotBackend::new(100, 24, frames_tx)).expect("terminal");
+    let mut app = App::new(TEST_MODEL).with_startup_plugin_load(true);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let reloader_for_apply = Arc::clone(&reloader);
+
+    let driver = async {
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+            .await
+            .expect("prepare should start")
+            .expect("prepare started signal");
+        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+
+        gate_tx
+            .send(Ok(PluginReloadOutcome {
+                plugins: vec![Arc::clone(&alpha)],
+                failed: vec![("broken".to_owned(), "spawn failed".to_owned())],
+            }))
+            .expect("release prepare gate with partial failure");
+
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            !frame.contains("Loading plugins...")
+                && frame.contains("1 plugin unavailable")
+                && frame.contains("Failed to load 1 plugin (broken: spawn failed)")
+        })
+        .await;
+        send_quit(&event_tx);
+    };
+
+    let host = TestHost {
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_prepared_plugins: Box::new(move |prepared| {
+            reloader_for_apply.apply(&mut agent, prepared)
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert_eq!(reloader.apply_count(), 1);
+    assert_eq!(app.plugins().len(), 1);
+    assert_eq!(app.plugins()[0].manifest().name, "alpha");
+    assert!(app.unavailable_plugins().contains("broken"));
+    assert!(app.notices().get("plugins.loading").is_none());
+    assert!(app.notices().get("plugin.unavailable").is_some());
+}

@@ -581,6 +581,34 @@ impl Drop for ActiveSideTurn {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ActivePluginLoad {
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ActivePluginLoad {
+    fn set(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.abort_and_clear();
+        self.task = Some(handle);
+    }
+
+    fn clear(&mut self) {
+        self.task = None;
+    }
+
+    fn abort_and_clear(&mut self) {
+        if let Some(handle) = self.task.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for ActivePluginLoad {
+    fn drop(&mut self) {
+        self.abort_and_clear();
+    }
+}
+
 struct ShellCommandOutcome {
     command: String,
     output: String,
@@ -672,6 +700,7 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     active_turn: &'ctx mut ActiveTurn,
     active_btw: &'ctx mut ActiveBtw,
     active_side: &'ctx mut ActiveSideTurn,
+    active_plugin_load: &'ctx mut ActivePluginLoad,
     host: &'ctx mut H,
     background_tx: &'ctx BackgroundSenders,
     shell_cancel: &'ctx CancelOnDrop,
@@ -701,6 +730,7 @@ where
     let mut active_turn = ActiveTurn::default();
     let mut active_btw = ActiveBtw::default();
     let mut active_side = ActiveSideTurn::default();
+    let mut active_plugin_load = ActivePluginLoad::default();
     let shell_cancel = CancelOnDrop::new();
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
@@ -723,6 +753,7 @@ where
             app,
             &host,
             &background_tx.plugin_load,
+            &mut active_plugin_load,
             PluginLoadKind::Startup,
         );
     }
@@ -749,6 +780,7 @@ where
                     active_turn.cancel_and_clear();
                     active_btw.cancel_and_clear();
                     active_side.cancel_and_clear();
+                    active_plugin_load.abort_and_clear();
                     shell_cancel.cancel();
                     break;
                 }
@@ -770,6 +802,7 @@ where
                     active_turn: &mut active_turn,
                     active_btw: &mut active_btw,
                     active_side: &mut active_side,
+                    active_plugin_load: &mut active_plugin_load,
                     host: &mut host,
                     background_tx: &background_tx,
                     shell_cancel: &shell_cancel,
@@ -814,6 +847,7 @@ where
             }
 
             Some(outcome) = background_rx.plugin_load.recv() => {
+                active_plugin_load.clear();
                 apply_plugin_load_outcome(outcome, app, &mut active_turn, &mut host);
                 redraw.needs_redraw = true;
             }
