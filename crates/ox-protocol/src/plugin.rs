@@ -703,7 +703,7 @@ pub struct TaskStartedParams {
     pub description: Option<String>,
     /// Optional path to the task's log or output file on disk.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub output_path: Option<String>,
+    pub output_path: Option<PathBuf>,
     /// Optional identifier of the agent that started the task.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,
@@ -1469,7 +1469,7 @@ mod tests {
             kind: "bash".into(),
             label: "npm run dev".into(),
             description: Some("Dev server".into()),
-            output_path: Some("/tmp/task-2.log".into()),
+            output_path: Some(PathBuf::from("/tmp/task-2.log")),
             agent_id: Some("root".into()),
         };
         let started_full_json =
@@ -1563,14 +1563,16 @@ mod tests {
             cancel_params
         );
 
-        let cancel_result = TaskCancelResult { cancelled: true };
-        let cancel_result_json =
-            serde_json::to_value(&cancel_result).expect("serialize cancel result");
-        assert_eq!(cancel_result_json, json!({ "cancelled": true }));
-        assert_eq!(
-            serde_json::from_value::<TaskCancelResult>(cancel_result_json)
-                .expect("deserialize cancel result"),
-            cancel_result
-        );
+        for cancelled in [true, false] {
+            let cancel_result = TaskCancelResult { cancelled };
+            let cancel_result_json =
+                serde_json::to_value(&cancel_result).expect("serialize cancel result");
+            assert_eq!(cancel_result_json, json!({ "cancelled": cancelled }));
+            assert_eq!(
+                serde_json::from_value::<TaskCancelResult>(cancel_result_json)
+                    .expect("deserialize cancel result"),
+                cancel_result
+            );
+        }
     }
 }

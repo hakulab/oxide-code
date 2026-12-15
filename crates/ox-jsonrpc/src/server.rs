@@ -151,14 +151,17 @@ impl Drop for InFlightGuard {
 }
 
 /// Runs a concurrent NDJSON-RPC 2.0 server loop over `reader` and `writer` with per-request
-/// `$/cancelRequest` cancellation and graceful shutdown draining.
+/// `$/cancelRequest` cancellation, out-of-band notifications, and graceful shutdown draining.
 ///
 /// Parse and protocol-version errors are answered automatically. `$/cancelRequest` notifications
 /// cancel the [`CancellationToken`] associated with the matching in-flight request ID, while other
-/// notifications are ignored.
+/// notifications are ignored. Each request invocation receives a shared [`NotificationSender`]
+/// that handlers or spawned tasks can clone to emit out-of-band JSON-RPC 2.0 notifications on the
+/// server's writer stream.
 ///
-/// On EOF or [`ConcurrentAction::Shutdown`], all in-flight request tokens are cancelled and tasks
-/// are drained up to `drain_timeout` before aborting stragglers and flushing queued responses.
+/// On EOF, read error, or [`ConcurrentAction::Shutdown`], all in-flight request tokens are
+/// cancelled and tasks are drained up to `drain_timeout` before aborting stragglers, closing the
+/// writer loop, and flushing queued frames.
 pub async fn serve_ndjson_concurrent<R, W, F>(
     reader: R,
     mut writer: W,
@@ -190,12 +193,18 @@ where
 
     let in_flight: InFlightMap = Arc::new(StdMutex::new(HashMap::new()));
     let mut tasks = JoinSet::new();
+    let mut read_err = None;
 
     loop {
         while tasks.try_join_next().is_some() {}
 
-        let Some(line) = read_line(&mut lines).await? else {
-            break;
+        let line = match read_line(&mut lines).await {
+            Ok(Some(line)) => line,
+            Ok(None) => break,
+            Err(err) => {
+                read_err = Some(err);
+                break;
+            }
         };
 
         let req = match parse_request(&line) {
@@ -266,11 +275,14 @@ where
     _ = writer_tx.send(OutboundFrame::Close);
     drop(notifications);
     drop(writer_tx);
-    writer_task
+    let write_res = writer_task
         .await
-        .map_err(|err| io::Error::other(format!("writer task panicked: {err}")))??;
+        .map_err(|err| io::Error::other(format!("writer task panicked: {err}")))?;
 
-    Ok(())
+    if let Some(err) = read_err {
+        return Err(err);
+    }
+    write_res
 }
 
 fn cancel_all(in_flight: &InFlightMap) {
@@ -595,6 +607,55 @@ mod tests {
             .send("task/finished", Some(json!({ "task_id": "t1" })))
             .expect_err("send after writer shutdown should fail");
         assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    }
+
+    #[tokio::test]
+    async fn serve_ndjson_concurrent_closes_writer_on_read_error_with_held_sender() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let mut client_lines = BufReader::new(client_read);
+
+        let (sender_tx, sender_rx) = tokio::sync::oneshot::channel();
+        let mut sender_tx = Some(sender_tx);
+
+        let server = tokio::spawn(serve_ndjson_concurrent(
+            server_read,
+            server_write,
+            Duration::from_secs(1),
+            move |req, _cancel, notifications| {
+                let id = req.id.expect("request should have id");
+                if let Some(tx) = sender_tx.take() {
+                    _ = tx.send(notifications.clone());
+                }
+                ConcurrentAction::Reply(Response::ok(id, json!({ "ok": true })))
+            },
+        ));
+
+        write_message(&mut client_write, &Request::new(1, "ping", json!({})))
+            .await
+            .expect("write ping");
+        let resp = read_response(&mut client_lines).await;
+        assert_eq!(resp.id, json!(1));
+
+        let held_sender = sender_rx.await.expect("receive cloned NotificationSender");
+
+        // Invalid UTF-8 triggers io::ErrorKind::InvalidData from read_line.
+        client_write
+            .write_all(b"\xFF\xFE\n")
+            .await
+            .expect("write invalid utf-8");
+
+        let read_err = server
+            .await
+            .expect("join server")
+            .expect_err("invalid utf-8 should return read error");
+        assert_eq!(read_err.kind(), std::io::ErrorKind::InvalidData);
+
+        let send_err = held_sender
+            .send("task/output", Some(json!({ "task_id": "t1" })))
+            .expect_err("writer task should be closed after read error");
+        assert_eq!(send_err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     #[test]
