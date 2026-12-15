@@ -213,6 +213,7 @@ pub fn load_tool_schemas_spec() -> ToolSpec {
             "required": ["names"]
         }),
         deferred: false,
+        read_only: true,
         display_arg: Some("names".to_owned()),
     }
 }

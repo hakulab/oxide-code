@@ -1808,6 +1808,7 @@ mod tests {
                 description: "stub tool".into(),
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
+                read_only: false,
                 display_arg: None,
             }
         }
@@ -1838,6 +1839,7 @@ mod tests {
                 description: "counting tool".into(),
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
+                read_only: false,
                 display_arg: None,
             }
         }

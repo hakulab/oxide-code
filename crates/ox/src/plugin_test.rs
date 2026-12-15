@@ -1182,6 +1182,7 @@ mod tests {
             description: "   ".into(),
             input_schema: json!({}),
             deferred: false,
+            read_only: false,
             display_arg: None,
         });
         let client = ScriptedPlugin::new(blank_desc).connect().await.unwrap();
@@ -1195,6 +1196,7 @@ mod tests {
             description: "Echo".into(),
             input_schema: json!("not-an-object"),
             deferred: false,
+            read_only: false,
             display_arg: None,
         });
         let client = ScriptedPlugin::new(bad_schema).connect().await.unwrap();
@@ -1208,6 +1210,7 @@ mod tests {
             description: "Echo".into(),
             input_schema: json!({ "type": "object" }),
             deferred: false,
+            read_only: false,
             display_arg: None,
         });
 
@@ -1440,6 +1443,7 @@ mod tests {
             description: "Echo".into(),
             input_schema: json!({}),
             deferred: false,
+            read_only: false,
             display_arg: None,
         });
         let client = ScriptedPlugin::new(with_tool)

@@ -72,6 +72,7 @@ async fn plugin_tool_registers_and_executes_via_tool_registry() {
         description: "Greet user".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -108,6 +109,7 @@ async fn plugin_tool_execute_forwards_cwd_and_call_tool_omits_cwd() {
         description: "Report working directory".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -162,6 +164,7 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
         description: "Record tool/call params".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -261,6 +264,7 @@ async fn plugin_tool_call_is_compatible_with_handler_ignoring_metadata() {
         description: "Legacy echo tool".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -442,6 +446,7 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
         description: "Inspect target".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: Some("target".into()),
     });
 
@@ -1355,6 +1360,7 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
         description: "Slow plugin tool".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: None,
     });
     let manifest_for_peer = manifest.clone();

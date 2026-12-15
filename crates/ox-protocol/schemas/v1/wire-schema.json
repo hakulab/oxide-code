@@ -2372,6 +2372,10 @@
           "name": {
             "description": "Unique tool name.",
             "type": "string"
+          },
+          "read_only": {
+            "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+            "type": "boolean"
           }
         },
         "required": ["name", "description", "input_schema"],
@@ -3821,6 +3825,10 @@
       "name": {
         "description": "Unique tool name.",
         "type": "string"
+      },
+      "read_only": {
+        "description": "When `true`, the tool does not modify state and stays available under `read_only` filtering.",
+        "type": "boolean"
       }
     },
     "required": ["name", "description", "input_schema"],

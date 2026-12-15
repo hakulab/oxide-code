@@ -22,7 +22,7 @@ description: Delegating self-contained tasks via Agent, SpawnSpec, cross-provide
 | `allowed_tools`    | `Option<Vec<String>>`     | All registered tools      | Optional allowlist of tool names exposed to the child agent               |
 | `max_turns`        | `Option<usize>`           | Spawner default (`32`)    | Maximum model turns before the child loop stops                           |
 | `max_depth`        | `Option<usize>`           | Spawner default (`3`)     | Maximum nesting depth for recursive delegation                            |
-| `read_only`        | `bool`                    | `false`                   | Strip mutating tools before applying allowlists                           |
+| `read_only`        | `bool`                    | `false`                   | Keep only tools declaring `read_only: true` before applying allowlists    |
 | `pinned_skills`    | `Vec<String>`             | `[]`                      | Skill names pinned at session start from the spawner's skill registry     |
 | `session_id`       | `Option<String>`          | Inherited from spawner    | Optional session identifier forwarded to the child `ToolContext`          |
 | `agent_id`         | `Option<String>`          | Generated `subagent-<N>`  | Optional calling agent identifier assigned to the child `ToolContext`     |
@@ -65,16 +65,16 @@ Inspect files carefully and summarize findings with exact file paths.
 
 Frontmatter fields:
 
-| Field              | Type              | Required | Description                                                                 |
-| ------------------ | ----------------- | -------- | --------------------------------------------------------------------------- |
-| `name`             | `string`          | No       | Unique profile key (defaults to the filename stem when omitted)             |
-| `description`      | `string`          | No       | Short summary advertised in the `invoke_subagent` tool description when set |
-| `model`            | `string`          | No       | Default model key in `[models]` or raw wire model identifier                |
-| `reasoning_effort` | `string`          | No       | Default reasoning effort (same values as [Configuration])                   |
-| `tools`            | `string[]` or CSV | No       | Optional tool allowlist                                                     |
-| `read_only`        | `boolean`         | No       | When `true`, strips mutating tools from the tool registry (default `false`) |
-| `max_turns`        | `integer` (`≥ 1`) | No       | Default turn cap for this profile                                           |
-| `skills`           | `string[]` or CSV | No       | Skill names pinned at session start from the skill registry                 |
+| Field              | Type              | Required | Description                                                                                      |
+| ------------------ | ----------------- | -------- | ------------------------------------------------------------------------------------------------ |
+| `name`             | `string`          | No       | Unique profile key (defaults to the filename stem when omitted)                                  |
+| `description`      | `string`          | No       | Short summary advertised in the `invoke_subagent` tool description when set                      |
+| `model`            | `string`          | No       | Default model key in `[models]` or raw wire model identifier                                     |
+| `reasoning_effort` | `string`          | No       | Default reasoning effort (same values as [Configuration])                                        |
+| `tools`            | `string[]` or CSV | No       | Optional tool allowlist                                                                          |
+| `read_only`        | `boolean`         | No       | When `true`, keeps only tools declaring `read_only: true` in the tool registry (default `false`) |
+| `max_turns`        | `integer` (`≥ 1`) | No       | Default turn cap for this profile                                                                |
+| `skills`           | `string[]` or CSV | No       | Skill names pinned at session start from the skill registry                                      |
 
 Unknown frontmatter keys are rejected, and the trimmed Markdown body becomes the profile's `system_prompt`.
 
@@ -94,8 +94,8 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 
 Tool filtering enforces these invariants across parent and child agents:
 
-- **Read-only stripping**: When `read_only` is `true`, side-effecting tools (`write`, `edit`, `bash`, `invoke_subagent`, and `send_message`) are stripped from the `ToolRegistry` before `allowed_tools` is applied, while read-only tools including `list_peers` remain available.
-- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (registering `invoke_subagent` and `send_message` only when `read_only` is `false` and `tools` is unset or includes them), so subagents can never widen tool access beyond the parent session.
+- **Read-only filtering**: When `read_only` is `true`, `filter_tool_registry` fails closed and keeps only tools whose `ToolDefinition` sets `read_only: true` before applying `allowed_tools`. Tools that omit `read_only` or set it to `false` are excluded, and `ox-plugin-mcp` populates this flag from each MCP tool's `annotations.readOnlyHint`.
+- **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (applying the same `read_only` and `tools` checks to root-level built-in tools), so subagents can never widen tool access beyond the parent session.
 - **Recursive propagation**: When `invoke_subagent` is included in a child registry, `AgentSpawner` automatically re-registers it with `current_depth + 1` and the same model resolver, profiles, and skill registry.
 
 ## `invoke_subagent` Tool

@@ -618,6 +618,7 @@ pub struct StubTool {
     name: String,
     description: String,
     deferred: bool,
+    read_only: bool,
 }
 
 impl StubTool {
@@ -627,6 +628,7 @@ impl StubTool {
             name: name.into(),
             description: "stub tool".into(),
             deferred: false,
+            read_only: false,
         }
     }
 
@@ -643,6 +645,13 @@ impl StubTool {
         self.deferred = true;
         self
     }
+
+    /// Marks the stub tool as read-only so it passes `read_only` tool filtering.
+    #[must_use]
+    pub fn read_only(mut self) -> Self {
+        self.read_only = true;
+        self
+    }
 }
 
 #[async_trait]
@@ -653,6 +662,7 @@ impl Tool for StubTool {
             description: self.description.clone(),
             input_schema: json!({ "type": "object" }),
             deferred: self.deferred,
+            read_only: self.read_only,
             display_arg: None,
         }
     }

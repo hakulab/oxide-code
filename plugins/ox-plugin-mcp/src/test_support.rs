@@ -10,7 +10,7 @@ pub(crate) struct MockMcpServerBuilder {
     path: Option<String>,
     required_headers: Vec<(String, String)>,
     session_id: Option<String>,
-    tools: Vec<(String, String)>,
+    tools: Vec<(String, String, Option<Value>)>,
     call_text_reply: Option<String>,
 }
 
@@ -39,7 +39,18 @@ impl MockMcpServerBuilder {
     }
 
     pub(crate) fn tool(mut self, name: impl Into<String>, description: impl Into<String>) -> Self {
-        self.tools.push((name.into(), description.into()));
+        self.tools.push((name.into(), description.into(), None));
+        self
+    }
+
+    pub(crate) fn tool_with_annotations(
+        mut self,
+        name: impl Into<String>,
+        description: impl Into<String>,
+        annotations: Value,
+    ) -> Self {
+        self.tools
+            .push((name.into(), description.into(), Some(annotations)));
         self
     }
 
@@ -61,12 +72,16 @@ impl MockMcpServerBuilder {
         let tools: Vec<Value> = self
             .tools
             .into_iter()
-            .map(|(name, description)| {
-                json!({
+            .map(|(name, description, annotations)| {
+                let mut entry = json!({
                     "name": name,
                     "description": description,
                     "inputSchema": { "type": "object" }
-                })
+                });
+                if let Some(annotations) = annotations {
+                    entry["annotations"] = annotations;
+                }
+                entry
             })
             .collect();
         let call_text_reply = self.call_text_reply;

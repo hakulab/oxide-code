@@ -473,7 +473,7 @@ async fn spawn_checks_depth_before_profile_resolution_and_rejects_profile_withou
 }
 
 #[tokio::test]
-async fn read_only_subagent_excludes_side_effecting_tools_while_keeping_read_and_list_peers() {
+async fn read_only_subagent_keeps_only_read_only_tools_and_fails_closed() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
         "read-only done",
@@ -481,14 +481,15 @@ async fn read_only_subagent_excludes_side_effecting_tools_while_keeping_read_and
         2,
     )]));
 
-    let mut base_tools = stub_registry(&[
-        "read",
-        "write",
-        "edit",
-        "bash",
-        crate::mailbox::SEND_MESSAGE_TOOL_NAME,
-        crate::mailbox::LIST_PEERS_TOOL_NAME,
-    ]);
+    let mut base_tools = stub_registry(&["write", "edit", "bash", "custom_unannotated"]);
+    base_tools.register(Arc::new(StubTool::new("read").read_only()));
+    base_tools.register(Arc::new(StubTool::new("custom_inspect").read_only()));
+    let mailbox = Arc::new(crate::mailbox::AgentMailbox::new());
+    base_tools.register(Arc::new(crate::mailbox::SendMessageTool::new(
+        Arc::clone(&mailbox),
+        "root",
+    )));
+    base_tools.register(Arc::new(crate::mailbox::ListPeersTool::new(mailbox)));
     let placeholder = AgentSpawner::new(
         wire.clone(),
         Arc::new(stub_registry(&["read", "write", "edit", "bash"])),
@@ -510,7 +511,11 @@ async fn read_only_subagent_excludes_side_effecting_tools_while_keeping_read_and
     let child_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
     assert_eq!(
         child_tools,
-        vec![crate::mailbox::LIST_PEERS_TOOL_NAME, "read"]
+        vec![
+            "custom_inspect",
+            crate::mailbox::LIST_PEERS_TOOL_NAME,
+            "read",
+        ]
     );
 }
 
@@ -1744,7 +1749,10 @@ fn explorer_invoke_tool(
         ),
     ]);
 
-    let tools = Arc::new(stub_registry(&["read", "grep", "write", "edit", "bash"]));
+    let mut tools = stub_registry(&["write", "edit", "bash"]);
+    tools.register(Arc::new(StubTool::new("read").read_only()));
+    tools.register(Arc::new(StubTool::new("grep").read_only()));
+    let tools = Arc::new(tools);
     let resolver: Arc<dyn ModelResolver> = Arc::new(MapResolver {
         parent_wire: parent_wire.clone(),
         fast_wire,
@@ -1880,6 +1888,7 @@ async fn setup_plugin_agent(
         description: "Record tool/call params".into(),
         input_schema: json!({ "type": "object" }),
         deferred: false,
+        read_only: false,
         display_arg: None,
     });
     let client = Arc::new(
@@ -1933,6 +1942,7 @@ impl Tool for CountingProbeTool {
             description: "counting probe".into(),
             input_schema: json!({ "type": "object" }),
             deferred: false,
+            read_only: false,
             display_arg: None,
         }
     }

@@ -12,21 +12,15 @@ use ox_core::catalog::CatalogModel;
 use ox_core::client::Wire;
 use ox_core::config::{AgentProfile, AttachmentsConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
-use ox_core::mailbox::{
-    AgentMailbox, LIST_PEERS_TOOL_NAME, ListPeersTool, ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME,
-    SendMessageTool,
-};
+use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginManager,
     PromptSectionsParams, register_plugin_tools, resolve_plugin_binary_in,
 };
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
-use ox_core::subagent::{
-    AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, MUTATING_TOOLS, ModelResolver,
-    filter_tool_registry,
-};
-use ox_core::tools::ToolRegistry;
+use ox_core::subagent::{AgentSpawner, InvokeSubagentTool, ModelResolver, filter_tool_registry};
+use ox_core::tools::{Tool, ToolRegistry};
 use ox_core::trust::TrustDecision;
 use ox_sys::xdg;
 use serde_json::Value;
@@ -443,23 +437,21 @@ pub(crate) fn build_tool_registry(
     let mut root_registry = (*base_tools).clone();
     let read_only = active_profile.is_some_and(|profile| profile.read_only);
     let allowed_tools = active_profile.and_then(|profile| profile.tools.as_deref());
-    let allow_tool = |tool_name: &str| {
-        !(read_only && MUTATING_TOOLS.contains(&tool_name))
-            && allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == tool_name))
+    let mut register_if_allowed = |tool: Arc<dyn Tool>| {
+        let spec = tool.spec();
+        if (!read_only || spec.read_only)
+            && allowed_tools.is_none_or(|allowed| allowed.iter().any(|name| name == &spec.name))
+        {
+            root_registry.register(tool);
+        }
     };
-    if allow_tool(INVOKE_SUBAGENT_TOOL_NAME) {
-        root_registry.register(Arc::new(InvokeSubagentTool::new(spawner.clone())));
-    }
+    register_if_allowed(Arc::new(InvokeSubagentTool::new(spawner.clone())));
     if let Some(mailbox) = subagent.mailbox {
-        if allow_tool(SEND_MESSAGE_TOOL_NAME) {
-            root_registry.register(Arc::new(SendMessageTool::new(
-                Arc::clone(&mailbox),
-                ROOT_PEER_ID,
-            )));
-        }
-        if allow_tool(LIST_PEERS_TOOL_NAME) {
-            root_registry.register(Arc::new(ListPeersTool::new(mailbox)));
-        }
+        register_if_allowed(Arc::new(SendMessageTool::new(
+            Arc::clone(&mailbox),
+            ROOT_PEER_ID,
+        )));
+        register_if_allowed(Arc::new(ListPeersTool::new(mailbox)));
     }
 
     (Arc::new(root_registry), spawner)

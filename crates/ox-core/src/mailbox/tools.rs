@@ -64,6 +64,7 @@ impl Tool for SendMessageTool {
                 "additionalProperties": false
             }),
             deferred: false,
+            read_only: false,
             display_arg: Some("to".to_owned()),
         }
     }
@@ -144,6 +145,7 @@ impl Tool for ListPeersTool {
                 "additionalProperties": false
             }),
             deferred: false,
+            read_only: true,
             display_arg: None,
         }
     }

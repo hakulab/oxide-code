@@ -105,6 +105,7 @@ Response:
         "input_schema": { "type": "object" },
         // Optional
         "deferred": false, // defaults to false
+        "read_only": false, // defaults to false
         "display_arg": "path"
       }
     ],
@@ -147,6 +148,7 @@ Response:
 Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
+- `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when `read_only` filtering is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
 - `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.

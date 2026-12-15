@@ -33,6 +33,7 @@ impl Tool for EchoTool {
             description: "echo".to_owned(),
             input_schema: json!({ "type": "object" }),
             deferred: false,
+            read_only: false,
             display_arg: None,
         }
     }
