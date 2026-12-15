@@ -79,6 +79,7 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 | Selection list   | `Up` / `Down`, `Ctrl+R`, `Enter`, `Backspace` / typing, `Esc`                 | Filter items by substring, move or cycle (`Ctrl+R`) through matches, confirm the selection, or dismiss       |
 | Confirmation     | `Left` / `Right` / `Tab`, `y` / `n`, `Enter`, `Esc`                           | Toggle Yes / No, answer immediately with `y` or `n`, confirm the highlighted choice, or dismiss              |
 | Text input       | `Enter`, `Esc`, typing + readline editing                                     | Edit single-line text, submit with `Enter`, or dismiss                                                       |
+| Plugin status    | `Up` / `Down`, `j` / `k`, `PageUp` / `PageDown`, `r`, `Esc` / `q`             | Scroll plugin and child-service status rows, trigger a non-blocking reload (`r`), or close                   |
 
 The command palette and text input overlays support standard readline editing chords:
 
@@ -159,6 +160,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                         |
 | Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
 | Background task strip | Click task chip                       | Open the fullscreen live preview for that background task                                             |
+| Notice bar            | Click notice pill                     | Open the inline `/plugin` status overlay                                                              |
 | Task preview          | Scroll wheel or click controls        | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.

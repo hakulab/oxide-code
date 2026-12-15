@@ -588,13 +588,19 @@ async fn register_plugin_commands_validates_prequalified_and_resolves_unique_suf
 async fn plugin_reload_builtin_and_clear_plugin_commands_keep_skills_intact() {
     let mut registry = CommandRegistry::with_builtins();
     assert_eq!(
+        registry.dispatch_stateless("/plugin"),
+        Some(CommandEffect::Plugin(PluginCmd::Status))
+    );
+    assert_eq!(
         registry.dispatch_stateless("/plugin reload"),
         Some(CommandEffect::Plugin(PluginCmd::Reload))
     );
-    for invalid in ["/plugin", "/plugin status", "/plugin reload extra"] {
+    for invalid in ["/plugin status", "/plugin reload extra"] {
         assert_eq!(
             registry.dispatch_stateless(invalid),
-            Some(CommandEffect::SystemMessage("usage: /plugin reload".into())),
+            Some(CommandEffect::SystemMessage(
+                "usage: /plugin [reload]".into()
+            )),
             "input: {invalid}"
         );
     }

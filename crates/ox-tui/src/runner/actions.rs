@@ -1135,8 +1135,8 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
 
     let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
     let failed = outcome.failed;
-    for (name, _) in &failed {
-        app.mark_plugin_unavailable(name.clone());
+    for (name, err) in &failed {
+        app.mark_plugin_unavailable_with_reason(name.clone(), err);
     }
 
     match kind {

@@ -68,9 +68,11 @@ pub enum SideChatCmd {
     Close,
 }
 
-/// Subcommand parsed from `/plugin <reload>`.
+/// Subcommand parsed from `/plugin [reload]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCmd {
+    /// Open the inline plugin status overlay.
+    Status,
     /// Restart and reload all configured plugins.
     Reload,
 }
@@ -109,7 +111,7 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
-    /// Manage active plugins (`/plugin reload`).
+    /// Inspect or reload active plugins (`/plugin [reload]`).
     Plugin(PluginCmd),
     /// Compact conversation history, with an optional focus instruction.
     Compact(Option<String>),

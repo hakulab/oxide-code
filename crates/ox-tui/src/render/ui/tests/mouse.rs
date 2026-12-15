@@ -1187,3 +1187,27 @@ fn make_rewind_app() -> App {
     });
     app
 }
+
+#[test]
+fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
+    let mut app = test_app();
+    app.mark_plugin_unavailable("broken");
+
+    let buf = render_buffer(&app, 90, 20);
+    let (notice_col, notice_row) = find_text(&buf, "1 plugin unavailable");
+
+    assert_eq!(app.handle_mouse(left_click(notice_col, notice_row)), None);
+    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+
+    let overlay_buf = render_buffer(&app, 90, 20);
+    let text = buffer_text(&overlay_buf);
+    assert!(text.contains("Plugins"));
+    assert!(text.contains("broken"));
+
+    let (panel_col, panel_row) = find_text(&overlay_buf, "broken");
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollDown, panel_col, panel_row)),
+        None
+    );
+    assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
+}

@@ -160,6 +160,11 @@ pub enum Overlay {
         /// Vertical scroll offset in lines from the top (`0` = top), clamped during render.
         scroll: Cell<u16>,
     },
+    /// Live scrollable plugin and child-service status panel opened by `/plugin`.
+    PluginStatus {
+        /// Vertical scroll offset in lines from the top (`0` = top), clamped during render.
+        scroll: Cell<u16>,
+    },
 }
 
 /// Result produced when an [`Overlay`] completes or is dismissed.
@@ -180,7 +185,10 @@ pub enum OverlayOutcome {
     PaletteSelected(PaletteTarget),
     /// User requested copying the body of [`Overlay::Info`] to the clipboard.
     Copied(String),
-    /// User dismissed the overlay with `Esc` (or `Enter` on [`Overlay::Info`]).
+    /// User requested a non-blocking plugin reload from [`Overlay::PluginStatus`].
+    ReloadPlugins,
+    /// User dismissed the overlay with `Esc` (or `Enter` on [`Overlay::Info`], `q` on
+    /// [`Overlay::PluginStatus`]).
     Dismissed,
 }
 
@@ -252,6 +260,14 @@ impl Overlay {
         }
     }
 
+    /// Creates a new [`Overlay::PluginStatus`] scrolled to the top.
+    #[must_use]
+    pub const fn plugin_status() -> Self {
+        Self::PluginStatus {
+            scroll: Cell::new(0),
+        }
+    }
+
     /// Returns the filtered items for [`Overlay::Select`], or an empty vec for other variants.
     pub fn filtered_items(&self) -> Vec<&str> {
         let Self::Select { list, .. } = self else {
@@ -287,6 +303,8 @@ impl Overlay {
             Self::Palette { list, .. } => handle_palette_key(list, key),
 
             Self::Info { body, scroll, .. } => handle_info_key(body, scroll, key),
+
+            Self::PluginStatus { scroll } => handle_plugin_status_key(scroll, key),
         }
     }
 
@@ -320,7 +338,10 @@ impl Overlay {
                 Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
             }
 
-            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => None,
+            Self::Confirm { .. }
+            | Self::Input { .. }
+            | Self::Info { .. }
+            | Self::PluginStatus { .. } => None,
         }
     }
 
@@ -337,13 +358,16 @@ impl Overlay {
                 list.move_selection(delta, len);
             }
 
-            Self::Confirm { .. } | Self::Input { .. } | Self::Info { .. } => {}
+            Self::Confirm { .. }
+            | Self::Input { .. }
+            | Self::Info { .. }
+            | Self::PluginStatus { .. } => {}
         }
     }
 
-    /// Scrolls an [`Overlay::Info`] body vertically by `lines`.
+    /// Scrolls an [`Overlay::Info`] or [`Overlay::PluginStatus`] body vertically by `lines`.
     pub fn scroll_info(&self, lines: u16, up: bool) {
-        let Self::Info { scroll, .. } = self else {
+        let (Self::Info { scroll, .. } | Self::PluginStatus { scroll }) = self else {
             return;
         };
         let next = if up {
@@ -518,6 +542,36 @@ fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<Over
         }
 
         (KeyCode::Enter, KeyModifiers::NONE) => Some(OverlayOutcome::Dismissed),
+
+        _ => None,
+    }
+}
+
+fn handle_plugin_status_key(scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
+    match (key.code, key.modifiers) {
+        (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
+            scroll.set(scroll.get().saturating_sub(1));
+            None
+        }
+
+        (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
+            scroll.set(scroll.get().saturating_add(1));
+            None
+        }
+
+        (KeyCode::PageUp, KeyModifiers::NONE) => {
+            scroll.set(scroll.get().saturating_sub(INFO_PAGE_SCROLL_STEP));
+            None
+        }
+
+        (KeyCode::PageDown, KeyModifiers::NONE) => {
+            scroll.set(scroll.get().saturating_add(INFO_PAGE_SCROLL_STEP));
+            None
+        }
+
+        (KeyCode::Char('r'), KeyModifiers::NONE) => Some(OverlayOutcome::ReloadPlugins),
+
+        (KeyCode::Char('q'), KeyModifiers::NONE) => Some(OverlayOutcome::Dismissed),
 
         _ => None,
     }
@@ -986,6 +1040,34 @@ mod tests {
         assert_eq!(
             overlay.handle_key(key('c')),
             Some(OverlayOutcome::Copied("line 1\nline 2\nline 3".into()))
+        );
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Esc)),
+            Some(OverlayOutcome::Dismissed)
+        );
+    }
+
+    #[test]
+    fn plugin_status_scrolls_reloads_and_dismisses() {
+        let mut overlay = Overlay::plugin_status();
+
+        assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
+        assert_eq!(overlay.handle_key(key('j')), None);
+        assert_eq!(overlay.handle_key(key(KeyCode::PageDown)), None);
+        assert!(matches!(&overlay, Overlay::PluginStatus { scroll } if scroll.get() == 7));
+
+        assert_eq!(overlay.handle_key(key('k')), None);
+        assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
+        assert_eq!(overlay.handle_key(key(KeyCode::PageUp)), None);
+        assert!(matches!(&overlay, Overlay::PluginStatus { scroll } if scroll.get() == 0));
+
+        assert_eq!(
+            overlay.handle_key(key('r')),
+            Some(OverlayOutcome::ReloadPlugins)
+        );
+        assert_eq!(
+            overlay.handle_key(key('q')),
+            Some(OverlayOutcome::Dismissed)
         );
         assert_eq!(
             overlay.handle_key(key(KeyCode::Esc)),

@@ -126,6 +126,7 @@ pub struct App {
     team_event_rx: Option<mpsc::UnboundedReceiver<TeamEvent>>,
     restarting_plugins: Vec<PluginRestartStatus>,
     unavailable_plugins: BTreeSet<String>,
+    unavailable_plugin_reasons: HashMap<String, String>,
     plugin_reloader: Option<DebugPluginReloader>,
     startup_plugin_load: bool,
     plugin_load_kind: Option<PluginLoadKind>,
@@ -175,6 +176,7 @@ impl App {
             team_event_rx: None,
             restarting_plugins: Vec::new(),
             unavailable_plugins: BTreeSet::new(),
+            unavailable_plugin_reasons: HashMap::new(),
             plugin_reloader: None,
             startup_plugin_load: false,
             plugin_load_kind: None,
@@ -401,6 +403,7 @@ impl App {
         }
         self.restarting_plugins.clear();
         self.notices.remove_prefix(PLUGIN_RESTARTING_NOTICE_PREFIX);
+        self.unavailable_plugin_reasons.clear();
         self.unavailable_plugins = plugins
             .iter()
             .filter(|client| client.is_unavailable())
@@ -720,6 +723,10 @@ impl App {
         self.restarting_plugins.first()
     }
 
+    pub(crate) fn restarting_plugins(&self) -> &[PluginRestartStatus] {
+        &self.restarting_plugins
+    }
+
     /// Returns the number of plugins currently marked unavailable.
     #[must_use]
     pub fn unavailable_plugin_count(&self) -> usize {
@@ -730,6 +737,12 @@ impl App {
     #[must_use]
     pub const fn unavailable_plugins(&self) -> &BTreeSet<String> {
         &self.unavailable_plugins
+    }
+
+    pub(crate) fn unavailable_plugin_reason(&self, plugin: &str) -> Option<&str> {
+        self.unavailable_plugin_reasons
+            .get(plugin)
+            .map(String::as_str)
     }
 
     /// Marks `plugin` as unavailable in the persistent status indicator without appending a new
@@ -743,6 +756,19 @@ impl App {
             .remove_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
         self.unavailable_plugins.insert(name);
         self.sync_unavailable_plugins_notice();
+    }
+
+    pub(crate) fn mark_plugin_unavailable_with_reason(
+        &mut self,
+        plugin: impl Into<String>,
+        reason: &str,
+    ) {
+        let name = plugin.into();
+        if let Some(summary) = first_line_compact(reason) {
+            self.unavailable_plugin_reasons
+                .insert(name.clone(), summary);
+        }
+        self.mark_plugin_unavailable(name);
     }
 
     /// Clears all in-progress plugin restart indicators.
@@ -787,6 +813,7 @@ impl App {
                 self.notices
                     .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
                 self.unavailable_plugins.remove(&plugin);
+                self.unavailable_plugin_reasons.remove(&plugin);
                 self.sync_unavailable_plugins_notice();
                 self.sync_plugin_service_notices();
             }
@@ -805,8 +832,10 @@ impl App {
                     .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
                 self.notices
                     .remove_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{plugin}."));
+                let summary = summarize_plugin_error(&reason);
+                self.unavailable_plugin_reasons
+                    .insert(plugin.clone(), summary.clone());
                 if self.unavailable_plugins.insert(plugin.clone()) {
-                    let summary = summarize_plugin_error(&reason);
                     self.transcript.push_system_message(format!(
                         "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, or run `ox doctor`."
                     ));
@@ -1341,6 +1370,11 @@ impl App {
         self.open_overlay_with_kind(overlay, OverlayKind::Generic);
     }
 
+    /// Opens the live inline plugin and child-service status overlay (`/plugin`).
+    pub fn open_plugin_status_overlay(&mut self) {
+        self.open_overlay(Overlay::plugin_status());
+    }
+
     /// Opens the streaming `/btw` side-question info overlay for `question`.
     pub fn open_side_question(&mut self, question: &str) {
         let title = format!("btw: {question}");
@@ -1645,7 +1679,7 @@ fn format_permission_prompt(request: &PendingPermissionRequest) -> String {
     message
 }
 
-fn first_line_compact(text: &str) -> Option<String> {
+pub(crate) fn first_line_compact(text: &str) -> Option<String> {
     let first_line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     Some(first_line.split_whitespace().collect::<Vec<_>>().join(" "))
 }

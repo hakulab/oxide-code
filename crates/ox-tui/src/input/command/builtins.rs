@@ -76,8 +76,8 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "plugin",
-        "Manage active plugins (reload)",
-        Some("reload"),
+        "Show plugin status overlay or reload active plugins",
+        Some("[reload]"),
         handle_plugin_command,
     );
     register_spec(
@@ -231,8 +231,9 @@ fn handle_fork_command(args: &str) -> CommandEffect {
 fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     let mut parts = args.split_whitespace();
     match (parts.next(), parts.next()) {
+        (None, _) => CommandEffect::Plugin(PluginCmd::Status),
         (Some("reload"), None) => CommandEffect::Plugin(PluginCmd::Reload),
-        _ => CommandEffect::SystemMessage("usage: /plugin reload".into()),
+        _ => CommandEffect::SystemMessage("usage: /plugin [reload]".into()),
     }
 }
 

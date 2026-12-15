@@ -353,6 +353,13 @@ impl App {
             self.last_overlay_outcome = Some(OverlayOutcome::Copied(text.clone()));
             return Some(AppAction::CopyToClipboard(text));
         }
+        if outcome == OverlayOutcome::ReloadPlugins {
+            self.last_overlay_outcome = Some(OverlayOutcome::ReloadPlugins);
+            return self.guard_idle(
+                "Cannot reload plugins while the agent is busy.",
+                AppAction::ReloadPlugins,
+            );
+        }
         self.complete_overlay(outcome, now)
     }
 
@@ -886,6 +893,11 @@ impl App {
             ),
 
             CommandEffect::SideChat(cmd) => self.apply_side_chat_command(cmd),
+
+            CommandEffect::Plugin(PluginCmd::Status) => {
+                self.open_plugin_status_overlay();
+                None
+            }
 
             CommandEffect::Plugin(PluginCmd::Reload) => self.guard_idle(
                 "Cannot reload plugins while the agent is busy.",
