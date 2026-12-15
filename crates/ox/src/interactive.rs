@@ -13,7 +13,7 @@ use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
-use ox_core::subagent::TeamHandle;
+use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
     App, Keymap, PluginReloadOutcome, PluginReloader, StatusLineConfig, Theme, TuiConfig,
@@ -307,7 +307,7 @@ fn build_chat_app(
     plugins: Vec<Arc<PluginClient>>,
     hint_rx: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
     lifecycle_rx: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
-    team_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<ox_core::subagent::TeamEvent>>,
+    team_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<TeamEvent>>,
     skills: &Arc<SkillRegistry>,
     state_store: Option<Arc<Mutex<StateStore>>>,
 ) -> Result<App> {

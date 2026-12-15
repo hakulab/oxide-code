@@ -41,6 +41,7 @@ pub struct SubagentRecord {
     /// Bounded transcript entries streamed from this agent for live preview.
     pub entries: Vec<TranscriptEntry>,
     preview_bytes: usize,
+    finished_seq: Option<u64>,
 }
 
 impl SubagentRecord {
@@ -59,6 +60,7 @@ impl SubagentRecord {
             session_id: snapshot.session_id,
             entries: Vec::new(),
             preview_bytes: 0,
+            finished_seq: None,
         }
     }
 
@@ -76,6 +78,7 @@ impl SubagentRecord {
             session_id: None,
             entries: Vec::new(),
             preview_bytes: 0,
+            finished_seq: None,
         }
     }
 
@@ -193,6 +196,7 @@ pub(super) struct SubagentStripState {
     records: Vec<SubagentRecord>,
     focused: bool,
     selected: usize,
+    next_finished_seq: u64,
 }
 
 impl SubagentStripState {
@@ -283,7 +287,10 @@ impl SubagentStripState {
     pub(super) fn apply_team_event(&mut self, event: TeamEvent) {
         match event {
             TeamEvent::Spawned(snapshot) => {
-                let record = SubagentRecord::from_snapshot(snapshot);
+                let mut record = SubagentRecord::from_snapshot(snapshot);
+                if record.is_finished() {
+                    record.finished_seq = Some(self.take_finished_seq());
+                }
                 if let Some(existing) = self.records.iter_mut().find(|r| r.name == record.name) {
                     *existing = record;
                 } else {
@@ -298,11 +305,17 @@ impl SubagentStripState {
                 turns,
                 session_id,
             } => {
-                if let Some(record) = self.records.iter_mut().find(|r| r.name == name) {
-                    record.apply_state_change(state, turns, session_id);
-                    if record.is_finished() {
-                        self.enforce_finished_retention();
+                let Some(idx) = self.records.iter().position(|r| r.name == name) else {
+                    return;
+                };
+                self.records[idx].apply_state_change(state, turns, session_id);
+                if self.records[idx].is_finished() {
+                    if self.records[idx].finished_seq.is_none() {
+                        self.records[idx].finished_seq = Some(self.take_finished_seq());
                     }
+                    self.enforce_finished_retention();
+                } else {
+                    self.records[idx].finished_seq = None;
                 }
             }
 
@@ -315,11 +328,22 @@ impl SubagentStripState {
     }
 
     pub(super) fn upsert_status(&mut self, status: SubagentStatus) {
-        if let Some(existing) = self.records.iter_mut().find(|r| r.name == status.id) {
-            existing.display_name = status.role;
-            existing.state = status.state;
+        if let Some(idx) = self.records.iter().position(|r| r.name == status.id) {
+            self.records[idx].display_name = status.role;
+            self.records[idx].state = status.state;
+            if self.records[idx].is_finished() {
+                if self.records[idx].finished_seq.is_none() {
+                    self.records[idx].finished_seq = Some(self.take_finished_seq());
+                }
+            } else {
+                self.records[idx].finished_seq = None;
+            }
         } else {
-            self.records.push(SubagentRecord::from_status(status));
+            let mut record = SubagentRecord::from_status(status);
+            if record.is_finished() {
+                record.finished_seq = Some(self.take_finished_seq());
+            }
+            self.records.push(record);
         }
         self.enforce_finished_retention();
     }
@@ -339,10 +363,21 @@ impl SubagentStripState {
         self.focused = false;
     }
 
+    const fn take_finished_seq(&mut self) -> u64 {
+        self.next_finished_seq = self.next_finished_seq.saturating_add(1);
+        self.next_finished_seq
+    }
+
     fn enforce_finished_retention(&mut self) {
         let mut finished = self.records.iter().filter(|r| r.is_finished()).count();
         while finished > MAX_FINISHED_SUBAGENTS {
-            let Some(oldest) = self.records.iter().position(SubagentRecord::is_finished) else {
+            let Some((oldest, _)) = self
+                .records
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| r.is_finished())
+                .min_by_key(|(idx, r)| (r.finished_seq.unwrap_or(u64::MAX), *idx))
+            else {
                 break;
             };
             self.records.remove(oldest);
@@ -547,10 +582,7 @@ fn truncate_tail_utf8(s: &mut String, max_bytes: usize) {
     if s.len() <= max_bytes {
         return;
     }
-    let mut start = s.len() - max_bytes;
-    while start < s.len() && !s.is_char_boundary(start) {
-        start += 1;
-    }
+    let start = s.ceil_char_boundary(s.len() - max_bytes);
     s.drain(..start);
 }
 
@@ -558,9 +590,6 @@ fn truncate_head_utf8(s: &mut String, max_bytes: usize) {
     if s.len() <= max_bytes {
         return;
     }
-    let mut end = max_bytes;
-    while end > 0 && !s.is_char_boundary(end) {
-        end -= 1;
-    }
+    let end = s.floor_char_boundary(max_bytes);
     s.truncate(end);
 }

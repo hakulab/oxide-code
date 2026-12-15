@@ -20,12 +20,13 @@ use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr};
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{
-    App, AppStatus, FullscreenMode, RewindState, SubagentState, format_attachment_label,
+    App, AppStatus, FullscreenMode, RewindState, SubagentRecord, SubagentState,
+    format_attachment_label,
 };
 use crate::input::trigger::ActiveTrigger;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
@@ -739,6 +740,7 @@ fn render_subagent_strip(
         .then(|| app.selected_subagent_index())
         .flatten();
     let mut spans = Vec::new();
+    let mut chip_ranges = Vec::with_capacity(app.subagents().len());
     let mut col_offset = 0;
 
     for (idx, subagent) in app.subagents().iter().enumerate() {
@@ -754,34 +756,85 @@ fn render_subagent_strip(
             selected_idx == Some(idx),
         );
         let chip_w: usize = chip_spans.iter().map(Span::width).sum();
-        if col_offset < width {
-            hits.push_row_span(
-                area,
-                0,
-                col_offset,
-                chip_w.min(width - col_offset),
-                HitTarget::SubagentChip(idx),
-            );
-        }
+        chip_ranges.push((idx, col_offset, chip_w));
         col_offset += chip_w;
         spans.extend(chip_spans);
     }
 
     let total_width: usize = spans.iter().map(Span::width).sum();
-    if total_width > width {
-        let flat: String = spans.iter().map(|span| span.content.as_ref()).collect();
-        let fitted = truncate_to_width(&flat, width, ascii);
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(fitted, ctx.theme.chrome.muted))),
-            area,
-        );
+    let (rendered_spans, visible_limit) = if total_width > width {
+        let ellipsis = if ascii {
+            if width < 3 {
+                ".".repeat(width)
+            } else {
+                "...".to_owned()
+            }
+        } else {
+            "…".to_owned()
+        };
+        let visible_limit = width.saturating_sub(ellipsis.width());
+        let truncated =
+            truncate_styled_spans(spans, visible_limit, ellipsis, ctx.theme.chrome.muted);
+        (truncated, visible_limit)
     } else {
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        (spans, width)
+    };
+
+    for (idx, start, chip_w) in chip_ranges {
+        if start < visible_limit {
+            hits.push_row_span(
+                area,
+                0,
+                start,
+                chip_w.min(visible_limit - start),
+                HitTarget::SubagentChip(idx),
+            );
+        }
     }
+
+    frame.render_widget(Paragraph::new(Line::from(rendered_spans)), area);
+}
+
+fn truncate_styled_spans(
+    spans: Vec<Span<'static>>,
+    visible_limit: usize,
+    ellipsis: String,
+    ellipsis_style: Style,
+) -> Vec<Span<'static>> {
+    let mut out = Vec::new();
+    let mut used = 0;
+    for span in spans {
+        if used >= visible_limit {
+            break;
+        }
+        let span_w = span.width();
+        if used + span_w <= visible_limit {
+            used += span_w;
+            out.push(span);
+            continue;
+        }
+        let mut fitted = String::new();
+        for ch in span.content.chars() {
+            let ch_w = ch.width().unwrap_or(0);
+            if used + ch_w > visible_limit {
+                break;
+            }
+            fitted.push(ch);
+            used += ch_w;
+        }
+        if !fitted.is_empty() {
+            out.push(Span::styled(fitted, span.style));
+        }
+        break;
+    }
+    if !ellipsis.is_empty() {
+        out.push(Span::styled(ellipsis, ellipsis_style));
+    }
+    out
 }
 
 fn build_subagent_chip_spans(
-    subagent: &crate::app::SubagentRecord,
+    subagent: &SubagentRecord,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     running_glyph: &str,
