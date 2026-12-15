@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ox_jsonrpc::unix::{SocketGuard, bind_private_unix_listener, serve_unix_socket};
+use ox_jsonrpc::unix::{SocketGuard, bind_private_unix_listener, lock_path_for, serve_unix_socket};
+use ox_jsonrpc::write_message;
 use ox_protocol::plugin::PeerSessionInfo;
 use ox_sys::fs::{
     atomic_write_private, ensure_private_dir, list_files_with_extension, read_optional,
@@ -15,7 +16,7 @@ use ox_sys::process::is_pid_alive;
 use ox_sys::xdg;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
-use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 use tokio::net::UnixStream;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -226,16 +227,20 @@ impl PeerRegistry {
             .map_err(|err| io::Error::new(ErrorKind::InvalidData, err))
     }
 
-    /// Removes stale record and socket files for `session_id`.
+    /// Removes stale record, socket, and unlocked companion `.lock` files for `session_id`, and
+    /// sweeps any orphaned `*.sock.lock` files in the registry directory.
     pub fn prune_stale(&self, session_id: &str, socket_path: Option<&Path>) {
         if is_safe_session_id(session_id) {
             _ = fs::remove_file(self.record_path(session_id));
         }
-        if let Some(socket) = socket_path {
-            _ = fs::remove_file(socket);
-        } else if is_safe_session_id(session_id) {
-            _ = fs::remove_file(self.socket_path(session_id));
+        let target_socket = socket_path
+            .map(Path::to_path_buf)
+            .or_else(|| is_safe_session_id(session_id).then(|| self.socket_path(session_id)));
+        if let Some(socket) = target_socket {
+            _ = fs::remove_file(&socket);
+            try_remove_unlocked_lock_file(&lock_path_for(&socket));
         }
+        prune_orphaned_lock_files(&self.dir);
     }
 
     /// Scans the registry for live `ox` sessions, pruning stale entries whose PID is dead or
@@ -255,11 +260,13 @@ impl PeerRegistry {
             if !is_pid_alive(record.pid) {
                 _ = fs::remove_file(&path);
                 _ = fs::remove_file(&record.socket_path);
+                try_remove_unlocked_lock_file(&lock_path_for(&record.socket_path));
                 continue;
             }
 
             if !record.socket_path.exists() {
                 _ = fs::remove_file(&path);
+                try_remove_unlocked_lock_file(&lock_path_for(&record.socket_path));
                 continue;
             }
 
@@ -273,6 +280,7 @@ impl PeerRegistry {
                 {
                     _ = fs::remove_file(&path);
                     _ = fs::remove_file(&record.socket_path);
+                    try_remove_unlocked_lock_file(&lock_path_for(&record.socket_path));
                 }
                 Err(err) => {
                     tracing::debug!(
@@ -284,6 +292,7 @@ impl PeerRegistry {
             }
         }
 
+        prune_orphaned_lock_files(&self.dir);
         live.sort_by(|a, b| a.session_id.cmp(&b.session_id));
         Ok(live)
     }
@@ -573,10 +582,8 @@ impl PeerSessionHandle {
     fn cleanup_files(&mut self) {
         if self.is_record_owned(&self.record_path) {
             _ = fs::remove_file(&self.record_path);
-            _ = self.socket_guard.take();
-        } else if let Some(mut guard) = self.socket_guard.take() {
-            guard.disarm();
         }
+        _ = self.socket_guard.take();
     }
 }
 
@@ -604,6 +611,38 @@ fn is_safe_session_id(session_id: &str) -> bool {
         && !session_id.contains('\0')
 }
 
+fn try_remove_unlocked_lock_file(lock_path: &Path) {
+    let Ok(file) = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(lock_path)
+    else {
+        return;
+    };
+    if file.try_lock().is_ok() {
+        _ = fs::remove_file(lock_path);
+    }
+}
+
+fn prune_orphaned_lock_files(dir: &Path) {
+    let Ok(lock_files) = list_files_with_extension(dir, "lock") else {
+        return;
+    };
+    for lock_path in lock_files {
+        let socket_path = lock_path.with_extension("");
+        if !socket_path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sock"))
+        {
+            continue;
+        }
+        if socket_path.exists() {
+            continue;
+        }
+        try_remove_unlocked_lock_file(&lock_path);
+    }
+}
+
 async fn handle_connection(
     mut stream: UnixStream,
     mailbox: Arc<AgentMailbox>,
@@ -614,7 +653,7 @@ async fn handle_connection(
         Ok(Ok(Some(line))) => line,
         Ok(Ok(None)) => return,
         Ok(Err(err)) => {
-            _ = write_wire_frame(
+            _ = write_message(
                 &mut write_half,
                 &PeerWireResponse::Error {
                     code: "bad_request".to_owned(),
@@ -625,7 +664,7 @@ async fn handle_connection(
             return;
         }
         Err(_) => {
-            _ = write_wire_frame(
+            _ = write_message(
                 &mut write_half,
                 &PeerWireResponse::Error {
                     code: "timeout".to_owned(),
@@ -654,7 +693,7 @@ async fn handle_connection(
         },
     };
 
-    _ = write_wire_frame(&mut write_half, &response).await;
+    _ = write_message(&mut write_half, &response).await;
 }
 
 async fn ping_socket(socket_path: &Path, timeout: Duration) -> io::Result<()> {
@@ -674,7 +713,7 @@ async fn send_wire_request(
 ) -> io::Result<PeerWireResponse> {
     tokio::time::timeout(timeout, async {
         let mut stream = UnixStream::connect(socket_path).await?;
-        write_wire_frame(&mut stream, request).await?;
+        write_message(&mut stream, request).await?;
 
         let (read_half, _write_half) = stream.split();
         let line = read_capped_line(read_half).await?.ok_or_else(|| {
@@ -687,17 +726,6 @@ async fn send_wire_request(
     })
     .await
     .map_err(|_| io::Error::new(ErrorKind::TimedOut, "peer IPC request timed out"))?
-}
-
-async fn write_wire_frame<W: tokio::io::AsyncWrite + Unpin, T: Serialize>(
-    writer: &mut W,
-    frame: &T,
-) -> io::Result<()> {
-    let mut payload =
-        serde_json::to_vec(frame).map_err(|err| io::Error::new(ErrorKind::InvalidData, err))?;
-    payload.push(b'\n');
-    writer.write_all(&payload).await?;
-    writer.flush().await
 }
 
 async fn read_capped_line<R: tokio::io::AsyncRead + Unpin>(

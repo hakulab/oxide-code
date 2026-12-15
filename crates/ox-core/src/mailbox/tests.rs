@@ -629,10 +629,26 @@ async fn peer_session_handle_cleanup_preserves_newer_same_id_record() {
     )
     .expect("start handle_old");
 
+    let duplicate = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "shared-session",
+        dir.path().to_path_buf(),
+        Some("Duplicate".to_owned()),
+    );
+    assert!(
+        matches!(duplicate, Err(ref err) if err.kind() == std::io::ErrorKind::AddrInUse),
+        "live socket lock must prevent a duplicate handle from hijacking the same socket"
+    );
+
     let record_path = registry.record_path("shared-session");
-    let socket_path = handle_old.record().socket_path.clone();
+    let old_socket_path = handle_old.record().socket_path.clone();
+    let newer_socket_path = registry.socket_path("newer-session");
+    std::fs::write(&newer_socket_path, b"").expect("create placeholder newer socket");
 
     let mut newer = handle_old.record().clone();
+    newer.socket_path = newer_socket_path.clone();
     newer.started_at_ms += 1;
     newer.title = Some("Newer".to_owned());
     std::fs::write(
@@ -648,15 +664,67 @@ async fn peer_session_handle_cleanup_preserves_newer_same_id_record() {
         "older handle shutdown must not unlink newer session's record"
     );
     assert!(
-        socket_path.exists(),
-        "older handle shutdown must not unlink newer session's socket"
+        newer_socket_path.exists(),
+        "older handle shutdown must not unlink newer session's distinct socket"
+    );
+    assert!(
+        !old_socket_path.exists(),
+        "older handle shutdown must still unlink its own exclusively locked socket"
     );
     let on_disk = registry
         .read_record("shared-session")
         .expect("read newer record")
         .expect("newer record should remain on disk");
     assert_eq!(on_disk.started_at_ms, newer.started_at_ms);
+    assert_eq!(on_disk.socket_path, newer_socket_path);
     assert_eq!(on_disk.title.as_deref(), Some("Newer"));
+}
+
+#[tokio::test]
+async fn peer_registry_prune_stale_cleans_orphaned_locks_without_touching_live_lock() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let registry = PeerRegistry::new(dir.path().join("peers"));
+    let mailbox = Arc::new(AgentMailbox::new());
+    let (tx, _rx) = steering_channel();
+    _ = mailbox.register(ROOT_PEER_ID, tx);
+
+    let live_handle = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "live-session",
+        dir.path().to_path_buf(),
+        None,
+    )
+    .expect("start live handle");
+    let live_lock = ox_jsonrpc::unix::lock_path_for(&live_handle.record().socket_path);
+    assert!(live_lock.exists());
+
+    let gone_handle = PeerSessionHandle::start(
+        registry.clone(),
+        Arc::clone(&mailbox),
+        ROOT_PEER_ID,
+        "gone-session",
+        dir.path().to_path_buf(),
+        None,
+    )
+    .expect("start gone handle");
+    let gone_lock = ox_jsonrpc::unix::lock_path_for(&gone_handle.record().socket_path);
+    gone_handle.shutdown().await;
+    assert!(gone_lock.exists(), "SocketGuard leaves unlocked .lock file");
+
+    registry.prune_stale("unrelated-stale", None);
+
+    assert!(
+        !gone_lock.exists(),
+        "prune_stale should remove orphaned unlocked .sock.lock files"
+    );
+    assert!(
+        live_lock.exists(),
+        "prune_stale must not remove a live handle's .sock.lock file"
+    );
+
+    live_handle.shutdown().await;
 }
 
 #[tokio::test]

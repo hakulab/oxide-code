@@ -30,7 +30,6 @@ pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over U
 pub struct SocketGuard {
     socket_path: PathBuf,
     _lock_file: File,
-    unlink_on_drop: bool,
 }
 
 impl SocketGuard {
@@ -38,19 +37,11 @@ impl SocketGuard {
     pub fn path(&self) -> &Path {
         &self.socket_path
     }
-
-    /// Prevents [`Drop`] from unlinking the socket file while keeping the companion lock held until
-    /// the guard is dropped.
-    pub fn disarm(&mut self) {
-        self.unlink_on_drop = false;
-    }
 }
 
 impl Drop for SocketGuard {
     fn drop(&mut self) {
-        if self.unlink_on_drop {
-            _ = std::fs::remove_file(&self.socket_path);
-        }
+        _ = std::fs::remove_file(&self.socket_path);
     }
 }
 
@@ -128,7 +119,6 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
         _lock_file: lock_file,
-        unlink_on_drop: true,
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
@@ -320,20 +310,6 @@ mod tests {
         drop(guard);
         assert!(!sock_path.exists());
         assert!(lock_path.exists());
-    }
-
-    #[tokio::test]
-    async fn socket_guard_disarm_preserves_socket_file_on_drop() {
-        let dir = tempdir().expect("tempdir");
-        let sock_path = dir.path().join("disarmed.sock");
-
-        let (listener, mut guard) =
-            bind_private_unix_listener(&sock_path).expect("bind private listener");
-        guard.disarm();
-        drop(listener);
-        drop(guard);
-
-        assert!(sock_path.exists());
     }
 
     #[tokio::test]
