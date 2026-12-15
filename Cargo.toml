@@ -60,6 +60,7 @@ etcetera = "0.11"
 file-rotate = "0.9"
 futures-util = "0.3"
 globset = "0.4"
+ignore = "0.4"
 indoc = "2"
 insta = { version = "1", default-features = false, features = ["json"] }
 jiff = { version = "1", default-features = false, features = ["std"] }

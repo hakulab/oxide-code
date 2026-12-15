@@ -1,6 +1,6 @@
 [package]
 name = "ox-plugin-tools"
-description = "Core filesystem and shell tools (read, write, edit, bash) plugin for oxide-code"
+description = "Core filesystem, search, and shell tools (read, write, edit, glob, grep, bash) plugin for oxide-code"
 readme = "README.md"
 version.workspace = true
 edition.workspace = true
@@ -14,10 +14,13 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+globset.workspace = true
+ignore.workspace = true
 indoc.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
 ox-sys.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 similar.workspace = true

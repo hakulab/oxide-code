@@ -1,4 +1,5 @@
-//! Out-of-process core tools (`read`, `write`, `edit`, `bash`) plugin for `oxide-code`.
+//! Out-of-process core tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`) plugin for
+//! `oxide-code`.
 //!
 //! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared `FileTracker`
 //! and `$/cancelRequest` process-group cancellation.
@@ -7,6 +8,8 @@ mod bash;
 mod display;
 mod edit;
 mod file_tracker;
+mod glob;
+mod grep;
 mod read;
 mod server;
 #[cfg(test)]
@@ -17,6 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use globset::{GlobBuilder, GlobMatcher};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +37,12 @@ pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
 pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
+
+/// Version-control metadata directories always skipped by file walks.
+const VCS_DIRS: &[&str] = &[".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
+
+/// Maximum directory traversal depth for `glob` and `grep`.
+const MAX_WALK_DEPTH: usize = 64;
 
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
@@ -130,6 +140,102 @@ pub(crate) fn resolve_non_empty_path(ctx: &ToolContext, path: &str) -> Result<Pa
         return Err(ToolError::InvalidArgs("path must not be empty".into()));
     }
     Ok(ctx.resolve_path(path))
+}
+
+/// Resolves an optional search root path against `ctx.cwd`, returning the resolved filesystem
+/// path and an optional display prefix (omitted when searching `.`).
+pub(crate) fn resolve_optional_path(
+    ctx: &ToolContext,
+    path: Option<&str>,
+) -> Result<(PathBuf, Option<String>), ToolError> {
+    let Some(raw) = path else {
+        return Ok((ctx.cwd.clone(), None));
+    };
+    if raw.trim().is_empty() {
+        return Err(ToolError::InvalidArgs("path must not be empty".into()));
+    }
+    if raw == "." || raw == "./" {
+        return Ok((ctx.cwd.clone(), None));
+    }
+    Ok((ctx.resolve_path(raw), Some(raw.to_owned())))
+}
+
+/// Formats a path relative to a search root, prepending `base_prefix` when present and
+/// normalizing separators to `/`.
+pub(crate) fn format_relative_display_path(base_prefix: Option<&str>, rel: &Path) -> String {
+    let path = match base_prefix {
+        Some(prefix) => Path::new(prefix).join(rel),
+        None => rel.to_path_buf(),
+    };
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// Compiles a relative glob pattern for `glob` and `grep`, rejecting absolute paths, stripping
+/// leading `./` segments, and prepending `**/` to bare patterns without `/`.
+pub(crate) fn compile_glob_pattern(
+    pattern: &str,
+    field_name: &str,
+) -> Result<GlobMatcher, ToolError> {
+    if pattern.trim().is_empty() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{field_name} must not be empty"
+        )));
+    }
+    if Path::new(pattern).has_root() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{field_name} must be a relative glob pattern (set path to the directory)"
+        )));
+    }
+
+    let mut normalized = pattern;
+    while let Some(stripped) = normalized.strip_prefix("./") {
+        normalized = stripped;
+    }
+    if normalized.is_empty() {
+        return Err(ToolError::InvalidArgs(format!(
+            "{field_name} must not be empty"
+        )));
+    }
+
+    let effective = if normalized.contains('/') || normalized.starts_with("**") {
+        normalized.to_owned()
+    } else {
+        format!("**/{normalized}")
+    };
+
+    GlobBuilder::new(&effective)
+        .literal_separator(true)
+        .build()
+        .map(|glob| glob.compile_matcher())
+        .map_err(|err| ToolError::InvalidArgs(format!("invalid glob pattern: {err}")))
+}
+
+/// Builds a deterministic `.gitignore` / `.ignore`-aware directory walker that stays on a single
+/// filesystem, bounds traversal depth, and skips VCS metadata directories.
+pub(crate) fn build_file_walker(root: &Path, include_hidden: bool) -> ignore::WalkBuilder {
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
+        .hidden(!include_hidden)
+        .require_git(false)
+        .same_file_system(true)
+        .max_depth(Some(MAX_WALK_DEPTH))
+        .sort_by_file_path(Ord::cmp)
+        .filter_entry(|entry| {
+            entry.depth() == 0
+                || !entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| VCS_DIRS.contains(&name))
+        });
+    builder
+}
+
+/// Formats a single-line display summary for search tools (`pattern` or `pattern in path`).
+pub(crate) fn format_search_summary(pattern: &str, path: Option<&str>) -> Option<String> {
+    match path {
+        Some(dir) => sanitize_single_line(&format!("{pattern} in {dir}")),
+        None => sanitize_single_line(pattern),
+    }
 }
 
 /// Atomically writes `content` to `write_path` on a blocking thread and records the updated

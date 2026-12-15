@@ -1,0 +1,69 @@
+---
+source: plugins/ox-plugin-tools/src/grep.rs
+expression: "format_snapshot_matrix([(\"matches\", format_tool_output(&matches)),\n(\"context\", format_tool_output(&context)),\n(\"files_only\", format_tool_output(&files_only)),\n(\"empty\", format_tool_output(&empty)),\n(\"bad_regex\", format_tool_error(&bad_regex)),])"
+---
+=== matches ===
+status: ok
+content:
+  src/lib.rs:2:    let target = "one";
+  src/lib.rs:3:    target
+  src/lib.rs:7:    let target = "two";
+  src/lib.rs:8:    target
+  src/other.rs:1:const OTHER: &str = "target";
+display:
+  summary: target
+  preview: 5 matches in 2 files
+  block[0]: text
+    src/lib.rs:2:    let target = "one";
+    src/lib.rs:3:    target
+    src/lib.rs:7:    let target = "two";
+    src/lib.rs:8:    target
+    src/other.rs:1:const OTHER: &str = "target";
+
+=== context ===
+status: ok
+content:
+  src/lib.rs-1-pub fn alpha() -> &'static str {
+  src/lib.rs:2:    let target = "one";
+  src/lib.rs-3-    target
+  --
+  src/lib.rs-6-pub fn beta() -> &'static str {
+  src/lib.rs:7:    let target = "two";
+  src/lib.rs-8-    target
+display:
+  summary: let target in src/lib.rs
+  preview: 2 matches in 1 file
+  block[0]: text
+    src/lib.rs-1-pub fn alpha() -> &'static str {
+    src/lib.rs:2:    let target = "one";
+    src/lib.rs-3-    target
+    --
+    src/lib.rs-6-pub fn beta() -> &'static str {
+    src/lib.rs:7:    let target = "two";
+    src/lib.rs-8-    target
+
+=== files_only ===
+status: ok
+content:
+  src/lib.rs
+  src/other.rs
+display:
+  summary: target
+  preview: 2 files
+  block[0]: text
+    src/lib.rs
+    src/other.rs
+
+=== empty ===
+status: ok
+content:
+  No matches found.
+display:
+  summary: nonexistent_symbol
+  preview: 0 matches
+
+=== bad_regex ===
+error (invalid_args): invalid arguments: invalid regex pattern: regex parse error:
+    [unclosed
+    ^
+error: unclosed character class

@@ -1,0 +1,52 @@
+---
+source: plugins/ox-plugin-tools/src/glob.rs
+expression: "format_snapshot_matrix([(\"recursive\", format_tool_output(&recursive)),\n(\"scoped\", format_tool_output(&scoped)),\n(\"truncated\", format_tool_output(&truncated)),\n(\"empty\", format_tool_output(&empty)),])"
+---
+=== recursive ===
+status: ok
+content:
+  src/lib.rs
+  src/main.rs
+  src/nested/mod.rs
+display:
+  summary: **/*.rs
+  preview: 3 files
+  block[0]: text
+    src/lib.rs
+    src/main.rs
+    src/nested/mod.rs
+
+=== scoped ===
+status: ok
+content:
+  src/lib.rs
+  src/main.rs
+  src/nested/mod.rs
+display:
+  summary: *.rs in src
+  preview: 3 files
+  block[0]: text
+    src/lib.rs
+    src/main.rs
+    src/nested/mod.rs
+
+=== truncated ===
+status: ok
+content:
+  src/lib.rs
+  src/main.rs
+  [Output truncated at 2 files. Narrow pattern or path to see more.]
+display:
+  summary: **/*.rs
+  preview: 2+ files
+  block[0]: text (truncated=true)
+    src/lib.rs
+    src/main.rs
+
+=== empty ===
+status: ok
+content:
+  No files matched.
+display:
+  summary: **/*.py
+  preview: 0 files
