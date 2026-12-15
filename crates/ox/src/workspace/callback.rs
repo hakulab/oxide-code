@@ -91,7 +91,7 @@ impl WorkspaceHostCallback {
     }
 
     #[must_use]
-    pub(crate) fn with_task_event_sender(
+    pub(super) fn with_task_event_sender(
         mut self,
         tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
     ) -> Self {
@@ -149,7 +149,7 @@ impl WorkspaceHostCallback {
         state.base_spawner = Some(base_spawner);
     }
 
-    pub(crate) fn update_reloaded_runtime(
+    pub(super) fn update_reloaded_runtime(
         &self,
         hooks: HookRunner,
         tools: Arc<ToolRegistry>,
@@ -176,7 +176,7 @@ impl WorkspaceHostCallback {
             .clone()
     }
 
-    pub(crate) fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
+    fn fail_plugin_tasks(&self, plugin_name: &str, reason: &str) {
         let (orphaned, mailbox) = {
             let mut state = self.write_state();
             let keys: Vec<(String, String)> = state
@@ -185,40 +185,32 @@ impl WorkspaceHostCallback {
                 .filter(|(plugin, _)| plugin == plugin_name)
                 .cloned()
                 .collect();
-            let orphaned: Vec<(String, ActivePluginTask)> = keys
+            let orphaned = keys
                 .into_iter()
-                .filter_map(|key| state.active_tasks.remove(&key).map(|task| (key.1, task)))
+                .filter_map(|key| state.active_tasks.remove(&key).map(|task| (key, task)))
                 .collect();
             (orphaned, state.mailbox.clone())
         };
-
-        for (task_id, task) in orphaned {
-            let params = TaskFinishedParams {
-                task_id,
-                state: TaskFinalState::Failed,
-                exit_code: None,
-                summary: Some(reason.to_owned()),
-            };
-            self.emit_task_event(PluginTaskEvent::Finished {
-                plugin_name: plugin_name.to_owned(),
-                params: params.clone(),
-            });
-            if let Some(mailbox) = &mailbox {
-                deliver_task_completion(mailbox, plugin_name, Some(&task), &params);
-            }
-        }
+        self.fail_orphaned_tasks(orphaned, mailbox.as_deref(), reason);
     }
 
-    pub(crate) fn fail_all_tasks(&self, reason: &str) {
+    pub(super) fn fail_all_tasks(&self, reason: &str) {
         let (orphaned, mailbox) = {
             let mut state = self.write_state();
-            let orphaned: Vec<((String, String), ActivePluginTask)> =
-                std::mem::take(&mut state.active_tasks)
-                    .into_iter()
-                    .collect();
+            let orphaned = std::mem::take(&mut state.active_tasks)
+                .into_iter()
+                .collect();
             (orphaned, state.mailbox.clone())
         };
+        self.fail_orphaned_tasks(orphaned, mailbox.as_deref(), reason);
+    }
 
+    fn fail_orphaned_tasks(
+        &self,
+        orphaned: Vec<((String, String), ActivePluginTask)>,
+        mailbox: Option<&AgentMailbox>,
+        reason: &str,
+    ) {
         for ((plugin_name, task_id), task) in orphaned {
             let params = TaskFinishedParams {
                 task_id,
@@ -226,13 +218,13 @@ impl WorkspaceHostCallback {
                 exit_code: None,
                 summary: Some(reason.to_owned()),
             };
-            self.emit_task_event(PluginTaskEvent::Finished {
-                plugin_name: plugin_name.clone(),
-                params: params.clone(),
-            });
-            if let Some(mailbox) = &mailbox {
+            if let Some(mailbox) = mailbox {
                 deliver_task_completion(mailbox, &plugin_name, Some(&task), &params);
             }
+            self.emit_task_event(PluginTaskEvent::Finished {
+                plugin_name,
+                params,
+            });
         }
     }
 
@@ -262,10 +254,7 @@ impl WorkspaceHostCallback {
             },
 
             METHOD_TASK_OUTPUT => match serde_json::from_value::<TaskOutputParams>(params) {
-                Ok(output) => self.emit_task_event(PluginTaskEvent::Output {
-                    plugin_name: plugin_name.to_owned(),
-                    params: output,
-                }),
+                Ok(output) => self.handle_task_output(plugin_name, output),
                 Err(err) => {
                     tracing::debug!(
                         plugin = plugin_name,
@@ -321,7 +310,28 @@ impl WorkspaceHostCallback {
         });
     }
 
+    fn handle_task_output(&self, plugin_name: &str, params: TaskOutputParams) {
+        if params.task_id.trim().is_empty() {
+            tracing::debug!(
+                plugin = plugin_name,
+                "ignoring task/output notification with empty task_id"
+            );
+            return;
+        }
+        self.emit_task_event(PluginTaskEvent::Output {
+            plugin_name: plugin_name.to_owned(),
+            params,
+        });
+    }
+
     fn handle_task_finished(&self, plugin_name: &str, params: TaskFinishedParams) {
+        if params.task_id.trim().is_empty() {
+            tracing::debug!(
+                plugin = plugin_name,
+                "ignoring task/finished notification with empty task_id"
+            );
+            return;
+        }
         let (task, mailbox) = {
             let mut state = self.write_state();
             let task = state
@@ -422,14 +432,20 @@ impl WorkspaceHostCallback {
                 .map(|runner| runner.without_plugin(plugin_name))
                 .unwrap_or_default();
             let is_subagent = invoke.name == INVOKE_SUBAGENT_TOOL_NAME;
+            let base_spawner = is_subagent.then(|| state.base_spawner.clone()).flatten();
+            let team = base_spawner.is_some().then(|| state.team.clone()).flatten();
+            let tools = base_spawner
+                .is_none()
+                .then(|| state.tools.clone())
+                .flatten();
             (
                 state.workdir.clone(),
                 state.trusted,
                 hooks,
                 state.permission_handler.clone(),
-                is_subagent.then(|| state.base_spawner.clone()).flatten(),
-                is_subagent.then(|| state.team.clone()).flatten(),
-                (!is_subagent).then(|| state.tools.clone()).flatten(),
+                base_spawner,
+                team,
+                tools,
             )
         };
         let session_id = self.current_session_id();
@@ -733,7 +749,15 @@ fn deliver_task_completion(
     match mailbox.send(&from, target, &body) {
         Ok(_) => {}
         Err(MailboxError::UnknownPeer(_)) if target != ROOT_PEER_ID => {
-            _ = mailbox.send(&from, ROOT_PEER_ID, body);
+            if let Err(err) = mailbox.send(&from, ROOT_PEER_ID, body) {
+                tracing::debug!(
+                    plugin = plugin_name,
+                    task_id = %params.task_id,
+                    target = ROOT_PEER_ID,
+                    error = %err,
+                    "failed to deliver background task completion fallback to root mailbox"
+                );
+            }
         }
         Err(err) => {
             tracing::debug!(
@@ -775,7 +799,8 @@ fn format_task_completion(task: Option<&ActivePluginTask>, params: &TaskFinished
         lines.push(format!("Summary: {summary}"));
     }
     if let Some(output_path) = task.and_then(|entry| entry.output_path.as_deref()) {
-        lines.push(format!("Output log: {}", output_path.display()));
+        let output_path = output_path.display();
+        lines.push(format!("Output log: {output_path}"));
     }
     lines.join("\n")
 }
@@ -2236,6 +2261,46 @@ mod tests {
         assert_eq!(root_inbox.len(), 1);
         assert!(root_inbox[0].body.contains("bg-2"));
         assert!(root_inbox[0].body.contains("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_falls_back_to_root_when_originating_agent_unregisters() {
+        let dir = TempDir::new().expect("create temp dir");
+        let (task_tx, mut task_rx) = tokio::sync::mpsc::unbounded_channel();
+        let (callback, mailbox) = test_task_callback(dir.path(), task_tx);
+
+        let scoped = ScopedHostCallback::new("tools".into(), Arc::clone(&callback));
+        scoped
+            .handle_notification(
+                METHOD_TASK_STARTED,
+                json!({
+                    "task_id": "bg-orphan",
+                    "kind": "bash",
+                    "label": "long build",
+                    "agent_id": "worker-1",
+                }),
+            )
+            .await;
+        _ = task_rx.try_recv().expect("started event");
+
+        mailbox.unregister("worker-1");
+
+        scoped
+            .handle_notification(
+                METHOD_TASK_FINISHED,
+                json!({
+                    "task_id": "bg-orphan",
+                    "state": "completed",
+                    "exit_code": 0,
+                }),
+            )
+            .await;
+
+        let root_inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(root_inbox.len(), 1);
+        assert_eq!(root_inbox[0].from, "plugin:tools");
+        assert!(root_inbox[0].body.contains("bg-orphan"));
+        assert!(root_inbox[0].body.contains("completed (exit code 0)"));
     }
 
     #[tokio::test]
