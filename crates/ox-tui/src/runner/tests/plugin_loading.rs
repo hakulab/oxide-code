@@ -1,0 +1,512 @@
+use std::collections::VecDeque;
+use std::io;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use crossterm::event::{Event, KeyCode};
+use futures_util::stream;
+use ox_core::agent::{
+    Agent, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, SteeringReceiver,
+};
+use ox_core::client::StopReason;
+use ox_core::message::{ContentBlock, Message};
+use ox_core::plugin::{NoopHostCallback, PluginCapabilities, PluginClient, PluginManifest};
+use ox_core::test_support::{AgentTestBuilder, TEST_MODEL};
+use ratatui::Terminal;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::sync::{mpsc, oneshot};
+
+use super::super::{PluginReloadOutcome, PluginReloader, PreparedPlugins, run_loop};
+use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
+use crate::app::App;
+use crate::test_support::{ctrl, key};
+
+struct FakePluginReloader {
+    started_tx: mpsc::UnboundedSender<()>,
+    gates: Mutex<VecDeque<oneshot::Receiver<Result<PluginReloadOutcome>>>>,
+    apply_count: AtomicUsize,
+}
+
+impl FakePluginReloader {
+    fn new(
+        gates: Vec<oneshot::Receiver<Result<PluginReloadOutcome>>>,
+    ) -> (Arc<Self>, mpsc::UnboundedReceiver<()>) {
+        let (started_tx, started_rx) = mpsc::unbounded_channel();
+        let reloader = Arc::new(Self {
+            started_tx,
+            gates: Mutex::new(gates.into()),
+            apply_count: AtomicUsize::new(0),
+        });
+        (reloader, started_rx)
+    }
+
+    fn apply_count(&self) -> usize {
+        self.apply_count.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait]
+impl PluginReloader for FakePluginReloader {
+    async fn prepare(&self) -> Result<PreparedPlugins> {
+        _ = self.started_tx.send(());
+        let rx = self
+            .gates
+            .lock()
+            .expect("lock gates")
+            .pop_front()
+            .expect("unexpected prepare() call");
+        let outcome = rx.await.expect("gate sender dropped")?;
+        Ok(PreparedPlugins::new(outcome))
+    }
+
+    fn apply(&self, _agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome {
+        self.apply_count.fetch_add(1, Ordering::SeqCst);
+        prepared
+            .downcast::<PluginReloadOutcome>()
+            .expect("FakePluginReloader payload")
+    }
+}
+
+async fn mock_named_plugin(name: &str) -> Arc<PluginClient> {
+    let manifest = PluginManifest {
+        name: name.to_owned(),
+        version: "0.1.0".to_owned(),
+        protocol_version: None,
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities::default(),
+        tools: Vec::new(),
+        hooks: Vec::new(),
+        commands: Vec::new(),
+        hints: Vec::new(),
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        compaction: false,
+        services: Vec::new(),
+    };
+    let (client_io, server_io) = tokio::io::duplex(4096);
+    let (server_read, mut server_write) = tokio::io::split(server_io);
+    tokio::spawn(async move {
+        let mut reader = BufReader::new(server_read);
+        let mut line = String::new();
+        while reader.read_line(&mut line).await.unwrap_or(0) > 0 {
+            let Ok(req) = serde_json::from_str::<serde_json::Value>(&line) else {
+                line.clear();
+                continue;
+            };
+            let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+            let method = req.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            let result = match method {
+                "initialize" => serde_json::to_value(&manifest).expect("serialize manifest"),
+                _ => serde_json::json!({}),
+            };
+            let resp = serde_json::json!({ "jsonrpc": "2.0", "id": id, "result": result });
+            let mut encoded = serde_json::to_string(&resp).expect("encode response");
+            encoded.push('\n');
+            if server_write.write_all(encoded.as_bytes()).await.is_err() {
+                break;
+            }
+            _ = server_write.flush().await;
+            line.clear();
+        }
+    });
+    let (client_read, client_write) = tokio::io::split(client_io);
+    Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            serde_json::Value::Null,
+            Duration::from_secs(2),
+            Arc::new(NoopHostCallback),
+        )
+        .await
+        .expect("initialize mock plugin"),
+    )
+}
+
+async fn wait_for_frame<P>(
+    frames_rx: &mut mpsc::UnboundedReceiver<String>,
+    mut predicate: P,
+) -> String
+where
+    P: FnMut(&str) -> bool,
+{
+    tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, async {
+        while let Some(frame) = frames_rx.recv().await {
+            if predicate(&frame) {
+                return frame;
+            }
+        }
+        panic!("frame channel closed before predicate matched");
+    })
+    .await
+    .expect("timed out waiting for matching rendered frame")
+}
+
+fn send_text(tx: &mpsc::UnboundedSender<io::Result<Event>>, text: &str) {
+    for ch in text.chars() {
+        _ = tx.send(Ok(Event::Key(key(ch))));
+    }
+}
+
+fn send_quit(tx: &mpsc::UnboundedSender<io::Result<Event>>) {
+    _ = tx.send(Ok(Event::Key(ctrl('c'))));
+    _ = tx.send(Ok(Event::Key(ctrl('c'))));
+}
+
+fn message_texts(messages: &[Message]) -> Vec<String> {
+    messages
+        .iter()
+        .filter_map(|msg| {
+            msg.content.iter().find_map(|block| match block {
+                ContentBlock::Text { text } => Some(text.clone()),
+                _ => None,
+            })
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_ready() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let alpha = mock_named_plugin("alpha").await;
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let (reloader, mut started_rx) = FakePluginReloader::new(vec![gate_rx]);
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let mut terminal = Terminal::new(SnapshotBackend::new(100, 24, frames_tx)).expect("terminal");
+    let mut app = App::new(TEST_MODEL).with_startup_plugin_load(true);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let reloader_for_apply = Arc::clone(&reloader);
+
+    let driver = async {
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+            .await
+            .expect("prepare should start")
+            .expect("prepare started signal");
+
+        let loading_frame =
+            wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+        assert!(loading_frame.contains("Loading plugins..."));
+
+        gate_tx
+            .send(Ok(PluginReloadOutcome {
+                plugins: vec![Arc::clone(&alpha)],
+                failed: Vec::new(),
+            }))
+            .expect("release prepare gate");
+
+        let ready_frame = wait_for_frame(&mut frames_rx, |frame| {
+            !frame.contains("Loading plugins...")
+        })
+        .await;
+        assert!(!ready_frame.contains("Loading plugins..."));
+
+        send_quit(&event_tx);
+    };
+
+    let host = TestHost {
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_prepared_plugins: Box::new(move |prepared| {
+            reloader_for_apply.apply(&mut agent, prepared)
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert_eq!(reloader.apply_count(), 1);
+    assert_eq!(app.plugins().len(), 1);
+    assert_eq!(app.plugins()[0].manifest().name, "alpha");
+    assert!(app.notices().get("plugins.loading").is_none());
+    assert!(
+        app.entries().is_empty(),
+        "clean startup load should not append transcript noise: {:?}",
+        app.entries()
+    );
+}
+
+#[tokio::test]
+async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let alpha = mock_named_plugin("alpha").await;
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let (reloader, mut started_rx) = FakePluginReloader::new(vec![gate_rx]);
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let (turn_tx, mut turn_rx) = mpsc::unbounded_channel::<Vec<String>>();
+    let started_turns = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let started_turns_for_host = Arc::clone(&started_turns);
+
+    let mut terminal = Terminal::new(SnapshotBackend::new(100, 24, frames_tx)).expect("terminal");
+    let mut app = App::new(TEST_MODEL).with_startup_plugin_load(true);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let reloader_for_apply = Arc::clone(&reloader);
+
+    let driver = async {
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+            .await
+            .expect("prepare should start")
+            .expect("prepare started signal");
+        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+
+        send_text(&event_tx, "hello plugins");
+        _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+
+        let queued_frame = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Loading plugins (message queued)...")
+        })
+        .await;
+        assert!(queued_frame.contains("Loading plugins (message queued)..."));
+        assert!(
+            started_turns.lock().expect("lock turns").is_empty(),
+            "turn 1 must not start before plugins finish loading"
+        );
+
+        gate_tx
+            .send(Ok(PluginReloadOutcome {
+                plugins: vec![Arc::clone(&alpha)],
+                failed: Vec::new(),
+            }))
+            .expect("release prepare gate");
+
+        let dispatched = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, turn_rx.recv())
+            .await
+            .expect("queued submit should auto-dispatch")
+            .expect("turn payload");
+        assert_eq!(dispatched, vec!["hello plugins"]);
+
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            !frame.contains("Loading plugins") && frame.contains("done")
+        })
+        .await;
+        send_quit(&event_tx);
+    };
+
+    let host = TestHost {
+        start_turn: Box::new(
+            move |messages: Vec<Message>, _rx: SteeringReceiver, _cancel: CancellationToken| {
+                let texts = message_texts(&messages);
+                started_turns_for_host
+                    .lock()
+                    .expect("lock turns")
+                    .push(texts.clone());
+                _ = turn_tx.send(texts);
+                Box::pin(stream::iter([
+                    AgentEvent::TextDelta("done".into()),
+                    AgentEvent::Done {
+                        messages,
+                        reason: AgentStopReason::Completed(StopReason::EndTurn),
+                        turns: 1,
+                    },
+                ])) as AgentEventStream
+            },
+        ),
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_prepared_plugins: Box::new(move |prepared| {
+            reloader_for_apply.apply(&mut agent, prepared)
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert_eq!(app.plugins().len(), 1);
+    assert!(app.pending_submit().is_none());
+    assert!(app.notices().get("plugins.loading").is_none());
+    assert_eq!(
+        *started_turns.lock().expect("lock turns"),
+        vec![vec!["hello plugins".to_owned()]]
+    );
+}
+
+#[tokio::test]
+async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatching() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let alpha = mock_named_plugin("alpha").await;
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let (reloader, mut started_rx) = FakePluginReloader::new(vec![gate_rx]);
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let started_turns = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let started_turns_for_host = Arc::clone(&started_turns);
+
+    let mut terminal = Terminal::new(SnapshotBackend::new(100, 24, frames_tx)).expect("terminal");
+    let mut app = App::new(TEST_MODEL).with_startup_plugin_load(true);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let reloader_for_apply = Arc::clone(&reloader);
+
+    let driver = async {
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+            .await
+            .expect("prepare should start")
+            .expect("prepare started signal");
+        _ = wait_for_frame(&mut frames_rx, |frame| frame.contains("Loading plugins...")).await;
+
+        send_text(&event_tx, "cancel me");
+        _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Loading plugins (message queued)...")
+        })
+        .await;
+
+        _ = event_tx.send(Ok(Event::Key(key(KeyCode::Esc))));
+        let cancelled_frame = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Loading plugins...")
+                && !frame.contains("message queued")
+                && frame.contains("cancel me")
+        })
+        .await;
+        assert!(cancelled_frame.contains("cancel me"));
+
+        gate_tx
+            .send(Ok(PluginReloadOutcome {
+                plugins: vec![Arc::clone(&alpha)],
+                failed: Vec::new(),
+            }))
+            .expect("release prepare gate");
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            !frame.contains("Loading plugins...")
+        })
+        .await;
+
+        // First Ctrl+C clears the restored draft before double Ctrl+C exits.
+        _ = event_tx.send(Ok(Event::Key(ctrl('c'))));
+        send_quit(&event_tx);
+    };
+
+    let host = TestHost {
+        start_turn: Box::new(
+            move |messages: Vec<Message>, _rx: SteeringReceiver, _cancel: CancellationToken| {
+                started_turns_for_host
+                    .lock()
+                    .expect("lock turns")
+                    .push(message_texts(&messages));
+                Box::pin(stream::empty()) as AgentEventStream
+            },
+        ),
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_prepared_plugins: Box::new(move |prepared| {
+            reloader_for_apply.apply(&mut agent, prepared)
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert_eq!(app.plugins().len(), 1);
+    assert!(app.pending_submit().is_none());
+    assert!(
+        started_turns.lock().expect("lock turns").is_empty(),
+        "cancelled queued submit must not dispatch when prepare() finishes"
+    );
+}
+
+#[tokio::test]
+async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_plugins() {
+    let dir = tempfile::TempDir::new().expect("tempdir");
+    let alpha = mock_named_plugin("alpha").await;
+    let beta = mock_named_plugin("beta").await;
+    let (gate_tx, gate_rx) = oneshot::channel();
+    let (reloader, mut started_rx) = FakePluginReloader::new(vec![gate_rx]);
+
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel();
+    let mut terminal = Terminal::new(SnapshotBackend::new(100, 24, frames_tx)).expect("terminal");
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![Arc::clone(&alpha)]);
+    let mut agent = AgentTestBuilder::new(dir.path()).build();
+    let reloader_for_apply = Arc::clone(&reloader);
+
+    let driver = async {
+        _ = wait_for_frame(&mut frames_rx, |_| true).await;
+
+        send_text(&event_tx, "/plugin reload");
+        _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, started_rx.recv())
+            .await
+            .expect("reload prepare should start")
+            .expect("reload prepare started signal");
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Reloading plugins...")
+        })
+        .await;
+
+        send_text(&event_tx, "still responsive");
+        let responsive_frame = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("still responsive") && frame.contains("Reloading plugins...")
+        })
+        .await;
+        assert!(responsive_frame.contains("still responsive"));
+
+        // Clear the non-empty draft so the next command starts cleanly.
+        _ = event_tx.send(Ok(Event::Key(ctrl('c'))));
+        send_text(&event_tx, "/plugin reload");
+        _ = event_tx.send(Ok(Event::Key(key(KeyCode::Enter))));
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            frame.contains("Plugin reload is already in progress.")
+        })
+        .await;
+        assert!(
+            started_rx.try_recv().is_err(),
+            "concurrent /plugin reload must not spawn a second prepare()"
+        );
+
+        gate_tx
+            .send(Ok(PluginReloadOutcome {
+                plugins: vec![Arc::clone(&beta)],
+                failed: Vec::new(),
+            }))
+            .expect("release reload gate");
+
+        _ = wait_for_frame(&mut frames_rx, |frame| {
+            !frame.contains("Reloading plugins...") && frame.contains("Reloaded 1 plugin.")
+        })
+        .await;
+        send_quit(&event_tx);
+    };
+
+    let host = TestHost {
+        plugin_reloader: Some(Arc::clone(&reloader) as Arc<dyn PluginReloader>),
+        on_apply_prepared_plugins: Box::new(move |prepared| {
+            reloader_for_apply.apply(&mut agent, prepared)
+        }),
+        ..TestHost::default()
+    };
+    let mut events = stream::poll_fn(move |cx| event_rx.poll_recv(cx));
+    let mut signals = stream::pending();
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop(&mut terminal, &mut app, &mut events, &mut signals, host),
+        driver
+    );
+    loop_res.expect("run_loop should exit cleanly");
+
+    assert_eq!(reloader.apply_count(), 1);
+    assert_eq!(app.plugins().len(), 1);
+    assert_eq!(app.plugins()[0].manifest().name, "beta");
+    assert!(app.notices().get("plugins.loading").is_none());
+}

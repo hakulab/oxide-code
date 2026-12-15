@@ -258,6 +258,11 @@ impl App {
             return Some(AppAction::InterruptTurn);
         }
 
+        if self.cancel_pending_submit() {
+            self.clear_pending_quit();
+            return None;
+        }
+
         if !self.composer.is_empty() {
             self.clear_pending_quit();
             self.composer.clear_all();
@@ -548,6 +553,9 @@ impl App {
             }
             KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
                 self.clear_pending_quit();
+                if self.cancel_pending_submit() {
+                    return ChordDispatch::Handled(None);
+                }
                 if !self.is_busy() && self.active_hint().is_some() {
                     self.dismiss_active_hint();
                 }
@@ -591,7 +599,8 @@ impl App {
                 Some(AppAction::Quit)
             }
             CommandId::DismissOverlay => {
-                if !self.is_busy() && self.active_hint().is_some() {
+                if !self.cancel_pending_submit() && !self.is_busy() && self.active_hint().is_some()
+                {
                     self.dismiss_active_hint();
                 }
                 None

@@ -81,8 +81,13 @@ pub(crate) struct BuildAgentInputs<'a> {
     pub(crate) prompt_sections: Vec<PromptSection>,
 }
 
-pub(crate) struct PluginReloadInputs<'a> {
-    pub(crate) old_clients: &'a [Arc<PluginClient>],
+pub(crate) struct PreparedWorkspacePlugins {
+    pub(crate) clients: Vec<Arc<PluginClient>>,
+    pub(crate) failed: Vec<(String, String)>,
+    pub(crate) prompt_sections: Vec<PromptSection>,
+}
+
+pub(crate) struct PluginApplyInputs<'a> {
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
     pub(crate) skills: &'a Arc<SkillRegistry>,
     pub(crate) explicit_system: Option<&'a str>,
@@ -90,7 +95,6 @@ pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) team: Option<Arc<TeamHandle>>,
-    pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -160,11 +164,60 @@ impl WorkspaceRuntime {
         })
     }
 
+    pub(crate) fn empty_plugins(&self, channels: PluginChannels) -> WorkspacePlugins {
+        let model_resolver = self
+            .runtime
+            .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort);
+        let host_callback = Arc::new(
+            WorkspaceHostCallback::new(
+                self.workdir.clone(),
+                Arc::clone(&self.wire),
+                self.runtime.model.wire_model.clone(),
+                Some(model_resolver),
+                channels.hint,
+            )
+            .with_task_event_sender(channels.task_event),
+        );
+        host_callback.set_trusted(Some(self.trust == TrustDecision::Allowed));
+        let hook_runner = HookRunner::new(self.runtime.extensions.hooks.clone());
+        host_callback.set_hooks(hook_runner.clone());
+        let attachment_resolver = build_attachment_resolver(
+            self.runtime.extensions.attachments.clone(),
+            self.runtime.model.catalog_model.clone(),
+            &[],
+        );
+        WorkspacePlugins {
+            host_callback,
+            hook_runner,
+            clients: Vec::new(),
+            prompt_sections: Vec::new(),
+            attachment_resolver,
+        }
+    }
+
     pub(crate) async fn assemble_agent(
         &self,
-        inputs: AssembleAgentInputs,
+        mut inputs: AssembleAgentInputs,
     ) -> Result<AssembledAgent> {
-        let plugins = self.start_plugins(inputs.channels).await?;
+        let channels = std::mem::take(&mut inputs.channels);
+        let plugins = self.start_plugins(channels).await?;
+        Ok(self.assemble_agent_with_plugins(inputs, plugins))
+    }
+
+    pub(crate) fn assemble_agent_without_plugins(
+        &self,
+        mut inputs: AssembleAgentInputs,
+    ) -> AssembledAgent {
+        let channels = std::mem::take(&mut inputs.channels);
+        let plugins = self.empty_plugins(channels);
+        self.assemble_agent_with_plugins(inputs, plugins)
+    }
+
+    fn assemble_agent_with_plugins(
+        &self,
+        inputs: AssembleAgentInputs,
+        plugins: WorkspacePlugins,
+    ) -> AssembledAgent {
         if let Some(handler) = &inputs.permission_handler {
             plugins
                 .host_callback
@@ -226,29 +279,45 @@ impl WorkspaceRuntime {
             agent = agent.with_permission_handler(handler);
         }
 
-        Ok(AssembledAgent {
+        AssembledAgent {
             agent,
             plugins: plugins.clients,
             host_callback: plugins.host_callback,
             team,
-        })
+        }
     }
 
-    pub(crate) async fn reload_plugins(
+    pub(crate) async fn prepare_plugins(
         &self,
-        agent: &mut Agent,
-        inputs: PluginReloadInputs<'_>,
-    ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
-        inputs.host_callback.fail_all_tasks("plugin reloaded");
-        shutdown_plugins(inputs.old_clients).await;
-
+        host_callback: Arc<WorkspaceHostCallback>,
+        lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    ) -> PreparedWorkspacePlugins {
         let (clients, failed) = spawn_plugins_best_effort(
             &self.runtime.extensions.plugins,
-            Arc::clone(inputs.host_callback),
-            inputs.lifecycle_tx.as_ref(),
+            host_callback,
+            lifecycle_tx,
         )
         .await;
+        let prompt_sections =
+            collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
+        PreparedWorkspacePlugins {
+            clients,
+            failed,
+            prompt_sections,
+        }
+    }
 
+    pub(crate) fn apply_prepared_plugins(
+        &self,
+        agent: &mut Agent,
+        prepared: PreparedWorkspacePlugins,
+        inputs: PluginApplyInputs<'_>,
+    ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
+        let PreparedWorkspacePlugins {
+            clients,
+            failed,
+            prompt_sections,
+        } = prepared;
         let hook_runner =
             HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
 
@@ -283,8 +352,6 @@ impl WorkspaceRuntime {
             Some(self.trust == TrustDecision::Allowed),
         );
 
-        let prompt_sections =
-            collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {
                 workdir: self.workdir.clone(),

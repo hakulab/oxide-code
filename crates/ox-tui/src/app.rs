@@ -52,13 +52,14 @@ pub use self::tasks::{
     BackgroundTaskRecord, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
     TaskKind, format_elapsed_compact,
 };
+pub(crate) use self::types::PluginLoadKind;
 use self::types::{
     ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
 };
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
-    PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState,
-    RewindState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
+    PendingSubmit, PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget,
+    ResumeState, RewindState, TaskId, TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
@@ -75,6 +76,7 @@ use crate::style::config::TuiConfig;
 use crate::style::theme::Theme;
 
 const QUIT_PENDING_NOTICE_KEY: &str = "quit.pending";
+pub(crate) const PLUGINS_LOADING_NOTICE_KEY: &str = "plugins.loading";
 const PLUGIN_UNAVAILABLE_NOTICE_KEY: &str = "plugin.unavailable";
 const PLUGIN_RESTARTING_NOTICE_PREFIX: &str = "plugin.restarting.";
 const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
@@ -125,6 +127,9 @@ pub struct App {
     restarting_plugins: Vec<PluginRestartStatus>,
     unavailable_plugins: BTreeSet<String>,
     plugin_reloader: Option<DebugPluginReloader>,
+    startup_plugin_load: bool,
+    plugin_load_kind: Option<PluginLoadKind>,
+    pending_submit: Option<PendingSubmit>,
     permission_rx: Option<PermissionRequestReceiver>,
     mailbox: Option<Arc<AgentMailbox>>,
     mailbox_notify: Option<Arc<Notify>>,
@@ -171,6 +176,9 @@ impl App {
             restarting_plugins: Vec::new(),
             unavailable_plugins: BTreeSet::new(),
             plugin_reloader: None,
+            startup_plugin_load: false,
+            plugin_load_kind: None,
+            pending_submit: None,
             permission_rx: None,
             mailbox: None,
             mailbox_notify: None,
@@ -248,16 +256,124 @@ impl App {
         self
     }
 
-    /// Attaches a [`PluginReloader`] invoked by `/plugin reload`.
+    /// Attaches a [`PluginReloader`] invoked for startup loading and `/plugin reload`.
     #[must_use]
     pub fn with_plugin_reloader(mut self, reloader: Arc<dyn PluginReloader>) -> Self {
         self.plugin_reloader = Some(DebugPluginReloader(reloader));
         self
     }
 
+    /// Configures whether the runner should launch an initial background plugin load immediately
+    /// after entering the TUI event loop.
+    #[must_use]
+    pub const fn with_startup_plugin_load(mut self, enabled: bool) -> Self {
+        self.startup_plugin_load = enabled;
+        self
+    }
+
+    /// Returns `true` when an initial background plugin load is scheduled on TUI entry.
+    #[must_use]
+    pub const fn needs_startup_plugin_load(&self) -> bool {
+        self.startup_plugin_load
+    }
+
+    pub(crate) const fn take_startup_plugin_load(&mut self) -> bool {
+        let pending = self.startup_plugin_load;
+        self.startup_plugin_load = false;
+        pending
+    }
+
     /// Takes the attached [`PluginReloader`], if any.
     pub fn take_plugin_reloader(&mut self) -> Option<Arc<dyn PluginReloader>> {
         self.plugin_reloader.take().map(|slot| slot.0)
+    }
+
+    /// Returns `true` while initial plugin loading or `/plugin reload` is running in the
+    /// background.
+    #[must_use]
+    pub const fn is_loading_plugins(&self) -> bool {
+        self.plugin_load_kind.is_some()
+    }
+
+    pub(crate) const fn plugin_load_kind(&self) -> Option<PluginLoadKind> {
+        self.plugin_load_kind
+    }
+
+    /// Returns the user prompt currently queued behind an in-flight plugin load, if any.
+    #[must_use]
+    pub const fn pending_submit(&self) -> Option<&PendingSubmit> {
+        self.pending_submit.as_ref()
+    }
+
+    pub(crate) fn begin_plugin_load(&mut self, kind: PluginLoadKind) {
+        self.plugin_load_kind = Some(kind);
+        self.sync_plugin_loading_notice();
+    }
+
+    pub(crate) fn finish_plugin_load(&mut self) -> Option<PendingSubmit> {
+        self.plugin_load_kind = None;
+        self.sync_plugin_loading_notice();
+        self.pending_submit.take()
+    }
+
+    pub(crate) fn queue_pending_submit(&mut self, text: String, attachments: Vec<ContentBlock>) {
+        if let Some(existing) = self.pending_submit.as_mut() {
+            if !text.is_empty() {
+                if !existing.text.is_empty() {
+                    existing.text.push_str("\n\n");
+                }
+                existing.text.push_str(&text);
+            }
+            existing.attachments.extend(attachments);
+        } else {
+            self.pending_submit = Some(PendingSubmit { text, attachments });
+        }
+        self.sync_plugin_loading_notice();
+    }
+
+    pub(crate) fn cancel_pending_submit(&mut self) -> bool {
+        let Some(queued) = self.pending_submit.take() else {
+            return false;
+        };
+        if self.composer.is_empty() {
+            if !queued.text.is_empty() {
+                self.composer.set_input(queued.text);
+            }
+            for block in queued.attachments {
+                self.composer
+                    .push_attachment(block, || "[attachment]".to_owned());
+            }
+        }
+        self.sync_plugin_loading_notice();
+        true
+    }
+
+    fn sync_plugin_loading_notice(&mut self) {
+        let Some(kind) = self.plugin_load_kind else {
+            self.notices.remove(PLUGINS_LOADING_NOTICE_KEY);
+            return;
+        };
+        let verb = match kind {
+            PluginLoadKind::Startup => "Loading plugins",
+            PluginLoadKind::Reload => "Reloading plugins",
+        };
+        let notice = if self.pending_submit.is_some() {
+            Notice::new(
+                PLUGINS_LOADING_NOTICE_KEY,
+                NoticeSeverity::Info,
+                format!("{verb} (message queued)..."),
+            )
+            .with_spinner(true)
+            .with_action_hint("Esc to cancel")
+        } else {
+            Notice::new(
+                PLUGINS_LOADING_NOTICE_KEY,
+                NoticeSeverity::Info,
+                format!("{verb}..."),
+            )
+            .with_spinner(true)
+        };
+        self.notices.upsert(notice);
     }
 
     /// Returns the active [`PluginClient`] instances attached to this app.

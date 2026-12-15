@@ -20,10 +20,11 @@ use tokio::sync::mpsc;
 
 use super::{
     ActiveBtw, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult, EditorOutcome,
-    LoopContext, LoopControl, PluginCommandOutcome, PluginReloadOutcome, RunnerHost,
-    ShellCommandOutcome, prune_injected_peer_mail,
+    LoopContext, LoopControl, PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome,
+    PreparedPluginPayload, RunnerHost, ShellCommandOutcome, prune_injected_peer_mail,
+    reload_plugins_in_place,
 };
-use crate::app::{App, AppAction, TaskId};
+use crate::app::{App, AppAction, PluginLoadKind, TaskId};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
@@ -46,10 +47,7 @@ where
     H: RunnerHost<B>,
 {
     match action {
-        AppAction::Submit { text, attachments } => {
-            let messages = ctx.app.submit_user_message(text, attachments);
-            start_agent_turn(ctx.app, messages, ctx.active_turn, ctx.host);
-        }
+        AppAction::Submit { text, attachments } => handle_submit_action(ctx, text, attachments),
 
         AppAction::Steer { message, mode } => {
             if let Some(ref tx) = ctx.active_turn.steering
@@ -123,7 +121,7 @@ where
             args,
             *ctx.terminal_size,
         ),
-        AppAction::ReloadPlugins => handle_reload_plugins(ctx).await,
+        AppAction::ReloadPlugins => handle_reload_plugins(ctx),
         AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
@@ -139,6 +137,35 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_submit_action<B, H>(
+    ctx: &mut LoopContext<'_, B, H>,
+    text: String,
+    attachments: Vec<ox_core::message::ContentBlock>,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    if ctx.app.is_loading_plugins() {
+        ctx.app.queue_pending_submit(text, attachments);
+    } else {
+        let messages = ctx.app.submit_user_message(text, attachments);
+        start_agent_turn(ctx.app, messages, ctx.active_turn, ctx.host);
+    }
+}
+
+fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    _ = spawn_plugin_load(
+        ctx.app,
+        ctx.host,
+        &ctx.background_tx.plugin_load,
+        PluginLoadKind::Reload,
+    );
 }
 
 async fn handle_compact<B, H>(ctx: &mut LoopContext<'_, B, H>, focus: Option<String>)
@@ -987,6 +1014,8 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
                         app.push_system_message(
                             "cannot submit plugin prompt while a turn is in progress",
                         );
+                    } else if app.is_loading_plugins() {
+                        app.queue_pending_submit(output.content, Vec::new());
                     } else {
                         let messages = app.submit_user_message(output.content, Vec::new());
                         start_agent_turn(app, messages, active_turn, host);
@@ -1004,18 +1033,100 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     }
 }
 
-async fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
+pub(super) fn spawn_plugin_load<B, H>(
+    app: &mut App,
+    host: &H,
+    tx: &mpsc::UnboundedSender<PluginLoadOutcome>,
+    kind: PluginLoadKind,
+) -> bool
 where
     B: Backend,
     H: RunnerHost<B>,
 {
-    let current_plugins = ctx.app.plugins().to_vec();
-    let outcome = ctx.host.on_reload_plugins(current_plugins).await;
-    apply_plugin_reload_outcome(ctx.app, outcome);
-    ctx.host.sync_context_metadata(ctx.app);
+    if let Some(active) = app.plugin_load_kind() {
+        if kind == PluginLoadKind::Reload {
+            let msg = match active {
+                PluginLoadKind::Startup => "Plugins are still loading.",
+                PluginLoadKind::Reload => "Plugin reload is already in progress.",
+            };
+            app.push_system_message(msg);
+        }
+        return false;
+    }
+
+    let reloader = host.plugin_reloader();
+    if kind == PluginLoadKind::Startup && reloader.is_none() {
+        return false;
+    }
+
+    app.begin_plugin_load(kind);
+    let tx = tx.clone();
+    if let Some(reloader) = reloader {
+        tokio::spawn(async move {
+            let prepared = reloader.prepare().await;
+            _ = tx.send(PluginLoadOutcome {
+                kind,
+                payload: PreparedPluginPayload::Prepared(prepared),
+            });
+        });
+    } else {
+        let current_plugins = app.plugins().to_vec();
+        tokio::spawn(async move {
+            let outcome = reload_plugins_in_place(current_plugins).await;
+            _ = tx.send(PluginLoadOutcome {
+                kind,
+                payload: PreparedPluginPayload::InPlace(outcome),
+            });
+        });
+    }
+    true
 }
 
+pub(super) fn apply_plugin_load_outcome<B, H>(
+    outcome: PluginLoadOutcome,
+    app: &mut App,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let pending_submit = app.finish_plugin_load();
+    match outcome.payload {
+        PreparedPluginPayload::Prepared(Ok(prepared)) => {
+            let reload_outcome = host.apply_prepared_plugins(prepared);
+            apply_plugin_load_result(app, reload_outcome, outcome.kind);
+            host.sync_context_metadata(app);
+        }
+
+        PreparedPluginPayload::Prepared(Err(err)) => {
+            let verb = match outcome.kind {
+                PluginLoadKind::Startup => "load",
+                PluginLoadKind::Reload => "reload",
+            };
+            app.push_system_message(format!("failed to {verb} plugins: {err:#}"));
+        }
+
+        PreparedPluginPayload::InPlace(reload_outcome) => {
+            apply_plugin_load_result(app, reload_outcome, outcome.kind);
+            host.sync_context_metadata(app);
+        }
+    }
+
+    if let Some(pending) = pending_submit
+        && !app.is_busy()
+    {
+        let messages = app.submit_user_message(pending.text, pending.attachments);
+        start_agent_turn(app, messages, active_turn, host);
+    }
+}
+
+#[cfg(test)]
 pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOutcome) {
+    apply_plugin_load_result(app, outcome, PluginLoadKind::Reload);
+}
+
+fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: PluginLoadKind) {
     app.replace_plugins(outcome.plugins);
 
     let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
@@ -1023,21 +1134,45 @@ pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOu
     for (name, _) in &failed {
         app.mark_plugin_unavailable(name.clone());
     }
-    if reloaded == 0 && failed.is_empty() {
-        app.push_system_message("No plugins configured to reload.");
-    } else if failed.is_empty() {
-        let noun = if reloaded == 1 { "plugin" } else { "plugins" };
-        app.push_system_message(format!("Reloaded {reloaded} {noun}."));
-    } else {
-        let details = failed
-            .iter()
-            .map(|(name, err)| format!("{name}: {err}"))
-            .collect::<Vec<_>>()
-            .join("; ");
-        let noun = if reloaded == 1 { "plugin" } else { "plugins" };
-        let failed_count = failed.len();
-        app.push_system_message(format!(
-            "Reloaded {reloaded} {noun}, {failed_count} failed ({details})."
-        ));
+
+    match kind {
+        PluginLoadKind::Startup => {
+            if !failed.is_empty() {
+                let details = failed
+                    .iter()
+                    .map(|(name, err)| format!("{name}: {err}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let noun = if failed.len() == 1 {
+                    "plugin"
+                } else {
+                    "plugins"
+                };
+                app.push_system_message(format!(
+                    "Failed to load {} {noun} ({details}). Run `/plugin reload` to retry.",
+                    failed.len()
+                ));
+            }
+        }
+
+        PluginLoadKind::Reload => {
+            if reloaded == 0 && failed.is_empty() {
+                app.push_system_message("No plugins configured to reload.");
+            } else if failed.is_empty() {
+                let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+                app.push_system_message(format!("Reloaded {reloaded} {noun}."));
+            } else {
+                let details = failed
+                    .iter()
+                    .map(|(name, err)| format!("{name}: {err}"))
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+                let failed_count = failed.len();
+                app.push_system_message(format!(
+                    "Reloaded {reloaded} {noun}, {failed_count} failed ({details})."
+                ));
+            }
+        }
     }
 }
