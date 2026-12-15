@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 use std::io;
-use std::path::PathBuf;
+use std::path::Path;
 
 use globset::{GlobBuilder, GlobMatcher};
 use serde::Deserialize;
@@ -124,7 +124,7 @@ struct GlobResult {
 }
 
 fn walk_glob(
-    root: &PathBuf,
+    root: &Path,
     base_prefix: Option<&str>,
     matcher: &GlobMatcher,
     limit: usize,
@@ -191,19 +191,18 @@ fn build_glob_output(pattern: &str, path: Option<&str>, result: &GlobResult) -> 
     }
 
     let count = result.count;
+    let file_word = if count == 1 { "file" } else { "files" };
     let preview = if result.truncated {
         format!("{count}+ files")
-    } else if count == 1 {
-        "1 file".to_owned()
     } else {
-        format!("{count} files")
+        format!("{count} {file_word}")
     };
 
     let mut content = result.body.clone();
     if result.truncated {
         _ = write!(
             content,
-            "\n[Output truncated at {count} files. Narrow pattern or path to see more.]"
+            "\n[Output truncated at {count} {file_word}. Narrow pattern or path to see more.]"
         );
     }
 

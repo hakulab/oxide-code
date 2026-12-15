@@ -322,6 +322,7 @@ fn search_file(
                 return Ok(ControlFlow::Break(()));
             }
 
+            let checkpoint = state.body.len();
             if params.context > 0 {
                 let first_to_emit = before_buf.front().map_or(line_no, |(n, _)| *n);
                 let needs_separator = match last_emitted_line {
@@ -329,6 +330,9 @@ fn search_file(
                     None => !state.body.is_empty(),
                 };
                 if needs_separator && state.push_line("--").is_break() {
+                    if checkpoint > 0 {
+                        state.body.truncate(checkpoint);
+                    }
                     return Ok(ControlFlow::Break(()));
                 }
             }
@@ -336,12 +340,18 @@ fn search_file(
             for (ctx_no, ctx_line) in before_buf.drain(..) {
                 let formatted = format_context_line(display_path, ctx_no, &ctx_line);
                 if state.push_line(&formatted).is_break() {
+                    if checkpoint > 0 {
+                        state.body.truncate(checkpoint);
+                    }
                     return Ok(ControlFlow::Break(()));
                 }
             }
 
             let formatted = format_match_line(display_path, line_no, &line);
             if state.push_line(&formatted).is_break() {
+                if checkpoint > 0 {
+                    state.body.truncate(checkpoint);
+                }
                 return Ok(ControlFlow::Break(()));
             }
             last_emitted_line = Some(line_no);
@@ -415,7 +425,8 @@ fn truncate_line(line: &str) -> String {
         return line.to_owned();
     }
     let end = line.floor_char_boundary(MAX_LINE_BYTES);
-    format!("{}...", &line[..end])
+    let prefix = &line[..end];
+    format!("{prefix}...")
 }
 
 fn build_grep_output(
@@ -437,19 +448,18 @@ fn build_grep_output(
         let files = state.matched_files;
         if state.truncated {
             format!("{files}+ files")
-        } else if files == 1 {
-            "1 file".to_owned()
         } else {
-            format!("{files} files")
+            let file_word = if files == 1 { "file" } else { "files" };
+            format!("{files} {file_word}")
         }
     } else {
         let matches = state.matched_lines;
         let files = state.matched_files;
-        let match_word = if matches == 1 { "match" } else { "matches" };
-        let file_word = if files == 1 { "file" } else { "files" };
         if state.truncated {
-            format!("{matches}+ {match_word} in {files}+ {file_word}")
+            format!("{matches}+ matches in {files}+ files")
         } else {
+            let match_word = if matches == 1 { "match" } else { "matches" };
+            let file_word = if files == 1 { "file" } else { "files" };
             format!("{matches} {match_word} in {files} {file_word}")
         }
     };
@@ -458,15 +468,17 @@ fn build_grep_output(
     if state.truncated {
         if files_only {
             let files = state.matched_files;
+            let file_word = if files == 1 { "file" } else { "files" };
             _ = write!(
                 content,
-                "\n[Output truncated at {files} files. Narrow pattern, glob, or path to see more.]"
+                "\n[Output truncated at {files} {file_word}. Narrow pattern, glob, or path to see more.]"
             );
         } else {
             let matches = state.matched_lines;
+            let match_word = if matches == 1 { "match" } else { "matches" };
             _ = write!(
                 content,
-                "\n[Output truncated at {matches} matches. Narrow pattern, glob, or path to see more.]"
+                "\n[Output truncated at {matches} {match_word}. Narrow pattern, glob, or path to see more.]"
             );
         }
     }
@@ -598,10 +610,56 @@ mod tests {
             }
         );
 
+        let multi_ctx = execute(&ctx, json!({ "pattern": "match", "context": 1 }))
+            .await
+            .expect("multi-file with context");
+        assert_eq!(
+            multi_ctx.content,
+            indoc! {"
+                a.txt-1-line 1
+                a.txt:2:match alpha
+                a.txt-3-line 3
+                --
+                a.txt-5-line 5
+                a.txt:6:match beta
+                a.txt-7-line 7
+                --
+                b.txt:1:match gamma"
+            }
+        );
+
+        fs::write(
+            dir.path().join("adj.txt"),
+            indoc! {"
+                before
+                match one
+                middle
+                match two
+                after
+            "},
+        )
+        .expect("write adj.txt");
+        let overlapping = execute(
+            &ctx,
+            json!({ "pattern": "match", "path": "adj.txt", "context": 1 }),
+        )
+        .await
+        .expect("overlapping context");
+        assert_eq!(
+            overlapping.content,
+            indoc! {"
+                adj.txt-1-before
+                adj.txt:2:match one
+                adj.txt-3-middle
+                adj.txt:4:match two
+                adj.txt-5-after"
+            }
+        );
+
         let files = execute(&ctx, json!({ "pattern": "match", "files_only": true }))
             .await
             .expect("files_only");
-        assert_eq!(files.content, "a.txt\nb.txt");
+        assert_eq!(files.content, "a.txt\nadj.txt\nb.txt");
 
         let limited = execute(&ctx, json!({ "pattern": "match", "limit": 2 }))
             .await
@@ -612,9 +670,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn grep_byte_budget_truncation_drops_incomplete_context_hunk() {
+        let dir = tempdir().expect("tempdir");
+        let pad = "p".repeat(300);
+        let mut content = String::new();
+        for idx in 0..80 {
+            _ = writeln!(content, "pre-a-{idx} {pad}");
+            _ = writeln!(content, "pre-b-{idx} {pad}");
+            _ = writeln!(content, "match-{idx} {pad}");
+            _ = writeln!(content, "post-a-{idx} {pad}");
+            _ = writeln!(content, "post-b-{idx} {pad}");
+            _ = writeln!(content, "gap-{idx}");
+        }
+        fs::write(dir.path().join("big.txt"), content).expect("write big.txt");
+
+        let ctx = ToolContext::new(dir.path());
+        let out = execute(
+            &ctx,
+            json!({ "pattern": "match-", "path": "big.txt", "context": 2, "limit": 500 }),
+        )
+        .await
+        .expect("byte-budget grep");
+
+        let (body, footer) = out
+            .content
+            .rsplit_once("\n[Output truncated at ")
+            .expect("truncation footer");
+        assert!(footer.contains("matches."));
+        let last_line = body.lines().last().expect("non-empty body");
+        assert_ne!(last_line, "--", "must not leave dangling separator");
+        assert!(
+            !last_line.contains("pre-a-") && !last_line.contains("pre-b-"),
+            "must not leave orphaned before-context line: {last_line}"
+        );
+    }
+
+    #[tokio::test]
     async fn grep_truncates_overlong_matching_lines() {
         let dir = tempdir().expect("tempdir");
-        let long = format!("prefix {} needle", "x".repeat(MAX_LINE_BYTES + 64));
+        let filler = "x".repeat(MAX_LINE_BYTES + 64);
+        let long = format!("prefix {filler} needle");
         fs::write(dir.path().join("long.txt"), format!("{long}\n")).expect("write long.txt");
 
         let ctx = ToolContext::new(dir.path());
