@@ -15,7 +15,7 @@ Invokes a tool declared in the plugin manifest. Optional context fields are omit
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 2,
@@ -25,6 +25,7 @@ Request:
     "arguments": {
       "key": "value"
     },
+    // Optional (omitted when unset)
     "cwd": "/workspace",
     "session_id": "session-1",
     "agent_id": "root"
@@ -34,22 +35,24 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 2,
   "result": {
     "content": "output text",
-    "is_error": false,
+    // Optional
+    "is_error": false, // defaults to false, omitted when false
     "display": {
       "summary": "src/lib.rs",
       "preview": "1 line",
       "blocks": [
         {
           "type": "code",
+          "content": "pub fn greet() {}\n",
+          // Optional
           "lang": "rs",
-          "start_line": 1,
-          "content": "pub fn greet() {}\n"
+          "start_line": 1
         }
       ]
     }
@@ -57,7 +60,7 @@ Response:
 }
 ```
 
-`display` is optional and carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `ToolDisplay` block schema and clamping rules.
+`display` carries structured presentation metadata for UI hosts without altering the model-facing `content` string. See [Plugin UI][plugin-ui-tooldisplay] for the `ToolDisplay` block schema and clamping rules.
 
 ## `command/list`
 
@@ -76,7 +79,7 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 3,
@@ -85,11 +88,14 @@ Response:
       {
         "name": "example:review",
         "description": "Review a pull request",
+        // Optional
+        "default_keybinding": "ctrl+r",
         "arguments": [
           {
             "name": "pr",
+            // Optional
             "description": "PR number",
-            "required": true
+            "required": true // defaults to false
           }
         ]
       }
@@ -104,7 +110,7 @@ Invokes a plugin slash command with a raw argument string and runtime `context` 
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 4,
@@ -113,18 +119,15 @@ Request:
     "name": "stats",
     "args": "week",
     "context": {
-      "state_db_path": "/home/user/.local/state/ox/state.db",
-      "session_id": "session-1",
+      // Optional (omitted when unset). Interactive hosts also pass `render`.
       "cwd": "/workspace",
-      "model": "claude-sonnet-5-5",
+      "session_id": "session-1",
+      "state_db_path": "/home/user/.local/state/ox/state.db",
       "provider": "anthropic",
+      "model": "claude-sonnet-5-5",
       "session_context": {
         "model": "claude-sonnet-5-5",
-        "provider": "anthropic",
-        "session_id": "session-1",
-        "context_window": 1000000,
         "latest_context_tokens": 42000,
-        "auto_compact_threshold_pct": 85,
         "system_tokens": 1200,
         "tool_schema_tokens": 2400,
         "compaction_summary_tokens": 0,
@@ -138,6 +141,11 @@ Request:
         "tool_count": 10,
         "deferred_tools_loaded": 2,
         "tool_result_count": 5,
+        // Optional (omitted when unset)
+        "provider": "anthropic",
+        "session_id": "session-1",
+        "context_window": 1000000,
+        "auto_compact_threshold_pct": 85,
         "largest_tool_output": ["bash", 1400]
       }
     }
@@ -147,19 +155,20 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 4,
   "result": {
     "content": "## Weekly Usage\n...",
-    "description": "Weekly usage summary",
-    "mode": "markdown"
+    // Optional
+    "description": "Weekly usage summary", // omitted when unset
+    "mode": "markdown" // "markdown" (default), "system", or "prompt"
   }
 }
 ```
 
-`mode` is optional and controls how the host handles `content`:
+`mode` controls how the host handles `content`:
 
 - `"markdown"` (default): Renders a Markdown transcript entry.
 - `"system"`: Appends a plain system notice.
@@ -173,7 +182,7 @@ Invokes a lifecycle hook subscribed in `PluginManifest.hooks`. Parameters match 
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 6,
@@ -181,6 +190,7 @@ Request:
   "params": {
     "event": "PreToolUse",
     "cwd": "/workspace",
+    // Event-specific (omitted when absent)
     "session_id": "session-1",
     "tool_name": "bash",
     "tool_input": {
@@ -192,12 +202,13 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 6,
   "result": {
-    "block": false,
+    // Optional (omitted when unset or false)
+    "block": false, // true blocks the operation with `reason`
     "systemMessage": "checked",
     "hookSpecificOutput": {
       "updatedInput": {
@@ -214,19 +225,20 @@ Optional request that queries dynamic system prompt sections for the current wor
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 7,
   "method": "prompt/sections",
   "params": {
+    // Optional (omitted when unset)
     "cwd": "/workspace",
-    "trusted": true
+    "trusted": true // omitted or false means untrusted workspace
   }
 }
 ```
 
-`cwd` and `trusted` are optional and omitted when unset. `trusted` indicates whether the host trusts `cwd` to load workspace-local instructions or configuration. Plugins that read workspace-local files should treat an omitted or `false` value as untrusted.
+`trusted` indicates whether the host trusts `cwd` to load workspace-local instructions or configuration. Plugins that read workspace-local files should treat an omitted or `false` value as untrusted.
 
 Response:
 
@@ -251,16 +263,17 @@ Converts a multimodal attachment into one or more wire-neutral `ContentBlock` it
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 8,
   "method": "attachment/convert",
   "params": {
     "media_type": "application/pdf",
+    // Optional (omitted when unset)
     "filename": "report.pdf",
-    "data_base64": "<base64>",
-    "target_modalities": ["text", "image"]
+    "data_base64": "<base64>", // mutually exclusive with `path` for local files
+    "target_modalities": ["text", "image"] // omitted when empty
   }
 }
 ```
@@ -290,7 +303,7 @@ Summarizes older conversation messages during automatic or manual (`/compact`) c
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 9,
@@ -307,23 +320,22 @@ Request:
         ]
       }
     ],
-    "previous_summary": "Optional prior summary for incremental compaction",
-    "focus": "Preserve file paths and error messages",
-    "hook_guidance": "Optional guidance from PreCompact hooks",
-    "trigger": "manual",
+    "trigger": "manual", // "manual" or "auto"
     "model": "claude-sonnet-5-5",
+    // Optional (omitted when unset)
     "cwd": "/workspace",
-    "trusted": true,
+    "trusted": true, // omitted or false means untrusted workspace
+    "previous_summary": "## Goal\nInvestigate parser regressions.",
+    "focus": "Preserve file paths and error messages",
+    "hook_guidance": "Keep open test failures and file paths.",
     "prompt_file": "/workspace/prompts/compact.md",
-    "prompt_override": "Optional inline compaction prompt override",
-    "prompt_append": "Optional instructions appended after the resolved prompt",
+    "prompt_override": "Summarize key decisions and remaining tasks.",
+    "prompt_append": "List modified files at the end.",
     "active_skills": "<active-skills>\n<skill name=\"rust\">\n...\n</skill>\n</active-skills>",
     "subagent_outputs": "<subagent-outputs>\n<subagent profile=\"reviewer\" task=\"Audit parser\">\n...\n</subagent>\n</subagent-outputs>"
   }
 }
 ```
-
-`previous_summary`, `focus`, `hook_guidance`, `cwd`, `trusted`, `prompt_file`, `prompt_override`, `prompt_append`, `active_skills`, and `subagent_outputs` are optional and omitted when unset.
 
 Response:
 
@@ -345,11 +357,11 @@ Plugins can send standardized `host/*` JSON-RPC requests or notifications back t
 
 ### `host/log`
 
-Emits a structured diagnostic log entry to the host log stream. May be sent as either a request (replying `{}`) or a notification without `id`. `target` is optional.
+Emits a structured diagnostic log entry to the host log stream. May be sent as either a request (replying `{}`) or a notification without `id`.
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 101,
@@ -357,6 +369,7 @@ Request:
   "params": {
     "level": "info",
     "message": "connected to upstream server",
+    // Optional (omitted when unset)
     "target": "mcp"
   }
 }
@@ -374,11 +387,11 @@ Response:
 
 ### `host/ask_permission`
 
-Prompts the unified host permission gate (`PermissionRequest` hooks and any attached interactive handler) before executing a sensitive operation (see [Permissions]). `reason` is optional in both request and response.
+Prompts the unified host permission gate (`PermissionRequest` hooks and any attached interactive handler) before executing a sensitive operation (see [Permissions]).
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 102,
@@ -388,6 +401,7 @@ Request:
     "arguments": {
       "environment": "staging"
     },
+    // Optional (omitted when unset)
     "reason": "Deploys build artifacts to staging"
   }
 }
@@ -395,12 +409,13 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 102,
   "result": {
     "decision": "allow",
+    // Optional (omitted when unset)
     "reason": "Approved by user"
   }
 }
@@ -431,32 +446,34 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 103,
   "result": {
     "content": "[workspace]\n...",
-    "is_error": false
+    // Optional
+    "is_error": false // defaults to false, omitted when false
   }
 }
 ```
 
 ### `host/complete`
 
-Requests a one-shot LLM completion through the host's configured `[profiles]`, `[models]`, and `[providers]` tables. `system`, `profile`, `model`, `reasoning_effort`, and `max_tokens` are optional, and `profile` and `model` are mutually exclusive.
+Requests a one-shot LLM completion through the host's configured `[profiles]`, `[models]`, and `[providers]` tables. `profile` and `model` are mutually exclusive.
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 104,
   "method": "host/complete",
   "params": {
     "prompt": "Summarize the recent diff.",
+    // Optional (omitted when unset)
     "system": "Be concise.",
-    "profile": "fast",
+    "profile": "fast", // mutually exclusive with `model`
     "reasoning_effort": "low",
     "max_tokens": 512
   }
@@ -477,11 +494,11 @@ Response:
 
 ### `host/emit_hint`
 
-Queues a dynamic contextual hint for the TUI hint bar. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. `priority` is optional. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+Queues a dynamic contextual hint for the TUI hint bar. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 105,
@@ -489,7 +506,8 @@ Request:
   "params": {
     "id": "review_tip",
     "text": "Run /review to inspect pending changes",
-    "priority": 10
+    // Optional
+    "priority": 10 // defaults to 0, capped at 20
   }
 }
 ```
@@ -508,7 +526,7 @@ Response:
 
 ### `host/send_message`
 
-Delivers a message through the active agent mailbox (`from` is optional and defaults to the calling plugin's name):
+Delivers a message through the active agent mailbox:
 
 - **Direct delivery**: Sends to a registered in-process peer or another live `ox` session (`session:<id>`).
 - **Broadcast (`"*"`)**: Sends to every registered in-process peer other than the sender (broadcasts never cross process boundaries).
@@ -516,7 +534,7 @@ Delivers a message through the active agent mailbox (`from` is optional and defa
 
 Request:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 106,
@@ -524,7 +542,8 @@ Request:
   "params": {
     "to": "reviewer",
     "body": "Diff is ready for inspection.",
-    "from": "worker"
+    // Optional (omitted when unset)
+    "from": "worker" // defaults to the calling plugin's name
   }
 }
 ```
@@ -546,7 +565,7 @@ Response:
 Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order:
 
 - **Parameters**: Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached.
-- **Session metadata (`sessions`)**: Present when other live `ox` sessions are discovered (omitted when empty), with `peer_id`, `session_id`, `pid`, `cwd`, and optional `repo_root` and `title` for each session.
+- **Session metadata (`sessions`)**: Present when other live `ox` sessions are discovered (omitted when empty).
 
 Request:
 
@@ -561,19 +580,22 @@ Request:
 
 Response:
 
-```json
+```jsonc
 {
   "jsonrpc": "2.0",
   "id": 107,
   "result": {
     "peers": ["lead", "reviewer", "session:abc123"],
+    // Optional (omitted when empty)
     "sessions": [
       {
         "peer_id": "session:abc123",
         "session_id": "abc123",
         "pid": 4242,
         "cwd": "/workspace/repo",
-        "repo_root": "/workspace/repo"
+        // Optional (omitted when unset)
+        "repo_root": "/workspace/repo",
+        "title": "Backend"
       }
     ]
   }

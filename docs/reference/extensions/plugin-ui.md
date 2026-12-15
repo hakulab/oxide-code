@@ -9,20 +9,23 @@ description: Shared render context, ANSI statusline and fullscreen view shell, a
 
 Interactive hosts pass a `render` object inside `params.context` on [`command/invoke`][command-invoke] (omitted by headless hosts) so plugins can lay out ANSI output for the active viewport, glyph preset, and theme without coupling to a UI toolkit.
 
-```json
+```jsonc
 {
   "width": 102,
   "height": 22,
   "glyphs": {
-    "nerd": true,
-    "status_separator": " · "
+    "status_separator": " · ",
+    // Optional (omitted when false)
+    "nerd": true
   },
   "theme": {
+    // Representative subset of PluginThemeInput slots
     "fg": { "fg": "#cdd6f4" },
     "muted": { "fg": "#6c7086" },
     "title": { "fg": "#89b4fa", "bold": true }
   },
   "ansi": {
+    // Pre-rendered SGR prefixes for reset, bold, dim, and every theme slot
     "reset": "\u001b[0m",
     "bold": "\u001b[1m",
     "dim": "\u001b[2m",
@@ -37,7 +40,7 @@ Interactive hosts pass a `render` object inside `params.context` on [`command/in
 | -------- | ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `width`  | `integer` (`u16`)  | Available body width in display columns, excluding 1-column horizontal shell padding on each side                                                                                        |
 | `height` | `integer` (`u16`)  | Available body height in display rows, excluding shell header, dividers, and footer                                                                                                      |
-| `glyphs` | `GlyphsInput`      | `{ ascii?, nerd?, status_separator }`, where `ascii` and `nerd` are omitted when `false`                                                                                                 |
+| `glyphs` | `GlyphsInput`      | `{ status_separator, ascii?, nerd? }`, where `ascii` and `nerd` are omitted when `false`                                                                                                 |
 | `theme`  | `PluginThemeInput` | Semantic `ThemeStyle` slots (`fg`, `muted`, `border`, `border_focused`, `selected`, `title`, `heading`, `accent`, `link`, `table_header`, `table_border`, `ok`, `warn`, `error`, `info`) |
 | `ansi`   | `AnsiPalette`      | Pre-rendered ANSI SGR prefixes for `reset`, `bold`, `dim`, and every `theme` slot so script plugins can emit styled text directly                                                        |
 
@@ -60,53 +63,57 @@ When `command/invoke` returns a `view` object alongside `content` and `mode`, `o
 
 The shell accepts these payload forms:
 
-1. **Multi-tab view**: `title`, optional `subtitle`, optional `filters` (`{ id, label, args }[]`), optional `active_filter`, optional `footer`, and a non-empty `tabs` array (`{ id?, label, scope_label?, filterable?, lines }[]`). When a tab omits `id`, the host assigns `tab-<index>`.
-2. **Single-tab shorthand**: `{ title?, subtitle?, filters?, active_filter?, footer?, lines: [...] }`. The host wraps `lines` into a single tab (`id: "main"`, label defaulting to `title` or `"View"`, `scope_label` copied from `subtitle`, `filterable: true` when `filters` is non-empty) and renders the header without a tab strip.
+1. **Multi-tab view**: `title`, a non-empty `tabs` array (`{ label, lines, id?, scope_label?, filterable? }[]`), and optional `subtitle`, `filters` (`{ id, label, args }[]`), `active_filter`, and `footer`. When a tab omits `id`, the host assigns `tab-<index>`.
+2. **Single-tab shorthand**: `{ lines: [...], title?, subtitle?, filters?, active_filter?, footer? }`. The host wraps `lines` into a single tab (`id: "main"`, label defaulting to `title` or `"View"`, `scope_label` copied from `subtitle`, `filterable: true` when `filters` is non-empty) and renders the header without a tab strip.
 
 Multi-tab example:
 
-```json
+```jsonc
 {
   "title": "Stats",
+  "tabs": [
+    {
+      "label": "Overview",
+      "lines": [
+        "\u001b[1mSessions\u001b[0m  14    \u001b[1mTokens\u001b[0m  1.2M"
+      ],
+      // Optional
+      "id": "overview", // defaults to "tab-<index>"
+      "scope_label": "Last 30 days",
+      "filterable": true // defaults to false
+    },
+    {
+      "label": "Context",
+      "lines": [
+        "Context Window  21.0% (42k / 200k)"
+      ],
+      // Optional
+      "id": "context",
+      "scope_label": "Current session",
+      "filterable": false
+    }
+  ],
+  // Optional
   "filters": [
     { "id": "24h", "label": "24h", "args": "24h" },
     { "id": "7d", "label": "7d", "args": "7d" },
     { "id": "30d", "label": "30d", "args": "30d" },
     { "id": "all", "label": "All", "args": "all" }
   ],
-  "active_filter": "30d",
-  "tabs": [
-    {
-      "id": "overview",
-      "label": "Overview",
-      "scope_label": "Last 30 days",
-      "filterable": true,
-      "lines": [
-        "\u001b[1mSessions\u001b[0m  14    \u001b[1mTokens\u001b[0m  1.2M"
-      ]
-    },
-    {
-      "id": "context",
-      "label": "Context",
-      "scope_label": "Current session",
-      "filterable": false,
-      "lines": [
-        "Context Window  21.0% (42k / 200k)"
-      ]
-    }
-  ]
+  "active_filter": "30d"
 }
 ```
 
 Single-tab shorthand example:
 
-```json
+```jsonc
 {
-  "title": "Build Summary",
-  "subtitle": "release",
   "lines": [
     "\u001b[32mPASS\u001b[0m  42 tests passed in 1.4s"
-  ]
+  ],
+  // Optional
+  "title": "Build Summary",
+  "subtitle": "release"
 }
 ```
 
@@ -150,19 +157,21 @@ Before caching a `view` payload, `ox-tui` strips embedded `\r` and `\n` characte
 
 A plugin's [`tool/call`][tool-call] response may include an optional `display` object carrying structured presentation metadata for UI hosts without altering the model-facing `content` string:
 
-```json
+```jsonc
 {
+  // All top-level fields are optional
   "summary": "src/lib.rs",
   "preview": "+2 -1",
   "blocks": [
     {
       "type": "diff",
+      "content": "@@ -1,1 +1,2 @@\n-old\n+new\n+more",
+      // Optional
       "path": "src/lib.rs",
       "lang": "rs",
       "additions": 2,
       "deletions": 1,
-      "content": "@@ -1,1 +1,2 @@\n-old\n+new\n+more",
-      "truncated": true,
+      "truncated": true, // defaults to false
       "omitted_lines": 12
     }
   ]

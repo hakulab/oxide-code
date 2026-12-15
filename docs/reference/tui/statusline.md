@@ -38,36 +38,38 @@ command = ["my-statusline", "--compact"]
 
 `ox-tui` sends the same enriched `StatusLineInput` JSON payload to `ox-plugin-statusline` `render` RPC calls and to `statusline.command` stdin:
 
-```json
+```jsonc
 {
   "cwd": "/path/to/repo",
-  "model": { "id": "gemini-4-hydrogen", "display_name": "Gemini 4 Hydrogen" },
-  "context": { "used_tokens": 12000, "window_size": 1048576 },
-  "status": "idle",
+  "model": {
+    "id": "gemini-4-hydrogen",
+    // Optional (omitted when empty)
+    "display_name": "Gemini 4 Hydrogen"
+  },
+  "context": {
+    "used_tokens": 12000,
+    "window_size": 1048576 // null when unknown
+  },
+  "status": "idle", // "idle", "thinking", "streaming", or "tool:<name>"
   "width": 104,
-  "expanded": true,
-  "cost_usd": 0.0425,
-  "output_tokens_per_sec": 64.5,
-  "active_subagents": 1,
-  "reasoning_effort": "high",
+  "glyphs": {
+    "status_separator": " · ",
+    // Optional (omitted when false)
+    "nerd": true
+  },
   "theme": {
     "status_bar": { "fg": "#cdd6f4", "bg": "#313244" },
     "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true }
   },
-  "glyphs": { "nerd": true, "status_separator": " · " },
-  "config": { "style": "pill" }
+  "config": { "style": "pill" },
+  // Optional (omitted when unset, false, or zero)
+  "reasoning_effort": "high",
+  "cost_usd": 0.0425, // omitted when model pricing is unset or no turn cost is estimated
+  "output_tokens_per_sec": 64.5, // omitted until a turn completes with positive output tokens and duration
+  "active_subagents": 1, // omitted when zero
+  "expanded": true // omitted when false
 }
 ```
-
-Optional field rules:
-
-- `model.display_name` is omitted when empty.
-- `context.window_size` is `null` when unknown.
-- `expanded` is omitted when `false`.
-- `cost_usd` is omitted when model pricing is unset or no turn cost has been estimated.
-- `output_tokens_per_sec` is omitted until a turn completes with positive output tokens and duration.
-- `active_subagents` is omitted when zero.
-- `reasoning_effort` is omitted when unset.
 
 ## ANSI SGR Parsing
 
