@@ -796,6 +796,8 @@ impl AgentSpawner {
         Ok(ResolvedModelTarget {
             wire: Arc::clone(&self.wire),
             model: resolved_model.map_or_else(|| self.default_model.clone(), str::to_owned),
+            provider: None,
+            pricing: None,
             display_name: None,
             context_window: self.default_context_window,
             max_output_tokens: self.default_max_output_tokens,
@@ -864,6 +866,8 @@ impl AgentSpawner {
     fn build_agent_config(&self, spec: &SpawnSpec, target: &ResolvedModelTarget) -> AgentConfig {
         let is_fork = matches!(spec.context, SpawnContext::Fork(_));
         let mut config = AgentConfig::new(target.model.clone());
+        config.provider.clone_from(&target.provider);
+        config.pricing = target.pricing;
         config.context_window = target.context_window;
         config.max_output_tokens = target.max_output_tokens;
         config.reasoning_effort = target.reasoning_effort;

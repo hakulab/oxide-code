@@ -4,7 +4,7 @@ mod actions;
 mod statusline;
 mod terminal;
 
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -22,7 +22,6 @@ use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, CancellationToken, RunOptions, SteeringReceiver,
     SteeringSender,
 };
-use ox_core::client::Usage;
 use ox_core::compaction::{
     CompactionError, CompactionOutcome, CompactionTrigger, estimate_text_tokens,
     estimate_tool_spec_tokens,
@@ -33,7 +32,6 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::{PluginClient, PluginCommandOutput, PluginError, PluginHint};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
-use ox_core::state::{ToolEvent, UsageEvent, now_millis};
 use ox_core::subagent::{
     AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun,
     SpawnSpec, TeamEvent,
@@ -462,9 +460,8 @@ struct ActiveTurn {
     stream: Option<AgentEventStream>,
     steering: Option<SteeringSender>,
     cancel: Option<CancellationToken>,
-    tool_starts: HashMap<String, Instant>,
+    active_tool_calls: HashSet<String>,
     model_turn_started_at: Option<Instant>,
-    ttft_ms: Option<i64>,
     peer_steering_injected: usize,
 }
 
@@ -479,15 +476,13 @@ impl ActiveTurn {
     }
 
     fn clear_turn_metrics(&mut self) {
-        self.tool_starts.clear();
+        self.active_tool_calls.clear();
         self.model_turn_started_at = None;
-        self.ttft_ms = None;
         self.peer_steering_injected = 0;
     }
 
     fn reset_model_turn(&mut self) {
         self.model_turn_started_at = Some(Instant::now());
-        self.ttft_ms = None;
     }
 }
 
@@ -1323,30 +1318,13 @@ fn handle_agent_event(
     );
     let mut pending_mail = Vec::new();
     match &event {
-        AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) => {
-            if !text.is_empty() && active_turn.ttft_ms.is_none() {
-                active_turn.ttft_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
-            }
-        }
-
         AgentEvent::ToolCallStart { id, .. } => {
-            active_turn.tool_starts.insert(id.clone(), Instant::now());
+            active_turn.active_tool_calls.insert(id.clone());
         }
 
-        AgentEvent::ToolResult {
-            call_id,
-            name,
-            content,
-            is_error,
-            ..
-        } => {
-            let duration_ms = active_turn
-                .tool_starts
-                .remove(call_id)
-                .map(|started| i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX));
-            let output_bytes = Some(i64::try_from(content.len()).unwrap_or(i64::MAX));
-            record_tool_event(app, name, *is_error, duration_ms, output_bytes);
-            if active_turn.tool_starts.is_empty() {
+        AgentEvent::ToolResult { call_id, .. } => {
+            active_turn.active_tool_calls.remove(call_id);
+            if active_turn.active_tool_calls.is_empty() {
                 active_turn.reset_model_turn();
             }
         }
@@ -1354,7 +1332,6 @@ fn handle_agent_event(
         AgentEvent::TurnUsage(usage) => {
             let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
             app.record_turn_throughput(usage.output_tokens, duration_ms);
-            record_turn_usage(app, *usage, duration_ms, active_turn.ttft_ms.take(), false);
         }
 
         AgentEvent::SteeringInjected { message, .. } => {
@@ -1369,7 +1346,9 @@ fn handle_agent_event(
             active_turn.reset_model_turn();
         }
 
-        AgentEvent::Compacting { .. }
+        AgentEvent::TextDelta(_)
+        | AgentEvent::ThinkingDelta(_)
+        | AgentEvent::Compacting { .. }
         | AgentEvent::Compacted { .. }
         | AgentEvent::CompactionFailed { .. }
         | AgentEvent::CompactionWarning(_) => {}
@@ -1388,14 +1367,6 @@ fn handle_agent_event(
 
         AgentEvent::Error(_) => {
             prune_injected_peer_mail(app, active_turn);
-            let duration_ms = elapsed_model_turn_ms(active_turn.model_turn_started_at, app);
-            record_turn_usage(
-                app,
-                Usage::default(),
-                duration_ms,
-                active_turn.ttft_ms.take(),
-                true,
-            );
             active_turn.clear_turn_metrics();
         }
     }
@@ -1452,65 +1423,6 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
             })
             .flatten(),
     );
-}
-
-fn record_turn_usage(
-    app: &App,
-    usage: Usage,
-    duration_ms: Option<i64>,
-    ttft_ms: Option<i64>,
-    is_error: bool,
-) {
-    let Some(store) = app.state_store() else {
-        return;
-    };
-    let cost_micros = if is_error {
-        None
-    } else {
-        app.model_pricing()
-            .and_then(|pricing| pricing.estimate_cost_micros(&usage))
-    };
-    let event = UsageEvent {
-        ts_ms: now_millis(),
-        session_id: app.session_id().map(str::to_owned),
-        provider: app.provider().unwrap_or("unknown").to_owned(),
-        model: app.model().to_owned(),
-        input_tokens: usage.input_tokens,
-        output_tokens: usage.output_tokens,
-        cache_read_tokens: usage.cache_read_tokens,
-        cache_write_tokens: usage.cache_write_tokens,
-        reasoning_tokens: usage.reasoning_tokens,
-        cost_micros,
-        duration_ms,
-        ttft_ms,
-        is_error,
-    };
-    if let Ok(guard) = store.lock() {
-        _ = guard.record_usage(&event);
-    }
-}
-
-fn record_tool_event(
-    app: &App,
-    tool_name: &str,
-    is_error: bool,
-    duration_ms: Option<i64>,
-    output_bytes: Option<i64>,
-) {
-    let Some(store) = app.state_store() else {
-        return;
-    };
-    let event = ToolEvent {
-        ts_ms: now_millis(),
-        session_id: app.session_id().map(str::to_owned),
-        tool_name: tool_name.to_owned(),
-        is_error,
-        duration_ms,
-        output_bytes,
-    };
-    if let Ok(guard) = store.lock() {
-        _ = guard.record_tool_event(&event);
-    }
 }
 
 async fn next_from_rx<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {

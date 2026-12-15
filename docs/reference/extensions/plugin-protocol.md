@@ -11,7 +11,7 @@ sidebar:
 sequenceDiagram
   participant Host as ox-core Host
   participant Plugin as Plugin Process
-  Host->>Plugin: initialize (version, config, state_db)
+  Host->>Plugin: initialize (version, config)
   Plugin-->>Host: PluginManifest (tools, commands, hooks, ...)
   Host->>Plugin: tool/call, command/invoke, ...
   opt Re-entrant callbacks while request is in flight
@@ -52,7 +52,7 @@ config = { mode = "strict", retries = 3 }
 
 ### `initialize`
 
-Sent immediately after spawning the plugin. The host advertises its preferred `protocol_version`, all `supported_protocol_versions`, and `capabilities` (`cancellation` and the standardized `host_callbacks` methods it handles). The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted), and `state_db_path` is included when the host uses a file-backed SQLite state database. The plugin responds with its `PluginManifest`.
+Sent immediately after spawning the plugin. The host advertises its preferred `protocol_version`, all `supported_protocol_versions`, and `capabilities` (`cancellation` and the standardized `host_callbacks` methods it handles). The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted). The plugin responds with its `PluginManifest`.
 
 Request:
 
@@ -76,9 +76,7 @@ Request:
         "host/send_message"
       ]
     },
-    "config": { "mode": "strict" }, // defaults to {}
-    // Optional (omitted when unset)
-    "state_db_path": "/home/user/.local/state/ox/state.db" // present for file-backed SQLite state DB
+    "config": { "mode": "strict" } // defaults to {}
   }
 }
 ```

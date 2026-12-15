@@ -61,10 +61,9 @@ pub(crate) struct PluginChannels {
     pub(crate) task_event: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
 }
 
-pub(crate) struct AssembleAgentInputs<'a> {
+pub(crate) struct AssembleAgentInputs {
     pub(crate) agent_cfg: AgentConfig,
     pub(crate) skills: Arc<SkillRegistry>,
-    pub(crate) state_db_path: Option<&'a Path>,
     pub(crate) channels: PluginChannels,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
@@ -76,7 +75,6 @@ pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) old_clients: &'a [Arc<PluginClient>],
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
     pub(crate) skills: &'a Arc<SkillRegistry>,
-    pub(crate) state_db_path: Option<&'a Path>,
     pub(crate) explicit_system: Option<&'a str>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
@@ -119,11 +117,7 @@ impl WorkspaceRuntime {
         })
     }
 
-    pub(crate) async fn start_plugins(
-        &self,
-        state_db_path: Option<&Path>,
-        channels: PluginChannels,
-    ) -> Result<WorkspacePlugins> {
+    pub(crate) async fn start_plugins(&self, channels: PluginChannels) -> Result<WorkspacePlugins> {
         let model_resolver = self
             .runtime
             .build_model_resolver(Arc::clone(&self.wire), self.runtime.model.reasoning_effort);
@@ -131,7 +125,6 @@ impl WorkspaceRuntime {
             workdir: &self.workdir,
             plugins: &self.runtime.extensions.plugins,
             hooks: self.runtime.extensions.hooks.clone(),
-            state_db_path,
             wire: &self.wire,
             wire_model: &self.runtime.model.wire_model,
             model_resolver: Some(model_resolver),
@@ -159,11 +152,9 @@ impl WorkspaceRuntime {
 
     pub(crate) async fn assemble_agent(
         &self,
-        inputs: AssembleAgentInputs<'_>,
+        inputs: AssembleAgentInputs,
     ) -> Result<AssembledAgent> {
-        let plugins = self
-            .start_plugins(inputs.state_db_path, inputs.channels)
-            .await?;
+        let plugins = self.start_plugins(inputs.channels).await?;
         if let Some(handler) = &inputs.permission_handler {
             plugins
                 .host_callback
@@ -243,7 +234,6 @@ impl WorkspaceRuntime {
         let (clients, failed) = spawn_plugins_best_effort(
             &self.runtime.extensions.plugins,
             Arc::clone(inputs.host_callback),
-            inputs.state_db_path,
             inputs.lifecycle_tx.as_ref(),
         )
         .await;

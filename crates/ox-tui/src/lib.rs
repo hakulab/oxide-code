@@ -24,8 +24,9 @@ pub use clipboard::{
     read_clipboard, read_local_clipboard,
 };
 pub use hints::{
-    ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintTrigger, PLUGIN_HINT_MAX_CHARS,
-    PLUGIN_HINT_MAX_PRIORITY, STATE_KV_HINTS_KEY, sanitize_plugin_hint_text,
+    ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintStore, HintTrigger,
+    PLUGIN_HINT_MAX_CHARS, PLUGIN_HINT_MAX_PRIORITY, TUI_HINTS_FILENAME, default_hint_store_path,
+    sanitize_plugin_hint_text,
 };
 pub use input::command::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PluginCmd,

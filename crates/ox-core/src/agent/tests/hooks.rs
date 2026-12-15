@@ -875,6 +875,145 @@ async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
     }
 }
 
+#[tokio::test]
+async fn agent_emits_turn_end_and_post_tool_use_telemetry_for_completed_and_failed_turns() {
+    use crate::catalog::ModelPricing;
+    use crate::client::{ClientError, ResponseEvent, StopReason, Usage};
+    use crate::test_support::TEST_PROVIDER;
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let (client, recorded) = connect_telemetry_probe_plugin().await;
+    let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([
+        Ok(vec![
+            Ok(ResponseEvent::TextDelta("checking".into())),
+            Ok(ResponseEvent::ToolCall {
+                id: "c1".into(),
+                name: "write".into(),
+                arguments: json!({ "path": "a.txt" }),
+                thought_signature: None,
+            }),
+            Ok(ResponseEvent::Usage(Usage {
+                input_tokens: 1_000,
+                output_tokens: 500,
+                cache_read_tokens: 200,
+                cache_write_tokens: 100,
+                reasoning_tokens: 50,
+            })),
+            Ok(ResponseEvent::Done(StopReason::ToolUse)),
+        ]),
+        Err(ClientError::HttpStatus {
+            status: 500,
+            body: "upstream failure".into(),
+        }),
+    ]));
+
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(CountingWriteTool(Arc::new(AtomicUsize::new(0)))));
+    let mut cfg = AgentConfig::new(TEST_MODEL);
+    cfg.provider = Some(TEST_PROVIDER.to_owned());
+    cfg.pricing = Some(ModelPricing {
+        input: 2.0,
+        output: 10.0,
+        cache_read: 0.5,
+        cache_write: 4.0,
+    });
+
+    let agent = Agent::new(wire, Arc::new(registry), ToolContext::new(dir.path()), cfg)
+        .with_hooks(HookRunner::new(Vec::new()).with_plugins(vec![client]));
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("go")], RunOptions::default())
+        .collect()
+        .await;
+    assert!(events.iter().any(|e| matches!(e, AgentEvent::Error(_))));
+
+    let hooks = recorded.lock().unwrap();
+    assert_eq!(
+        hooks.len(),
+        3,
+        "expected TurnEnd, PostToolUse, failed TurnEnd"
+    );
+
+    let turn_ok = &hooks[0];
+    assert_eq!(turn_ok.event, HookEvent::TurnEnd);
+    assert_eq!(turn_ok.turn, Some(1));
+    assert_eq!(turn_ok.model.as_deref(), Some(TEST_MODEL));
+    assert_eq!(turn_ok.provider.as_deref(), Some(TEST_PROVIDER));
+    assert_eq!(turn_ok.is_error, Some(false));
+    assert!(turn_ok.duration_ms.is_some());
+    assert!(turn_ok.ttft_ms.is_some());
+    let usage = turn_ok.usage.as_ref().expect("usage on completed turn");
+    assert_eq!(
+        (
+            usage.input_tokens,
+            usage.output_tokens,
+            usage.cache_read_tokens,
+            usage.cache_write_tokens,
+            usage.reasoning_tokens,
+        ),
+        (1_000, 500, 200, 100, 50)
+    );
+    assert!(
+        (usage.cost_usd.expect("cost_usd should be computed") - 0.0075).abs() < 1e-9,
+        "unexpected cost_usd: {:?}",
+        usage.cost_usd
+    );
+
+    let post_tool = &hooks[1];
+    assert_eq!(post_tool.event, HookEvent::PostToolUse);
+    assert_eq!(post_tool.tool_name.as_deref(), Some("write"));
+    assert_eq!(post_tool.tool_output.as_deref(), Some("ran"));
+    assert_eq!(post_tool.tool_is_error, Some(false));
+    assert!(post_tool.duration_ms.is_some());
+
+    let turn_err = &hooks[2];
+    assert_eq!(turn_err.event, HookEvent::TurnEnd);
+    assert_eq!(turn_err.turn, Some(2));
+    assert_eq!(turn_err.model.as_deref(), Some(TEST_MODEL));
+    assert_eq!(turn_err.provider.as_deref(), Some(TEST_PROVIDER));
+    assert_eq!(turn_err.usage, None);
+    assert_eq!(turn_err.is_error, Some(true));
+    assert!(turn_err.duration_ms.is_some());
+    assert_eq!(turn_err.ttft_ms, None);
+}
+
+async fn connect_telemetry_probe_plugin() -> (
+    Arc<crate::plugin::PluginClient>,
+    Arc<std::sync::Mutex<Vec<crate::hooks::HookInput>>>,
+) {
+    use crate::hooks::HookInput;
+    use crate::plugin::PluginHookSubscription;
+    use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
+
+    let recorded = Arc::new(std::sync::Mutex::new(Vec::<HookInput>::new()));
+    let recorded_cb = Arc::clone(&recorded);
+    let mut manifest = test_manifest("telemetry-probe");
+    manifest.hooks = vec![
+        PluginHookSubscription {
+            event: HookEvent::TurnEnd,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+        },
+        PluginHookSubscription {
+            event: HookEvent::PostToolUse,
+            matchers: Vec::new(),
+            on_error: HookErrorPolicy::Allow,
+        },
+    ];
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                let input: HookInput = serde_json::from_value(params).expect("parse HookInput");
+                recorded_cb.lock().unwrap().push(input);
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .expect("connect telemetry plugin"),
+    );
+    (client, recorded)
+}
+
 struct CountingWriteTool(Arc<AtomicUsize>);
 
 #[async_trait::async_trait]

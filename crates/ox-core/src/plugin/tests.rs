@@ -421,10 +421,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
             assert_eq!(params["name"], json!("srv:review"));
             assert_eq!(params["args"], json!("42"));
             assert_eq!(params["context"]["model"], json!(TEST_MODEL));
-            assert_eq!(
-                params["context"]["state_db_path"],
-                json!("/tmp/ox-state.db")
-            );
+            assert_eq!(params["context"]["session_id"], json!("session-1"));
             seen_trusted_ref
                 .lock()
                 .unwrap()
@@ -446,7 +443,6 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
     assert!(cmds[0].arguments[0].required);
 
     let ctx = PluginCommandContext {
-        state_db_path: Some(PathBuf::from("/tmp/ox-state.db")),
         session_id: Some("session-1".into()),
         cwd: None,
         model: Some(TEST_MODEL.into()),
@@ -888,7 +884,7 @@ async fn spawn_rejects_invalid_command() {
             env: BTreeMap::new(),
             config: Value::Null,
         };
-        let err = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        let err = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect_err(label);
         assert!(predicate(&err), "case `{label}` got unexpected {err:?}");
@@ -1539,7 +1535,7 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
         .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
         .await
         .expect("initial spawn")
         .with_restart_backoffs([
@@ -1592,7 +1588,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -1736,7 +1732,7 @@ async fn concurrent_callers_share_single_restart_attempt() {
         .build();
 
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect("initial spawn")
             .with_restart_backoffs([
@@ -1767,7 +1763,7 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -1857,7 +1853,7 @@ async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
-        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
             .await
             .expect("initial spawn")
             .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
@@ -1955,7 +1951,7 @@ async fn shutdown_prevents_subsequent_restart() {
         .crash_first_tool()
         .build();
 
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback))
         .await
         .expect("initial spawn")
         .with_restart_backoffs([Duration::ZERO; MAX_PLUGIN_RESTART_ATTEMPTS]);

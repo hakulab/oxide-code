@@ -1,8 +1,18 @@
 //! Session and turn lifecycle hook helpers for [`Agent`](super::Agent).
 
 use super::{AgentConfig, AgentEvent, RunContext, append_system_context};
-use crate::hooks::{HookInput, HookOutcome};
+use crate::hooks::{HookInput, HookOutcome, HookUsage};
 use crate::message::{ContentBlock, Message, Role};
+
+pub(super) struct TurnEndTelemetry<'a> {
+    pub(super) turn: usize,
+    pub(super) model: &'a str,
+    pub(super) provider: Option<&'a str>,
+    pub(super) usage: Option<HookUsage>,
+    pub(super) duration_ms: u64,
+    pub(super) ttft_ms: Option<u64>,
+    pub(super) is_error: bool,
+}
 
 pub(super) struct SessionStartOutcome {
     pub(super) proceed: bool,
@@ -84,15 +94,21 @@ pub(super) async fn run_session_start_hooks(
     }
 }
 
-pub(super) async fn run_turn_end_hook(ctx: &RunContext, turn: usize) {
+pub(super) async fn run_turn_end_hook(ctx: &RunContext, telemetry: TurnEndTelemetry<'_>) {
     if !ctx.runtime.hooks.is_empty() {
         _ = ctx
             .runtime
             .hooks
             .run(
-                &HookInput::turn_end(&ctx.runtime.tool_ctx.cwd, turn)
+                &HookInput::turn_end(&ctx.runtime.tool_ctx.cwd, telemetry.turn)
                     .with_trusted(ctx.runtime.tool_ctx.trusted)
-                    .with_session_id(ctx.session_id()),
+                    .with_session_id(ctx.session_id())
+                    .with_model(telemetry.model)
+                    .with_provider(telemetry.provider.map(str::to_owned))
+                    .with_usage(telemetry.usage)
+                    .with_duration_ms(telemetry.duration_ms)
+                    .with_ttft_ms(telemetry.ttft_ms)
+                    .with_is_error(telemetry.is_error),
             )
             .await;
     }

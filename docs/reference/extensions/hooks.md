@@ -39,7 +39,7 @@ on_error = "block"
 | `PostToolUse`              | After a tool call finishes executing                                                                             | No       | Appended to tool result                                         |
 | `PreCompact`               | Before conversation compaction runs                                                                              | No       | Returned as compaction guidance                                 |
 | `SubagentStop`             | When a spawned subagent finishes executing                                                                       | No       | Ignored                                                         |
-| `TurnEnd`                  | After each model turn completes                                                                                  | No       | Ignored                                                         |
+| `TurnEnd`                  | After each model turn finishes (normal or error)                                                                 | No       | Ignored                                                         |
 | `Stop`                     | When the agent loop prepares to finish                                                                           | Yes      | Block reason injected as user message (up to `max_stop_blocks`) |
 | `PromptWait`[^prompt-wait] | When the interactive TUI transitions to idle (`idle_prompt`) or opens a permission dialog (`permission_confirm`) | No       | Ignored                                                         |
 | `SessionEnd`               | When a session run exits (normal or error)                                                                       | No       | Ignored                                                         |
@@ -110,6 +110,11 @@ Optional and event-specific fields are omitted when absent:
 - **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
 - **`turn`**: 1-based turn counter on `TurnEnd`.
+- **`model`** and **`provider`**: Active wire model identifier and optional provider name on `TurnEnd`.
+- **`usage`**: Token usage and optional cost summary (`input_tokens`, `output_tokens`, `cache_read_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd`) on completed `TurnEnd` events.
+- **`duration_ms`**: Elapsed wall-clock duration in milliseconds on `TurnEnd` and `PostToolUse`.
+- **`ttft_ms`**: Elapsed time to first streamed text or reasoning token in milliseconds on `TurnEnd`.
+- **`is_error`**: Whether the model turn ended in an error on `TurnEnd`.
 - **`last_assistant_message`**: Latest assistant text blocks joined with `"\n"` on `PostToolUse`, `Stop`, and `SubagentStop` (omitted when empty).
 - **`stop_block_count`**: Number of prior `Stop` hook blocks in the current run (starting at `0`) on `Stop`.
 - **`wait_kind`**: Interactive wait kind on `PromptWait` (`"idle_prompt"` or `"permission_confirm"`).

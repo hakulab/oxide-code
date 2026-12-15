@@ -17,9 +17,9 @@ use ox_core::plugin::{NoopHostCallback, PluginClient, PluginConfig};
 use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
-use ox_core::sqlite::SqliteInspection;
-use ox_core::state::{StateStore, default_state_db_path};
+use ox_core::sqlite::{SqliteInspection, inspect_sqlite};
 use ox_core::trust::TrustDecision;
+use ox_sys::xdg;
 use serde::Serialize;
 
 use crate::logging;
@@ -56,9 +56,9 @@ pub(crate) struct DoctorArgs {
     /// Override the SQLite session database path.
     #[arg(long)]
     pub(crate) session_db: Option<PathBuf>,
-    /// Override the SQLite state database path.
+    /// Override the SQLite stats database path.
     #[arg(long)]
-    pub(crate) state_db: Option<PathBuf>,
+    pub(crate) stats_db: Option<PathBuf>,
     /// Emit the diagnostic report as pretty-printed JSON.
     #[arg(long)]
     pub(crate) json: bool,
@@ -187,7 +187,7 @@ async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     ));
 
     checks.push(check_session_storage(args.session_db.clone()));
-    checks.push(check_state_storage(args.state_db.clone()));
+    checks.push(check_stats_storage(args.stats_db.clone()));
 
     checks.push(check_tls_proxy(loaded_config.as_ref()));
 
@@ -568,7 +568,7 @@ async fn check_plugins(plugins: &[PluginConfig]) -> (Vec<DiagnosticCheck>, usize
             continue;
         }
 
-        match PluginClient::spawn(cfg, callback.clone(), None).await {
+        match PluginClient::spawn(cfg, callback.clone()).await {
             Ok(client) => {
                 let manifest = client.manifest();
                 let tool_count = manifest.tools.len();
@@ -716,18 +716,29 @@ fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
     storage_check_from_inspection("storage:sessions.db", &inspection)
 }
 
-fn check_state_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
-    let Some(path) = override_path.or_else(default_state_db_path) else {
+fn check_stats_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
+    let Some(path) = override_path
+        .or_else(|| {
+            env::var_os("OX_STATS_DB")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+        })
+        .or_else(default_stats_db_path)
+    else {
         return DiagnosticCheck {
-            name: "storage:state.db".to_owned(),
+            name: "storage:stats.db".to_owned(),
             status: CheckStatus::Warn,
-            summary: "could not resolve state.db path".to_owned(),
+            summary: "could not resolve stats.db path".to_owned(),
             details: vec!["neither XDG_STATE_HOME nor HOME is set".to_owned()],
         };
     };
 
-    let inspection = StateStore::inspect(&path);
-    storage_check_from_inspection("storage:state.db", &inspection)
+    let inspection = inspect_sqlite(&path, 1);
+    storage_check_from_inspection("storage:stats.db", &inspection)
+}
+
+fn default_stats_db_path() -> Option<PathBuf> {
+    xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
 }
 
 fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
@@ -939,8 +950,8 @@ mod tests {
     use indoc::{formatdoc, indoc};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::sqlite::SqliteInspection;
-    use ox_core::state::StateStore;
     use ox_core::test_support::TEST_MODEL;
+    use ox_plugin_stats::StatsStore;
     use tempfile::TempDir;
 
     use super::{
@@ -989,9 +1000,9 @@ mod tests {
         let key_file = dir.path().join("api.key");
         std::fs::write(&key_file, "super-secret-token-value\n").expect("write key file");
 
-        let state_db = dir.path().join("state.db");
+        let stats_db = dir.path().join("stats.db");
         let session_db = dir.path().join("missing-sessions.db");
-        let _store = StateStore::open(&state_db).expect("open state store");
+        let _store = StatsStore::open(&stats_db).expect("open stats store");
 
         let shutdown_marker = dir.path().join("doctor-shutdown");
         let config_path = dir.path().join("config.toml");
@@ -1026,7 +1037,7 @@ mod tests {
             cwd: Some(workdir.clone()),
             trust: true,
             session_db: Some(session_db.clone()),
-            state_db: Some(state_db.clone()),
+            stats_db: Some(stats_db.clone()),
             json: false,
         };
 
@@ -1041,7 +1052,7 @@ mod tests {
         assert!(human.contains("[PASS] plugin:demo:"));
         assert!(human.contains("[PASS] hooks:"));
         assert!(human.contains("[PASS] storage:sessions.db: not yet created"));
-        assert!(human.contains("[PASS] storage:state.db: ok"));
+        assert!(human.contains("[PASS] storage:stats.db: ok"));
         assert!(!human.contains("super-secret-token-value"));
         assert!(
             !session_db.exists(),
@@ -1059,7 +1070,7 @@ mod tests {
                 cwd: Some(workdir),
                 trust: true,
                 session_db: Some(session_db),
-                state_db: Some(state_db),
+                stats_db: Some(stats_db),
                 json: true,
             },
             &mut json_out,
@@ -1101,13 +1112,13 @@ mod tests {
         .expect("write config");
 
         let session_db = dir.path().join("sessions.db");
-        let state_db = dir.path().join("state.db");
+        let stats_db = dir.path().join("stats.db");
         let report = collect_report(&DoctorArgs {
             config: Some(config_path.clone()),
             cwd: Some(workdir.clone()),
             trust: false,
             session_db: Some(session_db.clone()),
-            state_db: Some(state_db.clone()),
+            stats_db: Some(stats_db.clone()),
             json: false,
         })
         .await
@@ -1124,8 +1135,8 @@ mod tests {
             "doctor must not create missing sessions.db"
         );
         assert!(
-            !state_db.exists(),
-            "doctor must not create missing state.db"
+            !stats_db.exists(),
+            "doctor must not create missing stats.db"
         );
 
         let mut out = Vec::new();
@@ -1135,7 +1146,7 @@ mod tests {
                 cwd: Some(workdir),
                 trust: false,
                 session_db: Some(session_db),
-                state_db: Some(state_db),
+                stats_db: Some(stats_db),
                 json: false,
             },
             &mut out,
@@ -1177,13 +1188,13 @@ mod tests {
         .expect("write config");
 
         let session_db = dir.path().join("missing-sessions.db");
-        let state_db = dir.path().join("missing-state.db");
+        let stats_db = dir.path().join("missing-stats.db");
         let report = collect_report(&DoctorArgs {
             config: Some(config_path.clone()),
             cwd: Some(workdir.clone()),
             trust: false,
             session_db: Some(session_db.clone()),
-            state_db: Some(state_db.clone()),
+            stats_db: Some(stats_db.clone()),
             json: false,
         })
         .await
@@ -1208,8 +1219,8 @@ mod tests {
             "doctor must not create missing sessions.db"
         );
         assert!(
-            !state_db.exists(),
-            "doctor must not create missing state.db"
+            !stats_db.exists(),
+            "doctor must not create missing stats.db"
         );
 
         let mut out = Vec::new();
@@ -1219,7 +1230,7 @@ mod tests {
                 cwd: Some(workdir),
                 trust: false,
                 session_db: Some(session_db),
-                state_db: Some(state_db),
+                stats_db: Some(stats_db),
                 json: false,
             },
             &mut out,
@@ -1351,7 +1362,7 @@ mod tests {
             error: None,
         };
         assert_eq!(
-            storage_check_from_inspection("storage:state.db", &missing).status,
+            storage_check_from_inspection("storage:stats.db", &missing).status,
             CheckStatus::Pass
         );
 
@@ -1363,7 +1374,7 @@ mod tests {
             integrity_ok: true,
             ..missing.clone()
         };
-        let ok_check = storage_check_from_inspection("storage:state.db", &ok);
+        let ok_check = storage_check_from_inspection("storage:stats.db", &ok);
         assert_eq!(ok_check.status, CheckStatus::Pass);
         assert!(ok_check.summary.contains("v1"));
 
@@ -1372,7 +1383,7 @@ mod tests {
             ..ok.clone()
         };
         assert_eq!(
-            storage_check_from_inspection("storage:state.db", &future).status,
+            storage_check_from_inspection("storage:stats.db", &future).status,
             CheckStatus::Fail
         );
 
@@ -1382,7 +1393,7 @@ mod tests {
             ..ok
         };
         assert_eq!(
-            storage_check_from_inspection("storage:state.db", &corrupt).status,
+            storage_check_from_inspection("storage:stats.db", &corrupt).status,
             CheckStatus::Fail
         );
     }

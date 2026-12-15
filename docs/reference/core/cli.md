@@ -76,7 +76,7 @@ Sends a single prompt directly to the configured provider without tools and stre
 
 ### `ox doctor`
 
-Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `state.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
+Runs offline, read-only diagnostics across configuration, model catalogs, instruction files, skills, prompt overrides, plugins, command hooks, SQLite databases (`sessions.db` and `stats.db`), and TLS / proxy settings. Exits with a non-zero status when any check fails.
 
 | Flag                    | Description                                                         |
 | ----------------------- | ------------------------------------------------------------------- |
@@ -84,7 +84,7 @@ Runs offline, read-only diagnostics across configuration, model catalogs, instru
 | `-C`, `--cwd <path>`    | Working directory to inspect (defaults to current)                  |
 | `--trust`               | Trust the working directory when inspecting project-local resources |
 | `--session-db <path>`   | Override the SQLite session database path                           |
-| `--state-db <path>`     | Override the SQLite state database path                             |
+| `--stats-db <path>`     | Override the SQLite stats database path                             |
 | `--json`                | Emit the diagnostic report as pretty-printed JSON                   |
 
 ### `ox sessions`

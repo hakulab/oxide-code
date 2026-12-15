@@ -1,15 +1,85 @@
 //! Contextual, rate-limited hint engine for the TUI.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use ox_core::plugin::PluginHint;
-use ox_core::state::StateStore;
+use ox_sys::{fs as ox_fs, xdg};
 use serde::{Deserialize, Serialize};
 
 use crate::style::config::TuiHintsConfig;
 
-/// Key used to persist hint display and dismissal records in [`StateStore`] `state_kv`.
-pub const STATE_KV_HINTS_KEY: &str = "tui.hints";
+/// Filename used to persist TUI hint display and dismissal records under `$XDG_STATE_HOME/ox/`.
+pub const TUI_HINTS_FILENAME: &str = "tui-hints.json";
+
+/// Returns the default TUI hints persistence path (`$XDG_STATE_HOME/ox/tui-hints.json`).
+#[must_use]
+pub fn default_hint_store_path() -> Option<PathBuf> {
+    xdg::state_home().map(|dir| dir.join("ox").join(TUI_HINTS_FILENAME))
+}
+
+/// JSON-backed store for persisted TUI hint display and dismissal records.
+#[derive(Debug, Default)]
+pub struct HintStore {
+    path: Option<PathBuf>,
+    in_memory: BTreeMap<String, HintRecord>,
+}
+
+impl HintStore {
+    /// Opens a file-backed [`HintStore`] at `$XDG_STATE_HOME/ox/tui-hints.json`.
+    #[must_use]
+    pub fn open_default() -> Option<Self> {
+        default_hint_store_path().map(Self::open)
+    }
+
+    /// Opens a file-backed [`HintStore`] at `path`, creating the file lazily on first write.
+    #[must_use]
+    pub fn open(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: Some(path.into()),
+            in_memory: BTreeMap::new(),
+        }
+    }
+
+    /// Creates an ephemeral in-memory [`HintStore`] for tests and non-persisted runs.
+    #[must_use]
+    pub const fn in_memory() -> Self {
+        Self {
+            path: None,
+            in_memory: BTreeMap::new(),
+        }
+    }
+
+    /// Loads persisted hint records, returning an empty map when the file is absent or unreadable.
+    #[must_use]
+    pub fn load(&self) -> BTreeMap<String, HintRecord> {
+        let Some(path) = &self.path else {
+            return self.in_memory.clone();
+        };
+        ox_fs::read_optional(path)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Updates persisted hint records by applying `update` to the current map and saving the
+    /// result.
+    pub fn update<F>(&mut self, update: F)
+    where
+        F: FnOnce(&mut BTreeMap<String, HintRecord>),
+    {
+        let mut map = self.load();
+        update(&mut map);
+        if let Some(path) = &self.path {
+            if let Ok(bytes) = serde_json::to_vec_pretty(&map) {
+                _ = ox_fs::atomic_write_private(path, &bytes);
+            }
+        } else {
+            self.in_memory = map;
+        }
+    }
+}
 
 /// Maximum character length allowed for a sanitized plugin hint.
 pub const PLUGIN_HINT_MAX_CHARS: usize = 120;
@@ -216,10 +286,10 @@ impl HintEngine {
         self.active.as_ref()
     }
 
-    /// Loads persisted hint records from [`StateStore`] `state_kv`.
-    pub fn load_from_store(&mut self, store: &StateStore) {
-        if let Ok(Some(records)) = store.get_kv::<BTreeMap<String, HintRecord>>(STATE_KV_HINTS_KEY)
-        {
+    /// Loads persisted hint records from `store`.
+    pub fn load_from_store(&mut self, store: &HintStore) {
+        let records = store.load();
+        if !records.is_empty() {
             self.last_any_shown_ms = records
                 .values()
                 .map(|r| r.last_shown_ms)
@@ -287,7 +357,7 @@ impl HintEngine {
     pub fn evaluate(
         &mut self,
         ctx: &HintContext,
-        store: Option<&StateStore>,
+        store: Option<&mut HintStore>,
     ) -> Option<&ActiveHint> {
         if !self.config.enabled {
             self.active = None;
@@ -309,16 +379,11 @@ impl HintEngine {
         if let Some(store) = store {
             let hint_id = selected.id.clone();
             let now_ms = ctx.now_ms;
-            _ = store.update_kv::<BTreeMap<String, HintRecord>, _>(
-                STATE_KV_HINTS_KEY,
-                |existing| {
-                    let mut map = existing.unwrap_or_default();
-                    let entry = map.entry(hint_id).or_default();
-                    entry.shown_count = entry.shown_count.saturating_add(1);
-                    entry.last_shown_ms = now_ms;
-                    map
-                },
-            );
+            store.update(|map| {
+                let entry = map.entry(hint_id).or_default();
+                entry.shown_count = entry.shown_count.saturating_add(1);
+                entry.last_shown_ms = now_ms;
+            });
         }
 
         self.active = Some(ActiveHint {
@@ -329,7 +394,7 @@ impl HintEngine {
     }
 
     /// Dismisses the currently active hint and persists the dismissal when `store` is provided.
-    pub fn dismiss_active(&mut self, store: Option<&StateStore>) -> bool {
+    pub fn dismiss_active(&mut self, store: Option<&mut HintStore>) -> bool {
         let Some(active) = self.active.take() else {
             return false;
         };
@@ -339,14 +404,9 @@ impl HintEngine {
 
         if let Some(store) = store {
             let id = active.id;
-            _ = store.update_kv::<BTreeMap<String, HintRecord>, _>(
-                STATE_KV_HINTS_KEY,
-                |existing| {
-                    let mut map = existing.unwrap_or_default();
-                    map.entry(id).or_default().dismissed = true;
-                    map
-                },
-            );
+            store.update(|map| {
+                map.entry(id).or_default().dismissed = true;
+            });
         }
 
         true

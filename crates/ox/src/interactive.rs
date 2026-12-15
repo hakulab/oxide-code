@@ -12,12 +12,12 @@ use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
-use ox_core::state::StateStore;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
-    App, Keymap, PluginReloadOutcome, PluginReloader, StatusLineConfig, Theme, TuiConfig,
-    load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
+    App, HintStore, Keymap, PluginReloadOutcome, PluginReloader, StatusLineConfig, Theme,
+    TuiConfig, load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table,
+    resolve_tui_config,
 };
 
 use crate::runtime::{
@@ -34,10 +34,7 @@ use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
-    let state_db_path = ox_core::state::default_state_db_path();
-    let plugins = ws
-        .start_plugins(state_db_path.as_deref(), PluginChannels::default())
-        .await?;
+    let plugins = ws.start_plugins(PluginChannels::default()).await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
     let factory = AcpSessionFactory {
@@ -181,8 +178,7 @@ async fn build_chat_agent(
         ws.runtime.extensions.user_skills_dir.as_deref(),
         &ws.runtime.extensions.package_skill_dirs,
     );
-    let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
-    let state_db_path = state_store_db_path(state_store.as_ref());
+    let hint_store = HintStore::open_default();
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
     let explicit_system = chat.workspace.provider.system;
@@ -201,7 +197,6 @@ async fn build_chat_agent(
         .assemble_agent(AssembleAgentInputs {
             agent_cfg,
             skills: Arc::clone(&skills),
-            state_db_path: state_db_path.as_deref(),
             channels: PluginChannels {
                 hint: Some(hint_tx),
                 lifecycle: Some(lifecycle_tx.clone()),
@@ -222,7 +217,7 @@ async fn build_chat_agent(
         lifecycle_rx,
         assembled.team.as_ref().map(|_| team_event_rx),
         &skills,
-        state_store,
+        hint_store,
     )
     .and_then(|app| {
         let mut app = app
@@ -265,7 +260,6 @@ async fn build_chat_agent(
         ws: Arc::new(ws),
         host_callback: assembled.host_callback,
         skills,
-        state_db_path,
         explicit_system,
         permission_handler: Some(permission_handler),
         mailbox: Some(mailbox),
@@ -294,29 +288,6 @@ fn open_optional_session_store(
         .map(|store| store.map(|store| Arc::new(Mutex::new(store))))
 }
 
-fn open_state_store_gracefully() -> Option<StateStore> {
-    match StateStore::open_default() {
-        Ok(store) => Some(store),
-        Err(err) => {
-            tracing::warn!(
-                error = %err,
-                "failed to open state store, falling back to in-memory usage tracking"
-            );
-            StateStore::open_in_memory().ok()
-        }
-    }
-}
-
-fn state_store_db_path(store: Option<&Arc<Mutex<StateStore>>>) -> Option<PathBuf> {
-    store.and_then(|store| {
-        store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .path()
-            .map(PathBuf::from)
-    })
-}
-
 fn build_chat_app(
     ws: &mut WorkspaceRuntime,
     plugins: Vec<Arc<PluginClient>>,
@@ -324,7 +295,7 @@ fn build_chat_app(
     lifecycle_rx: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
     team_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<TeamEvent>>,
     skills: &Arc<SkillRegistry>,
-    state_store: Option<Arc<Mutex<StateStore>>>,
+    hint_store: Option<HintStore>,
 ) -> Result<App> {
     let parsed_tui = parse_tui_config(std::mem::take(&mut ws.runtime.tui))?;
     let model = &ws.runtime.model;
@@ -342,7 +313,7 @@ fn build_chat_app(
             .with_plugin_lifecycle_receiver(lifecycle_rx)
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
-        state_store,
+        hint_store,
         model,
     );
     if let Some(rx) = team_event_rx {
@@ -418,11 +389,11 @@ fn resolve_tui_preset(preset: Option<&str>) -> Result<Option<toml::Table>> {
 
 fn apply_optional_app_metadata(
     mut app: App,
-    state_store: Option<Arc<Mutex<StateStore>>>,
+    hint_store: Option<HintStore>,
     model: &ModelRuntime,
 ) -> App {
-    if let Some(state_store) = state_store {
-        app = app.with_state_store(state_store);
+    if let Some(hint_store) = hint_store {
+        app = app.with_hint_store(hint_store);
     }
     if let Some(name) = model.display_name.clone() {
         app = app.with_model_display_name(name);
@@ -473,7 +444,6 @@ struct WorkspacePluginReloader {
     ws: Arc<WorkspaceRuntime>,
     host_callback: Arc<WorkspaceHostCallback>,
     skills: Arc<SkillRegistry>,
-    state_db_path: Option<PathBuf>,
     explicit_system: Option<String>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
@@ -501,7 +471,6 @@ impl PluginReloader for WorkspacePluginReloader {
                     old_clients: &old_plugins,
                     host_callback: &self.host_callback,
                     skills: &self.skills,
-                    state_db_path: self.state_db_path.as_deref(),
                     explicit_system: self.explicit_system.as_deref(),
                     permission_handler: self.permission_handler.clone(),
                     mailbox: self.mailbox.clone(),

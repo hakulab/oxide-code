@@ -270,7 +270,7 @@ async fn run_conformance_suite(
     let callback: Arc<dyn HostCallback> = Arc::new(ConformanceHostCallback);
 
     let init_start = Instant::now();
-    let client = match PluginClient::spawn(plugin_cfg, callback, None).await {
+    let client = match PluginClient::spawn(plugin_cfg, callback).await {
         Ok(client) => {
             let manifest = client.manifest();
             let negotiated = client.negotiated_protocol();

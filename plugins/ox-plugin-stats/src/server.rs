@@ -4,24 +4,31 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{DispatchAction, Response, RpcError, parse_optional_params, serve_ndjson};
+use ox_protocol::plugin::{HookEvent, HookInput};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::db::{StatsRange, now_millis, query_stats_report, resolve_db_path};
+use crate::db::{
+    StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis, query_stats_report, resolve_db_path,
+};
 use crate::report::format_usage_markdown;
 use crate::view::{RenderContext, SessionContextSnapshot, build_stats_view};
 
 const PLUGIN_NAME: &str = "ox-plugin-stats";
 
 #[derive(Debug, Default, Deserialize)]
+struct PluginConfig {
+    db_path: Option<PathBuf>,
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct InitializeParams {
-    state_db_path: Option<PathBuf>,
+    config: Option<PluginConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct CommandContext {
-    state_db_path: Option<PathBuf>,
     session_context: Option<SessionContextSnapshot>,
     render: Option<Value>,
 }
@@ -47,7 +54,8 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut init_db_path: Option<PathBuf> = None;
+    let mut config_db_path: Option<PathBuf> = None;
+    let mut store: Option<StatsStore> = None;
 
     serve_ndjson(reader, writer, async move |_lines, _writer, req| {
         let id = req.id.expect("serve_ndjson filters notifications");
@@ -56,7 +64,8 @@ where
         match req.method.as_str() {
             "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
                 Ok(parsed) => {
-                    init_db_path = parsed.state_db_path;
+                    config_db_path = parsed.config.and_then(|cfg| cfg.db_path);
+                    store = None;
                     DispatchAction::Reply(Response::ok(id, plugin_manifest_json()))
                 }
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
@@ -67,10 +76,17 @@ where
                 json!({ "commands": [stats_command_json()] }),
             )),
 
-            "command/invoke" => match handle_command_invoke(params, init_db_path.as_deref()) {
+            "command/invoke" => match handle_command_invoke(params, config_db_path.as_deref()) {
                 Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
+
+            "hook/invoke" => {
+                match handle_hook_invoke(params, config_db_path.as_deref(), &mut store) {
+                    Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                }
+            }
 
             "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
 
@@ -87,6 +103,10 @@ fn plugin_manifest_json() -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "tools": [],
         "commands": [stats_command_json()],
+        "hooks": [
+            { "event": "TurnEnd" },
+            { "event": "PostToolUse" }
+        ],
         "hints": [
             {
                 "id": "stats_command",
@@ -113,7 +133,7 @@ fn stats_command_json() -> Value {
 
 fn handle_command_invoke(
     params: Value,
-    init_db_path: Option<&Path>,
+    config_db_path: Option<&Path>,
 ) -> std::result::Result<Value, RpcError> {
     let invoke: CommandInvokeParams = serde_json::from_value(params)
         .map_err(|err| RpcError::invalid_params(format!("invalid command/invoke params: {err}")))?;
@@ -126,12 +146,12 @@ fn handle_command_invoke(
     }
 
     let parsed = parse_command_args(&invoke.args).map_err(RpcError::invalid_params)?;
-    let db_path = resolve_db_path(invoke.context.state_db_path.as_deref(), init_db_path)
-        .ok_or_else(|| RpcError::internal_error("could not resolve state database path"))?;
+    let db_path = resolve_db_path(config_db_path)
+        .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
 
     let report = query_stats_report(&db_path, parsed.range, now_millis()).map_err(|err| {
         RpcError::internal_error(format!(
-            "failed to query state database {}: {err}",
+            "failed to query stats database {}: {err}",
             db_path.display()
         ))
     })?;
@@ -185,22 +205,119 @@ fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String>
     })
 }
 
+fn handle_hook_invoke(
+    params: Value,
+    config_db_path: Option<&Path>,
+    store: &mut Option<StatsStore>,
+) -> std::result::Result<Value, RpcError> {
+    let input: HookInput = serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid hook/invoke params: {err}")))?;
+
+    match input.event {
+        HookEvent::TurnEnd => {
+            let db = get_or_open_store(config_db_path, store)?;
+            let usage = input.usage.unwrap_or_default();
+            let event = UsageEvent {
+                ts_ms: now_millis(),
+                session_id: input.session_id,
+                provider: input.provider.unwrap_or_else(|| "unknown".to_owned()),
+                model: input.model.unwrap_or_else(|| "unknown".to_owned()),
+                input_tokens: usage.input_tokens,
+                output_tokens: usage.output_tokens,
+                cache_read_tokens: usage.cache_read_tokens,
+                cache_write_tokens: usage.cache_write_tokens,
+                reasoning_tokens: usage.reasoning_tokens,
+                cost_micros: usage.cost_usd.and_then(usd_to_micros),
+                duration_ms: input
+                    .duration_ms
+                    .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+                ttft_ms: input
+                    .ttft_ms
+                    .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+                is_error: input.is_error.unwrap_or(false),
+            };
+            db.record_usage(&event).map_err(|err| {
+                RpcError::internal_error(format!("failed to record usage event: {err}"))
+            })?;
+        }
+
+        HookEvent::PostToolUse => {
+            let db = get_or_open_store(config_db_path, store)?;
+            let event = ToolEvent {
+                ts_ms: now_millis(),
+                session_id: input.session_id,
+                tool_name: input.tool_name.unwrap_or_else(|| "unknown".to_owned()),
+                is_error: input.tool_is_error.unwrap_or(false),
+                duration_ms: input
+                    .duration_ms
+                    .map(|ms| i64::try_from(ms).unwrap_or(i64::MAX)),
+                output_bytes: input
+                    .tool_output
+                    .as_deref()
+                    .map(|out| i64::try_from(out.len()).unwrap_or(i64::MAX)),
+            };
+            db.record_tool_event(&event).map_err(|err| {
+                RpcError::internal_error(format!("failed to record tool event: {err}"))
+            })?;
+        }
+
+        _ => {}
+    }
+
+    Ok(json!({}))
+}
+
+fn get_or_open_store<'a>(
+    config_db_path: Option<&Path>,
+    store: &'a mut Option<StatsStore>,
+) -> std::result::Result<&'a StatsStore, RpcError> {
+    if store.is_none() {
+        let db_path = resolve_db_path(config_db_path)
+            .ok_or_else(|| RpcError::internal_error("could not resolve stats database path"))?;
+        let opened = StatsStore::open(&db_path).map_err(|err| {
+            RpcError::internal_error(format!(
+                "failed to open stats database {}: {err}",
+                db_path.display()
+            ))
+        })?;
+        *store = Some(opened);
+    }
+    Ok(store.as_ref().expect("store was just initialized"))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    reason = "converting non-negative finite USD f64 to microdollars saturates at i64::MAX"
+)]
+fn usd_to_micros(usd: f64) -> Option<i64> {
+    if !usd.is_finite() || usd < 0.0 {
+        return None;
+    }
+    let rounded = (usd * 1_000_000.0).round();
+    if rounded >= i64::MAX as f64 {
+        Some(i64::MAX)
+    } else {
+        Some(rounded as i64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
 
     use anyhow::Result;
-    use ox_core::plugin::{
-        PluginCommandOutput, PluginCommandOutputMode, PluginManifest, SessionContextSnapshot,
-    };
-    use ox_core::state::{StateStore, ToolEvent, UsageEvent, now_millis};
     use ox_jsonrpc::{Request, Response, read_line, write_message};
+    use ox_protocol::plugin::{
+        HookEvent, HookInput, HookUsage, PluginCommandOutput, PluginCommandOutputMode,
+        PluginManifest, SessionContextSnapshot,
+    };
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use tokio::io::{BufReader, DuplexStream, ReadHalf, WriteHalf, duplex};
 
     use super::{ParsedStatsArgs, parse_command_args, serve};
-    use crate::db::{MS_PER_DAY, StatsRange};
+    use crate::db::{MS_PER_DAY, StatsRange, StatsStore, ToolEvent, UsageEvent, now_millis};
 
     struct StatsTestClient {
         tx: WriteHalf<DuplexStream>,
@@ -239,8 +356,7 @@ mod tests {
                 "initialize",
                 json!({
                     "protocol_version": 1,
-                    "state_db_path": db_path,
-                    "config": {}
+                    "config": { "db_path": db_path }
                 }),
             )
             .await
@@ -258,8 +374,8 @@ mod tests {
 
     fn seed_state_store() -> (TempDir, PathBuf) {
         let dir = TempDir::new().expect("tempdir should be created");
-        let db_path = dir.path().join("state.db");
-        let store = StateStore::open(&db_path).expect("state store should open");
+        let db_path = dir.path().join("stats.db");
+        let store = StatsStore::open(&db_path).expect("stats store should open");
         let now = now_millis();
 
         store
@@ -346,6 +462,9 @@ mod tests {
         assert_eq!(manifest.name, "ox-plugin-stats");
         assert_eq!(manifest.commands.len(), 1);
         assert_eq!(manifest.commands[0].name, "stats");
+        assert_eq!(manifest.hooks.len(), 2);
+        assert_eq!(manifest.hooks[0].event, HookEvent::TurnEnd);
+        assert_eq!(manifest.hooks[1].event, HookEvent::PostToolUse);
         assert_eq!(manifest.hints.len(), 1);
         assert_eq!(manifest.hints[0].id, "stats_command");
 
@@ -374,7 +493,7 @@ mod tests {
         let mut client = StatsTestClient::spawn();
 
         let err_resp = client
-            .rpc(1, "initialize", json!({ "state_db_path": 123 }))
+            .rpc(1, "initialize", json!({ "config": { "db_path": 123 } }))
             .await;
         assert_eq!(
             err_resp
@@ -568,6 +687,104 @@ mod tests {
                 );
             }
         }
+
+        client.shutdown(6).await;
+    }
+
+    #[tokio::test]
+    async fn serve_records_turn_end_and_post_tool_use_hooks_into_stats_report() {
+        let dir = TempDir::new().expect("tempdir should be created");
+        let db_path = dir.path().join("hook-stats.db");
+        let mut client = StatsTestClient::spawn();
+
+        let init_resp = client.initialize(&db_path).await;
+        assert!(init_resp.error.is_none());
+        assert!(!db_path.exists(), "initialize should not eagerly create DB");
+
+        let turn_ok = HookInput::turn_end("/tmp/workspace", 1)
+            .with_session_id(Some("s-hook".to_owned()))
+            .with_model("test-model")
+            .with_provider(Some("test-provider".to_owned()))
+            .with_usage(Some(HookUsage {
+                input_tokens: 1_200,
+                output_tokens: 400,
+                cache_read_tokens: 300,
+                cache_write_tokens: 100,
+                reasoning_tokens: 50,
+                cost_usd: Some(0.025),
+            }))
+            .with_duration_ms(1_500)
+            .with_ttft_ms(Some(180))
+            .with_is_error(false);
+        let resp = client
+            .rpc(
+                2,
+                "hook/invoke",
+                serde_json::to_value(&turn_ok).expect("serialize TurnEnd"),
+            )
+            .await;
+        assert!(resp.error.is_none(), "TurnEnd hook should succeed");
+
+        let turn_err = HookInput::turn_end("/tmp/workspace", 2)
+            .with_session_id(Some("s-hook".to_owned()))
+            .with_model("test-model")
+            .with_provider(Some("test-provider".to_owned()))
+            .with_duration_ms(500)
+            .with_is_error(true);
+        let resp = client
+            .rpc(
+                3,
+                "hook/invoke",
+                serde_json::to_value(&turn_err).expect("serialize failed TurnEnd"),
+            )
+            .await;
+        assert!(resp.error.is_none(), "failed TurnEnd hook should succeed");
+
+        let tool_ok = HookInput::post_tool_use(
+            "/tmp/workspace",
+            "read",
+            json!({ "path": "README.md" }),
+            "hello world",
+            false,
+        )
+        .with_session_id(Some("s-hook".to_owned()))
+        .with_duration_ms(42);
+        let resp = client
+            .rpc(
+                4,
+                "hook/invoke",
+                serde_json::to_value(&tool_ok).expect("serialize PostToolUse"),
+            )
+            .await;
+        assert!(resp.error.is_none(), "PostToolUse hook should succeed");
+
+        assert!(db_path.exists(), "hook writes should lazily create DB");
+
+        let stats_resp = client
+            .rpc(
+                5,
+                "command/invoke",
+                json!({ "name": "stats", "args": "all --plain", "context": {} }),
+            )
+            .await;
+        let stats_out: PluginCommandOutput =
+            serde_json::from_value(stats_resp.result.expect("stats invoke should succeed"))
+                .expect("output should deserialize");
+        assert!(stats_out.content.contains("test-model"));
+        assert!(stats_out.content.contains("$0.0250"));
+
+        let report = crate::db::query_stats_report(&db_path, StatsRange::All, now_millis())
+            .expect("query stats report");
+        assert_eq!(report.usage.turns, 2);
+        assert_eq!(report.usage.error_turns, 1);
+        assert_eq!(report.usage.input_tokens, 1_200);
+        assert_eq!(report.usage.output_tokens, 400);
+        assert_eq!(report.usage.cost_micros, Some(25_000));
+        assert_eq!(report.tools.len(), 1);
+        assert_eq!(report.tools[0].tool_name, "read");
+        assert_eq!(report.tools[0].calls, 1);
+        assert_eq!(report.tools[0].avg_duration_ms, Some(42.0));
+        assert_eq!(report.tools[0].avg_output_bytes, Some(11.0));
 
         client.shutdown(6).await;
     }

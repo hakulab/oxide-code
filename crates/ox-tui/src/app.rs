@@ -15,7 +15,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::mem;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -32,7 +32,6 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
-use ox_core::state::StateStore;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ratatui::text::Line;
@@ -60,7 +59,7 @@ pub use self::types::{
     RewindState, SubagentPreviewState, SubagentState, SubagentStatus, ToolCallStatus,
     TranscriptEntry,
 };
-use crate::hints::{ActiveHint, HintEngine};
+use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
@@ -223,13 +222,11 @@ impl App {
         self
     }
 
-    /// Attaches a shared [`StateStore`] for recording turn usage and persisting hint dismissals.
+    /// Attaches a [`HintStore`] for loading and persisting contextual hint dismissals.
     #[must_use]
-    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
-        if let Ok(guard) = store.lock() {
-            self.hint_engine.load_from_store(&guard);
-        }
-        self.session.state_store = Some(store);
+    pub fn with_hint_store(mut self, store: HintStore) -> Self {
+        self.hint_engine.load_from_store(&store);
+        self.session.hint_store = Some(store);
         self
     }
 
@@ -556,19 +553,6 @@ impl App {
         self.session.session_store = Some(store);
     }
 
-    /// Returns the shared [`StateStore`], if attached.
-    pub fn state_store(&self) -> Option<&Arc<Mutex<StateStore>>> {
-        self.session.state_store.as_ref()
-    }
-
-    /// Returns the filesystem path of the attached [`StateStore`], if file-backed.
-    #[must_use]
-    pub fn state_db_path(&self) -> Option<PathBuf> {
-        let store = self.session.state_store.as_ref()?;
-        let guard = store.lock().ok()?;
-        guard.path().map(Path::to_path_buf)
-    }
-
     /// Takes the dynamic plugin hint receiver for polling in the TUI event loop.
     pub fn take_plugin_hint_receiver(
         &mut self,
@@ -719,7 +703,6 @@ impl App {
             .ok()
         });
         PluginCommandContext {
-            state_db_path: self.state_db_path(),
             session_id: self.session.session_id.clone(),
             cwd: self.session.cwd.as_deref().map(PathBuf::from),
             model: Some(self.session.model.clone()),

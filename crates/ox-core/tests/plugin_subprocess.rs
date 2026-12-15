@@ -22,7 +22,7 @@ async fn spawn_tool_call_and_shutdown() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-echo plugin");
     assert_eq!(client.manifest().name, "sh-echo");
@@ -51,7 +51,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         config: Value::Null,
     };
 
-    let crash_client = PluginClient::spawn(&crash_config, Arc::new(NoopHostCallback), None)
+    let crash_client = PluginClient::spawn(&crash_config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-crash plugin");
     let crash_err = crash_client
@@ -73,7 +73,7 @@ async fn spawn_crash_and_timeout_cleanup() {
         config: Value::Null,
     };
 
-    let hang_client = PluginClient::spawn(&hang_config, Arc::new(NoopHostCallback), None)
+    let hang_client = PluginClient::spawn(&hang_config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-hang plugin");
     let timeout_err = hang_client
@@ -107,7 +107,7 @@ async fn subprocess_timeout_sends_cancel_and_keeps_transport_usable() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-cancel plugin");
 
@@ -151,7 +151,7 @@ async fn dropping_plugin_client_kills_grandchildren() {
         config: Value::Null,
     };
 
-    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback), None)
+    let client = PluginClient::spawn(&config, Arc::new(NoopHostCallback))
         .await
         .expect("spawn sh-drop-gc plugin");
     let grandchild = wait_for_pid_file(&pid_file).await;

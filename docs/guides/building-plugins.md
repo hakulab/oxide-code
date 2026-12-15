@@ -28,7 +28,7 @@ env = { MY_PLUGIN_MODE = "strict" }
 config = { retries = 3 }
 ```
 
-After spawning the process, `ox` sends [`initialize`][proto-initialize] with `protocol_version`, `config`, and `state_db_path`. Your plugin responds with a `PluginManifest` declaring the capabilities it provides.
+After spawning the process, `ox` sends [`initialize`][proto-initialize] with `protocol_version`, `capabilities`, and `config`. Your plugin responds with a `PluginManifest` declaring the capabilities it provides.
 
 ## Extension Points
 
@@ -42,7 +42,7 @@ Declare slash commands in `PluginManifest.commands` (with optional `default_keyb
 
 - Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
 - Return an optional `view` payload containing ANSI SGR lines (either multi-tab `tabs` or the single-tab `{ title?, lines }` shorthand) to open the host's fullscreen interactive shell with tab navigation, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views].
-- The host injects `OX_STATE_DB` into the plugin environment and passes `state_db_path` in `initialize` and `command/invoke`, allowing plugins like [`ox-plugin-stats`][ox-plugin-stats] to query `$XDG_STATE_HOME/ox/state.db` directly.
+- Plugins that persist their own telemetry or local state (such as [`ox-plugin-stats`][ox-plugin-stats]) subscribe to lifecycle hooks (`TurnEnd`, `PostToolUse`) and manage their own storage under `$XDG_STATE_HOME/ox/` or a path configured in `[[plugins]].config`.
 
 ### Custom Compaction
 

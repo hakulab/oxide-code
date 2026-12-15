@@ -12,11 +12,11 @@ use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::PluginClient;
 use ox_core::session::{SessionStore, is_user_turn};
 use ox_core::skills::SkillRegistry;
-use ox_core::state::StateStore;
 use ratatui::text::Line;
 
 use super::events::{format_attachment_label, message_text, messages_to_transcript_entries};
 use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, TranscriptEntry};
+use crate::hints::HintStore;
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
 use crate::input::trigger::ActiveTrigger;
@@ -37,7 +37,7 @@ pub(super) struct SessionMeta {
     pub(super) cwd: Option<String>,
     pub(super) workspace_trusted: Option<bool>,
     pub(super) session_store: Option<Arc<Mutex<SessionStore>>>,
-    pub(super) state_store: Option<Arc<Mutex<StateStore>>>,
+    pub(super) hint_store: Option<HintStore>,
     pub(super) plugins: Vec<Arc<PluginClient>>,
     pub(super) skills: Option<Arc<SkillRegistry>>,
 }
@@ -53,7 +53,7 @@ impl SessionMeta {
             cwd: None,
             workspace_trusted: None,
             session_store: None,
-            state_store: None,
+            hint_store: None,
             plugins: Vec::new(),
             skills: None,
         }

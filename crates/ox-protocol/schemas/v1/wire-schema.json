@@ -210,10 +210,6 @@
           "session_id": {
             "description": "Active session identifier, if any.",
             "type": ["string", "null"]
-          },
-          "state_db_path": {
-            "description": "Path to the host's SQLite state database, when backed by a file on disk.",
-            "type": ["string", "null"]
           }
         },
         "type": "object"
@@ -901,6 +897,247 @@
     ],
     "title": "HookEvent"
   },
+  "HookInput": {
+    "$defs": {
+      "HookEvent": {
+        "description": "Lifecycle event at which a command or plugin hook executes.",
+        "oneOf": [
+          {
+            "const": "SessionStart",
+            "description": "Fired when an agent session starts.",
+            "type": "string"
+          },
+          {
+            "const": "UserPromptSubmit",
+            "description": "Fired before a user prompt is sent to the model. May block or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PreToolUse",
+            "description": "Fired before a tool call executes. May block, modify input, or inject context.",
+            "type": "string"
+          },
+          {
+            "const": "PermissionRequest",
+            "description": "Fired to decide whether a tool call is permitted. May allow, deny, or ask.",
+            "type": "string"
+          },
+          {
+            "const": "PostToolUse",
+            "description": "Fired after a tool call finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "PreCompact",
+            "description": "Fired before conversation compaction runs. May inject compaction guidance.",
+            "type": "string"
+          },
+          {
+            "const": "SubagentStop",
+            "description": "Fired when a spawned subagent finishes executing.",
+            "type": "string"
+          },
+          {
+            "const": "TurnEnd",
+            "description": "Fired after each model turn completes.",
+            "type": "string"
+          },
+          {
+            "const": "Stop",
+            "description": "Fired when the agent loop finishes.",
+            "type": "string"
+          },
+          {
+            "const": "PromptWait",
+            "description": "Fired when the interactive UI transitions to waiting for user input.",
+            "type": "string"
+          },
+          {
+            "const": "SessionEnd",
+            "description": "Fired when an agent session ends.",
+            "type": "string"
+          }
+        ]
+      },
+      "HookUsage": {
+        "description": "Token usage and optional cost summary attached to [`HookEvent::TurnEnd`] payloads.",
+        "properties": {
+          "cache_read_tokens": {
+            "default": 0,
+            "description": "Prompt tokens served from provider cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "default": 0,
+            "description": "Prompt tokens written to provider cache.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "cost_usd": {
+            "description": "Estimated turn cost in USD, when model pricing is known.",
+            "format": "double",
+            "type": ["number", "null"]
+          },
+          "input_tokens": {
+            "default": 0,
+            "description": "Prompt tokens billed at full input rate.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "description": "Generated output tokens.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "description": "Reasoning / thinking tokens billed by the provider.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "PromptWaitKind": {
+        "description": "Kind of interactive input wait reported on [`HookEvent::PromptWait`].",
+        "oneOf": [
+          {
+            "const": "idle_prompt",
+            "description": "Agent finished a turn and the composer is idle awaiting the next user prompt.",
+            "type": "string"
+          },
+          {
+            "const": "permission_confirm",
+            "description": "Interactive tool permission confirmation dialog is open awaiting user approval.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Structured JSON payload delivered to a command hook on stdin or a plugin via `hook/invoke`.",
+    "properties": {
+      "custom_instructions": {
+        "description": "Optional user-supplied focus instructions, when firing [`HookEvent::PreCompact`].",
+        "type": ["string", "null"]
+      },
+      "cwd": {
+        "description": "Working directory for the current agent session.",
+        "type": "string"
+      },
+      "duration_ms": {
+        "description": "Elapsed wall-clock duration in milliseconds, when firing [`HookEvent::TurnEnd`] or\n[`HookEvent::PostToolUse`].",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "event": {
+        "$ref": "#/$defs/HookEvent",
+        "description": "Lifecycle event name."
+      },
+      "is_error": {
+        "description": "Whether the turn ended in an error, when firing [`HookEvent::TurnEnd`].",
+        "type": ["boolean", "null"]
+      },
+      "last_assistant_message": {
+        "description": "Latest assistant text message, when firing [`HookEvent::PostToolUse`], [`HookEvent::Stop`],\nor [`HookEvent::SubagentStop`].",
+        "type": ["string", "null"]
+      },
+      "model": {
+        "description": "Active model identifier, when firing [`HookEvent::TurnEnd`].",
+        "type": ["string", "null"]
+      },
+      "prompt": {
+        "description": "User prompt text, when firing [`HookEvent::UserPromptSubmit`].",
+        "type": ["string", "null"]
+      },
+      "provider": {
+        "description": "Active provider name, when firing [`HookEvent::TurnEnd`].",
+        "type": ["string", "null"]
+      },
+      "reason": {
+        "description": "Optional reason or context attached to [`HookEvent::PermissionRequest`] or\n[`HookEvent::PromptWait`].",
+        "type": ["string", "null"]
+      },
+      "session_id": {
+        "description": "Active session identifier, when available.",
+        "type": ["string", "null"]
+      },
+      "stop_block_count": {
+        "description": "Number of times a [`HookEvent::Stop`] hook has already blocked completion in this run.",
+        "format": "uint",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "tool_input": {
+        "description": "Tool input arguments, when the event is tool-related."
+      },
+      "tool_is_error": {
+        "description": "Whether the tool execution reported an error, when firing [`HookEvent::PostToolUse`].",
+        "type": ["boolean", "null"]
+      },
+      "tool_name": {
+        "description": "Tool name, when the event is tool-related.",
+        "type": ["string", "null"]
+      },
+      "tool_output": {
+        "description": "Tool output content, when firing [`HookEvent::PostToolUse`].",
+        "type": ["string", "null"]
+      },
+      "trigger": {
+        "description": "Compaction trigger (`\"manual\"` or `\"auto\"`), when firing [`HookEvent::PreCompact`].",
+        "type": ["string", "null"]
+      },
+      "trusted": {
+        "description": "Whether the host trusts `cwd` to load project-local state or configuration.",
+        "type": ["boolean", "null"]
+      },
+      "ttft_ms": {
+        "description": "Elapsed time to first streamed text or reasoning token in milliseconds, when firing\n[`HookEvent::TurnEnd`].",
+        "format": "uint64",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "turn": {
+        "description": "1-based turn counter, when firing [`HookEvent::TurnEnd`].",
+        "format": "uint",
+        "minimum": 0,
+        "type": ["integer", "null"]
+      },
+      "usage": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/HookUsage"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Token usage and optional cost summary, when firing [`HookEvent::TurnEnd`]."
+      },
+      "wait_kind": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/PromptWaitKind"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Kind of interactive input wait, when firing [`HookEvent::PromptWait`]."
+      }
+    },
+    "required": ["event", "cwd"],
+    "title": "HookInput",
+    "type": "object"
+  },
   "HookSpecificOutput": {
     "$defs": {
       "PermissionDecision": {
@@ -951,6 +1188,54 @@
       }
     },
     "title": "HookSpecificOutput",
+    "type": "object"
+  },
+  "HookUsage": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Token usage and optional cost summary attached to [`HookEvent::TurnEnd`] payloads.",
+    "properties": {
+      "cache_read_tokens": {
+        "default": 0,
+        "description": "Prompt tokens served from provider cache.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cache_write_tokens": {
+        "default": 0,
+        "description": "Prompt tokens written to provider cache.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "cost_usd": {
+        "description": "Estimated turn cost in USD, when model pricing is known.",
+        "format": "double",
+        "type": ["number", "null"]
+      },
+      "input_tokens": {
+        "default": 0,
+        "description": "Prompt tokens billed at full input rate.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "output_tokens": {
+        "default": 0,
+        "description": "Generated output tokens.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      },
+      "reasoning_tokens": {
+        "default": 0,
+        "description": "Reasoning / thinking tokens billed by the provider.",
+        "format": "uint64",
+        "minimum": 0,
+        "type": "integer"
+      }
+    },
+    "title": "HookUsage",
     "type": "object"
   },
   "HostAskPermissionParams": {
@@ -1379,10 +1664,6 @@
         "format": "uint32",
         "minimum": 0,
         "type": "integer"
-      },
-      "state_db_path": {
-        "description": "Optional path to the host's SQLite state database.",
-        "type": ["string", "null"]
       },
       "supported_protocol_versions": {
         "description": "All plugin protocol versions supported by the host.",
@@ -1825,10 +2106,6 @@
       },
       "session_id": {
         "description": "Active session identifier, if any.",
-        "type": ["string", "null"]
-      },
-      "state_db_path": {
-        "description": "Path to the host's SQLite state database, when backed by a file on disk.",
         "type": ["string", "null"]
       }
     },

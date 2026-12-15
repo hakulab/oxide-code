@@ -1,16 +1,265 @@
-//! Read-only SQLite state database path resolution and usage report queries.
+//! SQLite stats database (`$XDG_STATE_HOME/ox/stats.db`) store and usage report queries.
 
 use std::collections::{HashMap, HashSet};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
-use rusqlite::{Connection, OpenFlags, params};
+use ox_sys::{fs as ox_fs, xdg};
+use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use thiserror::Error;
 
-const OX_STATE_DB_ENV: &str = "OX_STATE_DB";
+const OX_STATS_DB_ENV: &str = "OX_STATS_DB";
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+/// Highest SQLite schema version supported by [`StatsStore`].
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub(crate) const MS_PER_DAY: i64 = 86_400_000;
 /// Number of calendar days included in the 24-week activity heatmap.
 pub const HEATMAP_DAYS: usize = 168;
+
+/// Errors produced while opening or writing to a [`StatsStore`].
+#[derive(Debug, Error)]
+pub enum StatsDbError {
+    /// Could not resolve an XDG state directory from environment variables.
+    #[error("could not resolve XDG state directory (neither XDG_STATE_HOME nor HOME is set)")]
+    NoStateDir,
+    /// Failed to prepare the database directory or file permissions.
+    #[error("failed to prepare store path {path}: {source}")]
+    Io {
+        /// Filesystem path involved in the failed operation.
+        path: PathBuf,
+        /// Underlying I/O error.
+        source: io::Error,
+    },
+    /// Database schema version is newer than this binary supports.
+    #[error("unsupported stats schema version {version} (max supported: {max_supported})")]
+    UnsupportedSchemaVersion {
+        /// Schema version read from `PRAGMA user_version`.
+        version: u32,
+        /// Highest schema version supported by this build.
+        max_supported: u32,
+    },
+    /// Underlying SQLite error.
+    #[error("sqlite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// A single recorded model turn usage event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsageEvent {
+    /// Event timestamp in Unix epoch milliseconds.
+    pub ts_ms: i64,
+    /// Optional session identifier associated with the turn.
+    pub session_id: Option<String>,
+    /// Provider name (for example `anthropic`, `google`, or `openai`).
+    pub provider: String,
+    /// Wire model identifier.
+    pub model: String,
+    /// Input / prompt tokens consumed.
+    pub input_tokens: u64,
+    /// Output / candidate tokens generated.
+    pub output_tokens: u64,
+    /// Prompt tokens served from provider cache.
+    pub cache_read_tokens: u64,
+    /// Prompt tokens written into provider cache.
+    pub cache_write_tokens: u64,
+    /// Reasoning / thought tokens generated, if reported separately.
+    pub reasoning_tokens: u64,
+    /// Optional estimated cost in microdollars (`1e-6` USD).
+    pub cost_micros: Option<i64>,
+    /// Optional turn duration in milliseconds.
+    pub duration_ms: Option<i64>,
+    /// Optional time to first token in milliseconds.
+    pub ttft_ms: Option<i64>,
+    /// Whether the turn ended in an error.
+    pub is_error: bool,
+}
+
+/// A single recorded tool execution event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolEvent {
+    /// Event timestamp in Unix epoch milliseconds.
+    pub ts_ms: i64,
+    /// Optional session identifier associated with the tool invocation.
+    pub session_id: Option<String>,
+    /// Executed tool name.
+    pub tool_name: String,
+    /// Whether the tool invocation returned an error.
+    pub is_error: bool,
+    /// Optional tool execution duration in milliseconds.
+    pub duration_ms: Option<i64>,
+    /// Optional UTF-8 byte length of the tool output.
+    pub output_bytes: Option<i64>,
+}
+
+/// SQLite-backed telemetry store owned by `ox-plugin-stats`.
+#[derive(Debug)]
+pub struct StatsStore {
+    conn: Connection,
+    path: Option<PathBuf>,
+}
+
+impl StatsStore {
+    /// Opens or creates a SQLite stats store at `path`, creating missing parent directories with
+    /// `0o700` permissions, enabling WAL mode, and enforcing `0o600` permissions on the database
+    /// file and sidecars.
+    pub fn open(path: impl AsRef<Path>) -> Result<Self, StatsDbError> {
+        let path = path.as_ref();
+        ox_fs::ensure_private_parent_dir(path).map_err(|source| StatsDbError::Io {
+            path: path.parent().unwrap_or(path).to_path_buf(),
+            source,
+        })?;
+
+        let conn = Connection::open(path)?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+
+        ox_fs::set_private_file_mode(path).map_err(|source| StatsDbError::Io {
+            path: path.to_path_buf(),
+            source,
+        })?;
+        for suffix in ["-wal", "-shm"] {
+            let mut sidecar = path.as_os_str().to_os_string();
+            sidecar.push(suffix);
+            let sidecar_path = PathBuf::from(sidecar);
+            if let Err(err) = ox_fs::set_private_file_mode(&sidecar_path)
+                && err.kind() != io::ErrorKind::NotFound
+            {
+                return Err(StatsDbError::Io {
+                    path: sidecar_path,
+                    source: err,
+                });
+            }
+        }
+
+        Self::initialize(conn, Some(path.to_path_buf()))
+    }
+
+    /// Opens an ephemeral in-memory SQLite stats store.
+    pub fn open_in_memory() -> Result<Self, StatsDbError> {
+        let conn = Connection::open_in_memory()?;
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        Self::initialize(conn, None)
+    }
+
+    /// Returns the filesystem path backing this store, or `None` for an in-memory store.
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// Records a single usage event and returns its inserted row identifier.
+    pub fn record_usage(&self, event: &UsageEvent) -> Result<i64, StatsDbError> {
+        let input_tokens = i64::try_from(event.input_tokens).unwrap_or(i64::MAX);
+        let output_tokens = i64::try_from(event.output_tokens).unwrap_or(i64::MAX);
+        let cache_read_tokens = i64::try_from(event.cache_read_tokens).unwrap_or(i64::MAX);
+        let cache_write_tokens = i64::try_from(event.cache_write_tokens).unwrap_or(i64::MAX);
+        let reasoning_tokens = i64::try_from(event.reasoning_tokens).unwrap_or(i64::MAX);
+
+        self.conn.execute(
+            indoc! {"
+                INSERT INTO usage_events (
+                    ts_ms, session_id, provider, model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    reasoning_tokens, cost_micros, duration_ms, ttft_ms, is_error
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+            "},
+            params![
+                event.ts_ms,
+                event.session_id,
+                event.provider,
+                event.model,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens,
+                reasoning_tokens,
+                event.cost_micros,
+                event.duration_ms,
+                event.ttft_ms,
+                i64::from(event.is_error),
+            ],
+        )?;
+
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// Records a single tool execution event and returns its inserted row identifier.
+    pub fn record_tool_event(&self, event: &ToolEvent) -> Result<i64, StatsDbError> {
+        self.conn.execute(
+            indoc! {"
+                INSERT INTO tool_events (
+                    ts_ms, session_id, tool_name, is_error, duration_ms, output_bytes
+                )
+                VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "},
+            params![
+                event.ts_ms,
+                event.session_id,
+                event.tool_name,
+                i64::from(event.is_error),
+                event.duration_ms,
+                event.output_bytes,
+            ],
+        )?;
+
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, StatsDbError> {
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version > CURRENT_SCHEMA_VERSION {
+            return Err(StatsDbError::UnsupportedSchemaVersion {
+                version,
+                max_supported: CURRENT_SCHEMA_VERSION,
+            });
+        }
+
+        if version < 1 {
+            tx.execute_batch(indoc! {"
+                CREATE TABLE IF NOT EXISTS usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_ms INTEGER NOT NULL,
+                    session_id TEXT,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL DEFAULT 0,
+                    output_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                    cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                    reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+                    cost_micros INTEGER,
+                    duration_ms INTEGER,
+                    ttft_ms INTEGER,
+                    is_error INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE INDEX IF NOT EXISTS idx_usage_events_ts_ms
+                    ON usage_events (ts_ms);
+                CREATE INDEX IF NOT EXISTS idx_usage_events_model_ts_ms
+                    ON usage_events (model, ts_ms);
+                CREATE TABLE IF NOT EXISTS tool_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts_ms INTEGER NOT NULL,
+                    session_id TEXT,
+                    tool_name TEXT NOT NULL,
+                    is_error INTEGER NOT NULL DEFAULT 0,
+                    duration_ms INTEGER,
+                    output_bytes INTEGER
+                );
+                CREATE INDEX IF NOT EXISTS idx_tool_events_ts_ms
+                    ON tool_events (ts_ms);
+                CREATE INDEX IF NOT EXISTS idx_tool_events_name_ts_ms
+                    ON tool_events (tool_name, ts_ms);
+                PRAGMA user_version = 1;
+            "})?;
+        }
+
+        tx.commit()?;
+        Ok(Self { conn, path })
+    }
+}
 
 /// Supported time windows for `/stats`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -195,29 +444,24 @@ pub struct StatsReport {
     pub tools: Vec<ToolUsageSummary>,
 }
 
-pub(crate) fn resolve_db_path(
-    context_path: Option<&Path>,
-    init_path: Option<&Path>,
-) -> Option<PathBuf> {
-    if let Some(path) = context_path {
+pub(crate) fn resolve_db_path(config_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(path) = config_path {
         return Some(path.to_path_buf());
     }
-    if let Some(path) = init_path {
-        return Some(path.to_path_buf());
-    }
-    if let Some(env_path) = std::env::var_os(OX_STATE_DB_ENV)
+    if let Some(env_path) = std::env::var_os(OX_STATS_DB_ENV)
         && !env_path.is_empty()
     {
         return Some(PathBuf::from(env_path));
     }
-    default_state_db_path()
+    default_stats_db_path()
 }
 
-fn default_state_db_path() -> Option<PathBuf> {
-    ox_sys::xdg::state_home().map(|dir| dir.join("ox").join("state.db"))
+/// Returns the default stats database path (`$XDG_STATE_HOME/ox/stats.db`).
+pub fn default_stats_db_path() -> Option<PathBuf> {
+    xdg::state_home().map(|dir| dir.join("ox").join("stats.db"))
 }
 
-/// Queries the SQLite state database at `db_path` for a complete [`StatsReport`] over `range`.
+/// Queries the SQLite stats database at `db_path` for a complete [`StatsReport`] over `range`.
 ///
 /// Missing database files return an empty [`StatsReport`] without mutating the filesystem.
 pub fn query_stats_report(
@@ -233,6 +477,7 @@ pub fn query_stats_report(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    conn.busy_timeout(BUSY_TIMEOUT)?;
 
     let since_ms = range.since_ms(now_ms);
     let usage = query_usage_summary(&conn, since_ms)?;
@@ -709,12 +954,12 @@ fn format_days_to_ymd(days: i64) -> String {
 mod tests {
     use std::path::Path;
 
-    use ox_core::state::{StateStore, ToolEvent, UsageEvent};
     use tempfile::TempDir;
 
     use super::{
-        HEATMAP_DAYS, MS_PER_DAY, StatsRange, StatsReport, compute_streaks, format_days_to_ymd,
-        parse_ymd, quantize_intensity, query_stats_report, resolve_db_path,
+        HEATMAP_DAYS, MS_PER_DAY, StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent,
+        UsageEvent, compute_streaks, format_days_to_ymd, parse_ymd, quantize_intensity,
+        query_stats_report, resolve_db_path,
     };
 
     #[test]
@@ -739,15 +984,26 @@ mod tests {
     }
 
     #[test]
-    fn resolve_db_path_prefers_context_over_init_path() {
-        let context = Path::new("/tmp/context-state.db");
-        let init = Path::new("/tmp/init-state.db");
+    fn resolve_db_path_prefers_config_path() {
+        let config = Path::new("/tmp/config-stats.db");
 
-        assert_eq!(
-            resolve_db_path(Some(context), Some(init)).as_deref(),
-            Some(context)
-        );
-        assert_eq!(resolve_db_path(None, Some(init)).as_deref(), Some(init));
+        assert_eq!(resolve_db_path(Some(config)).as_deref(), Some(config));
+    }
+
+    #[test]
+    fn stats_store_rejects_future_schema_version() {
+        let dir = TempDir::new().expect("tempdir should be created");
+        let db_path = dir.path().join("future.db");
+        let conn = rusqlite::Connection::open(&db_path).expect("open raw sqlite");
+        conn.pragma_update(None, "user_version", 99)
+            .expect("set future user_version");
+        drop(conn);
+
+        let err = StatsStore::open(&db_path).expect_err("future schema version should fail");
+        assert!(matches!(
+            err,
+            StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
+        ));
     }
 
     #[test]
@@ -807,7 +1063,7 @@ mod tests {
     fn query_stats_report_excludes_rows_without_duration_from_output_tps() {
         let dir = TempDir::new().expect("tempdir should be created");
         let db_path = dir.path().join("mixed-timing.db");
-        let store = StateStore::open(&db_path).expect("state store should open");
+        let store = StatsStore::open(&db_path).expect("stats store should open");
         let now_ms = 1_750_000_000_000;
 
         store
@@ -922,8 +1178,8 @@ mod tests {
 
     fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {
         let dir = TempDir::new().expect("tempdir should be created");
-        let db_path = dir.path().join("state.db");
-        let store = StateStore::open(&db_path).expect("state store should open");
+        let db_path = dir.path().join("stats.db");
+        let store = StatsStore::open(&db_path).expect("stats store should open");
 
         store
             .record_usage(&UsageEvent {

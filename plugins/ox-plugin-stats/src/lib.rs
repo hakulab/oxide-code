@@ -1,7 +1,8 @@
 //! Out-of-process `/stats` plugin for `oxide-code`.
 //!
-//! Queries the host's SQLite state DB over NDJSON-RPC 2.0, returning a 4-tab ANSI-rendered
-//! fullscreen view (`Overview`, `Models`, `Tools`, `Context`) and a Markdown table fallback.
+//! Records turn and tool telemetry via `TurnEnd` and `PostToolUse` hooks into
+//! `$XDG_STATE_HOME/ox/stats.db` and serves `/stats` over NDJSON-RPC 2.0, returning a 4-tab
+//! ANSI-rendered view (`Overview`, `Models`, `Tools`, `Context`) and a Markdown table fallback.
 
 pub mod db;
 pub mod report;
@@ -9,8 +10,8 @@ pub mod server;
 pub mod view;
 
 pub use db::{
-    DailyActivity, ModelUsageSummary, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
-    query_stats_report,
+    DailyActivity, ModelUsageSummary, StatsDbError, StatsRange, StatsReport, StatsStore, ToolEvent,
+    ToolUsageSummary, UsageEvent, UsageSummary, default_stats_db_path, query_stats_report,
 };
 pub use report::format_usage_markdown;
 pub use server::serve;

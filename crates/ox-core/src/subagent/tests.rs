@@ -1720,6 +1720,8 @@ impl ModelResolver for MapResolver {
             (Some("explorer"), None) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.fast_wire),
                 model: "fast-wire-model".to_owned(),
+                provider: None,
+                pricing: None,
                 display_name: None,
                 context_window: Some(64_000),
                 max_output_tokens: Some(2048),
@@ -1728,6 +1730,8 @@ impl ModelResolver for MapResolver {
             (_, Some(explicit)) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.parent_wire),
                 model: explicit.to_owned(),
+                provider: None,
+                pricing: None,
                 display_name: None,
                 context_window: None,
                 max_output_tokens: None,
@@ -1737,6 +1741,8 @@ impl ModelResolver for MapResolver {
             (None, None) => Ok(ResolvedModelTarget {
                 wire: Arc::clone(&self.parent_wire),
                 model: TEST_MODEL.to_owned(),
+                provider: None,
+                pricing: None,
                 display_name: None,
                 context_window: None,
                 max_output_tokens: None,
@@ -1904,6 +1910,8 @@ fn test_config_resolver(parent_wire: Arc<dyn Wire>) -> ConfigModelResolver {
     let default_target = ResolvedModelTarget {
         wire: Arc::clone(&parent_wire),
         model: "parent-model".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
         display_name: None,
         context_window: Some(128_000),
         max_output_tokens: Some(8192),

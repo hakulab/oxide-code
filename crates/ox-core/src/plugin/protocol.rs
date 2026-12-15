@@ -9,14 +9,14 @@ pub use ox_protocol::plugin::{
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
     HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
     HostSendMessageResult, InitializeParams, METHOD_TASK_CANCEL, METHOD_TASK_FINISHED,
-    METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol, OX_STATE_DB_ENV, PROTOCOL_VERSION,
-    PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
-    PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
-    PluginHookSubscription, PluginManifest, PromptSectionsParams, PromptSectionsResult,
-    ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS,
-    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams,
-    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
-    ToolDefinition, negotiate_protocol,
+    METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo,
+    PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext, PluginCommandOutput,
+    PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult, PluginHookSubscription,
+    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
+    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot,
+    TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
+    negotiate_protocol,
 };
 use thiserror::Error;
 
@@ -308,7 +308,6 @@ mod tests {
         assert_eq!(minimal_ctx.session_context, None);
 
         let ctx = PluginCommandContext {
-            state_db_path: None,
             session_id: Some("session-1".into()),
             cwd: None,
             model: Some(TEST_MODEL.into()),
