@@ -634,6 +634,7 @@ where
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
     let mut plugin_hint_rx = app.take_plugin_hint_receiver();
+    let mut plugin_lifecycle_rx = app.take_plugin_lifecycle_receiver();
     let mut permission_rx = app.take_permission_receiver();
     let mut compaction_confirm_rx = app.take_compaction_confirm_receiver();
     let mailbox_notify = app.take_mailbox_notify();
@@ -744,6 +745,18 @@ where
             maybe_hint = next_from_rx(&mut plugin_hint_rx), if plugin_hint_rx.is_some() => {
                 handle_plugin_hint_event(maybe_hint, app, &mut plugin_hint_rx);
                 redraw.needs_redraw = true;
+            }
+
+            maybe_lifecycle = next_from_rx(&mut plugin_lifecycle_rx), if plugin_lifecycle_rx.is_some() => {
+                match maybe_lifecycle {
+                    Some(event) => {
+                        app.apply_plugin_lifecycle_event(event);
+                        redraw.needs_redraw = true;
+                    }
+                    None => {
+                        plugin_lifecycle_rx = None;
+                    }
+                }
             }
 
             maybe_permission = next_from_rx(&mut permission_rx), if permission_rx.is_some() => {

@@ -122,10 +122,7 @@ where
             *ctx.terminal_size,
         ),
         AppAction::ReloadPlugins => handle_reload_plugins(ctx).await,
-        AppAction::InterruptTurn => {
-            prune_injected_peer_mail(ctx.app, ctx.active_turn);
-            ctx.active_turn.cancel_and_clear();
-        }
+        AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
             let size = ctx.terminal.size()?;
@@ -140,6 +137,12 @@ where
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
+    prune_injected_peer_mail(app, active_turn);
+    active_turn.cancel_and_clear();
+    app.clear_restarting_plugins();
 }
 
 fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
@@ -900,6 +903,9 @@ pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOu
 
     let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
     let failed = outcome.failed;
+    for (name, _) in &failed {
+        app.mark_plugin_unavailable(name.clone());
+    }
     if reloaded == 0 && failed.is_empty() {
         app.push_system_message("No plugins configured to reload.");
     } else if failed.is_empty() {

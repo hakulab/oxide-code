@@ -14,7 +14,7 @@ use ox_core::attachments::AttachmentResolver;
 use ox_core::client::Wire;
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
-use ox_core::plugin::{PluginClient, PluginHint, PluginManager};
+use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginManager};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
 use ox_core::tools::{ToolContext, ToolRegistry};
@@ -49,6 +49,12 @@ pub(crate) struct AssembledAgent {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
 }
 
+#[derive(Default)]
+pub(crate) struct PluginChannels {
+    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+}
+
 pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) old_clients: &'a [Arc<PluginClient>],
     pub(crate) host_callback: &'a Arc<WorkspaceHostCallback>,
@@ -57,6 +63,7 @@ pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) explicit_system: Option<&'a str>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
+    pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
 }
 
 pub(crate) struct WorkspaceRuntime {
@@ -96,7 +103,7 @@ impl WorkspaceRuntime {
     pub(crate) async fn start_plugins(
         &self,
         state_db_path: Option<&Path>,
-        hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+        channels: PluginChannels,
     ) -> Result<WorkspacePlugins> {
         let model_resolver = self
             .runtime
@@ -109,7 +116,8 @@ impl WorkspaceRuntime {
             wire: &self.wire,
             wire_model: &self.runtime.model.wire_model,
             model_resolver: Some(model_resolver),
-            hint_tx,
+            hint_tx: channels.hint_tx,
+            lifecycle_tx: channels.lifecycle_tx,
         })
         .await?;
         let prompt_sections =
@@ -133,11 +141,11 @@ impl WorkspaceRuntime {
         agent_cfg: AgentConfig,
         skills: Arc<SkillRegistry>,
         state_db_path: Option<&Path>,
-        hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+        channels: PluginChannels,
         permission_handler: Option<Arc<dyn PermissionHandler>>,
         mailbox: Option<Arc<AgentMailbox>>,
     ) -> Result<AssembledAgent> {
-        let plugins = self.start_plugins(state_db_path, hint_tx).await?;
+        let plugins = self.start_plugins(state_db_path, channels).await?;
         if let Some(handler) = &permission_handler {
             plugins
                 .host_callback
@@ -199,6 +207,7 @@ impl WorkspaceRuntime {
             &self.runtime.extensions.plugins,
             Arc::clone(inputs.host_callback),
             inputs.state_db_path,
+            inputs.lifecycle_tx.as_ref(),
         )
         .await;
 

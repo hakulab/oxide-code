@@ -9,6 +9,7 @@ use futures_util::{FutureExt as _, StreamExt as _, stream};
 use ox_core::agent::{AgentEvent, AgentStopReason, RunOptions, SteeringMode};
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::test_support::{AgentTestBuilder, text_turn_with_usage};
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
@@ -1819,6 +1820,60 @@ impl TwoPeerSessions {
         self.handle_b.shutdown().await;
         self.handle_a.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
+    let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
+    let mut app = test_app().with_plugin_lifecycle_receiver(lifecycle_rx);
+
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(100, 14, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let (events_tx, mut events_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let mut events = Box::pin(stream::poll_fn(move |cx| events_rx.poll_recv(cx)));
+
+    let driver = tokio::spawn(async move {
+        lifecycle_tx
+            .send(PluginLifecycleEvent::Restarting {
+                plugin: "tools".into(),
+                attempt: 1,
+                max_attempts: 3,
+            })
+            .expect("send restarting");
+        wait_for_frame(&mut frames_rx, "Restarting plugin tools (attempt 1/3)...").await;
+
+        lifecycle_tx
+            .send(PluginLifecycleEvent::Unavailable {
+                plugin: "tools".into(),
+                reason: "crash loop".into(),
+            })
+            .expect("send unavailable");
+        wait_for_frame(&mut frames_rx, "1 plugin unavailable").await;
+
+        drop(events_tx);
+    });
+
+    tokio::time::timeout(
+        RUN_LOOP_TEST_TIMEOUT,
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+    )
+    .await
+    .expect("run_loop should exit after event stream closes")
+    .expect("run_loop should succeed");
+    driver.await.expect("driver task");
+
+    assert_eq!(app.unavailable_plugin_count(), 1);
+    assert!(app.active_plugin_restart().is_none());
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg))
+            if msg.contains("Plugin `tools` is unavailable (crash loop)")
+                && msg.contains("/plugin reload")
+                && msg.contains("ox.log")
+                && msg.contains("ox doctor")
+    ));
 }
 
 async fn wait_for_frame(frames_rx: &mut mpsc::UnboundedReceiver<String>, needle: &str) {

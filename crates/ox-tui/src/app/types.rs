@@ -119,6 +119,17 @@ pub struct SubagentStatus {
     pub state: SubagentState,
 }
 
+/// Active automatic restart attempt for a crashed plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PluginRestartStatus {
+    /// Plugin manifest name.
+    pub plugin: String,
+    /// One-based restart attempt number.
+    pub attempt: usize,
+    /// Maximum restart attempts before marking the plugin unavailable.
+    pub max_attempts: usize,
+}
+
 /// A staged file attachment displayed as a chip above the input box until submitted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PendingAttachment {

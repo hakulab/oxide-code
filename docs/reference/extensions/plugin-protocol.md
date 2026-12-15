@@ -187,7 +187,7 @@ For subprocess-backed plugins spawned via `PluginClient::spawn`, `ox-core` monit
 - The host retries up to 3 consecutive times with exponential backoff (`1s`, `2s`, `4s`), re-running `initialize` on each new process and retrying the failed request once after recovery.
 - If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail with `PluginError::Unavailable` (directing users to run `/plugin reload`).
 - Stream-backed clients (`PluginClient::from_io`) and clients explicitly closed via `shutdown()` never auto-restart.
-- In interactive TUI sessions, `/plugin reload` shuts down active plugins, respawns all configured plugins without waiting for backoff delays, and rewires tools, hooks, prompt sections, attachments, and slash commands.
+- In interactive TUI sessions, automatic restart attempts appear inline (`Restarting plugin <name> (attempt N/3)...`), exhaustion appends a transcript notice and persistent unavailable badge, and `/plugin reload` shuts down active plugins, respawns all configured plugins without waiting for backoff delays, rewires tools, hooks, prompt sections, attachments, and slash commands, and clears the unavailable indicator on recovery.
 
 ## Capability Requests
 

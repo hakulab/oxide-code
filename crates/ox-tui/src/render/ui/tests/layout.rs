@@ -9,6 +9,7 @@ use ox_core::agent::{
 use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
 use ox_core::message::Message;
+use ox_core::plugin::PluginLifecycleEvent;
 use ox_core::test_support::TEST_MODEL;
 use ratatui::layout::Position;
 
@@ -806,6 +807,69 @@ fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
             );
         }
     }
+}
+
+#[test]
+fn render_plugin_restart_and_unavailable_status_indicators() {
+    let mut app = test_app();
+
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Restarting {
+        plugin: "tools".into(),
+        attempt: 2,
+        max_attempts: 3,
+    });
+    assert!(app.needs_spinner());
+    let restarting_screen = render_to_string(&app, 80, 14);
+    assert!(
+        restarting_screen.contains("Restarting plugin tools (attempt 2/3)..."),
+        "expected inline restart indicator in:\n{restarting_screen}"
+    );
+    assert!(!restarting_screen.contains("unavailable"));
+
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
+        plugin: "tools".into(),
+        reason: "process exited with status 1\ndetails".into(),
+    });
+    assert!(!app.needs_spinner());
+    assert_eq!(app.unavailable_plugin_count(), 1);
+    let unavailable_one = render_to_string(&app, 100, 14);
+    assert!(
+        !unavailable_one.contains("Restarting plugin tools"),
+        "expected restart indicator to clear in:\n{unavailable_one}"
+    );
+    assert!(
+        unavailable_one.contains("1 plugin unavailable"),
+        "expected singular unavailable badge in:\n{unavailable_one}"
+    );
+    assert!(
+        unavailable_one.contains("Plugin `tools` is unavailable (process exited with status 1)"),
+        "expected transcript error notice in:\n{unavailable_one}"
+    );
+    assert!(
+        unavailable_one.contains("/plugin reload")
+            && unavailable_one.contains("ox.log")
+            && unavailable_one.contains("ox doctor"),
+        "expected recovery guidance in:\n{unavailable_one}"
+    );
+
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
+        plugin: "mcp".into(),
+        reason: "handshake timed out".into(),
+    });
+    assert_eq!(app.unavailable_plugin_count(), 2);
+    let unavailable_two = render_to_string(&app, 100, 14);
+    assert!(
+        unavailable_two.contains("2 plugins unavailable"),
+        "expected plural unavailable badge in:\n{unavailable_two}"
+    );
+
+    app.replace_plugins(Vec::new());
+    assert_eq!(app.unavailable_plugin_count(), 0);
+    let recovered = render_to_string(&app, 100, 14);
+    assert!(
+        !recovered.contains("plugins unavailable") && !recovered.contains("1 plugin unavailable"),
+        "expected unavailable badge to clear after reload in:\n{recovered}"
+    );
 }
 
 #[test]
