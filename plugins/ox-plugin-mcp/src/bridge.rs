@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::future::Future;
 
+use futures_util::future::join_all;
 use indoc::indoc;
 use ox_jsonrpc::parse_optional_params;
 use ox_protocol::display::sanitize_single_line;
@@ -19,9 +20,9 @@ pub use self::server::serve;
 use crate::config::{McpConfig, McpServerConfig};
 use crate::mcp::McpClient;
 use crate::protocol::{
-    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, PromptSection,
-    RpcError, RpcRequest, RpcResponse, ToolCallParams, ToolCallResult, ToolDefinition,
-    split_command_name, split_tool_name,
+    CommandInvokeParams, CommandInvokeResult, PluginCommand, PluginManifest, PluginServiceState,
+    PluginServiceStatus, PromptSection, RpcError, RpcRequest, RpcResponse, ToolCallParams,
+    ToolCallResult, ToolDefinition, split_command_name, split_tool_name,
 };
 
 #[derive(Debug, Default, Deserialize)]
@@ -40,6 +41,7 @@ struct InlineMcpConfig {
 struct McpBridge {
     config: McpConfig,
     clients: BTreeMap<String, McpClient>,
+    failed_servers: BTreeMap<String, String>,
     tools: Vec<ToolDefinition>,
     commands: Vec<PluginCommand>,
     prompt_sections: Vec<PromptSection>,
@@ -52,6 +54,7 @@ impl McpBridge {
         Self {
             config,
             clients: BTreeMap::new(),
+            failed_servers: BTreeMap::new(),
             tools: Vec::new(),
             commands: Vec::new(),
             prompt_sections: Vec::new(),
@@ -105,10 +108,8 @@ impl McpBridge {
         if let Err(err) = self.merge_initialize_config(params) {
             return RpcResponse::err(id, err);
         }
-        match self.initialize().await {
-            Ok(manifest) => json_response(id, manifest),
-            Err(err) => RpcResponse::err(id, RpcError::internal_error(err)),
-        }
+        let manifest = self.initialize().await;
+        json_response(id, manifest)
     }
 
     fn merge_initialize_config(&mut self, params: Value) -> Result<(), RpcError> {
@@ -136,9 +137,7 @@ impl McpBridge {
     }
 
     async fn handle_tools_list(&mut self, id: Value) -> RpcResponse {
-        if let Err(err) = self.ensure_initialized().await {
-            return RpcResponse::err(id, err);
-        }
+        self.ensure_initialized().await;
         RpcResponse::ok(id, json!({ "tools": &self.tools }))
     }
 
@@ -148,12 +147,8 @@ impl McpBridge {
     }
 
     async fn handle_command_list(&mut self, id: Value) -> RpcResponse {
-        if let Err(err) = self.ensure_initialized().await {
-            return RpcResponse::err(id, err);
-        }
-        if let Err(err) = self.refresh_commands().await {
-            return RpcResponse::err(id, RpcError::internal_error(err));
-        }
+        self.ensure_initialized().await;
+        self.refresh_commands().await;
         RpcResponse::ok(id, json!({ "commands": &self.commands }))
     }
 
@@ -163,15 +158,14 @@ impl McpBridge {
     }
 
     async fn handle_prompt_sections(&mut self, id: Value) -> RpcResponse {
-        if let Err(err) = self.ensure_initialized().await {
-            return RpcResponse::err(id, err);
-        }
+        self.ensure_initialized().await;
         RpcResponse::ok(id, json!({ "sections": &self.prompt_sections }))
     }
 
     /// Shuts down all connected MCP servers cleanly.
     async fn shutdown(&mut self) {
         self.initialized = false;
+        self.failed_servers.clear();
         self.tools.clear();
         self.commands.clear();
         self.prompt_sections.clear();
@@ -181,63 +175,82 @@ impl McpBridge {
         }
     }
 
-    async fn initialize(&mut self) -> Result<PluginManifest, String> {
+    async fn initialize(&mut self) -> PluginManifest {
         self.shutdown().await;
+
+        let server_entries: Vec<(String, McpServerConfig, bool)> = self
+            .config
+            .servers
+            .iter()
+            .map(|(name, server_config)| {
+                let deferred = self.config.should_defer_tools(server_config);
+                (name.clone(), server_config.clone(), deferred)
+            })
+            .collect();
+
+        let results: Vec<(String, Result<ServerInitOutput, String>)> =
+            join_all(server_entries.into_iter().map(
+                |(name, server_config, deferred)| async move {
+                    let outcome = initialize_server(&name, &server_config, deferred).await;
+                    (name, outcome)
+                },
+            ))
+            .await;
+
         let mut clients = BTreeMap::new();
+        let mut failed_servers = BTreeMap::new();
         let mut tools = Vec::new();
         let mut commands = Vec::new();
+        let mut services = Vec::with_capacity(results.len());
 
-        let init_result: Result<(), String> = async {
-            for (name, server_config) in &self.config.servers {
-                let client = McpClient::connect(server_config)
-                    .await
-                    .map_err(|err| format!("failed to connect to MCP server `{name}`: {err}"))?;
-                let deferred = self.config.should_defer_tools(server_config);
-                let server_tools = match client.list_tools(name, deferred).await {
-                    Ok(server_tools) => server_tools,
+        for (name, outcome) in results {
+            match outcome {
+                Ok(output) => {
+                    let tool_count = output.tools.len();
+                    let summary = if tool_count == 1 {
+                        "1 tool".to_owned()
+                    } else {
+                        format!("{tool_count} tools")
+                    };
+                    services.push(PluginServiceStatus {
+                        name: name.clone(),
+                        state: PluginServiceState::Ready,
+                        summary: Some(summary),
+                        error: None,
+                    });
+                    tools.extend(output.tools);
+                    commands.extend(output.commands);
+                    clients.insert(name, output.client);
+                }
 
-                    Err(err) => {
-                        client.shutdown().await;
-                        return Err(format!(
-                            "failed to list tools from MCP server `{name}`: {err}"
-                        ));
-                    }
-                };
-                let server_commands = match client.list_prompts(name).await {
-                    Ok(server_commands) => server_commands,
-
-                    Err(err) => {
-                        client.shutdown().await;
-                        return Err(format!(
-                            "failed to list prompts from MCP server `{name}`: {err}"
-                        ));
-                    }
-                };
-                tools.extend(server_tools);
-                commands.extend(server_commands);
-                clients.insert(name.clone(), client);
+                Err(err) => {
+                    tracing::warn!(
+                        server = %name,
+                        error = %err,
+                        "MCP server failed to initialize, continuing without it"
+                    );
+                    services.push(PluginServiceStatus {
+                        name: name.clone(),
+                        state: PluginServiceState::Failed,
+                        summary: None,
+                        error: Some(err.clone()),
+                    });
+                    failed_servers.insert(name, err);
+                }
             }
-            Ok(())
-        }
-        .await;
-
-        if let Err(err) = init_result {
-            for (_, client) in clients {
-                client.shutdown().await;
-            }
-            return Err(err);
         }
 
         let prompt_sections: Vec<PromptSection> =
             build_mcp_tools_prompt_section(&tools).into_iter().collect();
 
         self.clients = clients;
+        self.failed_servers = failed_servers;
         self.tools.clone_from(&tools);
         self.commands.clone_from(&commands);
         self.prompt_sections.clone_from(&prompt_sections);
         self.initialized = true;
 
-        Ok(PluginManifest {
+        PluginManifest {
             name: env!("CARGO_PKG_NAME").to_owned(),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
@@ -255,14 +268,14 @@ impl McpBridge {
             attachment_converters: Vec::new(),
             hints: Vec::new(),
             compaction: false,
-        })
+            services,
+        }
     }
 
-    async fn ensure_initialized(&mut self) -> Result<(), RpcError> {
+    async fn ensure_initialized(&mut self) {
         if !self.initialized {
-            self.initialize().await.map_err(RpcError::internal_error)?;
+            _ = self.initialize().await;
         }
-        Ok(())
     }
 
     async fn dispatch_initialized<'a, P, R, F, Fut>(
@@ -278,9 +291,7 @@ impl McpBridge {
         F: FnOnce(&'a Self, P) -> Fut,
         Fut: Future<Output = Result<R, RpcError>> + 'a,
     {
-        if let Err(err) = self.ensure_initialized().await {
-            return RpcResponse::err(id, err);
-        }
+        self.ensure_initialized().await;
         let params: P = match serde_json::from_value(raw_params) {
             Ok(parsed) => parsed,
 
@@ -306,11 +317,7 @@ impl McpBridge {
             )));
         };
 
-        let Some(client) = self.clients.get(server_name) else {
-            return Err(RpcError::invalid_params(format!(
-                "unknown MCP server `{server_name}`"
-            )));
-        };
+        let client = self.resolve_client(server_name)?;
 
         client
             .call_tool(tool_name, params.arguments)
@@ -318,17 +325,29 @@ impl McpBridge {
             .map_err(|err| RpcError::internal_error(err.to_string()))
     }
 
-    async fn refresh_commands(&mut self) -> Result<(), String> {
+    async fn refresh_commands(&mut self) {
+        let results: Vec<(&String, Result<Vec<PluginCommand>, crate::mcp::McpError>)> =
+            join_all(self.clients.iter().map(|(name, client)| async move {
+                let outcome = client.list_prompts(name).await;
+                (name, outcome)
+            }))
+            .await;
+
         let mut commands = Vec::new();
-        for (name, client) in &self.clients {
-            let server_commands = client
-                .list_prompts(name)
-                .await
-                .map_err(|err| format!("failed to list prompts from MCP server `{name}`: {err}"))?;
-            commands.extend(server_commands);
+        for (name, outcome) in results {
+            match outcome {
+                Ok(server_commands) => commands.extend(server_commands),
+
+                Err(err) => {
+                    tracing::warn!(
+                        server = %name,
+                        error = %err,
+                        "failed to refresh prompts from MCP server"
+                    );
+                }
+            }
         }
         self.commands = commands;
-        Ok(())
     }
 
     async fn invoke_command(
@@ -342,11 +361,7 @@ impl McpBridge {
             )));
         };
 
-        let Some(client) = self.clients.get(server_name) else {
-            return Err(RpcError::invalid_params(format!(
-                "unknown MCP server `{server_name}`"
-            )));
-        };
+        let client = self.resolve_client(server_name)?;
 
         if let Some(cmd) = self.commands.iter().find(|c| c.name == params.name) {
             let missing: Vec<&str> = cmd
@@ -375,6 +390,75 @@ impl McpBridge {
             .await
             .map_err(|err| RpcError::internal_error(err.to_string()))
     }
+
+    fn resolve_client(&self, server_name: &str) -> Result<&McpClient, RpcError> {
+        if let Some(client) = self.clients.get(server_name) {
+            return Ok(client);
+        }
+        if let Some(reason) = self.failed_servers.get(server_name) {
+            return Err(RpcError::internal_error(format!(
+                "MCP server `{server_name}` is unavailable: {reason}"
+            )));
+        }
+        Err(RpcError::invalid_params(format!(
+            "unknown MCP server `{server_name}`"
+        )))
+    }
+}
+
+struct ServerInitOutput {
+    client: McpClient,
+    tools: Vec<ToolDefinition>,
+    commands: Vec<PluginCommand>,
+}
+
+async fn initialize_server(
+    name: &str,
+    server_config: &McpServerConfig,
+    deferred: bool,
+) -> Result<ServerInitOutput, String> {
+    let startup_timeout = server_config.startup_timeout();
+    let timeout_ms = u64::try_from(startup_timeout.as_millis()).unwrap_or(u64::MAX);
+
+    tokio::time::timeout(startup_timeout, async {
+        let client = McpClient::connect(server_config)
+            .await
+            .map_err(|err| format!("failed to connect to MCP server `{name}`: {err}"))?;
+
+        let tools = match client.list_tools(name, deferred).await {
+            Ok(tools) => tools,
+
+            Err(err) => {
+                client.shutdown().await;
+                return Err(format!(
+                    "failed to list tools from MCP server `{name}`: {err}"
+                ));
+            }
+        };
+
+        let commands = match client.list_prompts(name).await {
+            Ok(commands) => commands,
+
+            Err(err) => {
+                client.shutdown().await;
+                return Err(format!(
+                    "failed to list prompts from MCP server `{name}`: {err}"
+                ));
+            }
+        };
+
+        Ok(ServerInitOutput {
+            client,
+            tools,
+            commands,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| {
+        Err(format!(
+            "MCP server `{name}` startup timed out after {timeout_ms}ms"
+        ))
+    })
 }
 
 fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {

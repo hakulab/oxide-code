@@ -773,6 +773,7 @@ pub(crate) fn test_manifest(name: &str) -> PluginManifest {
         attachment_converters: Vec::new(),
         hints: Vec::new(),
         compaction: false,
+        services: Vec::new(),
     }
 }
 

@@ -869,6 +869,35 @@ impl PluginCapabilities {
     }
 }
 
+/// Health state of a managed sub-service reported by a plugin in its [`PluginManifest`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum PluginServiceState {
+    /// Service initialized and is serving requests normally.
+    Ready,
+    /// Service is partially available or operating with warnings.
+    Degraded,
+    /// Service failed to initialize or is unavailable.
+    Failed,
+}
+
+/// Status entry for a single sub-service managed by a plugin (for example an MCP server).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct PluginServiceStatus {
+    /// Stable service identifier within the plugin.
+    pub name: String,
+    /// Current health state of the service.
+    pub state: PluginServiceState,
+    /// Optional concise summary (for example `"5 tools"`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// Optional failure or degradation detail.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// Capabilities and metadata returned by a plugin in response to `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -908,6 +937,9 @@ pub struct PluginManifest {
     /// Whether this plugin handles custom conversation compaction via `compaction/compact`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub compaction: bool,
+    /// Status of sub-services managed by this plugin (for example upstream MCP servers).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<PluginServiceStatus>,
 }
 
 /// Protocol version and capability set agreed upon during `initialize`.

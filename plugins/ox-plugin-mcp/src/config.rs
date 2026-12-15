@@ -12,6 +12,8 @@ use crate::protocol::{COMMAND_NAME_SEPARATOR, TOOL_NAME_SEPARATOR};
 
 /// Default per-request timeout for MCP server calls (30 seconds).
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+/// Default per-server startup timeout for connecting and discovering tools and prompts (10 seconds).
+const DEFAULT_STARTUP_TIMEOUT_MS: u64 = 10_000;
 
 const fn default_defer_tools() -> bool {
     true
@@ -85,6 +87,14 @@ impl McpServerConfig {
             Self::Http(http) => http.defer_tools,
         }
     }
+
+    /// Returns the effective startup timeout duration for this server.
+    pub fn startup_timeout(&self) -> Duration {
+        match self {
+            Self::Stdio(stdio) => stdio.startup_timeout(),
+            Self::Http(http) => http.startup_timeout(),
+        }
+    }
 }
 
 /// Configuration for a stdio MCP server.
@@ -107,6 +117,8 @@ pub struct StdioServerConfig {
     pub clear_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Per-server startup timeout in milliseconds (defaults to `timeout_ms`, or 10 seconds).
+    pub startup_timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
 }
@@ -126,6 +138,7 @@ impl fmt::Debug for StdioServerConfig {
             .field("env_files", &self.env_files)
             .field("clear_proxy", &self.clear_proxy)
             .field("timeout_ms", &self.timeout_ms)
+            .field("startup_timeout_ms", &self.startup_timeout_ms)
             .field("defer_tools", &self.defer_tools)
             .finish()
     }
@@ -156,6 +169,15 @@ impl StdioServerConfig {
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
     }
+
+    /// Returns the effective startup timeout duration for this server.
+    pub fn startup_timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.startup_timeout_ms
+                .or(self.timeout_ms)
+                .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS),
+        )
+    }
 }
 
 /// Configuration for a Streamable HTTP MCP server.
@@ -181,6 +203,8 @@ pub struct HttpServerConfig {
     pub no_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
+    /// Per-server startup timeout in milliseconds (defaults to `timeout_ms`, or 10 seconds).
+    pub startup_timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
 }
@@ -213,6 +237,7 @@ impl fmt::Debug for HttpServerConfig {
             .field("extra_ca_certs", &self.extra_ca_certs)
             .field("no_proxy", &self.no_proxy)
             .field("timeout_ms", &self.timeout_ms)
+            .field("startup_timeout_ms", &self.startup_timeout_ms)
             .field("defer_tools", &self.defer_tools)
             .finish()
     }
@@ -222,6 +247,15 @@ impl HttpServerConfig {
     /// Returns the effective timeout duration for this server.
     pub fn timeout(&self) -> Duration {
         Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
+    }
+
+    /// Returns the effective startup timeout duration for this server.
+    pub fn startup_timeout(&self) -> Duration {
+        Duration::from_millis(
+            self.startup_timeout_ms
+                .or(self.timeout_ms)
+                .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS),
+        )
     }
 }
 
@@ -258,6 +292,7 @@ impl McpConfig {
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         });
         validate_server(name, &server)?;
@@ -277,6 +312,7 @@ impl McpConfig {
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         });
         validate_server(name, &server)?;
@@ -429,10 +465,15 @@ mod tests {
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         };
         assert_eq!(single.argv(), vec!["npx", "-y", "mcp-server"]);
         assert_eq!(single.timeout(), Duration::from_millis(DEFAULT_TIMEOUT_MS));
+        assert_eq!(
+            single.startup_timeout(),
+            Duration::from_millis(DEFAULT_STARTUP_TIMEOUT_MS)
+        );
 
         let list = StdioServerConfig {
             command: CommandSpec::List(vec!["python3".to_owned(), "-m".to_owned()]),
@@ -441,10 +482,22 @@ mod tests {
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         };
         assert_eq!(list.argv(), vec!["python3", "-m", "server"]);
         assert_eq!(list.timeout(), Duration::from_millis(5_000));
+        assert_eq!(list.startup_timeout(), Duration::from_millis(5_000));
+
+        let custom_startup = StdioServerConfig {
+            startup_timeout_ms: Some(2_500),
+            ..list
+        };
+        assert_eq!(custom_startup.timeout(), Duration::from_millis(5_000));
+        assert_eq!(
+            custom_startup.startup_timeout(),
+            Duration::from_millis(2_500)
+        );
     }
 
     #[test]
@@ -641,6 +694,7 @@ mod tests {
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         };
 
@@ -690,6 +744,7 @@ mod tests {
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         };
 
@@ -758,6 +813,7 @@ mod tests {
             )]),
             clear_proxy: true,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         };
         let stdio_rendered = format!("{stdio:?}");
@@ -786,6 +842,7 @@ mod tests {
             extra_ca_certs: vec![PathBuf::from("/etc/ssl/corp.pem")],
             no_proxy: true,
             timeout_ms: None,
+            startup_timeout_ms: None,
             defer_tools: None,
         };
         let http_rendered = format!("{http:?}");

@@ -2066,6 +2066,7 @@ version = "0.2.0-alpha.4"
 dependencies = [
  "anyhow",
  "clap",
+ "futures-util",
  "indoc",
  "ox-core",
  "ox-jsonrpc",
@@ -2080,6 +2081,8 @@ dependencies = [
  "tokio",
  "tokio-util",
  "toml",
+ "tracing",
+ "tracing-subscriber",
  "wiremock",
 ]
 

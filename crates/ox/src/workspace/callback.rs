@@ -927,6 +927,7 @@ mod tests {
                 attachment_converters: Vec::new(),
                 hints: Vec::new(),
                 compaction: false,
+                services: Vec::new(),
             })
             .on_request("hook/invoke", move |_| {
                 hook_calls_ref.fetch_add(1, Ordering::SeqCst);
@@ -1006,6 +1007,7 @@ mod tests {
                 attachment_converters: Vec::new(),
                 hints: Vec::new(),
                 compaction: false,
+                services: Vec::new(),
             })
             .on_request("hook/invoke", |_| {
                 ScriptedReply::Result(json!({

@@ -7,8 +7,8 @@ pub(crate) use ox_protocol::display::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
 };
 pub(crate) use ox_protocol::plugin::{
-    PluginCommand, PluginCommandArg, PluginManifest, PromptSection, ToolCallParams, ToolCallResult,
-    ToolDefinition,
+    PluginCommand, PluginCommandArg, PluginManifest, PluginServiceState, PluginServiceStatus,
+    PromptSection, ToolCallParams, ToolCallResult, ToolDefinition,
 };
 use serde::{Deserialize, Serialize};
 

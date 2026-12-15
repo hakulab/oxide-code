@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
+use futures_util::future::join_all;
 use ox_core::agent::{Agent, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
 use ox_core::catalog::CatalogModel;
@@ -338,23 +339,33 @@ pub(super) async fn spawn_plugins_best_effort(
     state_db_path: Option<&Path>,
     lifecycle_tx: Option<&mpsc::UnboundedSender<PluginLifecycleEvent>>,
 ) -> (Vec<Arc<PluginClient>>, Vec<(String, String)>) {
-    let mut clients = Vec::with_capacity(plugins.len());
-    let mut failed = Vec::new();
-
-    for plugin_cfg in plugins {
-        if !plugin_cfg.is_enabled() {
-            continue;
+    let enabled: Vec<&PluginConfig> = plugins
+        .iter()
+        .filter(|plugin_cfg| plugin_cfg.is_enabled())
+        .collect();
+    let results = join_all(enabled.into_iter().map(|plugin_cfg| {
+        let callback = Arc::clone(&callback);
+        async move {
+            let outcome =
+                spawn_single_plugin(plugin_cfg, &callback, state_db_path, lifecycle_tx).await;
+            (plugin_cfg.name.clone(), outcome)
         }
-        match spawn_single_plugin(plugin_cfg, &callback, state_db_path, lifecycle_tx).await {
+    }))
+    .await;
+
+    let mut clients = Vec::with_capacity(results.len());
+    let mut failed = Vec::new();
+    for (name, outcome) in results {
+        match outcome {
             Ok(client) => clients.push(client),
 
             Err(err) => {
                 tracing::warn!(
-                    plugin = %plugin_cfg.name,
+                    plugin = %name,
                     error = %err,
-                    "failed to start plugin during reload"
+                    "failed to start plugin"
                 );
-                failed.push((plugin_cfg.name.clone(), err.to_string()));
+                failed.push((name, err.to_string()));
             }
         }
     }
@@ -547,7 +558,7 @@ mod tests {
 
     use super::{
         SubagentWiring, build_tool_registry, collect_plugin_prompt_sections, shutdown_plugins,
-        spawn_plugins,
+        spawn_plugins, spawn_plugins_best_effort,
     };
     use crate::test_support::mock_plugin_command;
     use crate::workspace::callback::WorkspaceHostCallback;
@@ -1039,6 +1050,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn spawn_plugins_best_effort_isolates_failures_and_preserves_config_order() {
+        let dir = TempDir::new().expect("create temp dir");
+        let marker_a = dir.path().join("shutdown-a");
+        let marker_c = dir.path().join("shutdown-c");
+        let callback = test_callback(dir.path());
+
+        let plugins = vec![
+            PluginConfig {
+                command: mock_plugin_command("echo_shutdown", &[&marker_a]),
+                timeout_ms: Some(5_000),
+                ..plugin_entry("first-healthy")
+            },
+            plugin_entry("middle-broken"),
+            PluginConfig {
+                enabled: Some(false),
+                ..plugin_entry("skipped-disabled")
+            },
+            PluginConfig {
+                command: mock_plugin_command("echo_shutdown", &[&marker_c]),
+                timeout_ms: Some(5_000),
+                ..plugin_entry("last-healthy")
+            },
+        ];
+
+        let (clients, failed) = spawn_plugins_best_effort(&plugins, callback, None, None).await;
+        assert_eq!(clients.len(), 2);
+        assert_eq!(failed.len(), 1);
+        assert_eq!(failed[0].0, "middle-broken");
+
+        shutdown_plugins(&clients).await;
+        assert!(marker_a.exists());
+        assert!(marker_c.exists());
+    }
+
+    #[tokio::test]
     async fn build_tools_and_plugins_registers_load_skill_only_when_skills_exist() {
         let wire: Arc<dyn Wire> = Arc::new(EmptyWire);
 
@@ -1224,6 +1270,7 @@ mod tests {
                 attachment_converters: Vec::new(),
                 hints: Vec::new(),
                 compaction: false,
+                services: Vec::new(),
             })
             .with_callback(Arc::clone(&callback))
             .on_request("prompt/sections", move |params| {
@@ -1262,6 +1309,7 @@ mod tests {
                 attachment_converters: Vec::new(),
                 hints: Vec::new(),
                 compaction: false,
+                services: Vec::new(),
             })
             .with_callback(callback)
             .connect()

@@ -152,25 +152,39 @@ impl McpClient {
             program: program.clone(),
             source,
         })?;
-        let timeout = config.timeout();
-        let service = with_timeout(timeout, "initialize", OxMcpClientHandler.serve(transport))
-            .await?
-            .map_err(|err| McpError::Initialize(Box::new(err)))?;
-        Ok(Self { service, timeout })
+        let startup_timeout = config.startup_timeout();
+        let service = with_timeout(
+            startup_timeout,
+            "initialize",
+            OxMcpClientHandler.serve(transport),
+        )
+        .await?
+        .map_err(|err| McpError::Initialize(Box::new(err)))?;
+        Ok(Self {
+            service,
+            timeout: config.timeout(),
+        })
     }
 
     async fn connect_http(config: &HttpServerConfig) -> Result<Self, McpError> {
-        let timeout = config.timeout();
+        let startup_timeout = config.startup_timeout();
         let custom_headers = resolve_http_headers(config).await?;
         let http_client = build_http_client(config).await?;
         let transport_config = StreamableHttpClientTransportConfig::with_uri(config.url.clone())
             .custom_headers(custom_headers);
         let transport = StreamableHttpClientTransport::with_client(http_client, transport_config);
 
-        let service = with_timeout(timeout, "initialize", OxMcpClientHandler.serve(transport))
-            .await?
-            .map_err(|err| McpError::Initialize(Box::new(err)))?;
-        Ok(Self { service, timeout })
+        let service = with_timeout(
+            startup_timeout,
+            "initialize",
+            OxMcpClientHandler.serve(transport),
+        )
+        .await?
+        .map_err(|err| McpError::Initialize(Box::new(err)))?;
+        Ok(Self {
+            service,
+            timeout: config.timeout(),
+        })
     }
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
@@ -358,7 +372,7 @@ async fn resolve_http_headers(
                 parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
             entry.insert(header_value);
         } else if let Some(cmd) = &config.auth_command {
-            let token = run_auth_command(cmd, config.timeout()).await?;
+            let token = run_auth_command(cmd, config.startup_timeout()).await?;
             let header_value =
                 parse_sensitive_header_value("Authorization", &format!("Bearer {token}"))?;
             entry.insert(header_value);
@@ -370,7 +384,7 @@ async fn resolve_http_headers(
 
 async fn build_http_client(config: &HttpServerConfig) -> Result<reqwest::Client, McpError> {
     // Only set connect_timeout so long-lived Streamable HTTP SSE streams are not aborted.
-    let mut builder = reqwest::Client::builder().connect_timeout(config.timeout());
+    let mut builder = reqwest::Client::builder().connect_timeout(config.startup_timeout());
 
     let mut extra_certs = Vec::new();
     for cert_path in &config.extra_ca_certs {
@@ -655,6 +669,7 @@ mod tests {
             extra_ca_certs: Vec::new(),
             no_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }
     }
@@ -667,6 +682,7 @@ mod tests {
             env_files: BTreeMap::new(),
             clear_proxy: false,
             timeout_ms: Some(5_000),
+            startup_timeout_ms: None,
             defer_tools: None,
         }
     }
