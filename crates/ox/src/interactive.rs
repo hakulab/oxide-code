@@ -25,19 +25,16 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    PluginReloadInputs, RuntimeWiring, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
-    WorkspaceRuntime, build_tool_registry, discover_skills, resolve_workspace_trust,
-    shutdown_plugins, start_peer_session_handle,
+    PluginReloadInputs, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime,
+    build_tool_registry, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
-    let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
-    let state_db_path = state_store_db_path(state_store.as_ref());
-    let plugins = ws
-        .start_plugins(state_db_path.as_deref(), state_store, None)
-        .await?;
+    let state_db_path = ox_core::state::default_state_db_path();
+    let plugins = ws.start_plugins(state_db_path.as_deref(), None).await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
     let factory = AcpSessionFactory {
@@ -175,10 +172,6 @@ async fn build_chat_agent(
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
-    let runtime_wiring = RuntimeWiring {
-        permission_handler: Some(permission_handler),
-        state_store: state_store.clone(),
-    };
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
@@ -189,7 +182,7 @@ async fn build_chat_agent(
             Arc::clone(&skills),
             state_db_path.as_deref(),
             Some(hint_tx),
-            runtime_wiring.clone(),
+            Some(Arc::clone(&permission_handler)),
             Some(Arc::clone(&mailbox)),
         )
         .await?;
@@ -243,7 +236,7 @@ async fn build_chat_agent(
         skills,
         state_db_path,
         explicit_system,
-        runtime_wiring,
+        permission_handler: Some(permission_handler),
         mailbox: Some(mailbox),
         active_plugins: Arc::clone(&active_plugins),
     });
@@ -421,7 +414,7 @@ struct WorkspacePluginReloader {
     skills: Arc<SkillRegistry>,
     state_db_path: Option<PathBuf>,
     explicit_system: Option<String>,
-    runtime_wiring: RuntimeWiring,
+    permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
     active_plugins: ActivePlugins,
 }
@@ -446,7 +439,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     skills: &self.skills,
                     state_db_path: self.state_db_path.as_deref(),
                     explicit_system: self.explicit_system.as_deref(),
-                    runtime_wiring: &self.runtime_wiring,
+                    permission_handler: self.permission_handler.clone(),
                     mailbox: self.mailbox.clone(),
                 },
             )

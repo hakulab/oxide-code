@@ -3,7 +3,7 @@
 mod exec;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use globset::Glob;
@@ -17,10 +17,9 @@ use thiserror::Error;
 
 use self::exec::{ExecutedHook, execute_hook, executed_hook_from_plugin};
 use crate::plugin::PluginClient;
-use crate::state::{DEFAULT_MAX_HOOK_TRACES, HookTraceEvent, StateStore, now_millis};
 
-/// Maximum number of characters stored for a command hook's `source` in trace logs.
-const MAX_TRACE_SOURCE_CHARS: usize = 256;
+/// Maximum number of characters logged for a command hook's `source`.
+const MAX_LOG_SOURCE_CHARS: usize = 256;
 
 /// Default execution timeout for a command hook (30 seconds).
 pub const DEFAULT_HOOK_TIMEOUT_MS: u64 = 30_000;
@@ -358,7 +357,6 @@ pub enum HookOutcome {
 pub struct HookRunner {
     hooks: Vec<HookConfig>,
     plugins: Vec<Arc<PluginClient>>,
-    state_store: Option<Arc<Mutex<StateStore>>>,
 }
 
 impl HookRunner {
@@ -367,7 +365,6 @@ impl HookRunner {
         Self {
             hooks,
             plugins: Vec::new(),
-            state_store: None,
         }
     }
 
@@ -375,13 +372,6 @@ impl HookRunner {
     #[must_use]
     pub fn with_plugins(mut self, plugins: Vec<Arc<PluginClient>>) -> Self {
         self.plugins = plugins;
-        self
-    }
-
-    /// Attaches a [`StateStore`] for best-effort recording of hook execution traces.
-    #[must_use]
-    pub fn with_state_store(mut self, store: Arc<Mutex<StateStore>>) -> Self {
-        self.state_store = Some(store);
         self
     }
 
@@ -402,7 +392,6 @@ impl HookRunner {
         Self {
             hooks: self.hooks.clone(),
             plugins,
-            state_store: self.state_store.clone(),
         }
     }
 
@@ -440,12 +429,13 @@ impl HookRunner {
             let started = Instant::now();
             let raw = execute_hook(hook, &acc.input).await;
             let duration_ms = elapsed_millis(started);
-            let exit_code = trace_exit_code(&raw);
+            let exit_code = log_exit_code(&raw);
             let executed = raw.map_err(|err| err.to_string());
-            let (decision, error) = run_trace_outcome(acc.input.event, &executed, hook.on_error);
-            self.record_hook_trace(
+            let (decision, intervened, error) =
+                run_log_outcome(acc.input.event, &executed, hook.on_error);
+            log_hook_execution(
                 &acc.input,
-                HookTraceMeta {
+                &HookLogMeta {
                     matchers: &hook.matchers,
                     source_kind: "command",
                     source: format_command_source(&hook.command),
@@ -454,6 +444,7 @@ impl HookRunner {
                     duration_ms,
                     on_error: hook.on_error,
                     decision,
+                    intervened,
                 },
             );
 
@@ -475,10 +466,11 @@ impl HookRunner {
                     .map(executed_hook_from_plugin)
                     .map_err(|err| err.to_string());
                 let duration_ms = elapsed_millis(started);
-                let (decision, error) = run_trace_outcome(acc.input.event, &executed, sub.on_error);
-                self.record_hook_trace(
+                let (decision, intervened, error) =
+                    run_log_outcome(acc.input.event, &executed, sub.on_error);
+                log_hook_execution(
                     &acc.input,
-                    HookTraceMeta {
+                    &HookLogMeta {
                         matchers: &sub.matchers,
                         source_kind: "plugin",
                         source: plugin.manifest().name.clone(),
@@ -487,6 +479,7 @@ impl HookRunner {
                         duration_ms,
                         on_error: sub.on_error,
                         decision,
+                        intervened,
                     },
                 );
 
@@ -522,14 +515,14 @@ impl HookRunner {
             let started = Instant::now();
             let raw = execute_hook(hook, input).await;
             let duration_ms = elapsed_millis(started);
-            let exit_code = trace_exit_code(&raw);
+            let exit_code = log_exit_code(&raw);
             let executed = raw.map_err(|err| err.to_string());
             let error = executed.as_ref().err().cloned();
             let outcome = extract_permission_outcome(executed, hook.on_error);
-            let decision = permission_trace_decision(outcome.as_ref(), error.is_some());
-            self.record_hook_trace(
+            let (decision, intervened) = permission_log_outcome(outcome.as_ref(), error.is_some());
+            log_hook_execution(
                 input,
-                HookTraceMeta {
+                &HookLogMeta {
                     matchers: &hook.matchers,
                     source_kind: "command",
                     source: format_command_source(&hook.command),
@@ -538,6 +531,7 @@ impl HookRunner {
                     duration_ms,
                     on_error: hook.on_error,
                     decision,
+                    intervened,
                 },
             );
 
@@ -561,10 +555,11 @@ impl HookRunner {
                 let duration_ms = elapsed_millis(started);
                 let error = executed.as_ref().err().cloned();
                 let outcome = extract_permission_outcome(executed, sub.on_error);
-                let decision = permission_trace_decision(outcome.as_ref(), error.is_some());
-                self.record_hook_trace(
+                let (decision, intervened) =
+                    permission_log_outcome(outcome.as_ref(), error.is_some());
+                log_hook_execution(
                     input,
-                    HookTraceMeta {
+                    &HookLogMeta {
                         matchers: &sub.matchers,
                         source_kind: "plugin",
                         source: plugin.manifest().name.clone(),
@@ -573,6 +568,7 @@ impl HookRunner {
                         duration_ms,
                         on_error: sub.on_error,
                         decision,
+                        intervened,
                     },
                 );
 
@@ -584,33 +580,9 @@ impl HookRunner {
 
         None
     }
-
-    fn record_hook_trace(&self, input: &HookInput, meta: HookTraceMeta<'_>) {
-        let Some(store) = &self.state_store else {
-            return;
-        };
-        let event = HookTraceEvent {
-            ts_ms: now_millis(),
-            session_id: input.session_id.clone(),
-            event: hook_event_name(input.event).to_owned(),
-            tool_name: input.tool_name.clone(),
-            matcher: join_matchers(meta.matchers),
-            source_kind: meta.source_kind.to_owned(),
-            source: meta.source,
-            exit_code: meta.exit_code,
-            error: meta.error,
-            duration_ms: meta.duration_ms,
-            on_error: hook_error_policy_name(meta.on_error).to_owned(),
-            decision: meta.decision.to_owned(),
-        };
-        let guard = crate::lock_unpoisoned(store);
-        if let Err(err) = guard.record_hook_trace_bounded(&event, DEFAULT_MAX_HOOK_TRACES) {
-            tracing::debug!(error = %err, "failed to record hook execution trace");
-        }
-    }
 }
 
-struct HookTraceMeta<'a> {
+struct HookLogMeta<'a> {
     matchers: &'a [String],
     source_kind: &'static str,
     source: String,
@@ -619,6 +591,42 @@ struct HookTraceMeta<'a> {
     duration_ms: i64,
     on_error: HookErrorPolicy,
     decision: &'static str,
+    intervened: bool,
+}
+
+fn log_hook_execution(input: &HookInput, meta: &HookLogMeta<'_>) {
+    let event = hook_event_name(input.event);
+    let tool = input.tool_name.as_deref();
+    let matcher = join_matchers(meta.matchers);
+    let matcher = matcher.as_deref();
+    let on_error = hook_error_policy_name(meta.on_error);
+    let error = meta.error.as_deref();
+
+    macro_rules! emit {
+        ($level:ident, $msg:literal) => {
+            tracing::$level!(
+                event,
+                tool,
+                matcher,
+                source_kind = meta.source_kind,
+                source = %meta.source,
+                decision = meta.decision,
+                duration_ms = meta.duration_ms,
+                exit_code = meta.exit_code,
+                error,
+                on_error,
+                $msg
+            );
+        };
+    }
+
+    if error.is_some() {
+        emit!(warn, "hook execution failed");
+    } else if meta.intervened {
+        emit!(info, "hook intervened");
+    } else {
+        emit!(debug, "hook completed");
+    }
 }
 
 struct HookAccumulator {
@@ -763,7 +771,7 @@ fn elapsed_millis(started: Instant) -> i64 {
     i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
 }
 
-fn trace_exit_code(raw: &Result<ExecutedHook, HookError>) -> Option<i32> {
+fn log_exit_code(raw: &Result<ExecutedHook, HookError>) -> Option<i32> {
     match raw {
         Ok(executed) => executed.exit_code,
         Err(HookError::ExitStatus { exit_code, .. }) => *exit_code,
@@ -771,31 +779,34 @@ fn trace_exit_code(raw: &Result<ExecutedHook, HookError>) -> Option<i32> {
     }
 }
 
-fn run_trace_outcome(
+fn run_log_outcome(
     event: HookEvent,
     executed: &Result<ExecutedHook, String>,
     on_error: HookErrorPolicy,
-) -> (&'static str, Option<String>) {
+) -> (&'static str, bool, Option<String>) {
     match executed {
         Ok(ExecutedHook {
-            outcome: HookOutcome::Allow { .. },
+            outcome: HookOutcome::Allow { updated_input, .. },
             ..
-        }) => ("allow", None),
+        }) => {
+            let modified_input = event == HookEvent::PreToolUse && updated_input.is_some();
+            ("allow", modified_input, None)
+        }
         Ok(ExecutedHook {
             outcome: HookOutcome::Block { .. },
             ..
-        }) => ("block", None),
+        }) => ("block", true, None),
         Ok(ExecutedHook {
             outcome: HookOutcome::Error { message },
             ..
-        }) => ("error", Some(message.clone())),
+        }) => ("error", false, Some(message.clone())),
         Err(message) => {
             let decision = if on_error == HookErrorPolicy::Block && is_blocking_event(event) {
                 "block"
             } else {
                 "error"
             };
-            (decision, Some(message.clone()))
+            (decision, false, Some(message.clone()))
         }
     }
 }
@@ -810,25 +821,25 @@ const fn is_blocking_event(event: HookEvent) -> bool {
     )
 }
 
-fn permission_trace_decision(
+fn permission_log_outcome(
     outcome: Option<&PermissionHookOutcome>,
     had_error: bool,
-) -> &'static str {
+) -> (&'static str, bool) {
     match outcome {
         Some(PermissionHookOutcome {
             decision: PermissionDecision::Allow,
             ..
-        }) => "allow",
+        }) => ("allow", false),
         Some(PermissionHookOutcome {
             decision: PermissionDecision::Deny,
             ..
-        }) => "deny",
+        }) => ("deny", true),
         Some(PermissionHookOutcome {
             decision: PermissionDecision::Ask,
             ..
-        }) => "ask",
-        None if had_error => "error",
-        None => "none",
+        }) => ("ask", false),
+        None if had_error => ("error", false),
+        None => ("none", false),
     }
 }
 
@@ -862,7 +873,7 @@ fn join_matchers(matchers: &[String]) -> Option<String> {
 fn format_command_source(command: &[String]) -> String {
     let joined = command.join(" ");
     let mut chars = joined.chars();
-    let truncated: String = chars.by_ref().take(MAX_TRACE_SOURCE_CHARS).collect();
+    let truncated: String = chars.by_ref().take(MAX_LOG_SOURCE_CHARS).collect();
     if chars.next().is_some() {
         truncated
     } else {

@@ -1,4 +1,4 @@
-//! Offline read-only diagnostics (`ox doctor`) and hook trace inspection.
+//! Offline read-only diagnostics (`ox doctor`).
 
 use std::collections::BTreeSet;
 use std::env;
@@ -18,9 +18,7 @@ use ox_core::prompt::{AGENTS_FILENAME, SystemPromptBuilder, load_instructions};
 use ox_core::session::SessionStore;
 use ox_core::skills::SkillRegistry;
 use ox_core::sqlite::SqliteInspection;
-use ox_core::state::{
-    HookTraceEvent, StateStore, default_state_db_path, read_hook_traces_readonly,
-};
+use ox_core::state::{StateStore, default_state_db_path};
 use ox_core::trust::TrustDecision;
 use serde::Serialize;
 
@@ -31,8 +29,6 @@ use crate::runtime::{
 };
 use crate::sessions::resolve_session_db_path;
 use crate::workspace::{collect_skill_roots, resolve_effective_plugins, resolve_workspace_trust};
-
-const DEFAULT_TRACE_LIMIT: usize = 20;
 
 const PROXY_ENV_VARS: &[&str] = &[
     "HTTPS_PROXY",
@@ -66,9 +62,6 @@ pub(crate) struct DoctorArgs {
     /// Emit the diagnostic report as pretty-printed JSON.
     #[arg(long)]
     pub(crate) json: bool,
-    /// Maximum number of recent hook traces to display.
-    #[arg(long, default_value_t = DEFAULT_TRACE_LIMIT)]
-    pub(crate) trace_limit: usize,
 }
 
 /// Outcome severity for a single diagnostic check.
@@ -118,24 +111,11 @@ struct DoctorSummary {
     fail: usize,
 }
 
-/// Read-only snapshot of recent hook execution traces from `state.db`.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize)]
-struct HookTraceSection {
-    /// Total number of hook trace rows stored in `state.db`.
-    total: usize,
-    /// Number of hook trace rows included in `entries`.
-    shown: usize,
-    /// Most recent hook execution trace entries (newest first).
-    entries: Vec<HookTraceEvent>,
-}
-
 /// Complete diagnostic report produced by `ox doctor`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 struct DoctorReport {
     /// Ordered list of diagnostic check results.
     checks: Vec<DiagnosticCheck>,
-    /// Recent hook execution traces read from `state.db`.
-    hook_traces: HookTraceSection,
     /// Aggregate check counts.
     summary: DoctorSummary,
 }
@@ -151,7 +131,7 @@ pub(crate) async fn run_doctor(args: DoctorArgs, mut stdout: impl Write) -> Resu
     Ok(())
 }
 
-/// Collects all diagnostic checks and recent hook traces without writing to stdout.
+/// Collects all diagnostic checks without writing to stdout.
 async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     let workdir = resolve_workdir(args.cwd.clone())?;
     let trust = resolve_workspace_trust(&workdir, args.trust, false);
@@ -207,8 +187,7 @@ async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     ));
 
     checks.push(check_session_storage(args.session_db.clone()));
-    let (state_check, hook_traces) = check_state_storage(args.state_db.clone(), args.trace_limit);
-    checks.push(state_check);
+    checks.push(check_state_storage(args.state_db.clone()));
 
     checks.push(check_tls_proxy(loaded_config.as_ref()));
 
@@ -221,11 +200,7 @@ async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         }
     }
 
-    Ok(DoctorReport {
-        checks,
-        hook_traces,
-        summary,
-    })
+    Ok(DoctorReport { checks, summary })
 }
 
 fn check_environment(workdir: &Path, trust: TrustDecision) -> DiagnosticCheck {
@@ -741,44 +716,18 @@ fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
     storage_check_from_inspection("storage:sessions.db", &inspection)
 }
 
-fn check_state_storage(
-    override_path: Option<PathBuf>,
-    trace_limit: usize,
-) -> (DiagnosticCheck, HookTraceSection) {
+fn check_state_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
     let Some(path) = override_path.or_else(default_state_db_path) else {
-        return (
-            DiagnosticCheck {
-                name: "storage:state.db".to_owned(),
-                status: CheckStatus::Warn,
-                summary: "could not resolve state.db path".to_owned(),
-                details: vec!["neither XDG_STATE_HOME nor HOME is set".to_owned()],
-            },
-            HookTraceSection::default(),
-        );
+        return DiagnosticCheck {
+            name: "storage:state.db".to_owned(),
+            status: CheckStatus::Warn,
+            summary: "could not resolve state.db path".to_owned(),
+            details: vec!["neither XDG_STATE_HOME nor HOME is set".to_owned()],
+        };
     };
 
     let inspection = StateStore::inspect(&path);
-    let mut check = storage_check_from_inspection("storage:state.db", &inspection);
-    let hook_traces = if check.status == CheckStatus::Pass && inspection.exists {
-        match read_hook_traces_readonly(&path, trace_limit) {
-            Ok((total, entries)) => HookTraceSection {
-                total,
-                shown: entries.len(),
-                entries,
-            },
-            Err(err) => {
-                check.status = CheckStatus::Warn;
-                check
-                    .details
-                    .push(format!("failed to read hook traces: {err}"));
-                HookTraceSection::default()
-            }
-        }
-    } else {
-        HookTraceSection::default()
-    };
-
-    (check, hook_traces)
+    storage_check_from_inspection("storage:state.db", &inspection)
 }
 
 fn storage_check_from_inspection(name: &str, inspection: &SqliteInspection) -> DiagnosticCheck {
@@ -973,33 +922,6 @@ fn write_report(report: &DoctorReport, json: bool, mut out: impl Write) -> Resul
         }
     }
 
-    if report.hook_traces.total == 0 {
-        writeln!(out, "\nHook traces: none recorded")?;
-    } else {
-        writeln!(
-            out,
-            "\nHook traces (showing {} of {}):",
-            report.hook_traces.shown, report.hook_traces.total
-        )?;
-        for trace in &report.hook_traces.entries {
-            write!(
-                out,
-                "  - [{}] {} ({}: {}) {}ms",
-                trace.decision, trace.event, trace.source_kind, trace.source, trace.duration_ms
-            )?;
-            if let Some(tool) = &trace.tool_name {
-                write!(out, " tool={tool}")?;
-            }
-            if let Some(code) = trace.exit_code {
-                write!(out, " exit={code}")?;
-            }
-            if let Some(err) = &trace.error {
-                write!(out, " error={err}")?;
-            }
-            writeln!(out)?;
-        }
-    }
-
     writeln!(
         out,
         "\nSummary: {} passed, {} warning(s), {} failed",
@@ -1017,13 +939,13 @@ mod tests {
     use indoc::{formatdoc, indoc};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
     use ox_core::sqlite::SqliteInspection;
-    use ox_core::state::{HookTraceEvent, StateStore};
-    use ox_core::test_support::{TEST_MODEL, execute_state_sql};
+    use ox_core::state::StateStore;
+    use ox_core::test_support::TEST_MODEL;
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_hooks, check_state_storage, collect_report,
-        redact_proxy_url, run_doctor, storage_check_from_inspection,
+        CheckStatus, DoctorArgs, check_hooks, collect_report, redact_proxy_url, run_doctor,
+        storage_check_from_inspection,
     };
     use crate::test_support::mock_plugin_script;
 
@@ -1059,7 +981,7 @@ mod tests {
     "};
 
     #[tokio::test]
-    async fn run_doctor_reports_plugin_hook_traces_and_json_without_creating_missing_session_db() {
+    async fn run_doctor_reports_checks_and_json_without_creating_missing_session_db() {
         let dir = TempDir::new().expect("tempdir");
         let workdir = dir.path().join("work");
         std::fs::create_dir_all(&workdir).expect("create workdir");
@@ -1069,25 +991,7 @@ mod tests {
 
         let state_db = dir.path().join("state.db");
         let session_db = dir.path().join("missing-sessions.db");
-        {
-            let store = StateStore::open(&state_db).expect("open state store");
-            store
-                .record_hook_trace(&HookTraceEvent {
-                    ts_ms: 10_000,
-                    session_id: Some("s-1".into()),
-                    event: "PreToolUse".into(),
-                    tool_name: Some("bash".into()),
-                    matcher: Some("bash".into()),
-                    source_kind: "command".into(),
-                    source: "sh -c exit 0".into(),
-                    exit_code: Some(0),
-                    error: None,
-                    duration_ms: 12,
-                    on_error: "allow".into(),
-                    decision: "allow".into(),
-                })
-                .expect("record trace");
-        }
+        let _store = StateStore::open(&state_db).expect("open state store");
 
         let shutdown_marker = dir.path().join("doctor-shutdown");
         let config_path = dir.path().join("config.toml");
@@ -1124,7 +1028,6 @@ mod tests {
             session_db: Some(session_db.clone()),
             state_db: Some(state_db.clone()),
             json: false,
-            trace_limit: 5,
         };
 
         let mut human_out = Vec::new();
@@ -1133,11 +1036,12 @@ mod tests {
             .expect("doctor should pass");
         let human = String::from_utf8(human_out).expect("utf8");
         assert!(human.contains("[PASS] environment:"));
+        assert!(human.contains("log path:"));
         assert!(human.contains("[PASS] config:"));
         assert!(human.contains("[PASS] plugin:demo:"));
+        assert!(human.contains("[PASS] hooks:"));
         assert!(human.contains("[PASS] storage:sessions.db: not yet created"));
         assert!(human.contains("[PASS] storage:state.db: ok"));
-        assert!(human.contains("Hook traces (showing 1 of 1):"));
         assert!(!human.contains("super-secret-token-value"));
         assert!(
             !session_db.exists(),
@@ -1157,7 +1061,6 @@ mod tests {
                 session_db: Some(session_db),
                 state_db: Some(state_db),
                 json: true,
-                trace_limit: 5,
             },
             &mut json_out,
         )
@@ -1166,8 +1069,6 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_slice(&json_out).expect("valid json report");
         assert_eq!(parsed["summary"]["fail"], 0);
-        assert_eq!(parsed["hook_traces"]["total"], 1);
-        assert_eq!(parsed["hook_traces"]["shown"], 1);
     }
 
     #[tokio::test]
@@ -1208,7 +1109,6 @@ mod tests {
             session_db: Some(session_db.clone()),
             state_db: Some(state_db.clone()),
             json: false,
-            trace_limit: 5,
         })
         .await
         .expect("collect report");
@@ -1237,7 +1137,6 @@ mod tests {
                 session_db: Some(session_db),
                 state_db: Some(state_db),
                 json: false,
-                trace_limit: 5,
             },
             &mut out,
         )
@@ -1286,7 +1185,6 @@ mod tests {
             session_db: Some(session_db.clone()),
             state_db: Some(state_db.clone()),
             json: false,
-            trace_limit: 5,
         })
         .await
         .expect("collect report");
@@ -1323,7 +1221,6 @@ mod tests {
                 session_db: Some(session_db),
                 state_db: Some(state_db),
                 json: false,
-                trace_limit: 5,
             },
             &mut out,
         )
@@ -1439,29 +1336,6 @@ mod tests {
             None,
         );
         assert_eq!(empty_cmd.status, CheckStatus::Fail);
-    }
-
-    #[test]
-    fn check_state_storage_downgrades_to_warn_when_hook_traces_query_fails() {
-        let dir = TempDir::new().expect("tempdir");
-        let db_path = dir.path().join("broken-traces.db");
-        let store = StateStore::open(&db_path).expect("open state store");
-        execute_state_sql(
-            &store,
-            "DROP TABLE hook_traces; CREATE TABLE hook_traces (wrong_col TEXT);",
-        );
-        drop(store);
-
-        let (check, traces) = check_state_storage(Some(db_path), 10);
-        assert_eq!(check.status, CheckStatus::Warn);
-        assert_eq!(traces.total, 0);
-        assert_eq!(traces.entries, Vec::new());
-        assert!(
-            check
-                .details
-                .iter()
-                .any(|d| d.contains("failed to read hook traces"))
-        );
     }
 
     #[test]

@@ -140,14 +140,13 @@ Event-specific optional fields are omitted when absent:
 
 When `matchers` is omitted, empty, or contains `"*"`, the hook matches every invocation of its event. Otherwise, the hook matches when any entry in `matchers` matches the tool name using `globset` glob syntax (`*`, `**`, `?`, `{a,b}`).
 
-## Execution Trace Log
+## Diagnostic Logging
 
-When a `StateStore` is attached (`$XDG_STATE_HOME/ox/state.db`), `ox` records each matching command and plugin hook invocation into the `hook_traces` table and retains the 1,000 most recent rows. Recording is best-effort and never alters hook outcomes.
-
-Each trace entry captures the timestamp, session, event, and matcher metadata, hook source, execution status and duration, and resulting decision. Inspect recent traces offline with `ox doctor` (pass `--trace-limit <n>` to adjust the count, or `--json` for the exact field schema).
+`ox` writes a structured event to `$XDG_STATE_HOME/ox/logs/ox.log` for each matching command and plugin hook invocation, following [Logging]. Failures are logged at `warn`, interventions (blocks, denials, and rewritten inputs) at `info`, and normal pass-through outcomes at `debug`. Set `OX_LOG=ox_core::hooks=debug` when troubleshooting pass-through invocations.
 
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
 
 [Lifecycle Events]: #lifecycle-events
+[Logging]: ../core/cli.md#logging
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
 [Permissions]: ../core/permissions.md

@@ -12,7 +12,6 @@ use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
-use ox_core::state::StateStore;
 
 use crate::RunArgs;
 use crate::runtime::resolve_default_config_path;
@@ -20,7 +19,7 @@ use crate::sessions::{
     SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
 };
 use crate::workspace::{
-    RuntimeWiring, WorkspaceRuntime, discover_skills, shutdown_plugins, start_peer_session_handle,
+    WorkspaceRuntime, discover_skills, shutdown_plugins, start_peer_session_handle,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
@@ -115,9 +114,6 @@ async fn run_agent_with_io(
         content: user_content,
     });
 
-    let state_store = state_db_path
-        .and_then(|path| StateStore::open(path).ok())
-        .map(|store| Arc::new(Mutex::new(store)));
     let mailbox = Arc::new(AgentMailbox::new());
     let (steering_tx, steering_rx) = steering_channel();
     _ = mailbox.register(ROOT_PEER_ID, steering_tx);
@@ -127,10 +123,7 @@ async fn run_agent_with_io(
             skills,
             state_db_path,
             None,
-            RuntimeWiring {
-                state_store,
-                ..RuntimeWiring::default()
-            },
+            None,
             Some(Arc::clone(&mailbox)),
         )
         .await?;
