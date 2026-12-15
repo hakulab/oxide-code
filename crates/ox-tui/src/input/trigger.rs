@@ -1,10 +1,10 @@
 //! Unified configurable trigger router for slash commands, skills, and workspace files.
 
 use std::collections::HashSet;
-use std::fs;
 use std::path::Path;
 
 use ox_core::skills::SkillRegistry;
+use walkdir::WalkDir;
 
 use crate::input::command::CommandRegistry;
 use crate::input::is_subsequence;
@@ -300,38 +300,29 @@ fn file_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<T
 /// Collects up to [`MAX_FILE_WALK_ENTRIES`] relative workspace file paths under `root`.
 #[must_use]
 pub(crate) fn collect_workspace_files(root: &Path) -> Vec<String> {
-    let mut files = Vec::new();
-    walk_workspace_files(root, root, &mut files);
-    files
+    WalkDir::new(root)
+        .sort_by_file_name()
+        .into_iter()
+        .filter_entry(|entry| entry.depth() == 0 || !is_skipped_dir(entry))
+        .filter_map(Result::ok)
+        .filter(|entry| !entry.file_type().is_dir())
+        .filter_map(|entry| {
+            entry
+                .path()
+                .strip_prefix(root)
+                .ok()
+                .map(|rel| rel.to_string_lossy().into_owned())
+        })
+        .take(MAX_FILE_WALK_ENTRIES)
+        .collect()
 }
 
-fn walk_workspace_files(root: &Path, dir: &Path, out: &mut Vec<String>) {
-    if out.len() >= MAX_FILE_WALK_ENTRIES {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(fs::DirEntry::path);
-
-    for entry in entries {
-        if out.len() >= MAX_FILE_WALK_ENTRIES {
-            break;
-        }
-        let path = entry.path();
-        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        if entry.file_type().is_ok_and(|ft| ft.is_dir()) {
-            if SKIPPED_DIRS.contains(&name) {
-                continue;
-            }
-            walk_workspace_files(root, &path, out);
-        } else if let Ok(rel) = path.strip_prefix(root) {
-            out.push(rel.to_string_lossy().into_owned());
-        }
-    }
+fn is_skipped_dir(entry: &walkdir::DirEntry) -> bool {
+    entry.file_type().is_dir()
+        && entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| SKIPPED_DIRS.contains(&name))
 }
 
 fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) {
@@ -505,8 +496,7 @@ mod tests {
         std::fs::write(temp.path().join("src/main.rs"), "fn main() {}").unwrap();
         std::os::unix::fs::symlink(temp.path(), temp.path().join("src/loop")).unwrap();
 
-        let mut files = Vec::new();
-        super::walk_workspace_files(temp.path(), temp.path(), &mut files);
+        let files = super::collect_workspace_files(temp.path());
 
         assert!(files.iter().any(|path| path == "src/main.rs"));
     }

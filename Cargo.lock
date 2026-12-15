@@ -2052,6 +2052,7 @@ dependencies = [
  "ox-core",
  "ox-jsonrpc",
  "ox-protocol",
+ "ox-sys",
  "ox-tui-ansi",
  "ratatui",
  "rusqlite",
@@ -2067,6 +2068,7 @@ name = "ox-plugin-statusline"
 version = "0.2.0-alpha.4"
 dependencies = [
  "anstyle",
+ "anstyle-parse",
  "insta",
  "ox-jsonrpc",
  "ox-protocol",
@@ -2152,6 +2154,7 @@ dependencies = [
  "tracing",
  "two-face",
  "unicode-width",
+ "walkdir",
 ]
 
 [[package]]

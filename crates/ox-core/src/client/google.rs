@@ -181,7 +181,8 @@ impl GoogleSseParser {
             self.saw_tool_call = true;
             let id = call.id.unwrap_or_else(|| {
                 self.call_counter += 1;
-                format!("call_{}", self.call_counter)
+                let call_id = self.call_counter;
+                format!("call_{call_id}")
             });
             pending.push_back(Ok(ResponseEvent::ToolCall {
                 id,

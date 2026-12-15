@@ -284,8 +284,9 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
     }
 
     if loaded.is_empty() {
+        let missing = missing.join(", ");
         return (
-            ToolOutput::error(format!("No matching tools found: {}", missing.join(", "))),
+            ToolOutput::error(format!("No matching tools found: {missing}")),
             Vec::new(),
         );
     }
@@ -307,9 +308,10 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
         }));
     }
 
+    let loaded_count = loaded.len();
     let display = json!({
         "summary": loaded_summary,
-        "preview": format!("{} loaded", loaded.len()),
+        "preview": format!("{loaded_count} loaded"),
         "blocks": [{
             "type": "fields",
             "fields": fields,

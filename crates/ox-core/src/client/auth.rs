@@ -105,23 +105,7 @@ impl CredentialCache {
             });
         }
 
-        let mut guard = self.state.lock().await;
-        let now = self.current_time();
-        if let Some(cached) = &guard.entry
-            && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
-        {
-            let generation = guard.generation;
-            let credential = cached.clone();
-            drop(guard);
-            let headers = build_request_headers(config, spec, Some(&credential))?;
-            return Ok(ResolvedRequestAuth {
-                headers,
-                from_auth_command: true,
-                generation,
-            });
-        }
-
-        self.refresh_locked(&mut guard, config, spec).await
+        self.resolve_or_refresh(config, spec, None).await
     }
 
     /// Refreshes credentials after an HTTP 401 response using single-flight deduplication keyed by
@@ -132,9 +116,19 @@ impl CredentialCache {
         spec: WireAuthSpec,
         failed_generation: u64,
     ) -> Result<ResolvedRequestAuth, ClientError> {
+        self.resolve_or_refresh(config, spec, Some(failed_generation))
+            .await
+    }
+
+    async fn resolve_or_refresh(
+        &self,
+        config: &ProviderConfig,
+        spec: WireAuthSpec,
+        failed_generation: Option<u64>,
+    ) -> Result<ResolvedRequestAuth, ClientError> {
         let mut guard = self.state.lock().await;
         let now = self.current_time();
-        if guard.generation != failed_generation
+        if failed_generation != Some(guard.generation)
             && let Some(cached) = &guard.entry
             && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
         {
@@ -149,7 +143,9 @@ impl CredentialCache {
             });
         }
 
-        guard.entry = None;
+        if failed_generation.is_some() {
+            guard.entry = None;
+        }
         self.refresh_locked(&mut guard, config, spec).await
     }
 
