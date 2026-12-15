@@ -29,7 +29,7 @@ pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over U
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
-    _lock_file: File,
+    lock_file: File,
 }
 
 impl SocketGuard {
@@ -42,6 +42,8 @@ impl SocketGuard {
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.socket_path);
+        // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
+        _ = self.lock_file.unlock();
     }
 }
 
@@ -96,7 +98,10 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
         Err(TryLockError::Error(err)) => return Err(err),
     }
 
-    lock_file.set_permissions(Permissions::from_mode(0o600))?;
+    let lock_guard = LockGuard(Some(lock_file));
+    lock_guard
+        .as_file()
+        .set_permissions(Permissions::from_mode(0o600))?;
 
     match std::fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_socket() => {
@@ -118,10 +123,34 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let listener = UnixListener::bind(path)?;
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
-        _lock_file: lock_file,
+        lock_file: lock_guard.into_file(),
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
+}
+
+struct LockGuard(Option<File>);
+
+impl LockGuard {
+    fn as_file(&self) -> &File {
+        self.0
+            .as_ref()
+            .expect("lock file present until transferred to SocketGuard")
+    }
+
+    fn into_file(mut self) -> File {
+        self.0
+            .take()
+            .expect("lock file present until transferred to SocketGuard")
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            _ = file.unlock();
+        }
+    }
 }
 
 /// Verifies that the peer connected to `stream` belongs to the current effective user ID.

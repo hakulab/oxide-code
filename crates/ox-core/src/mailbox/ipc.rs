@@ -621,6 +621,8 @@ fn try_remove_unlocked_lock_file(lock_path: &Path) {
     };
     if file.try_lock().is_ok() {
         _ = fs::remove_file(lock_path);
+        // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
+        _ = file.unlock();
     }
 }
 
