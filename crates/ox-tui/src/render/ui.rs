@@ -1199,7 +1199,7 @@ fn render_notice_bar(
         return;
     };
     let width = usize::from(area.width);
-    if width == 0 {
+    if width == 0 || area.height == 0 {
         return;
     }
 

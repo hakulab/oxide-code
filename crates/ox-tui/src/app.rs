@@ -623,6 +623,8 @@ impl App {
         self.restarting_plugins.retain(|entry| entry.plugin != name);
         self.notices
             .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{name}"));
+        self.notices
+            .remove_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{name}."));
         self.unavailable_plugins.insert(name);
         self.sync_unavailable_plugins_notice();
     }
@@ -670,6 +672,7 @@ impl App {
                     .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
                 self.unavailable_plugins.remove(&plugin);
                 self.sync_unavailable_plugins_notice();
+                self.sync_plugin_service_notices();
             }
 
             PluginLifecycleEvent::RestartCancelled { plugin } => {
@@ -684,6 +687,8 @@ impl App {
                     .retain(|entry| entry.plugin != plugin);
                 self.notices
                     .remove(&format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}"));
+                self.notices
+                    .remove_prefix(&format!("{PLUGIN_SERVICE_NOTICE_PREFIX}{plugin}."));
                 if self.unavailable_plugins.insert(plugin.clone()) {
                     let summary = summarize_plugin_error(&reason);
                     self.transcript.push_system_message(format!(
@@ -715,10 +720,10 @@ impl App {
     fn sync_plugin_service_notices(&mut self) {
         self.notices.remove_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
         for client in &self.session.plugins {
-            if client.is_unavailable() {
+            let manifest = client.manifest();
+            if client.is_unavailable() || self.unavailable_plugins.contains(&manifest.name) {
                 continue;
             }
-            let manifest = client.manifest();
             for service in &manifest.services {
                 let (severity, state_label) = match service.state {
                     PluginServiceState::Ready => continue,
@@ -1053,6 +1058,7 @@ impl App {
                 NoticeSeverity::Warn,
                 key.hint_text(),
             )
+            .with_urgent(true)
             .transient_until(now + QUIT_CONFIRM_WINDOW),
         );
     }

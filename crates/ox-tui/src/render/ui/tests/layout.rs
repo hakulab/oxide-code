@@ -760,101 +760,136 @@ fn render_disabled_hints_omits_contextual_hint_in_default_layout() {
     assert!(!screen.contains("Tip:"));
 }
 
+struct QuitHintCase {
+    name: &'static str,
+    include_hints_slot: bool,
+    hints_enabled: bool,
+    contextual_tip: Option<&'static str>,
+    key_char: char,
+    expected_hint: &'static str,
+}
+
 #[test]
 fn quit_confirm_hint_renders_across_layout_and_hints_configurations() {
     let cases = [
-        (
-            "with_hints_slot",
-            true,
-            true,
-            None,
-            'c',
-            "Press Ctrl+C again to exit",
-        ),
-        (
-            "with_contextual_hint",
-            false,
-            true,
-            Some("Use /help for commands"),
-            'c',
-            "Press Ctrl+C again to exit",
-        ),
-        (
-            "without_hints_slot",
-            false,
-            true,
-            None,
-            'd',
-            "Press Ctrl+D again to exit",
-        ),
-        (
-            "with_hints_disabled",
-            false,
-            false,
-            None,
-            'c',
-            "Press Ctrl+C again to exit",
-        ),
+        QuitHintCase {
+            name: "with_hints_slot",
+            include_hints_slot: true,
+            hints_enabled: true,
+            contextual_tip: None,
+            key_char: 'c',
+            expected_hint: "Press Ctrl+C again to exit",
+        },
+        QuitHintCase {
+            name: "with_contextual_hint",
+            include_hints_slot: false,
+            hints_enabled: true,
+            contextual_tip: Some("Use /help for commands"),
+            key_char: 'c',
+            expected_hint: "Press Ctrl+C again to exit",
+        },
+        QuitHintCase {
+            name: "without_hints_slot",
+            include_hints_slot: false,
+            hints_enabled: true,
+            contextual_tip: None,
+            key_char: 'd',
+            expected_hint: "Press Ctrl+D again to exit",
+        },
+        QuitHintCase {
+            name: "with_hints_disabled",
+            include_hints_slot: false,
+            hints_enabled: false,
+            contextual_tip: None,
+            key_char: 'c',
+            expected_hint: "Press Ctrl+C again to exit",
+        },
     ];
 
-    for (name, include_hints_slot, hints_enabled, contextual_tip, key_char, expected_hint) in cases
-    {
-        let mut cfg = TuiConfig::default();
-        cfg.hints.enabled = hints_enabled;
-        if include_hints_slot {
-            cfg.layout.slots = vec![
-                LayoutSlot::Transcript,
-                LayoutSlot::Input,
-                LayoutSlot::Statusline,
-                LayoutSlot::Hints,
-            ];
-        } else {
-            cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
-        }
-
-        let mut app = test_app().with_tui_config(cfg);
-        if let Some(tip) = contextual_tip {
-            activate_dynamic_hint(&mut app, "custom", tip);
-        }
-
-        let before = render_to_string(&app, 80, 12);
-        if let Some(tip) = contextual_tip {
-            assert!(
-                before.contains(tip),
-                "{name}: contextual tip should render before quit-confirm in:\n{before}"
-            );
-        }
-
-        assert_eq!(app.handle_key(ctrl(key_char)), None, "{name}");
-        assert!(
-            app.notices().get("quit.pending").is_some(),
-            "{name}: quit confirm should register quit.pending notice"
-        );
-
-        let after = render_to_string(&app, 80, 12);
-        assert_eq!(
-            after.matches(expected_hint).count(),
-            1,
-            "{name}: expected single quit notice in:\n{after}"
-        );
-        let notice_y = find_row(&after, expected_hint);
-        assert!(
-            notice_y > find_row(&after, "Ask anything..."),
-            "{name}: quit notice should render in NoticeBar below input in:\n{after}"
-        );
-        if include_hints_slot {
-            assert!(
-                after.contains("Enter send") && find_row(&after, "Enter send") > notice_y,
-                "{name}: hints slot should stay intact below NoticeBar in:\n{after}"
-            );
-        }
-        if let Some(tip) = contextual_tip {
-            assert!(
-                after.contains(tip),
-                "{name}: quit notice should not hijack contextual hint in:\n{after}"
-            );
-        }
+    for case in &cases {
+        assert_quit_notice_case(case);
     }
+}
+
+fn assert_quit_notice_case(case: &QuitHintCase) {
+    let mut cfg = TuiConfig::default();
+    cfg.hints.enabled = case.hints_enabled;
+    if case.include_hints_slot {
+        cfg.layout.slots = vec![
+            LayoutSlot::Transcript,
+            LayoutSlot::Input,
+            LayoutSlot::Statusline,
+            LayoutSlot::Hints,
+        ];
+    } else {
+        cfg.layout.slots.retain(|&slot| slot != LayoutSlot::Hints);
+    }
+
+    let mut app = test_app().with_tui_config(cfg);
+    if let Some(tip) = case.contextual_tip {
+        activate_dynamic_hint(&mut app, "custom", tip);
+    }
+
+    let before = render_to_string(&app, 80, 12);
+    if let Some(tip) = case.contextual_tip {
+        assert!(
+            before.contains(tip),
+            "{}: contextual tip should render before quit-confirm in:\n{before}",
+            case.name
+        );
+    }
+
+    assert_eq!(app.handle_key(ctrl(case.key_char)), None, "{}", case.name);
+    assert!(
+        app.notices().get("quit.pending").is_some(),
+        "{}: quit confirm should register quit.pending notice",
+        case.name
+    );
+
+    let after = render_to_string(&app, 80, 12);
+    assert_eq!(
+        after.matches(case.expected_hint).count(),
+        1,
+        "{}: expected single quit notice in:\n{after}",
+        case.name
+    );
+    let notice_y = find_row(&after, case.expected_hint);
+    assert!(
+        notice_y > find_row(&after, "Ask anything..."),
+        "{}: quit notice should render in NoticeBar below input in:\n{after}",
+        case.name
+    );
+    if case.include_hints_slot {
+        assert!(
+            after.contains("Enter send") && find_row(&after, "Enter send") > notice_y,
+            "{}: hints slot should stay intact below NoticeBar in:\n{after}",
+            case.name
+        );
+    }
+    if let Some(tip) = case.contextual_tip {
+        assert!(
+            after.contains(tip),
+            "{}: quit notice should not hijack contextual hint in:\n{after}",
+            case.name
+        );
+    }
+}
+
+#[test]
+fn quit_confirm_notice_surfaces_above_active_error_notices() {
+    let mut app = test_app();
+    app.mark_plugin_unavailable("tools");
+
+    let before = render_to_string(&app, 80, 12);
+    assert!(before.contains("1 plugin unavailable"));
+
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let after = render_to_string(&app, 80, 12);
+    assert!(
+        after.contains("⚠ Press Ctrl+C again to exit (+1)"),
+        "urgent quit confirmation must surface above persistent Error notice in:\n{after}"
+    );
 }
 
 #[test]
@@ -1121,6 +1156,17 @@ async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
     assert!(
         screen.contains("✗ gateway/broken: failed (connection refused) · /plugin (+1)"),
         "expected failed service notice as primary with (+1) in:\n{screen}"
+    );
+
+    app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Unavailable {
+        plugin: "gateway".into(),
+        reason: "crashed".into(),
+    });
+    assert_eq!(app.notices().get("plugin.service.gateway.slow"), None);
+    assert_eq!(app.notices().get("plugin.service.gateway.broken"), None);
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("plugin.unavailable")
     );
 
     app.replace_plugins(Vec::new());

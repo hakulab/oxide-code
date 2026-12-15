@@ -38,6 +38,9 @@ pub struct Notice {
     pub message: String,
     /// Whether to render an animated spinner prefix instead of a static severity glyph.
     pub spinner: bool,
+    /// Whether this notice takes display priority over non-urgent notices regardless of severity
+    /// (for example interactive double-press quit confirmation).
+    pub urgent: bool,
     /// Optional secondary hint rendered after the message (for example `"/plugin reload"`).
     pub action_hint: Option<String>,
     /// Expiration policy for this notice.
@@ -57,6 +60,7 @@ impl Notice {
             severity,
             message: message.into(),
             spinner: false,
+            urgent: false,
             action_hint: None,
             lifetime: NoticeLifetime::Persistent,
         }
@@ -66,6 +70,14 @@ impl Notice {
     #[must_use]
     pub const fn with_spinner(mut self, spinner: bool) -> Self {
         self.spinner = spinner;
+        self
+    }
+
+    /// Marks this notice as urgent so it surfaces ahead of non-urgent notices regardless of
+    /// severity.
+    #[must_use]
+    pub const fn with_urgent(mut self, urgent: bool) -> Self {
+        self.urgent = urgent;
         self
     }
 
@@ -175,11 +187,13 @@ impl NoticeCenter {
         self.entries.len()
     }
 
-    /// Returns the highest-priority active notice (`Error > Warn > Info`), breaking ties in favor
-    /// of the most recently updated entry.
+    /// Returns the highest-priority active notice (urgent before non-urgent, then
+    /// `Error > Warn > Info`), breaking ties in favor of the most recently updated entry.
     #[must_use]
     pub fn primary(&self) -> Option<&Notice> {
-        self.entries.iter().max_by_key(|notice| notice.severity)
+        self.entries
+            .iter()
+            .max_by_key(|notice| (notice.urgent, notice.severity))
     }
 
     /// Iterates over all active notices in recency order (oldest to newest).
@@ -219,6 +233,14 @@ mod tests {
             center.primary().map(|n| n.key.as_str()),
             Some("err.one"),
             "higher severity must beat newer lower-severity notice"
+        );
+
+        center
+            .upsert(Notice::new("urgent.warn", NoticeSeverity::Warn, "confirm").with_urgent(true));
+        assert_eq!(
+            center.primary().map(|n| n.key.as_str()),
+            Some("urgent.warn"),
+            "urgent notice must surface ahead of non-urgent error notices"
         );
     }
 
