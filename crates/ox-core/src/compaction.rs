@@ -679,6 +679,18 @@ pub(crate) async fn compact_messages(
     let active_skills =
         extract_active_skills_block_excluding(prefix, prior_summary, req.skills, req.pinned_skills);
     let subagent_outputs = extract_subagent_outputs_block(prefix, prior_summary);
+    let previous_summary = prior_summary
+        .map(strip_envelope_blocks)
+        .filter(|summary| !summary.is_empty());
+    let messages_to_summarize = if prior_summary.is_some() {
+        &prefix[1..]
+    } else {
+        prefix
+    };
+    if messages_to_summarize.is_empty() && previous_summary.is_none() {
+        return Err(CompactionError::NothingToCompact);
+    }
+
     let prompt_append = req
         .config
         .compact_prompt_append
@@ -688,8 +700,8 @@ pub(crate) async fn compact_messages(
         .map(ToOwned::to_owned);
 
     let params = CompactionRpcParams {
-        messages: prefix.to_vec(),
-        previous_summary: prior_summary.map(ToOwned::to_owned),
+        messages: messages_to_summarize.to_vec(),
+        previous_summary,
         focus: req.focus.map(ToOwned::to_owned),
         hook_guidance: req.hook_guidance.map(ToOwned::to_owned),
         trigger: req.trigger.as_str().to_owned(),
@@ -699,8 +711,6 @@ pub(crate) async fn compact_messages(
         prompt_file: req.config.prompt_file.clone(),
         prompt_override: req.config.prompt.clone(),
         prompt_append,
-        active_skills,
-        subagent_outputs,
     };
 
     let result = compactor.compact(&params).await?;
@@ -709,7 +719,11 @@ pub(crate) async fn compact_messages(
         return Err(CompactionError::EmptySummary);
     }
 
-    let wrapped = ensure_summary_wrapped(trimmed);
+    let wrapped = wrap_compaction_summary(
+        trimmed,
+        active_skills.as_deref(),
+        subagent_outputs.as_deref(),
+    );
 
     let mut next_messages = Vec::with_capacity(kept.len() + 1);
     next_messages.push(Message::user(wrapped.clone()));
@@ -726,16 +740,74 @@ pub(crate) async fn compact_messages(
     Ok((next_messages, outcome))
 }
 
-fn ensure_summary_wrapped(trimmed: &str) -> String {
-    if trimmed.starts_with(SUMMARY_OPEN_TAG) && trimmed.ends_with(SUMMARY_CLOSE_TAG) {
-        trimmed.to_owned()
-    } else {
-        formatdoc! {"
-            {SUMMARY_OPEN_TAG}
-            {trimmed}
-            {SUMMARY_CLOSE_TAG}"
-        }
+fn wrap_compaction_summary(
+    body: &str,
+    active_skills: Option<&str>,
+    subagent_outputs: Option<&str>,
+) -> String {
+    let mut sections = vec![body];
+    if let Some(skills) = active_skills
+        .map(str::trim)
+        .filter(|skills| !skills.is_empty())
+    {
+        sections.push(skills);
     }
+    if let Some(outputs) = subagent_outputs
+        .map(str::trim)
+        .filter(|outputs| !outputs.is_empty())
+    {
+        sections.push(outputs);
+    }
+
+    let content = sections.join("\n\n");
+    formatdoc! {"
+        {SUMMARY_OPEN_TAG}
+        {content}
+        {SUMMARY_CLOSE_TAG}"
+    }
+}
+
+fn strip_envelope_blocks(text: &str) -> String {
+    let mut cleaned = text.to_owned();
+    for (open, close) in [
+        (ACTIVE_SKILLS_OPEN_TAG, ACTIVE_SKILLS_CLOSE_TAG),
+        (SUBAGENT_OUTPUTS_OPEN_TAG, SUBAGENT_OUTPUTS_CLOSE_TAG),
+        (ARCHIVED_TRANSCRIPT_PREFIX, "/>"),
+    ] {
+        cleaned = strip_delimited_blocks(&cleaned, open, close);
+    }
+    cleaned
+}
+
+fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+
+    while let Some(start) = rest.find(open) {
+        let after_open = &rest[start + open.len()..];
+        let Some(end_offset) = after_open.find(close) else {
+            break;
+        };
+        let before = rest[..start].trim_end();
+        let after = after_open[end_offset + close.len()..].trim_start();
+        if !before.is_empty() {
+            if !out.is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(before);
+        }
+        rest = after;
+    }
+
+    let tail = rest.trim();
+    if !tail.is_empty() {
+        if !out.is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(tail);
+    }
+
+    out
 }
 
 /// Inserts an `<archived-transcript ... />` pointer inside a wrapped `<compaction-summary>` block.

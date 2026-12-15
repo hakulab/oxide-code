@@ -336,9 +336,7 @@ Request:
     "hook_guidance": "Keep open test failures and file paths.",
     "prompt_file": "/workspace/prompts/compact.md",
     "prompt_override": "Summarize key decisions and remaining tasks.",
-    "prompt_append": "List modified files at the end.",
-    "active_skills": "<active-skills>\n<skill name=\"rust\">\n...\n</skill>\n</active-skills>",
-    "subagent_outputs": "<subagent-outputs>\n<subagent profile=\"reviewer\" task=\"Audit parser\">\n...\n</subagent>\n</subagent-outputs>"
+    "prompt_append": "List modified files at the end."
   }
 }
 ```
@@ -350,12 +348,12 @@ Response:
   "jsonrpc": "2.0",
   "id": 9,
   "result": {
-    "summary": "<compaction-summary>\n## Goal\nFix the failing parser test...\n</compaction-summary>"
+    "summary": "## Goal\nFix the failing parser test..."
   }
 }
 ```
 
-If a plugin returns an unwrapped summary body, the host wraps it in `<compaction-summary>...</compaction-summary>` before inserting or persisting it, leaving preservation or summarization of `active_skills` and `subagent_outputs` to the plugin.
+The host owns the `<compaction-summary>` XML envelope and its deterministic `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks. Plugins receive only the unwrapped prior summary prose in `previous_summary` (with the leading prior summary message omitted from `messages`) and return plain summary prose in `summary`, which the host wraps before inserting or persisting it.
 
 ## Host Callbacks
 

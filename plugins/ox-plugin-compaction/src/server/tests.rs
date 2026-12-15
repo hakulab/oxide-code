@@ -41,10 +41,8 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                 Updated summary."
             },
             expected_summary: indoc! {"
-                <compaction-summary>
                 ## Goal
-                Updated summary.
-                </compaction-summary>"
+                Updated summary."
             },
         },
         CompactionServeCase {
@@ -78,14 +76,12 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
                 </compaction-summary>"
             },
             expected_summary: indoc! {"
-                <compaction-summary>
                 ## Goal
                 Updated summary.
 
                 <modified-files>
                 src/lib.rs
-                </modified-files>
-                </compaction-summary>"
+                </modified-files>"
             },
         },
         CompactionServeCase {
@@ -263,26 +259,6 @@ fn initial_compaction_case() -> CompactionServeCase {
         params: CompactionRpcParams {
             focus: Some("Keep file paths".to_owned()),
             prompt_append: Some("Preserve subagent findings for {{model}}.".to_owned()),
-            active_skills: Some(
-                indoc! {r#"
-                    <active-skills>
-                    <skill name="rust">
-                    Use indoc.
-                    </skill>
-                    </active-skills>"#
-                }
-                .to_owned(),
-            ),
-            subagent_outputs: Some(
-                indoc! {r#"
-                    <subagent-outputs>
-                    <subagent profile="reviewer" task="Check stats">
-                    Looks good.
-                    </subagent>
-                    </subagent-outputs>"#
-                }
-                .to_owned(),
-            ),
             ..sample_compaction_params(
                 vec![
                     Message::user("Implement stats plugin"),
@@ -312,27 +288,13 @@ fn initial_compaction_case() -> CompactionServeCase {
             ## Goal
             Implement stats plugin."
         },
-        expected_summary: indoc! {r#"
-            <compaction-summary>
+        expected_summary: indoc! {"
             ## Goal
             Implement stats plugin.
 
             <modified-files>
             plugins/ox-plugin-stats/src/lib.rs
-            </modified-files>
-
-            <active-skills>
-            <skill name="rust">
-            Use indoc.
-            </skill>
-            </active-skills>
-
-            <subagent-outputs>
-            <subagent profile="reviewer" task="Check stats">
-            Looks good.
-            </subagent>
-            </subagent-outputs>
-            </compaction-summary>"#
+            </modified-files>"
         },
     }
 }
@@ -350,8 +312,6 @@ fn sample_compaction_params(messages: Vec<Message>, trigger: &str) -> Compaction
         prompt_file: None,
         prompt_override: None,
         prompt_append: None,
-        active_skills: None,
-        subagent_outputs: None,
     }
 }
 

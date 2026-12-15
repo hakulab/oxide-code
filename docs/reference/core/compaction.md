@@ -10,9 +10,9 @@ Each compaction pass runs through these steps:
 1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.
 3. Walk backward to find a safe user-turn cut point.
-4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`).
-5. Dispatch `compaction/compact` to the active compaction plugin.
-6. Persist the new `compactions` epoch and refresh the system prompt (re-applying pinned skills and `SessionStart` context).
+4. Rebuild active on-demand skills (`<active-skills>`) and recent subagent outputs (`<subagent-outputs>`), and unwrap any prior `<compaction-summary>` envelope into plain `previous_summary` prose.
+5. Dispatch `compaction/compact` to the active compaction plugin to summarize the older turns.
+6. Wrap the returned plain summary prose together with `<active-skills>`, `<subagent-outputs>`, and any `<archived-transcript>` pointer into a single `<compaction-summary>` envelope, persist the new `compactions` epoch, and refresh the system prompt (re-applying pinned skills and `SessionStart` context).
 
 ## Triggers
 
@@ -26,7 +26,7 @@ Compaction runs either automatically or on demand:
 
   When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 
-  During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable short backoff (`1s`, `2s`, capped) while reporting progress in the TUI working spinner (`Compacting context...`, then `Compacting context (attempt N/M)...`).
+  During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff (see [`crates/ox-core/src/agent/compaction.rs`][agent-compaction-src]) while reporting progress in the TUI working spinner (`Compacting context...`, then `Compacting context (attempt N/M)...`).
 
   To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
 
@@ -41,7 +41,7 @@ See [Commands] for slash command usage.
 
 Before summarizing, `ox` walks backward through the conversation to find a split index `(to_summarize, to_keep)`:
 
-- Each message is estimated at `1` token per CJK, Hangul, Kana, or fullwidth character and `chars / 4` tokens for all other characters, plus `256` tokens per attachment.
+- Each message is estimated using a CJK-aware character heuristic plus a fixed token allowance per attachment (see [`crates/ox-core/src/compaction.rs`][compaction-src] for the exact weights and constants).
 - `ox` accumulates at least `keep_recent_tokens` of recent messages to keep verbatim.
 - The cut always snaps to a human user-turn boundary (`index > 0`), so `ToolCall` / `ToolResult` pairs are never split across the compaction boundary.
 
@@ -49,34 +49,35 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 
 ## Deterministic Preservation
 
-Critical session state is reconstructed deterministically alongside the model-generated summary:
+`ox-core` owns the `<compaction-summary>` XML sentinel envelope and reconstructs critical session state deterministically alongside the model-generated summary (see [`crates/ox-core/src/compaction.rs`][compaction-src] for character budgets, minimum allocation thresholds, and retention limits):
 
 - **System prompt (`Request.system`)**: Refreshed from disk on compaction and sent outside the compacted message history, keeping system prompt sections, `AGENTS.md`, `always` skills, pinned profile skills, and `SessionStart` hook context current without duplicating startup context inside conversation messages.
 
-- **Active on-demand skills (`<active-skills>`)**: Rebuilt and passed to the compaction plugin via `active_skills`:
+- **Active on-demand skills (`<active-skills>`)**: Rebuilt by `ox-core` and wrapped directly inside `<compaction-summary>`:
 
   1. Collects skill names from `load_skill` tool calls, `<skill name="...">` tags, and any prior `<active-skills>` block, then reloads their bodies from disk (skipping `always` skills and pinned skills already injected into the system prompt).
-  2. Formats the reloaded bodies within a `16,000`-character budget (`MAX_PRESERVED_SKILLS_CHARS`) using fair water-filling allocation.
-  3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills whose allocated budget falls below `64` characters as `load_skill("<name>")` pointers.
+  2. Allocates the preserved-skills character budget across reloaded bodies using fair water-filling allocation.
+  3. Keeps small skills intact, truncates oversized skills with `\n[truncated]`, and records skills below the minimum preserved-skill floor as `load_skill("<name>")` pointers.
   4. Resets `loaded_skills` after compaction so `on-files` and `on-tools` skills re-fire when matching activity recurs.
 
-- **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt and passed to the compaction plugin via `subagent_outputs`:
+- **Recent subagent outputs (`<subagent-outputs>`)**: Rebuilt by `ox-core` and wrapped directly inside `<compaction-summary>`:
 
   1. Collects prior `<subagent ...>` entries from any earlier summary together with successful, non-empty `invoke_subagent` tool results in the compacted prefix.
-  2. Retains at most the `3` most recent outputs (`MAX_PRESERVED_SUBAGENT_OUTPUTS`) within an `8,000`-character budget (`MAX_PRESERVED_SUBAGENT_CHARS`) using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
+  2. Retains the most recent outputs up to the preserved-subagent count and character limits using fair water-filling allocation, truncating oversized outputs with `\n[truncated]`.
   3. Formats each entry as `<subagent [profile="..."] task="...">...</subagent>` with XML-escaped attributes.
+
+- **Archived transcript pointer (`<archived-transcript>`)**: Appended inside `<compaction-summary>` when persisting to SQLite so sessions retain a reference to the compacted message range.
 
 ## Plugin Dispatch and Customization
 
 `ox-core` delegates summarization to the active compaction plugin via `compaction/compact`, forwarding:
 
-- The compacted message prefix and any prior summary.
+- The compacted message prefix (omitting any leading prior `<compaction-summary>` envelope) and the unwrapped prior summary prose in `previous_summary`.
 - The workspace `cwd` and trust status (`trusted`).
 - Configured prompt overrides (`[compaction].prompt_file`, `[compaction].prompt`, and `[compaction].compact_prompt_append`).
 - Optional user focus and `PreCompact` hook guidance.
-- The formatted `<active-skills>` and `<subagent-outputs>` blocks.
 
-Before persisting or inserting the returned summary into active history, `ox-core` ensures the `<compaction-summary>` framing is present and keeps the plugin's returned summary body intact. Each compaction plugin (such as `ox-plugin-compaction`) owns how it preserves or summarizes the forwarded `<active-skills>` and `<subagent-outputs>` blocks.
+Compaction plugins return plain summary prose in `summary`. `ox-core` wraps that prose together with `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` into `<compaction-summary>...</compaction-summary>` before inserting or persisting the summary, and unwraps the envelope when feeding `previous_summary` into subsequent compactions.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 
@@ -94,7 +95,9 @@ Compaction appends a boundary record to the SQLite `compactions` table while lea
 
 Session resume loads the latest compaction summary followed by messages after that boundary, and `/rewind` and `/fork` continue to operate cleanly across compaction boundaries. See [Sessions] for the SQLite schema and rewind semantics.
 
+[agent-compaction-src]: ../../../crates/ox-core/src/agent/compaction.rs
 [Commands]: ../tui/commands.md
+[compaction-src]: ../../../crates/ox-core/src/compaction.rs
 [Configuration]: configuration.md#compaction
 [Hooks]: ../extensions/hooks.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md

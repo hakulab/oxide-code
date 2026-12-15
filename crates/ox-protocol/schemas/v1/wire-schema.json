@@ -506,10 +506,6 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Parameters sent to a compaction plugin via `compaction/compact`.",
     "properties": {
-      "active_skills": {
-        "description": "Pre-formatted `<active-skills>` block for on-demand skills active in the compacted prefix.",
-        "type": ["string", "null"]
-      },
       "cwd": {
         "description": "Active workspace directory used for prompt resolution and `{{cwd}}` rendering.",
         "type": ["string", "null"]
@@ -533,7 +529,7 @@
         "type": "string"
       },
       "previous_summary": {
-        "description": "Prior compaction summary when performing an incremental compaction.",
+        "description": "Unwrapped prior compaction summary prose when performing an incremental compaction.",
         "type": ["string", "null"]
       },
       "prompt_append": {
@@ -546,10 +542,6 @@
       },
       "prompt_override": {
         "description": "Optional inline compaction prompt override from `[compaction].prompt`.",
-        "type": ["string", "null"]
-      },
-      "subagent_outputs": {
-        "description": "Pre-formatted `<subagent-outputs>` block preserving recent subagent results across\ncompaction.",
         "type": ["string", "null"]
       },
       "trigger": {
@@ -571,7 +563,7 @@
     "description": "Result returned by a compaction plugin in response to `compaction/compact`.",
     "properties": {
       "summary": {
-        "description": "Summarized conversation body replacing the compacted prefix.",
+        "description": "Plain summarized conversation prose replacing the compacted prefix.",
         "type": "string"
       }
     },
