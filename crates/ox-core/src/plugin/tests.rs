@@ -1870,53 +1870,65 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let cfg = script_plugin_config("cancel-backoff", &script);
-    let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
-        .await
-        .expect("initial spawn")
-        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
-        .with_lifecycle_sender(lifecycle_tx);
+    let client = Arc::new(
+        PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
+            .await
+            .expect("initial spawn")
+            .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
+            .with_lifecycle_sender(lifecycle_tx),
+    );
 
     let cancel = CancellationToken::new();
-    let trigger = cancel.clone();
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(20)).await;
-        trigger.cancel();
+    let call_client = Arc::clone(&client);
+    let call_cancel = cancel.clone();
+    let call_task = tokio::spawn(async move {
+        call_client
+            .call_tool(
+                "ping",
+                json!({}),
+                ToolCallOptions {
+                    cancel: Some(&call_cancel),
+                    ..ToolCallOptions::default()
+                },
+            )
+            .await
     });
 
-    let err = tokio::time::timeout(
-        Duration::from_secs(2),
-        client.call_tool(
-            "ping",
-            json!({}),
-            ToolCallOptions {
-                cancel: Some(&cancel),
-                ..ToolCallOptions::default()
-            },
-        ),
-    )
-    .await
-    .expect("cancelled backoff should abort promptly")
-    .expect_err("cancelled backoff should return Cancelled");
+    let restarting = tokio::time::timeout(Duration::from_secs(5), lifecycle_rx.recv())
+        .await
+        .expect("restarting lifecycle event should arrive")
+        .expect("lifecycle channel should stay open");
+    assert_eq!(
+        restarting,
+        PluginLifecycleEvent::Restarting {
+            plugin: "cancel-backoff".into(),
+            attempt: 1,
+            max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+        }
+    );
+
+    cancel.cancel();
+
+    let err = tokio::time::timeout(Duration::from_secs(2), call_task)
+        .await
+        .expect("cancelled backoff should abort promptly")
+        .expect("call task should join")
+        .expect_err("cancelled backoff should return Cancelled");
     assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
     assert!(!client.is_unavailable());
     assert_eq!(read_spawn_count(&count_file), "1");
-    let mut cancel_events = Vec::new();
-    while let Ok(event) = lifecycle_rx.try_recv() {
-        cancel_events.push(event);
-    }
+
+    let cancelled = tokio::time::timeout(Duration::from_secs(2), lifecycle_rx.recv())
+        .await
+        .expect("restart-cancelled lifecycle event should arrive")
+        .expect("lifecycle channel should stay open");
     assert_eq!(
-        cancel_events,
-        vec![
-            PluginLifecycleEvent::Restarting {
-                plugin: "cancel-backoff".into(),
-                attempt: 1,
-                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
-            },
-            PluginLifecycleEvent::RestartCancelled {
-                plugin: "cancel-backoff".into(),
-            },
-        ]
+        cancelled,
+        PluginLifecycleEvent::RestartCancelled {
+            plugin: "cancel-backoff".into(),
+        }
     );
+    assert_eq!(lifecycle_rx.try_recv().ok(), None);
 
     let pre_cancelled = client
         .call_tool(
