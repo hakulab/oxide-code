@@ -974,12 +974,45 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
         Some(FullscreenMode::SubagentPreview(state)) => assert!(state.scroll.get() > 0),
         other => panic!("expected SubagentPreview after wheel scroll, got {other:?}"),
     }
+    assert_eq!(
+        app.handle_mouse(wheel(MouseEventKind::ScrollDown, 10, 5)),
+        None
+    );
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.scroll.get(), 0),
+        other => panic!("expected SubagentPreview after wheel down, got {other:?}"),
+    }
 
+    let (expand_col, expand_row) = find_text(&active_buf, "Ctrl+O expand");
+    assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => assert!(state.expanded),
+        other => panic!("expected SubagentPreview after expand click, got {other:?}"),
+    }
+
+    let (msg_col, msg_row) = find_text(&active_buf, "m message");
+    assert_eq!(app.handle_mouse(left_click(msg_col, msg_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => {
+            assert_eq!(state.message_draft.as_deref(), Some(""));
+        }
+        other => panic!("expected SubagentPreview after message click, got {other:?}"),
+    }
+    app.handle_key(key(KeyCode::Esc));
+
+    let active_buf = render_buffer(&app, 80, 12);
     let (kill_col, kill_row) = find_text(&active_buf, "k kill");
     assert_eq!(
         app.handle_mouse(left_click(kill_col, kill_row)),
         Some(AppAction::CancelSubagent("sub-1".into()))
     );
+
+    let (switch_col, switch_row) = find_text(&active_buf, "←/→ switch");
+    assert_eq!(app.handle_mouse(left_click(switch_col, switch_row)), None);
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.agent_name, "sub-2"),
+        other => panic!("expected SubagentPreview switched to sub-2, got {other:?}"),
+    }
 }
 
 fn push_completed_tool_turn(app: &mut App, prompt: &str, tool_name: &str, output: &str) {

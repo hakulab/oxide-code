@@ -977,6 +977,71 @@ async fn run_loop_delivers_subagent_preview_follow_up_message_via_mailbox() {
         }
         other => panic!("expected SubagentPreview, got {other:?}"),
     }
+
+    mailbox.unregister("worker-1");
+    let mut err_events = vec![Ok(Event::Key(key('m')))];
+    push_command_events(&mut err_events, "after exit");
+    let mut events = Box::pin(stream::iter(err_events));
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("run_loop should report unknown peer error");
+    match app.fullscreen() {
+        Some(crate::app::FullscreenMode::SubagentPreview(state)) => {
+            assert!(
+                state
+                    .notice
+                    .as_deref()
+                    .is_some_and(|msg| msg.starts_with("Failed to send message:")),
+                "unexpected notice: {:?}",
+                state.notice
+            );
+        }
+        other => panic!("expected SubagentPreview, got {other:?}"),
+    }
+
+    let mut no_mailbox_app = test_app();
+    no_mailbox_app.apply_team_event(ox_core::subagent::TeamEvent::Spawned(
+        ox_core::subagent::TeammateSnapshot {
+            name: "worker-2".into(),
+            description: "check".into(),
+            profile: None,
+            model: ox_core::test_support::TEST_MODEL.into(),
+            lifecycle: ox_core::subagent::SpawnLifecycle::OneShot,
+            state: ox_core::subagent::TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        },
+    ));
+    assert!(no_mailbox_app.open_subagent_preview(0));
+    let mut unavail_events = vec![Ok(Event::Key(key('m')))];
+    push_command_events(&mut unavail_events, "ping");
+    let mut events = Box::pin(stream::iter(unavail_events));
+    run_loop_with_noop_handlers(&mut terminal, &mut no_mailbox_app, &mut events)
+        .await
+        .expect("run_loop should report mailbox unavailable");
+    match no_mailbox_app.fullscreen() {
+        Some(crate::app::FullscreenMode::SubagentPreview(state)) => {
+            assert_eq!(state.notice.as_deref(), Some("mailbox unavailable"));
+        }
+        other => panic!("expected SubagentPreview, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn run_loop_handles_compact_action_and_reports_outcome() {
+    let mut app = test_app();
+    let mut raw_events = Vec::new();
+    push_command_events(&mut raw_events, "/compact");
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).expect("create test terminal");
+    let mut events = Box::pin(stream::iter(raw_events));
+    run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events)
+        .await
+        .expect("run_loop should handle /compact");
+
+    assert!(app.entries().iter().any(|entry| {
+        matches!(entry, TranscriptEntry::System(msg) if msg.contains("Nothing to compact"))
+    }));
 }
 
 fn push_command_events(out: &mut Vec<io::Result<Event>>, text: &str) {
