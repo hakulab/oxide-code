@@ -845,6 +845,7 @@ impl crate::tools::Tool for BlockingTool {
             description: "Blocks until cancelled.".into(),
             input_schema: json!({ "type": "object", "properties": {} }),
             deferred: false,
+            read_only: false,
             display_arg: None,
         }
     }
@@ -873,6 +874,7 @@ impl crate::tools::Tool for GatedTool {
             description: "Signals start and completes once released.".into(),
             input_schema: json!({ "type": "object", "properties": {} }),
             deferred: false,
+            read_only: false,
             display_arg: None,
         }
     }

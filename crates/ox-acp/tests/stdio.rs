@@ -1054,6 +1054,7 @@ impl ox_core::tools::Tool for StubReadTool {
                 "required": ["path"]
             }),
             deferred: false,
+            read_only: true,
             display_arg: Some("path".into()),
         }
     }
@@ -1114,6 +1115,7 @@ impl ox_core::tools::Tool for BlockingTool {
             description: "Blocks until cancelled.".into(),
             input_schema: json!({ "type": "object" }),
             deferred: false,
+            read_only: false,
             display_arg: None,
         }
     }

@@ -52,6 +52,7 @@ pub(crate) fn spec() -> Value {
             "required": ["path"]
         },
         "deferred": false,
+        "read_only": true,
         "display_arg": "path"
     })
 }

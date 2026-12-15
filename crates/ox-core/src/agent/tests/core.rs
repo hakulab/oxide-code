@@ -578,6 +578,7 @@ impl crate::tools::Tool for DeferredEchoTool {
                 "required": ["msg"]
             }),
             deferred: true,
+            read_only: false,
             display_arg: None,
         }
     }

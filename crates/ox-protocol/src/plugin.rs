@@ -227,6 +227,9 @@ pub struct ToolDefinition {
     /// When `true`, the full schema is omitted from model requests until explicitly loaded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deferred: bool,
+    /// When `true`, the tool does not modify state and stays available under `read_only` filtering.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// Optional argument key whose value summarizes a tool invocation in UI headers.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_arg: Option<String>,

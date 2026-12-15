@@ -779,6 +779,7 @@ impl crate::tools::Tool for CountingWriteTool {
             description: "counting write".into(),
             input_schema: json!({ "type": "object" }),
             deferred: false,
+            read_only: false,
             display_arg: Some("path".into()),
         }
     }

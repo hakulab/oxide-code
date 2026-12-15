@@ -220,6 +220,8 @@ mod tests {
         let tool_names: Vec<&str> = manifest.tools.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(tool_names, vec!["read", "write", "edit", "bash"]);
         assert!(manifest.tools.iter().all(|t| !t.deferred));
+        assert!(manifest.tools[0].read_only);
+        assert!(manifest.tools[1..].iter().all(|t| !t.read_only));
         assert_eq!(manifest.tools[0].display_arg.as_deref(), Some("path"));
         assert_eq!(manifest.tools[1].display_arg.as_deref(), Some("path"));
         assert_eq!(manifest.tools[2].display_arg.as_deref(), Some("path"));

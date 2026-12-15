@@ -190,6 +190,11 @@ impl McpClient {
                 description: tool.description.map(Cow::into_owned).unwrap_or_default(),
                 input_schema: Value::Object((*tool.input_schema).clone()),
                 deferred,
+                read_only: tool
+                    .annotations
+                    .as_ref()
+                    .and_then(|annotations| annotations.read_only_hint)
+                    .unwrap_or(false),
                 display_arg: None,
             })
             .collect())
@@ -704,6 +709,40 @@ mod tests {
             .expect("call tool");
         assert_eq!(result.content, "pong");
         assert!(!result.is_error);
+        client.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn list_tools_maps_mcp_read_only_hint_and_defaults_fail_closed() {
+        let server = MockServer::start().await;
+
+        MockMcpServerBuilder::new()
+            .tool_with_annotations("query", "Read-only query", json!({ "readOnlyHint": true }))
+            .tool_with_annotations(
+                "mutate",
+                "Mutating action",
+                json!({ "readOnlyHint": false }),
+            )
+            .tool("unannotated", "No annotations")
+            .mount(&server)
+            .await;
+
+        let config = McpServerConfig::Http(test_http_config(server.uri()));
+        let client = McpClient::connect(&config).await.expect("connect http");
+        let tools = client.list_tools("svc", false).await.expect("list tools");
+
+        let by_name: BTreeMap<&str, bool> = tools
+            .iter()
+            .map(|tool| (tool.name.as_str(), tool.read_only))
+            .collect();
+        assert_eq!(
+            by_name,
+            BTreeMap::from([
+                ("svc__mutate", false),
+                ("svc__query", true),
+                ("svc__unannotated", false),
+            ])
+        );
         client.shutdown().await;
     }
 

@@ -542,6 +542,7 @@ impl ox_core::tools::Tool for EchoBashTool {
             description: "echo bash command".into(),
             input_schema: serde_json::json!({ "type": "object" }),
             deferred: false,
+            read_only: false,
             display_arg: Some("command".into()),
         }
     }

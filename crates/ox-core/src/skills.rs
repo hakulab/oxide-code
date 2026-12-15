@@ -408,6 +408,7 @@ impl Tool for LoadSkillTool {
                 "required": ["name"]
             }),
             deferred: false,
+            read_only: true,
             display_arg: Some("name".into()),
         }
     }

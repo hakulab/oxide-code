@@ -199,16 +199,16 @@ Each table under `[models.<name>]` binds a provider name to a wire-level model i
 
 An optional table mapping user-defined profile names to either a model string shorthand (`fast = "gemini-fast"`) or a full `[profiles.<name>]` `AgentProfile` table. Profiles can also be defined as standalone `profiles/<name>.toml` or Markdown `profiles/<name>.md` files in package roots, the user configuration root, and trusted project `<workdir>/.ox/profiles/` directories.
 
-| Field              | Type              | Default | Description                                                                                                                             |
-| ------------------ | ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                                                                  |
-| `model`            | `string`          | None    | Key in `[models.<name>]` or raw wire model ID (inherits `default_model` or parent when unset)                                           |
-| `reasoning_effort` | `string`          | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])                                                           |
-| `tools`            | `string[]` or CSV | None    | Optional tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)                                                     |
-| `read_only`        | `boolean`         | `false` | Strip side-effecting tools (`write`, `edit`, `bash`, `invoke_subagent`, `send_message`) while keeping read-only tools like `list_peers` |
-| `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                                                                         |
-| `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)                                               |
-| `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                                                             |
+| Field              | Type              | Default | Description                                                                                   |
+| ------------------ | ----------------- | ------- | --------------------------------------------------------------------------------------------- |
+| `description`      | `string`          | None    | Short summary advertised in `invoke_subagent` when set                                        |
+| `model`            | `string`          | None    | Key in `[models.<name>]` or raw wire model ID (inherits `default_model` or parent when unset) |
+| `reasoning_effort` | `string`          | None    | Default reasoning effort (same values as [`[models.<name>]`][models-section])                 |
+| `tools`            | `string[]` or CSV | None    | Optional tool allowlist (TOML array, YAML sequence, or CSV in Markdown frontmatter)           |
+| `read_only`        | `boolean`         | `false` | Keep only tools declaring `read_only: true` (aligned with MCP `annotations.readOnlyHint`)     |
+| `max_turns`        | `integer` (`≥ 1`) | None    | Optional maximum model turn cap                                                               |
+| `system_prompt`    | `string`          | None    | Optional system prompt (populated from the trimmed Markdown body in `profiles/<name>.md`)     |
+| `skills`           | `string[]` or CSV | `[]`    | Skill names pinned at session start from the skill registry                                   |
 
 Both top-level CLI (`--profile <name>`) and `invoke_subagent` resolve profiles strictly and report available profile names when a requested profile is missing. See [Models] and [Subagents] for catalog, profile discovery, and delegation details.
 

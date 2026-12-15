@@ -24,7 +24,7 @@ use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookInput, HookRunner};
-use crate::mailbox::{ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME};
+use crate::mailbox::ROOT_PEER_ID;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::plugin::PluginManager;
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
@@ -41,18 +41,10 @@ pub const DEFAULT_MAX_DEPTH: usize = 3;
 /// Tool name registered by [`InvokeSubagentTool`].
 pub const INVOKE_SUBAGENT_TOOL_NAME: &str = "invoke_subagent";
 
-/// Mutating and side-effecting tool names stripped when `read_only` is enabled.
-pub const MUTATING_TOOLS: &[&str] = &[
-    "write",
-    "edit",
-    "bash",
-    INVOKE_SUBAGENT_TOOL_NAME,
-    SEND_MESSAGE_TOOL_NAME,
-];
-
 /// Clones `tools` keeping only entries permitted by `allowed_tools` and `read_only`.
 ///
-/// When `read_only` is `true`, [`MUTATING_TOOLS`] are stripped before `allowed_tools` is applied.
+/// When `read_only` is `true`, only tools declaring [`ToolSpec::read_only`] as `true` are kept
+/// before `allowed_tools` is applied.
 #[must_use]
 pub fn filter_tool_registry(
     tools: &ToolRegistry,
@@ -64,7 +56,7 @@ pub fn filter_tool_registry(
     let mut filtered = ToolRegistry::new();
 
     for tool_spec in tools.specs() {
-        if read_only && MUTATING_TOOLS.contains(&tool_spec.name.as_str()) {
+        if read_only && !tool_spec.read_only {
             continue;
         }
         if let Some(allowed) = &allowed_set
@@ -142,8 +134,8 @@ pub struct SpawnSpec {
     pub pinned_skills: Vec<String>,
     /// Optional allowlist of tool names exposed to the spawned agent.
     pub allowed_tools: Option<Vec<String>>,
-    /// Strips mutating and side-effecting tools (`write`, `edit`, `bash`, `invoke_subagent`,
-    /// `send_message`) before `allowed_tools` when `true`.
+    /// Keeps only tools declaring [`ToolSpec::read_only`] as `true` before `allowed_tools` is
+    /// applied when `true`.
     pub read_only: bool,
     /// Whether lifecycle and subagent hooks fire for this run. Defaults to `true`.
     pub fire_hooks: bool,
@@ -1076,6 +1068,7 @@ impl Tool for InvokeSubagentTool {
                 "additionalProperties": false
             }),
             deferred: false,
+            read_only: false,
             display_arg: Some("prompt".to_owned()),
         }
     }
