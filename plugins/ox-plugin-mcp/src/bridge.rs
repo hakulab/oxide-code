@@ -246,6 +246,7 @@ impl McpBridge {
                 cancellation: false,
                 dynamic_commands: true,
                 dynamic_prompt_sections: true,
+                background_tasks: false,
             },
             tools,
             commands,

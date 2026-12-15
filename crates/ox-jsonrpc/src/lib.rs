@@ -10,7 +10,8 @@ use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
 pub use server::{
-    ConcurrentAction, DispatchAction, parse_optional_params, serve_ndjson, serve_ndjson_concurrent,
+    ConcurrentAction, DispatchAction, NotificationSender, parse_optional_params, serve_ndjson,
+    serve_ndjson_concurrent,
 };
 
 /// JSON-RPC protocol version string (`"2.0"`).

@@ -44,6 +44,18 @@ pub const HOST_METHOD_SEND_MESSAGE: &str = "host/send_message";
 /// Standardized host callback method for listing registered peers in the active mailbox.
 pub const HOST_METHOD_LIST_PEERS: &str = "host/list_peers";
 
+/// Plugin notification method emitted when a background task starts.
+pub const METHOD_TASK_STARTED: &str = "task/started";
+
+/// Plugin notification method emitted when a background task produces output.
+pub const METHOD_TASK_OUTPUT: &str = "task/output";
+
+/// Plugin notification method emitted when a background task finishes.
+pub const METHOD_TASK_FINISHED: &str = "task/finished";
+
+/// Host request method sent to cancel an active background task.
+pub const METHOD_TASK_CANCEL: &str = "task/cancel";
+
 /// Wire-neutral reasoning effort level requested from a model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -676,6 +688,95 @@ pub struct ToolCallResult {
     pub display: Option<Value>,
 }
 
+/// Parameters for the `task/started` plugin notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskStartedParams {
+    /// Plugin-local unique identifier for the background task.
+    pub task_id: String,
+    /// Short task kind identifier (for example `"bash"`).
+    pub kind: String,
+    /// Concise display label for the task.
+    pub label: String,
+    /// Optional human-readable description of the task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Optional path to the task's log or output file on disk.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_path: Option<PathBuf>,
+    /// Optional identifier of the agent that started the task.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+}
+
+/// Output stream identifier for `task/output` notifications.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOutputStream {
+    /// Standard output stream.
+    Stdout,
+    /// Standard error stream.
+    Stderr,
+}
+
+/// Parameters for the `task/output` plugin notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskOutputParams {
+    /// Plugin-local identifier of the background task.
+    pub task_id: String,
+    /// Stream from which the chunk originated.
+    pub stream: TaskOutputStream,
+    /// Incremental UTF-8 output chunk.
+    pub chunk: String,
+}
+
+/// Terminal state reported by a `task/finished` notification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum TaskFinalState {
+    /// Task exited successfully.
+    Completed,
+    /// Task exited with an error or non-zero status.
+    Failed,
+    /// Task was cancelled before completion.
+    Cancelled,
+}
+
+/// Parameters for the `task/finished` plugin notification.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskFinishedParams {
+    /// Plugin-local identifier of the background task.
+    pub task_id: String,
+    /// Terminal state of the task.
+    pub state: TaskFinalState,
+    /// Optional process exit code when applicable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    /// Optional short summary of the task outcome.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+}
+
+/// Parameters for the `task/cancel` host request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskCancelParams {
+    /// Plugin-local identifier of the background task to cancel.
+    pub task_id: String,
+}
+
+/// Result returned by a plugin in response to `task/cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+pub struct TaskCancelResult {
+    /// Whether an active task with the given identifier was found and cancelled.
+    pub cancelled: bool,
+}
+
 /// Host-side capabilities advertised to a plugin during `initialize`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
@@ -739,6 +840,10 @@ const fn default_protocol_version() -> u32 {
 /// Optional plugin-side protocol capabilities advertised in [`PluginManifest`].
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "wire DTO mirrors independent JSON boolean capability flags"
+)]
 pub struct PluginCapabilities {
     /// Whether the plugin honors `$/cancelRequest` notifications.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -749,12 +854,18 @@ pub struct PluginCapabilities {
     /// Whether the plugin implements dynamic `prompt/sections` queries.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_prompt_sections: bool,
+    /// Whether the plugin emits `task/*` notifications and handles `task/cancel` requests.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub background_tasks: bool,
 }
 
 impl PluginCapabilities {
     /// Returns `true` when no optional capabilities are advertised.
     pub const fn is_empty(&self) -> bool {
-        !self.cancellation && !self.dynamic_commands && !self.dynamic_prompt_sections
+        !self.cancellation
+            && !self.dynamic_commands
+            && !self.dynamic_prompt_sections
+            && !self.background_tasks
     }
 }
 
@@ -1307,5 +1418,161 @@ mod tests {
         let list_err = HostRequest::parse(HOST_METHOD_LIST_PEERS, json!("bad")).unwrap_err();
         assert_eq!(list_err.code, INVALID_PARAMS);
         assert!(list_err.message.contains(HOST_METHOD_LIST_PEERS));
+    }
+
+    #[test]
+    fn plugin_capabilities_background_tasks_round_trip() {
+        let empty = PluginCapabilities::default();
+        assert!(empty.is_empty());
+        assert_eq!(serde_json::to_value(&empty).expect("serialize"), json!({}));
+        assert_eq!(
+            serde_json::from_value::<PluginCapabilities>(json!({})).expect("deserialize"),
+            empty
+        );
+
+        let bg_only = PluginCapabilities {
+            background_tasks: true,
+            ..PluginCapabilities::default()
+        };
+        assert!(!bg_only.is_empty());
+        let encoded = serde_json::to_value(&bg_only).expect("serialize bg_only");
+        assert_eq!(encoded, json!({ "background_tasks": true }));
+        assert_eq!(
+            serde_json::from_value::<PluginCapabilities>(encoded).expect("deserialize bg_only"),
+            bg_only
+        );
+    }
+
+    #[test]
+    fn task_started_and_output_round_trip() {
+        let started_min = TaskStartedParams {
+            task_id: "task-1".into(),
+            kind: "bash".into(),
+            label: "cargo test".into(),
+            description: None,
+            output_path: None,
+            agent_id: None,
+        };
+        let started_min_json = serde_json::to_value(&started_min).expect("serialize started_min");
+        assert_eq!(
+            started_min_json,
+            json!({ "task_id": "task-1", "kind": "bash", "label": "cargo test" })
+        );
+        assert_eq!(
+            serde_json::from_value::<TaskStartedParams>(started_min_json)
+                .expect("deserialize started_min"),
+            started_min
+        );
+
+        let started_full = TaskStartedParams {
+            task_id: "task-2".into(),
+            kind: "bash".into(),
+            label: "npm run dev".into(),
+            description: Some("Dev server".into()),
+            output_path: Some(PathBuf::from("/tmp/task-2.log")),
+            agent_id: Some("root".into()),
+        };
+        let started_full_json =
+            serde_json::to_value(&started_full).expect("serialize started_full");
+        assert_eq!(
+            started_full_json,
+            json!({
+                "task_id": "task-2",
+                "kind": "bash",
+                "label": "npm run dev",
+                "description": "Dev server",
+                "output_path": "/tmp/task-2.log",
+                "agent_id": "root",
+            })
+        );
+        assert_eq!(
+            serde_json::from_value::<TaskStartedParams>(started_full_json)
+                .expect("deserialize started_full"),
+            started_full
+        );
+
+        for (stream, expected_wire) in [
+            (TaskOutputStream::Stdout, "stdout"),
+            (TaskOutputStream::Stderr, "stderr"),
+        ] {
+            let output = TaskOutputParams {
+                task_id: "task-1".into(),
+                stream,
+                chunk: "line\n".into(),
+            };
+            let encoded = serde_json::to_value(&output).expect("serialize task output");
+            assert_eq!(
+                encoded,
+                json!({
+                    "task_id": "task-1",
+                    "stream": expected_wire,
+                    "chunk": "line\n",
+                })
+            );
+            assert_eq!(
+                serde_json::from_value::<TaskOutputParams>(encoded)
+                    .expect("deserialize task output"),
+                output
+            );
+        }
+    }
+
+    #[test]
+    fn task_finished_and_cancel_round_trip() {
+        for (state, expected_wire, exit_code, summary) in [
+            (TaskFinalState::Completed, "completed", Some(0), None),
+            (
+                TaskFinalState::Failed,
+                "failed",
+                Some(1),
+                Some("exit status 1".into()),
+            ),
+            (
+                TaskFinalState::Cancelled,
+                "cancelled",
+                None,
+                Some("stopped by user".into()),
+            ),
+        ] {
+            let finished = TaskFinishedParams {
+                task_id: "task-1".into(),
+                state,
+                exit_code,
+                summary,
+            };
+            let encoded = serde_json::to_value(&finished).expect("serialize task finished");
+            assert_eq!(encoded["state"], json!(expected_wire));
+            assert_eq!(encoded.get("exit_code").is_some(), exit_code.is_some());
+            assert_eq!(encoded.get("summary").is_some(), finished.summary.is_some());
+            assert_eq!(
+                serde_json::from_value::<TaskFinishedParams>(encoded)
+                    .expect("deserialize task finished"),
+                finished
+            );
+        }
+
+        let cancel_params = TaskCancelParams {
+            task_id: "task-1".into(),
+        };
+        let cancel_params_json =
+            serde_json::to_value(&cancel_params).expect("serialize cancel params");
+        assert_eq!(cancel_params_json, json!({ "task_id": "task-1" }));
+        assert_eq!(
+            serde_json::from_value::<TaskCancelParams>(cancel_params_json)
+                .expect("deserialize cancel params"),
+            cancel_params
+        );
+
+        for cancelled in [true, false] {
+            let cancel_result = TaskCancelResult { cancelled };
+            let cancel_result_json =
+                serde_json::to_value(&cancel_result).expect("serialize cancel result");
+            assert_eq!(cancel_result_json, json!({ "cancelled": cancelled }));
+            assert_eq!(
+                serde_json::from_value::<TaskCancelResult>(cancel_result_json)
+                    .expect("deserialize cancel result"),
+                cancel_result
+            );
+        }
     }
 }

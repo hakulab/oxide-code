@@ -18,8 +18,9 @@ use crate::plugin::{
     PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
     PluginHookSubscription, PluginManifest, PromptSection, PromptSectionsParams,
     PromptSectionsResult, PromptWaitKind, ProtocolVersionMismatch, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, ToolCallParams, ToolCallResult,
-    ToolDefinition, negotiate_protocol,
+    SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
+    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
 };
 use crate::tui::{
     AnsiPalette, ContextInput, GlyphsInput, ModelInput, PluginThemeInput, PluginViewPayload,
@@ -93,6 +94,7 @@ fn negotiate_protocol_handles_explicit_supported_legacy_and_mismatches() {
             cancellation: true,
             dynamic_commands: false,
             dynamic_prompt_sections: true,
+            background_tasks: false,
         },
         tools: Vec::new(),
         commands: Vec::new(),
@@ -223,6 +225,20 @@ fn plugin_wire_types_tolerate_unknown_fields() {
         "CompactionRpcResult",
         json!({ "summary": "s" }),
     );
+    assert_tolerates_unknown::<TaskStartedParams>(
+        "TaskStartedParams",
+        json!({ "task_id": "t1", "kind": "bash", "label": "echo hi" }),
+    );
+    assert_tolerates_unknown::<TaskOutputParams>(
+        "TaskOutputParams",
+        json!({ "task_id": "t1", "stream": "stdout", "chunk": "hi\n" }),
+    );
+    assert_tolerates_unknown::<TaskFinishedParams>(
+        "TaskFinishedParams",
+        json!({ "task_id": "t1", "state": "completed" }),
+    );
+    assert_tolerates_unknown::<TaskCancelParams>("TaskCancelParams", json!({ "task_id": "t1" }));
+    assert_tolerates_unknown::<TaskCancelResult>("TaskCancelResult", json!({ "cancelled": true }));
 }
 
 #[test]
@@ -459,6 +475,13 @@ fn current_v1_wire_schema() -> Value {
     insert_schema::<PromptWaitKind>(&mut schemas, "PromptWaitKind");
     insert_schema::<ReasoningEffort>(&mut schemas, "ReasoningEffort");
     insert_schema::<SessionContextSnapshot>(&mut schemas, "SessionContextSnapshot");
+    insert_schema::<TaskCancelParams>(&mut schemas, "TaskCancelParams");
+    insert_schema::<TaskCancelResult>(&mut schemas, "TaskCancelResult");
+    insert_schema::<TaskFinalState>(&mut schemas, "TaskFinalState");
+    insert_schema::<TaskFinishedParams>(&mut schemas, "TaskFinishedParams");
+    insert_schema::<TaskOutputParams>(&mut schemas, "TaskOutputParams");
+    insert_schema::<TaskOutputStream>(&mut schemas, "TaskOutputStream");
+    insert_schema::<TaskStartedParams>(&mut schemas, "TaskStartedParams");
     insert_schema::<ToolCallParams>(&mut schemas, "ToolCallParams");
     insert_schema::<ToolCallResult>(&mut schemas, "ToolCallResult");
     insert_schema::<ToolDefinition>(&mut schemas, "ToolDefinition");
