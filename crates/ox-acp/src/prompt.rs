@@ -213,16 +213,36 @@ const fn hex_nibble(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
-    //! ACP `session/prompt` content block decoding, attachment size validation, and `file://` URI
-    //! handling.
-
     use std::path::PathBuf;
 
     use ox_core::message::{AttachmentSource, ContentBlock};
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{PromptBlock, PromptInput, filename_from_uri, parse_file_uri};
+    use super::{PromptBlock, PromptInput, decoded_base64_len, filename_from_uri, parse_file_uri};
+
+    #[test]
+    fn decoded_base64_len_handles_empty_padding_no_padding_and_whitespace() {
+        let cases = [
+            ("empty", "", 0),
+            ("whitespace only", "  \n\t\r\n ", 0),
+            ("double padding", "YQ==", 1),
+            ("single padding", "YWI=", 2),
+            ("full quad", "aW1n", 3),
+            ("hello", "aGVsbG8=", 5),
+            ("no padding 1 byte", "YQ", 1),
+            ("no padding 2 bytes", "YWI", 2),
+            ("multiline whitespace", " aGVs\r\n bG8= \n", 5),
+        ];
+
+        for (label, input, expected) in cases {
+            assert_eq!(
+                decoded_base64_len(input),
+                expected,
+                "decoded_base64_len case: {label}"
+            );
+        }
+    }
 
     #[test]
     fn inline_base64_blocks_enforce_attachment_max_bytes() {
