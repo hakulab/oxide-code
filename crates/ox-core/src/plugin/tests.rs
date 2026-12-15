@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::{Mutex as StdMutex, OnceLock};
 
 use futures_util::StreamExt as _;
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::Notify;
@@ -12,8 +12,8 @@ use crate::agent::{AgentEvent, RunOptions};
 use crate::hooks::PermissionDecision;
 use crate::message::Message;
 use crate::test_support::{
-    AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL, TEST_PROVIDER, test_manifest,
-    tool_call_turn,
+    AgentTestBuilder, RestartPluginFixture, ScriptedPlugin, ScriptedReply, TEST_MODEL,
+    TEST_PROVIDER, test_manifest, tool_call_turn,
 };
 
 #[tokio::test]
@@ -99,61 +99,6 @@ async fn plugin_tool_registers_and_executes_via_tool_registry() {
 }
 
 #[tokio::test]
-async fn plugin_tool_execute_forwards_cwd_and_call_tool_omits_cwd() {
-    let seen_params = Arc::new(StdMutex::new(Vec::new()));
-    let seen_params_ref = Arc::clone(&seen_params);
-
-    let mut manifest = test_manifest("cwd-tools");
-    manifest.tools.push(ToolDefinition {
-        name: "where".into(),
-        description: "Report working directory".into(),
-        input_schema: json!({ "type": "object" }),
-        deferred: false,
-        read_only: false,
-        display_arg: None,
-    });
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("tool/call", move |params| {
-                seen_params_ref.lock().unwrap().push(params);
-                ScriptedReply::Result(json!({ "content": "ok" }))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    );
-
-    let mut registry = ToolRegistry::new();
-    register_plugin_tools(&mut registry, &client);
-
-    let dir = tempdir().unwrap();
-    let ctx = ToolContext::new(dir.path());
-    let out = registry
-        .execute(&ctx, "where", json!({ "flag": true }))
-        .await
-        .unwrap();
-    assert_eq!(out, ToolOutput::ok("ok"));
-
-    let direct = client
-        .call_tool(
-            "where",
-            json!({ "flag": false }),
-            ToolCallOptions::default(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(direct, ToolOutput::ok("ok"));
-
-    let recorded = seen_params.lock().unwrap();
-    assert_eq!(recorded.len(), 2);
-    assert_eq!(
-        recorded[0].get("cwd").and_then(Value::as_str),
-        Some(dir.path().to_string_lossy().as_ref())
-    );
-    assert!(recorded[1].get("cwd").is_none());
-}
-
-#[tokio::test]
 async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
     let seen_params = Arc::new(StdMutex::new(Vec::new()));
     let seen_params_ref = Arc::clone(&seen_params);
@@ -181,118 +126,65 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
     let mut registry = ToolRegistry::new();
     register_plugin_tools(&mut registry, &client);
 
-    let with_meta = ToolContext::new("/workspace")
-        .with_session_id("session-1")
-        .with_agent_id("root");
-    let without_meta = ToolContext::new("/workspace");
-
     for (ctx, case) in [
-        (&with_meta, "tool_with_meta"),
-        (&without_meta, "tool_without_meta"),
+        (
+            ToolContext::new("/workspace")
+                .with_session_id("session-1")
+                .with_agent_id("root")
+                .with_trusted(true),
+            "tool_with_meta",
+        ),
+        (
+            ToolContext::new("/workspace").with_trusted(false),
+            "tool_untrusted",
+        ),
+        (ToolContext::new("/workspace"), "tool_without_meta"),
     ] {
-        let out = registry
-            .execute(ctx, "probe", json!({ "case": case }))
-            .await
-            .unwrap();
-        assert_eq!(out, ToolOutput::ok("ok"));
+        assert_eq!(
+            registry
+                .execute(&ctx, "probe", json!({ "case": case }))
+                .await
+                .unwrap(),
+            ToolOutput::ok("ok")
+        );
     }
 
     for (options, case) in [
         (
             ToolCallOptions::default()
                 .with_session_id("session-2")
-                .with_agent_id("subagent-7"),
+                .with_agent_id("subagent-7")
+                .with_trusted(true),
             "direct_with_meta",
+        ),
+        (
+            ToolCallOptions::default()
+                .with_cwd(Path::new("/workspace"))
+                .with_trusted(false),
+            "direct_untrusted",
         ),
         (ToolCallOptions::default(), "direct_without_meta"),
     ] {
-        let out = client
-            .call_tool("probe", json!({ "case": case }), options)
-            .await
-            .unwrap();
-        assert_eq!(out, ToolOutput::ok("ok"));
+        assert_eq!(
+            client
+                .call_tool("probe", json!({ "case": case }), options)
+                .await
+                .unwrap(),
+            ToolOutput::ok("ok")
+        );
     }
 
-    let recorded = seen_params.lock().unwrap().clone();
-    insta::assert_json_snapshot!(recorded, @r#"
-    [
-      {
-        "agent_id": "root",
-        "arguments": {
-          "case": "tool_with_meta"
-        },
-        "cwd": "/workspace",
-        "name": "probe",
-        "session_id": "session-1"
-      },
-      {
-        "arguments": {
-          "case": "tool_without_meta"
-        },
-        "cwd": "/workspace",
-        "name": "probe"
-      },
-      {
-        "agent_id": "subagent-7",
-        "arguments": {
-          "case": "direct_with_meta"
-        },
-        "name": "probe",
-        "session_id": "session-2"
-      },
-      {
-        "arguments": {
-          "case": "direct_without_meta"
-        },
-        "name": "probe"
-      }
-    ]
-    "#);
-}
-
-#[tokio::test]
-async fn plugin_tool_call_is_compatible_with_handler_ignoring_metadata() {
-    #[derive(serde::Deserialize)]
-    struct LegacyToolCallParams {
-        name: String,
-        arguments: Value,
-    }
-
-    let mut manifest = test_manifest("legacy-tools");
-    manifest.tools.push(ToolDefinition {
-        name: "echo".into(),
-        description: "Legacy echo tool".into(),
-        input_schema: json!({ "type": "object" }),
-        deferred: false,
-        read_only: false,
-        display_arg: None,
-    });
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("tool/call", |params| {
-                let parsed: LegacyToolCallParams =
-                    serde_json::from_value(params).expect("legacy handler ignores extra metadata");
-                let name = parsed.name;
-                let msg = parsed.arguments["msg"].as_str().unwrap_or_default();
-                ScriptedReply::Result(json!({ "content": format!("{name}:{msg}") }))
-            })
-            .connect()
-            .await
-            .unwrap(),
+    assert_eq!(
+        *seen_params.lock().unwrap(),
+        vec![
+            json!({ "agent_id": "root", "arguments": { "case": "tool_with_meta" }, "cwd": "/workspace", "name": "probe", "session_id": "session-1", "trusted": true }),
+            json!({ "arguments": { "case": "tool_untrusted" }, "cwd": "/workspace", "name": "probe", "trusted": false }),
+            json!({ "arguments": { "case": "tool_without_meta" }, "cwd": "/workspace", "name": "probe" }),
+            json!({ "agent_id": "subagent-7", "arguments": { "case": "direct_with_meta" }, "name": "probe", "session_id": "session-2", "trusted": true }),
+            json!({ "arguments": { "case": "direct_untrusted" }, "cwd": "/workspace", "name": "probe", "trusted": false }),
+            json!({ "arguments": { "case": "direct_without_meta" }, "name": "probe" }),
+        ]
     );
-
-    let mut registry = ToolRegistry::new();
-    register_plugin_tools(&mut registry, &client);
-
-    let ctx = ToolContext::new("/workspace")
-        .with_session_id("session-legacy")
-        .with_agent_id("root");
-    let out = registry
-        .execute(&ctx, "echo", json!({ "msg": "hi" }))
-        .await
-        .unwrap();
-
-    assert_eq!(out, ToolOutput::ok("echo:hi"));
 }
 
 #[tokio::test]
@@ -493,6 +385,9 @@ async fn plugin_call_tool_decodes_and_clamps_display_payload() {
 
 #[tokio::test]
 async fn list_commands_and_invoke_command_use_dynamic_rpc() {
+    let seen_trusted = Arc::new(StdMutex::new(Vec::new()));
+    let seen_trusted_ref = Arc::clone(&seen_trusted);
+
     let mut manifest = test_manifest("prompts");
     manifest.commands.push(PluginCommand {
         name: "srv:old".into(),
@@ -514,7 +409,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
                 }],
             }))
         })
-        .on_request("command/invoke", |params| {
+        .on_request("command/invoke", move |params| {
             assert_eq!(params["name"], json!("srv:review"));
             assert_eq!(params["args"], json!("42"));
             assert_eq!(params["context"]["model"], json!(TEST_MODEL));
@@ -522,6 +417,10 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
                 params["context"]["state_db_path"],
                 json!("/tmp/ox-state.db")
             );
+            seen_trusted_ref
+                .lock()
+                .unwrap()
+                .push(params.get("trusted").cloned());
             ScriptedReply::Result(json!({
                 "content": "Review PR #42",
                 "description": "Review PR",
@@ -547,18 +446,22 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         session_context: None,
         render: None,
     };
-    let output = client
-        .invoke_command("srv:review", "42", &ctx, None)
-        .await
-        .unwrap();
+    let expected = PluginCommandOutput {
+        content: "Review PR #42".into(),
+        description: Some("Review PR".into()),
+        mode: PluginCommandOutputMode::Prompt,
+        view: None,
+    };
+    for trusted in [None, Some(false), Some(true)] {
+        let output = client
+            .invoke_command("srv:review", "42", &ctx, trusted)
+            .await
+            .unwrap();
+        assert_eq!(output, expected, "trusted={trusted:?}");
+    }
     assert_eq!(
-        output,
-        PluginCommandOutput {
-            content: "Review PR #42".into(),
-            description: Some("Review PR".into()),
-            mode: PluginCommandOutputMode::Prompt,
-            view: None,
-        }
+        *seen_trusted.lock().unwrap(),
+        vec![None, Some(json!(false)), Some(json!(true))]
     );
 }
 
@@ -611,111 +514,24 @@ async fn invoke_command_forwards_session_context_render_and_opaque_view() {
 }
 
 #[tokio::test]
-async fn tool_call_and_invoke_command_forward_and_omit_trusted() {
-    let seen_tool_calls = Arc::new(StdMutex::new(Vec::new()));
-    let seen_tool_calls_ref = Arc::clone(&seen_tool_calls);
-    let seen_commands = Arc::new(StdMutex::new(Vec::new()));
-    let seen_commands_ref = Arc::clone(&seen_commands);
-
-    let mut manifest = test_manifest("trust-plugin");
-    manifest.tools.push(ToolDefinition {
-        name: "probe".into(),
-        description: "Record tool/call trust".into(),
-        input_schema: json!({ "type": "object" }),
-        deferred: false,
-        read_only: false,
-        display_arg: None,
-    });
-    let client = Arc::new(
-        ScriptedPlugin::new(manifest)
-            .on_request("tool/call", move |params| {
-                seen_tool_calls_ref.lock().unwrap().push(params);
-                ScriptedReply::Result(json!({ "content": "ok" }))
-            })
-            .on_request("command/invoke", move |params| {
-                seen_commands_ref.lock().unwrap().push(params);
-                ScriptedReply::Result(json!({ "content": "ok", "mode": "markdown" }))
-            })
-            .connect()
-            .await
-            .unwrap(),
-    );
-
-    let mut registry = ToolRegistry::new();
-    register_plugin_tools(&mut registry, &client);
-
-    for (trusted, expected) in [
-        (None, None),
-        (Some(false), Some(json!(false))),
-        (Some(true), Some(json!(true))),
-    ] {
-        let mut tool_ctx = ToolContext::new("/workspace");
-        let mut options = ToolCallOptions::default().with_cwd(Path::new("/workspace"));
-        if let Some(value) = trusted {
-            tool_ctx = tool_ctx.with_trusted(value);
-            options = options.with_trusted(value);
-        }
-
-        _ = registry
-            .execute(&tool_ctx, "probe", json!({}))
-            .await
-            .unwrap();
-        _ = client.call_tool("probe", json!({}), options).await.unwrap();
-        _ = client
-            .invoke_command("status", "", &PluginCommandContext::default(), trusted)
-            .await
-            .unwrap();
-
-        let tool_calls = seen_tool_calls.lock().unwrap();
-        let last_two = &tool_calls[tool_calls.len() - 2..];
-        assert_eq!(
-            last_two[0].get("trusted").cloned(),
-            expected,
-            "PluginTool::execute trusted={trusted:?}"
-        );
-        assert_eq!(
-            last_two[1].get("trusted").cloned(),
-            expected,
-            "PluginClient::call_tool trusted={trusted:?}"
-        );
-
-        let commands = seen_commands.lock().unwrap();
-        let last_cmd = commands.last().unwrap();
-        assert_eq!(
-            last_cmd.get("trusted").cloned(),
-            expected,
-            "PluginClient::invoke_command trusted={trusted:?}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn list_commands_falls_back_to_manifest_on_method_not_found() {
-    let mut manifest = test_manifest("static");
-    manifest.commands.push(PluginCommand {
+async fn list_commands_falls_back_on_method_not_found_and_propagates_other_rpc_errors() {
+    let mut static_manifest = test_manifest("static");
+    static_manifest.commands.push(PluginCommand {
         name: "hello".into(),
         description: "Say hello".into(),
         default_keybinding: None,
         arguments: Vec::new(),
     });
-    let client = ScriptedPlugin::new(manifest).connect().await.unwrap();
+    let fallback_client = ScriptedPlugin::new(static_manifest.clone())
+        .connect()
+        .await
+        .unwrap();
 
-    let cmds = client.list_commands().await.unwrap();
-
+    let cmds = fallback_client.list_commands().await.unwrap();
     assert_eq!(cmds.len(), 1);
     assert_eq!(cmds[0].name, "hello");
-}
 
-#[tokio::test]
-async fn list_commands_propagates_non_method_not_found_rpc_error() {
-    let mut manifest = test_manifest("broken");
-    manifest.commands.push(PluginCommand {
-        name: "hello".into(),
-        description: "Say hello".into(),
-        default_keybinding: None,
-        arguments: Vec::new(),
-    });
-    let client = ScriptedPlugin::new(manifest)
+    let failing_client = ScriptedPlugin::new(static_manifest)
         .on_request("command/list", |_| {
             ScriptedReply::Error(RpcError::new(-32603, "internal failure"))
         })
@@ -723,8 +539,7 @@ async fn list_commands_propagates_non_method_not_found_rpc_error() {
         .await
         .unwrap();
 
-    let err = client.list_commands().await.unwrap_err();
-
+    let err = failing_client.list_commands().await.unwrap_err();
     assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
 }
 
@@ -763,27 +578,26 @@ async fn prompt_sections_returns_dynamic_rpc_sections() {
 }
 
 #[tokio::test]
-async fn prompt_sections_falls_back_to_manifest_on_method_not_found() {
-    let mut manifest = test_manifest("stat");
-    manifest
+async fn prompt_sections_falls_back_on_method_not_found_and_propagates_other_rpc_errors() {
+    let mut static_manifest = test_manifest("stat");
+    static_manifest
         .prompt_sections
         .push(PromptSection::new("plugin_static", "Static body."));
-    let client = ScriptedPlugin::new(manifest).connect().await.unwrap();
-
-    let sections = client
-        .prompt_sections(&PromptSectionsParams::default())
+    let fallback_client = ScriptedPlugin::new(static_manifest)
+        .connect()
         .await
         .unwrap();
 
+    let sections = fallback_client
+        .prompt_sections(&PromptSectionsParams::default())
+        .await
+        .unwrap();
     assert_eq!(
         sections,
         vec![PromptSection::new("plugin_static", "Static body.")]
     );
-}
 
-#[tokio::test]
-async fn prompt_sections_propagates_non_method_not_found_rpc_error() {
-    let client = ScriptedPlugin::new(test_manifest("err"))
+    let failing_client = ScriptedPlugin::new(test_manifest("err"))
         .on_request("prompt/sections", |_| {
             ScriptedReply::Error(RpcError::new(-32603, "internal error"))
         })
@@ -791,11 +605,10 @@ async fn prompt_sections_propagates_non_method_not_found_rpc_error() {
         .await
         .unwrap();
 
-    let err = client
+    let err = failing_client
         .prompt_sections(&PromptSectionsParams::default())
         .await
         .unwrap_err();
-
     assert!(matches!(err, PluginError::Rpc { code: -32603, .. }));
 }
 
@@ -1714,17 +1527,13 @@ async fn call_raw_and_notify_exchange_arbitrary_jsonrpc_messages() {
 async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let script = write_crash_once_script(
-        dir.path(),
-        "crash_once.sh",
-        "crash-once",
-        &count_file,
-        "recovered-on-spawn",
-        true,
-    );
+    let cfg = RestartPluginFixture::new("crash-once", &count_file)
+        .crash_first_tool()
+        .content_prefix("recovered-on-spawn")
+        .with_ping_tool()
+        .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let cfg = script_plugin_config("crash-once", &script);
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
@@ -1769,10 +1578,14 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
 async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let script = write_flaky_restart_script(dir.path(), &count_file);
+    let cfg = RestartPluginFixture::new("flaky", &count_file)
+        .fail_spawns(2, 5)
+        .crash_first_tool()
+        .content_prefix("reloaded-ok")
+        .with_ping_tool()
+        .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let cfg = script_plugin_config("flaky", &script);
     let client = Arc::new(
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
             .await
@@ -1913,16 +1726,10 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
 async fn concurrent_callers_share_single_restart_attempt() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let script = write_crash_once_script(
-        dir.path(),
-        "concurrent_crash.sh",
-        "concurrent",
-        &count_file,
-        "ok",
-        false,
-    );
+    let cfg = RestartPluginFixture::new("concurrent", &count_file)
+        .crash_first_tool()
+        .build();
 
-    let cfg = script_plugin_config("concurrent", &script);
     let client = Arc::new(
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
             .await
@@ -1949,17 +1756,11 @@ async fn concurrent_callers_share_single_restart_attempt() {
 async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let script = write_crash_once_script(
-        dir.path(),
-        "cancel_backoff.sh",
-        "cancel-backoff",
-        &count_file,
-        "ok",
-        false,
-    );
+    let cfg = RestartPluginFixture::new("cancel-backoff", &count_file)
+        .crash_first_tool()
+        .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
-    let cfg = script_plugin_config("cancel-backoff", &script);
     let client = Arc::new(
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
             .await
@@ -2045,21 +1846,17 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
 async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let script = write_crash_once_script(
-        dir.path(),
-        "shutdown_during_backoff.sh",
-        "shutdown-backoff",
-        &count_file,
-        "ok",
-        false,
-    );
+    let cfg = RestartPluginFixture::new("shutdown-backoff", &count_file)
+        .crash_first_tool()
+        .build();
 
-    let cfg = script_plugin_config("shutdown-backoff", &script);
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
-            .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS]),
+            .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
+            .with_lifecycle_sender(lifecycle_tx),
     );
 
     let caller_client = Arc::clone(&client);
@@ -2069,7 +1866,19 @@ async fn shutdown_aborts_in_progress_restart_backoff_promptly() {
             .await
     });
 
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    let restarting = tokio::time::timeout(Duration::from_secs(5), lifecycle_rx.recv())
+        .await
+        .expect("restarting lifecycle event should arrive")
+        .expect("lifecycle channel should stay open");
+    assert_eq!(
+        restarting,
+        PluginLifecycleEvent::Restarting {
+            plugin: "shutdown-backoff".into(),
+            attempt: 1,
+            max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+        }
+    );
+
     tokio::time::timeout(Duration::from_secs(2), client.shutdown())
         .await
         .expect("shutdown should not wait behind restart backoff")
@@ -2137,16 +1946,10 @@ async fn stream_backed_from_io_plugin_does_not_respawn_and_rejects_reload() {
 async fn shutdown_prevents_subsequent_restart() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let script = write_crash_once_script(
-        dir.path(),
-        "shutdown_once.sh",
-        "shutdown-once",
-        &count_file,
-        "ok",
-        false,
-    );
+    let cfg = RestartPluginFixture::new("shutdown-once", &count_file)
+        .crash_first_tool()
+        .build();
 
-    let cfg = script_plugin_config("shutdown-once", &script);
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
@@ -2171,118 +1974,8 @@ async fn shutdown_prevents_subsequent_restart() {
     assert_eq!(read_spawn_count(&count_file), "1");
 }
 
-fn write_crash_once_script(
-    dir: &Path,
-    filename: &str,
-    plugin_name: &str,
-    count_file: &Path,
-    content_prefix: &str,
-    include_ping_tool: bool,
-) -> PathBuf {
-    let count_path = count_file.display();
-    let tools_json = if include_ping_tool {
-        r#","tools":[{"name":"ping","description":"Ping","input_schema":{"type":"object"}}]"#
-    } else {
-        ""
-    };
-    write_restart_script(
-        dir,
-        filename,
-        &formatdoc! {r#"
-            #!/bin/sh
-            count=0
-            if [ -f "{count_path}" ]; then
-                count=$(cat "{count_path}")
-            fi
-            count=$((count + 1))
-            printf '%s' "$count" > "{count_path}"
-
-            while IFS= read -r line; do
-                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"{plugin_name}","version":"0.1.0"{tools_json}}}}}\n' "$id"
-                        ;;
-                    *'"method":"tool/call"'*)
-                        if [ "$count" -eq 1 ]; then
-                            exit 1
-                        fi
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":"{content_prefix}-%s"}}}}\n' "$id" "$count"
-                        ;;
-                    *'"method":"shutdown"'*)
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-                        exit 0
-                        ;;
-                esac
-            done
-        "#},
-    )
-}
-
-fn script_plugin_config(name: &str, script: &Path) -> PluginConfig {
-    PluginConfig {
-        name: name.to_owned(),
-        command: vec!["sh".to_owned(), script.to_string_lossy().into_owned()],
-        enabled: None,
-        timeout_ms: Some(5_000),
-        env: BTreeMap::new(),
-        config: Value::Null,
-    }
-}
-
 fn read_spawn_count(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read count")
-}
-
-fn write_flaky_restart_script(dir: &Path, count_file: &Path) -> PathBuf {
-    let count_path = count_file.display();
-    write_restart_script(
-        dir,
-        "fail_three_times.sh",
-        &formatdoc! {r#"
-            #!/bin/sh
-            count=0
-            if [ -f "{count_path}" ]; then
-                count=$(cat "{count_path}")
-            fi
-            count=$((count + 1))
-            printf '%s' "$count" > "{count_path}"
-
-            if [ "$count" -ge 2 ] && [ "$count" -le 5 ]; then
-                exit 1
-            fi
-
-            while IFS= read -r line; do
-                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"flaky","version":"0.1.0","tools":[{{"name":"ping","description":"Ping","input_schema":{{"type":"object"}}}}]}}}}\n' "$id"
-                        ;;
-                    *'"method":"tool/call"'*)
-                        if [ "$count" -eq 1 ]; then
-                            exit 1
-                        fi
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"content":"reloaded-ok-%s"}}}}\n' "$id" "$count"
-                        ;;
-                    *'"method":"shutdown"'*)
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-                        exit 0
-                        ;;
-                esac
-            done
-        "#},
-    )
-}
-
-fn write_restart_script(dir: &Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, body).expect("write restart test script");
-    let mut perms = std::fs::metadata(&path)
-        .expect("script metadata")
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).expect("chmod script");
-    path
 }
 
 struct RecordingCallback {
