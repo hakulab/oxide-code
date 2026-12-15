@@ -4,7 +4,9 @@ mod actions;
 mod statusline;
 mod terminal;
 
+use std::any::Any;
 use std::collections::HashSet;
+use std::fmt;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
@@ -52,12 +54,13 @@ use self::actions::{
     write_file_and_report,
 };
 use self::actions::{
-    apply_clipboard_paste_outcome, apply_plugin_command_outcome, handle_app_action,
-    rewind_agent_session, start_mailbox_turn, switch_agent_session,
+    apply_clipboard_paste_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
+    handle_app_action, rewind_agent_session, spawn_plugin_load, start_mailbox_turn,
+    switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
-use crate::app::{App, FullscreenMode};
+use crate::app::{App, FullscreenMode, PluginLoadKind};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::render;
 
@@ -108,26 +111,54 @@ where
     Ok(())
 }
 
-/// Result of reloading configured plugins via `/plugin reload`.
+/// Opaque host-prepared plugin bundle produced off the TUI event loop by
+/// [`PluginReloader::prepare`] and consumed synchronously by [`PluginReloader::apply`].
+pub struct PreparedPlugins(Box<dyn Any + Send>);
+
+impl PreparedPlugins {
+    /// Wraps a host-defined prepared payload for handoff between [`PluginReloader::prepare`] and
+    /// [`PluginReloader::apply`].
+    #[must_use]
+    pub fn new<T: Any + Send + 'static>(payload: T) -> Self {
+        Self(Box::new(payload))
+    }
+
+    /// Downcasts and extracts the host payload wrapped by [`Self::new`].
+    pub fn downcast<T: Any + Send + 'static>(self) -> std::result::Result<T, Self> {
+        self.0.downcast::<T>().map(|boxed| *boxed).map_err(Self)
+    }
+}
+
+impl fmt::Debug for PreparedPlugins {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("PreparedPlugins(..)")
+    }
+}
+
+/// Result of loading or reloading configured plugins.
 #[derive(Debug, Default)]
 pub struct PluginReloadOutcome {
     /// Active plugin clients after reload.
     pub plugins: Vec<Arc<PluginClient>>,
-    /// Plugins that failed to reload, paired with their error messages.
+    /// Plugins that failed to load or reload, paired with their error messages.
     pub failed: Vec<(String, String)>,
 }
 
-/// Host-provided callback that restarts and rewires all configured plugins for an [`Agent`].
+/// Host-provided two-phase callback that prepares plugins off the TUI event loop and swaps them
+/// synchronously onto an [`Agent`].
 #[async_trait]
 pub trait PluginReloader: Send + Sync {
-    /// Restarts configured plugins, rewires `agent` (tools, hooks, prompts, attachments), and
-    /// returns the new active clients together with any per-plugin failures.
-    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome;
+    /// Discovers, spawns, and queries configured plugins off the TUI event loop without borrowing
+    /// [`Agent`].
+    async fn prepare(&self) -> Result<PreparedPlugins>;
+
+    /// Synchronously swaps `prepared` plugins onto `agent` (tools, hooks, prompts, attachments)
+    /// and returns the new active clients together with any per-plugin failures.
+    fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome;
 }
 
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
-type ReloadPluginsFuture<'a> = Pin<Box<dyn Future<Output = PluginReloadOutcome> + 'a>>;
 
 /// Host callbacks decoupling the async TUI event loop from [`Agent`] and terminal hooks.
 trait RunnerHost<B: Backend> {
@@ -176,7 +207,13 @@ trait RunnerHost<B: Backend> {
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
 
-    fn on_reload_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) -> ReloadPluginsFuture<'_>;
+    fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
+        None
+    }
+
+    fn apply_prepared_plugins(&mut self, _prepared: PreparedPlugins) -> PluginReloadOutcome {
+        PluginReloadOutcome::default()
+    }
 
     fn sync_context_metadata(&self, _app: &mut App) {}
 
@@ -305,13 +342,15 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         })
     }
 
-    fn on_reload_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) -> ReloadPluginsFuture<'_> {
-        Box::pin(async move {
-            if let Some(reloader) = self.plugin_reloader.clone() {
-                return reloader.reload(&mut self.agent).await;
-            }
-            reload_plugins_in_place(plugins).await
-        })
+    fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
+        self.plugin_reloader.clone()
+    }
+
+    fn apply_prepared_plugins(&mut self, prepared: PreparedPlugins) -> PluginReloadOutcome {
+        if let Some(reloader) = &self.plugin_reloader {
+            return reloader.apply(&mut self.agent, prepared);
+        }
+        PluginReloadOutcome::default()
     }
 
     fn sync_context_metadata(&self, app: &mut App) {
@@ -542,6 +581,34 @@ impl Drop for ActiveSideTurn {
     }
 }
 
+#[derive(Default)]
+pub(super) struct ActivePluginLoad {
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl ActivePluginLoad {
+    fn set(&mut self, handle: tokio::task::JoinHandle<()>) {
+        self.abort_and_clear();
+        self.task = Some(handle);
+    }
+
+    fn clear(&mut self) {
+        self.task = None;
+    }
+
+    fn abort_and_clear(&mut self) {
+        if let Some(handle) = self.task.take() {
+            handle.abort();
+        }
+    }
+}
+
+impl Drop for ActivePluginLoad {
+    fn drop(&mut self) {
+        self.abort_and_clear();
+    }
+}
+
 struct ShellCommandOutcome {
     command: String,
     output: String,
@@ -549,10 +616,21 @@ struct ShellCommandOutcome {
     inject: bool,
 }
 
+enum PreparedPluginPayload {
+    Prepared(Result<PreparedPlugins>),
+    InPlace(PluginReloadOutcome),
+}
+
+struct PluginLoadOutcome {
+    kind: PluginLoadKind,
+    payload: PreparedPluginPayload,
+}
+
 type ClipboardPasteOutcome = std::result::Result<crate::clipboard::ClipboardContent, String>;
 
 struct BackgroundSenders {
     plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
+    plugin_load: mpsc::UnboundedSender<PluginLoadOutcome>,
     shell_cmd: mpsc::UnboundedSender<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedSender<String>,
@@ -560,6 +638,7 @@ struct BackgroundSenders {
 
 struct BackgroundReceivers {
     plugin_cmd: mpsc::UnboundedReceiver<PluginCommandOutcome>,
+    plugin_load: mpsc::UnboundedReceiver<PluginLoadOutcome>,
     shell_cmd: mpsc::UnboundedReceiver<ShellCommandOutcome>,
     clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedReceiver<String>,
@@ -568,18 +647,21 @@ struct BackgroundReceivers {
 impl BackgroundSenders {
     fn channel() -> (Self, BackgroundReceivers) {
         let (plugin_cmd_tx, plugin_cmd_rx) = mpsc::unbounded_channel();
+        let (plugin_load_tx, plugin_load_rx) = mpsc::unbounded_channel();
         let (shell_cmd_tx, shell_cmd_rx) = mpsc::unbounded_channel();
         let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
         let (task_cancel_notice_tx, task_cancel_notice_rx) = mpsc::unbounded_channel();
         (
             Self {
                 plugin_cmd: plugin_cmd_tx,
+                plugin_load: plugin_load_tx,
                 shell_cmd: shell_cmd_tx,
                 clipboard_paste: clipboard_paste_tx,
                 task_cancel_notice: task_cancel_notice_tx,
             },
             BackgroundReceivers {
                 plugin_cmd: plugin_cmd_rx,
+                plugin_load: plugin_load_rx,
                 shell_cmd: shell_cmd_rx,
                 clipboard_paste: clipboard_paste_rx,
                 task_cancel_notice: task_cancel_notice_rx,
@@ -618,6 +700,7 @@ struct LoopContext<'ctx, B: Backend, H: RunnerHost<B>> {
     active_turn: &'ctx mut ActiveTurn,
     active_btw: &'ctx mut ActiveBtw,
     active_side: &'ctx mut ActiveSideTurn,
+    active_plugin_load: &'ctx mut ActivePluginLoad,
     host: &'ctx mut H,
     background_tx: &'ctx BackgroundSenders,
     shell_cancel: &'ctx CancelOnDrop,
@@ -647,6 +730,7 @@ where
     let mut active_turn = ActiveTurn::default();
     let mut active_btw = ActiveBtw::default();
     let mut active_side = ActiveSideTurn::default();
+    let mut active_plugin_load = ActivePluginLoad::default();
     let shell_cancel = CancelOnDrop::new();
     let mut refresher = StatuslineRefresher::new();
     let (background_tx, mut background_rx) = BackgroundSenders::channel();
@@ -663,6 +747,16 @@ where
     let mut redraw = RedrawState::default();
     let redraw_timer = tokio::time::sleep(Duration::ZERO);
     tokio::pin!(redraw_timer);
+
+    if app.take_startup_plugin_load() {
+        _ = spawn_plugin_load(
+            app,
+            &host,
+            &background_tx.plugin_load,
+            &mut active_plugin_load,
+            PluginLoadKind::Startup,
+        );
+    }
 
     loop {
         prepare_and_render(
@@ -686,6 +780,7 @@ where
                     active_turn.cancel_and_clear();
                     active_btw.cancel_and_clear();
                     active_side.cancel_and_clear();
+                    active_plugin_load.abort_and_clear();
                     shell_cancel.cancel();
                     break;
                 }
@@ -707,6 +802,7 @@ where
                     active_turn: &mut active_turn,
                     active_btw: &mut active_btw,
                     active_side: &mut active_side,
+                    active_plugin_load: &mut active_plugin_load,
                     host: &mut host,
                     background_tx: &background_tx,
                     shell_cancel: &shell_cancel,
@@ -747,6 +843,12 @@ where
 
             Some(outcome) = background_rx.plugin_cmd.recv() => {
                 apply_plugin_command_outcome(outcome, app, &mut active_turn, &mut host);
+                redraw.needs_redraw = true;
+            }
+
+            Some(outcome) = background_rx.plugin_load.recv() => {
+                active_plugin_load.clear();
+                apply_plugin_load_outcome(outcome, app, &mut active_turn, &mut host);
                 redraw.needs_redraw = true;
             }
 
@@ -806,7 +908,7 @@ where
                 }
             }
 
-            () = wait_for_mailbox_notify(mailbox_notify.as_deref()), if mailbox_notify.is_some() && active_turn.stream.is_none() => {
+            () = wait_for_mailbox_notify(mailbox_notify.as_deref()), if mailbox_notify.is_some() && active_turn.stream.is_none() && !app.is_loading_plugins() => {
                 if let Some(mailbox) = app.mailbox().cloned() {
                     let pending = mailbox.drain_inbox(ROOT_PEER_ID);
                     if !pending.is_empty() {

@@ -170,6 +170,24 @@ pub struct PendingAttachment {
     pub block: ContentBlock,
 }
 
+/// User prompt submission queued while background plugin loading is still in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingSubmit {
+    /// Prompt text submitted by the user (may be empty when attachments are present).
+    pub text: String,
+    /// Staged attachment blocks submitted alongside the prompt.
+    pub attachments: Vec<ContentBlock>,
+}
+
+/// Kind of background plugin load currently in flight.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PluginLoadKind {
+    /// Initial startup load triggered automatically on TUI entry.
+    Startup,
+    /// Explicit reload triggered by `/plugin reload`.
+    Reload,
+}
+
 /// Side-effect requested by [`super::App::handle_key`] or [`super::App::handle_mouse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AppAction {

@@ -15,9 +15,9 @@ pub mod transcript;
 
 pub use app::{
     App, AppAction, AppStatus, BackgroundTaskRecord, DEFAULT_CLEAR_KEEP_TURNS, MAX_FINISHED_TASKS,
-    MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, PendingAttachment, PluginRestartStatus,
-    QUIT_CONFIRM_WINDOW, SideChatState, TaskId, TaskKind, TaskPreviewState, TaskState,
-    ToolCallStatus, TranscriptEntry, format_elapsed_compact,
+    MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, PendingAttachment, PendingSubmit,
+    PluginRestartStatus, QUIT_CONFIRM_WINDOW, SideChatState, TaskId, TaskKind, TaskPreviewState,
+    TaskState, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
@@ -63,7 +63,7 @@ pub use render::statusline::{
     StatusLineOutput, ThemeInput, parse_ansi_lines, render_statusline, run_statusline_command,
 };
 pub use render::ui::render;
-pub use runner::{PluginReloadOutcome, PluginReloader, run_tui};
+pub use runner::{PluginReloadOutcome, PluginReloader, PreparedPlugins, run_tui};
 pub use style::config::{
     Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment,
     TuiChromeConfig, TuiConfig, TuiGlyphsConfig, TuiHintsConfig, TuiInputConfig, TuiLayoutConfig,

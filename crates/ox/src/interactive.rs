@@ -9,14 +9,16 @@ use ox_acp::{AcpSession, AcpSessionRequest};
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
-use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
+use ox_core::plugin::{
+    PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginTaskEvent,
+};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
-    App, HintStore, Keymap, PluginReloadOutcome, PluginReloader, StatusLineConfig, Theme,
-    TuiConfig, load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table,
+    App, HintStore, Keymap, PluginReloadOutcome, PluginReloader, PreparedPlugins, StatusLineConfig,
+    Theme, TuiConfig, load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table,
     resolve_tui_config,
 };
 
@@ -26,10 +28,10 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, SessionMode, open_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, BuildAgentInputs, PluginChannels, PluginReloadInputs, SubagentWiring,
-    WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
-    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
-    start_peer_session_handle,
+    AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels,
+    PreparedWorkspacePlugins, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
+    WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections, discover_skills,
+    resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
@@ -210,22 +212,26 @@ async fn build_chat_agent(
     let (task_event_tx, task_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (team_event_tx, team_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mailbox, mailbox_notify) = init_root_mailbox();
-    let assembled = ws
-        .assemble_agent(AssembleAgentInputs {
-            agent_cfg,
-            skills: Arc::clone(&skills),
-            channels: PluginChannels {
-                hint: Some(hint_tx),
-                lifecycle: Some(lifecycle_tx.clone()),
-                task_event: Some(task_event_tx),
-            },
-            permission_handler: Some(Arc::clone(&permission_handler)),
-            mailbox: Some(Arc::clone(&mailbox)),
-            session_store: session_store.clone(),
-            team_event_tx: Some(team_event_tx),
-        })
-        .await?;
+    let assembled = ws.assemble_agent_without_plugins(AssembleAgentInputs {
+        agent_cfg,
+        skills: Arc::clone(&skills),
+        channels: PluginChannels {
+            hint: Some(hint_tx),
+            lifecycle: None,
+            task_event: Some(task_event_tx),
+        },
+        permission_handler: Some(Arc::clone(&permission_handler)),
+        mailbox: Some(Arc::clone(&mailbox)),
+        session_store: session_store.clone(),
+        team_event_tx: Some(team_event_tx),
+    });
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
+    let has_plugins = ws
+        .runtime
+        .extensions
+        .plugins
+        .iter()
+        .any(PluginConfig::is_enabled);
     let receivers = ChatReceivers {
         hint: hint_rx,
         lifecycle: lifecycle_rx,
@@ -276,7 +282,12 @@ async fn build_chat_agent(
         lifecycle_tx: Some(lifecycle_tx),
         active_plugins: Arc::clone(&active_plugins),
     });
-    Ok((agent, app.with_plugin_reloader(reloader), active_plugins))
+    Ok((
+        agent,
+        app.with_plugin_reloader(reloader)
+            .with_startup_plugin_load(has_plugins),
+        active_plugins,
+    ))
 }
 
 fn attach_peer_session_handle(
@@ -489,7 +500,24 @@ struct WorkspacePluginReloader {
 
 #[async_trait]
 impl PluginReloader for WorkspacePluginReloader {
-    async fn reload(&self, agent: &mut Agent) -> PluginReloadOutcome {
+    async fn prepare(&self) -> Result<PreparedPlugins> {
+        let prepared = self
+            .ws
+            .prepare_plugins(Arc::clone(&self.host_callback), self.lifecycle_tx.as_ref())
+            .await;
+        Ok(PreparedPlugins::new(prepared))
+    }
+
+    fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome {
+        let Ok(prepared) = prepared.downcast::<PreparedWorkspacePlugins>() else {
+            return PluginReloadOutcome {
+                plugins: Vec::new(),
+                failed: vec![(
+                    "plugins".to_owned(),
+                    "internal error: mismatched prepared plugins payload".to_owned(),
+                )],
+            };
+        };
         let old_plugins = {
             let mut guard = self
                 .active_plugins
@@ -497,23 +525,25 @@ impl PluginReloader for WorkspacePluginReloader {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             std::mem::take(&mut *guard)
         };
-        let (plugins, failed) = self
-            .ws
-            .reload_plugins(
-                agent,
-                PluginReloadInputs {
-                    old_clients: &old_plugins,
-                    host_callback: &self.host_callback,
-                    skills: &self.skills,
-                    explicit_system: self.explicit_system.as_deref(),
-                    permission_handler: self.permission_handler.clone(),
-                    mailbox: self.mailbox.clone(),
-                    session_store: self.session_store.clone(),
-                    team: self.team.clone(),
-                    lifecycle_tx: self.lifecycle_tx.clone(),
-                },
-            )
-            .await;
+        if !old_plugins.is_empty() {
+            self.host_callback.fail_all_tasks("plugin reloaded");
+            tokio::spawn(async move {
+                shutdown_plugins(&old_plugins).await;
+            });
+        }
+        let (plugins, failed) = self.ws.apply_prepared_plugins(
+            agent,
+            prepared,
+            PluginApplyInputs {
+                host_callback: &self.host_callback,
+                skills: &self.skills,
+                explicit_system: self.explicit_system.as_deref(),
+                permission_handler: self.permission_handler.clone(),
+                mailbox: self.mailbox.clone(),
+                session_store: self.session_store.clone(),
+                team: self.team.clone(),
+            },
+        );
         {
             let mut guard = self
                 .active_plugins
@@ -1081,13 +1111,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn build_chat_agent_wires_plugin_prompt_sections_and_shuts_down() {
+    async fn build_chat_agent_defers_plugin_startup_until_reloader_prepare_and_apply() {
         let dir = TempDir::new().expect("create temp dir");
         let prompt_marker = dir.path().join("prompt-queried");
         let shutdown_marker = dir.path().join("plugin-shutdown");
         let cfg_file = write_mock_plugin_config(&prompt_marker, &shutdown_marker).await;
 
-        let (_agent, _app, plugins) = build_chat_agent(
+        let (mut agent, mut app, plugins) = build_chat_agent(
             ChatArgs {
                 workspace: WorkspaceArgs {
                     provider: ProviderArgs {
@@ -1106,13 +1136,30 @@ mod tests {
         .await
         .expect("build_chat_agent with plugins should succeed");
 
+        assert!(
+            plugins.lock().expect("lock plugins").is_empty(),
+            "build_chat_agent must not block spawning plugins before entering TUI"
+        );
+        assert!(
+            !prompt_marker.exists(),
+            "plugins must not be spawned until background prepare() runs"
+        );
+        assert!(app.needs_startup_plugin_load());
+
+        let reloader = app
+            .take_plugin_reloader()
+            .expect("chat app should attach WorkspacePluginReloader");
+        let prepared = reloader.prepare().await.expect("prepare plugins");
+        assert!(
+            prompt_marker.exists(),
+            "prepare() should spawn plugins and query prompt/sections"
+        );
+        let outcome = reloader.apply(&mut agent, prepared);
+        assert!(outcome.failed.is_empty(), "failures: {:?}", outcome.failed);
+
         let clients = plugins.lock().expect("lock plugins").clone();
         assert_eq!(clients.len(), 1);
         assert_eq!(clients[0].manifest().name, "chat-plugin");
-        assert!(
-            prompt_marker.exists(),
-            "build_chat_agent should query plugin prompt/sections"
-        );
 
         shutdown_plugins(&clients).await;
         assert!(
@@ -1122,7 +1169,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn build_chat_agent_shuts_down_plugins_when_session_attach_fails() {
+    async fn build_chat_agent_skips_plugin_spawn_when_session_attach_fails() {
         let dir = TempDir::new().expect("create temp dir");
         let prompt_marker = dir.path().join("prompt-queried");
         let shutdown_marker = dir.path().join("plugin-shutdown");
@@ -1158,8 +1205,8 @@ mod tests {
                 .contains("session not found: missing-session")
         );
         assert!(
-            shutdown_marker.exists(),
-            "plugins must be shut down when attach_chat_session fails"
+            !prompt_marker.exists(),
+            "plugins must not be spawned when attach_chat_session fails"
         );
     }
 
@@ -1326,13 +1373,25 @@ mod tests {
             .expect("chat app should attach WorkspacePluginReloader");
         assert!(!shutdown_marker.exists());
 
-        let outcome = reloader.reload(&mut agent).await;
+        let initial_prepared = reloader.prepare().await.expect("prepare initial plugins");
+        let initial = reloader.apply(&mut agent, initial_prepared);
+        assert!(initial.failed.is_empty(), "failures: {:?}", initial.failed);
+        assert_eq!(initial.plugins.len(), 1);
+        assert!(!shutdown_marker.exists());
+
+        let reload_prepared = reloader.prepare().await.expect("prepare reloaded plugins");
+        let outcome = reloader.apply(&mut agent, reload_prepared);
         assert!(outcome.failed.is_empty(), "failures: {:?}", outcome.failed);
         assert_eq!(outcome.plugins.len(), 1);
         assert_eq!(outcome.plugins[0].manifest().name, "chat-plugin");
+
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while !shutdown_marker.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
         assert!(
             shutdown_marker.exists(),
-            "reload should shut down the previous plugin instance"
+            "reload should shut down the previous plugin instance in the background"
         );
 
         let latest = active_plugins.lock().expect("lock active plugins").clone();

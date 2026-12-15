@@ -201,7 +201,7 @@ impl WorkspaceHostCallback {
         self.fail_orphaned_tasks(orphaned, mailbox.as_deref(), reason);
     }
 
-    pub(super) fn fail_all_tasks(&self, reason: &str) {
+    pub(crate) fn fail_all_tasks(&self, reason: &str) {
         let (orphaned, mailbox) = {
             let mut state = self.write_state();
             let orphaned = std::mem::take(&mut state.active_tasks)
