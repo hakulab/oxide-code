@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
+use tokio::io::AsyncReadExt as _;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
 
@@ -122,6 +123,13 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
     for _ in 0..40 {
         if sock.exists() {
             break;
+        }
+        if let Some(status) = plugin.try_wait().expect("poll ox-plugin-mcp") {
+            let mut stderr = String::new();
+            if let Some(mut pipe) = plugin.stderr.take() {
+                _ = pipe.read_to_string(&mut stderr).await;
+            }
+            panic!("ox-plugin-mcp exited before creating socket ({status}): {stderr}");
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }

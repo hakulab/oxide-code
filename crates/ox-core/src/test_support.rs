@@ -23,7 +23,8 @@ use crate::config::ProviderConfig;
 use crate::config::ProviderWire;
 use crate::message::{Message, ToolSpec};
 use crate::plugin::{
-    HostCallback, NoopHostCallback, PluginClient, PluginError, PluginManifest, RpcError,
+    HostCallback, NoopHostCallback, PluginClient, PluginConfig, PluginError, PluginManifest,
+    RpcError,
 };
 use crate::session::{SessionRecord, SessionStore};
 use crate::state::{StateStore, ToolEvent, UsageEvent};
@@ -560,6 +561,92 @@ pub fn fixture_script(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures")
         .join(name)
+}
+
+/// Builder for a [`PluginConfig`] backed by `tests/fixtures/restart_plugin.sh`.
+pub struct RestartPluginFixture {
+    name: String,
+    count_file: PathBuf,
+    fail_spawns: Option<(u32, u32)>,
+    crash_first_tool: bool,
+    content_prefix: Option<String>,
+    with_ping_tool: bool,
+}
+
+impl RestartPluginFixture {
+    /// Creates a fixture config for `name` recording spawn counts in `count_file`.
+    pub fn new(name: impl Into<String>, count_file: impl Into<PathBuf>) -> Self {
+        Self {
+            name: name.into(),
+            count_file: count_file.into(),
+            fail_spawns: None,
+            crash_first_tool: false,
+            content_prefix: None,
+            with_ping_tool: false,
+        }
+    }
+
+    /// Exits with status 1 immediately on spawns within `min..=max`.
+    #[must_use]
+    pub fn fail_spawns(mut self, min: u32, max: u32) -> Self {
+        self.fail_spawns = Some((min, max));
+        self
+    }
+
+    /// Exits with status 1 on the first spawn's `tool/call` request.
+    #[must_use]
+    pub fn crash_first_tool(mut self) -> Self {
+        self.crash_first_tool = true;
+        self
+    }
+
+    /// Sets the prefix returned in `tool/call` results (`"{prefix}-{spawn_count}"`).
+    #[must_use]
+    pub fn content_prefix(mut self, prefix: impl Into<String>) -> Self {
+        self.content_prefix = Some(prefix.into());
+        self
+    }
+
+    /// Advertises a `ping` tool in the plugin's `initialize` manifest.
+    #[must_use]
+    pub fn with_ping_tool(mut self) -> Self {
+        self.with_ping_tool = true;
+        self
+    }
+
+    /// Builds the [`PluginConfig`] for spawning the fixture script.
+    pub fn build(self) -> PluginConfig {
+        let mut command = vec![
+            "sh".to_owned(),
+            fixture_script("restart_plugin.sh")
+                .to_string_lossy()
+                .into_owned(),
+            self.name.clone(),
+            self.count_file.to_string_lossy().into_owned(),
+        ];
+        if let Some((min, max)) = self.fail_spawns {
+            command.push("--fail-spawns".to_owned());
+            command.push(format!("{min}-{max}"));
+        }
+        if self.crash_first_tool {
+            command.push("--crash-first-tool".to_owned());
+        }
+        if let Some(prefix) = self.content_prefix {
+            command.push("--content-prefix".to_owned());
+            command.push(prefix);
+        }
+        if self.with_ping_tool {
+            command.push("--with-ping-tool".to_owned());
+        }
+        PluginConfig {
+            name: self.name,
+            command,
+            enabled: None,
+            timeout_ms: Some(5_000),
+            env: BTreeMap::new(),
+            config: Value::Null,
+        }
+    }
 }
 
 /// Polls `path` until it contains a newline-terminated non-zero Unix PID, failing after 5 seconds.

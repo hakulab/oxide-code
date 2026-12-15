@@ -1,21 +1,20 @@
-use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::fs::PermissionsExt as _;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use indoc::{formatdoc, indoc};
+use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver};
 use ox_core::client::Usage;
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
 use ox_core::message::Message;
 use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginManifest,
+    PluginError, PluginManifest,
 };
 use ox_core::state::StateStore;
 use ox_core::test_support::{
-    TEST_MODEL, TEST_PROVIDER, fixture_script, read_tool_events, read_usage_events,
+    RestartPluginFixture, TEST_MODEL, TEST_PROVIDER, fixture_script, read_tool_events,
+    read_usage_events,
 };
 use ratatui::backend::TestBackend;
 use rustix::io::Errno;
@@ -464,44 +463,7 @@ fn handle_agent_event_records_multi_turn_ttft_duration_and_error_usage() {
 }
 
 #[test]
-fn copy_and_report_to_formats_singular_and_plural_line_counts() {
-    let mut app = App::new("test-model");
-    let mut buf = Vec::new();
-    copy_and_report_to(&mut app, &mut buf, "one line");
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Copied 1 line (8 bytes) to clipboard".into()
-        ))
-    );
-
-    buf.clear();
-    copy_and_report_to(&mut app, &mut buf, "first\nsecond");
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(
-            "Copied 2 lines (12 bytes) to clipboard".into()
-        ))
-    );
-}
-
-#[test]
-fn copy_and_report_to_warns_on_large_payload() {
-    let mut app = App::new("test-model");
-    let mut buf = Vec::new();
-    let large = "x".repeat(crate::clipboard::OSC52_LARGE_PAYLOAD_BYTES + 1);
-    copy_and_report_to(&mut app, &mut buf, &large);
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(format!(
-            "Copied 1 line ({} bytes) to clipboard (large payload may be truncated by terminal)",
-            large.len()
-        )))
-    );
-}
-
-#[test]
-fn copy_and_report_to_reports_writer_error() {
+fn copy_and_report_to_formats_counts_warns_on_large_payload_and_reports_errors() {
     struct FailingWriter;
     impl io::Write for FailingWriter {
         fn write(&mut self, _buf: &[u8]) -> io::Result<usize> {
@@ -513,7 +475,41 @@ fn copy_and_report_to_reports_writer_error() {
         }
     }
 
+    let large = "x".repeat(crate::clipboard::OSC52_LARGE_PAYLOAD_BYTES + 1);
+    let large_expected = format!(
+        "Copied 1 line ({} bytes) to clipboard (large payload may be truncated by terminal)",
+        large.len()
+    );
+    let cases = [
+        (
+            "singular line",
+            "one line",
+            "Copied 1 line (8 bytes) to clipboard",
+        ),
+        (
+            "plural lines",
+            "first\nsecond",
+            "Copied 2 lines (12 bytes) to clipboard",
+        ),
+        (
+            "large payload warning",
+            large.as_str(),
+            large_expected.as_str(),
+        ),
+    ];
+
     let mut app = App::new("test-model");
+    let mut buf = Vec::new();
+    for (label, payload, expected) in cases {
+        buf.clear();
+        copy_and_report_to(&mut app, &mut buf, payload);
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(expected.into())),
+            "case `{label}`"
+        );
+    }
+
     let mut failing = FailingWriter;
     copy_and_report_to(&mut app, &mut failing, "hello");
     assert_eq!(
@@ -525,52 +521,63 @@ fn copy_and_report_to_reports_writer_error() {
 }
 
 #[test]
-fn write_file_and_report_creates_parents_and_reports_counts() {
-    let dir = tempfile::TempDir::new().expect("tempdir");
-    let path = dir.path().join("nested").join("export.md");
-    let mut app = App::new("test-model");
-
-    write_file_and_report(&mut app, &path, "line 1\nline 2\n");
-    assert_eq!(
-        std::fs::read_to_string(&path).expect("read exported file"),
-        "line 1\nline 2\n"
-    );
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(format!(
-            "Exported 2 lines (14 bytes) to {}",
-            path.display()
-        )))
-    );
-}
-
-#[test]
-fn write_file_and_report_formats_singular_line_and_reports_errors() {
+fn write_file_and_report_creates_parents_formats_counts_and_reports_errors() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let mut app = App::new("test-model");
 
-    let single = dir.path().join("single.md");
-    write_file_and_report(&mut app, &single, "only one line");
-    assert_eq!(
-        app.entries().last(),
-        Some(&TranscriptEntry::System(format!(
-            "Exported 1 line (13 bytes) to {}",
-            single.display()
-        )))
-    );
+    let success_cases = [
+        (
+            "nested plural lines",
+            dir.path().join("nested").join("export.md"),
+            "line 1\nline 2\n",
+            "Exported 2 lines (14 bytes) to ",
+        ),
+        (
+            "singular line",
+            dir.path().join("single.md"),
+            "only one line",
+            "Exported 1 line (13 bytes) to ",
+        ),
+    ];
+    for (label, path, content, expected_prefix) in success_cases {
+        write_file_and_report(&mut app, &path, content);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read exported file"),
+            content,
+            "case `{label}`"
+        );
+        assert_eq!(
+            app.entries().last(),
+            Some(&TranscriptEntry::System(format!(
+                "{expected_prefix}{}",
+                path.display()
+            ))),
+            "case `{label}`"
+        );
+    }
 
-    let blocked_parent = single.join("child.md");
-    write_file_and_report(&mut app, &blocked_parent, "blocked");
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("failed to write")
-    ));
-
-    write_file_and_report(&mut app, dir.path(), "cannot overwrite dir");
-    assert!(matches!(
-        app.entries().last(),
-        Some(TranscriptEntry::System(msg)) if msg.contains("failed to write")
-    ));
+    let error_cases = [
+        (
+            "blocked parent",
+            dir.path().join("single.md").join("child.md"),
+            "blocked",
+        ),
+        (
+            "cannot overwrite directory",
+            dir.path().to_path_buf(),
+            "cannot overwrite dir",
+        ),
+    ];
+    for (label, path, content) in error_cases {
+        write_file_and_report(&mut app, &path, content);
+        assert!(
+            matches!(
+                app.entries().last(),
+                Some(TranscriptEntry::System(msg)) if msg.contains("failed to write")
+            ),
+            "case `{label}`"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1020,52 +1027,9 @@ async fn apply_plugin_reload_outcome_handles_empty_success_partial_failure_and_b
 async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
     let dir = tempfile::TempDir::new().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
-    let count_path = count_file.display();
-    let script_path = dir.path().join("fail_second_spawn.sh");
-    std::fs::write(
-        &script_path,
-        formatdoc! {r#"
-            #!/bin/sh
-            count=0
-            if [ -f "{count_path}" ]; then
-                count=$(cat "{count_path}")
-            fi
-            count=$((count + 1))
-            printf '%s' "$count" > "{count_path}"
-
-            if [ "$count" -eq 2 ]; then
-                exit 1
-            fi
-
-            while IFS= read -r line; do
-                id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
-                case "$line" in
-                    *'"method":"initialize"'*)
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{"name":"retryable","version":"0.1.0"}}}}\n' "$id"
-                        ;;
-                    *'"method":"shutdown"'*)
-                        printf '{{"jsonrpc":"2.0","id":%s,"result":{{}}}}\n' "$id"
-                        exit 0
-                        ;;
-                esac
-            done
-        "#},
-    )
-    .expect("write retryable plugin script");
-    let mut perms = std::fs::metadata(&script_path)
-        .expect("script metadata")
-        .permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&script_path, perms).expect("chmod script");
-
-    let cfg = PluginConfig {
-        name: "retryable".into(),
-        command: vec!["sh".into(), script_path.to_string_lossy().into_owned()],
-        enabled: None,
-        timeout_ms: Some(5_000),
-        env: BTreeMap::new(),
-        config: serde_json::Value::Null,
-    };
+    let cfg = RestartPluginFixture::new("retryable", &count_file)
+        .fail_spawns(2, 2)
+        .build();
     let client = Arc::new(
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
             .await

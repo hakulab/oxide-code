@@ -372,88 +372,83 @@ fn parse_retry_after_and_retry_delay_compute_backoff() {
 }
 
 #[tokio::test]
-async fn send_with_retry_retries_transient_429_and_503_until_success() {
-    let server = MockServer::start().await;
-    let calls = Arc::new(AtomicUsize::new(0));
-    Mock::given(method("POST"))
-        .respond_with(SequenceResponder {
-            responses: vec![
+async fn send_with_retry_status_matrix() {
+    let cases = [
+        (
+            "retries transient 429 and 503 until success",
+            3,
+            vec![
                 ResponseTemplate::new(429).insert_header("retry-after", "0"),
                 ResponseTemplate::new(503),
                 ResponseTemplate::new(200).set_body_string("ok"),
             ],
-            calls: Arc::clone(&calls),
-        })
-        .mount(&server)
-        .await;
+            Ok((200, "ok")),
+            3,
+        ),
+        (
+            "does not retry non-retryable 400",
+            3,
+            vec![ResponseTemplate::new(400).set_body_string("bad")],
+            Err((400, "bad")),
+            1,
+        ),
+        (
+            "does not retry non-retryable 401",
+            3,
+            vec![ResponseTemplate::new(401).set_body_string("bad")],
+            Err((401, "bad")),
+            1,
+        ),
+        (
+            "returns error when retries exhausted",
+            2,
+            vec![ResponseTemplate::new(503).set_body_string("unavailable")],
+            Err((503, "unavailable")),
+            3,
+        ),
+    ];
 
-    let mut cfg = test_provider_config(ProviderWire::Google);
-    cfg.max_retries = Some(3);
-    cfg.retry_base_delay_ms = Some(1);
-    let http = build_http_client(&cfg).unwrap();
-
-    let response = send_with_retry(&cfg, || http.post(server.uri()))
-        .await
-        .expect("transient 429 and 503 should succeed on retry");
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.text().await.unwrap(), "ok");
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-}
-
-#[tokio::test]
-async fn send_with_retry_does_not_retry_non_retryable_status() {
-    for status in [400u16, 401] {
+    for (label, max_retries, responses, expected, expected_calls) in cases {
         let server = MockServer::start().await;
         let calls = Arc::new(AtomicUsize::new(0));
         Mock::given(method("POST"))
             .respond_with(SequenceResponder {
-                responses: vec![ResponseTemplate::new(status).set_body_string("bad")],
+                responses,
                 calls: Arc::clone(&calls),
             })
             .mount(&server)
             .await;
 
         let mut cfg = test_provider_config(ProviderWire::Google);
-        cfg.max_retries = Some(3);
+        cfg.max_retries = Some(max_retries);
         cfg.retry_base_delay_ms = Some(1);
         let http = build_http_client(&cfg).unwrap();
 
-        let err = send_with_retry(&cfg, || http.post(server.uri()))
-            .await
-            .expect_err("non-retryable status must fail immediately");
-        assert!(matches!(
-            err,
-            ClientError::HttpStatus { status: code, .. } if code == status
-        ));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        let result = send_with_retry(&cfg, || http.post(server.uri())).await;
+        match expected {
+            Ok((status, body)) => {
+                let response = result.unwrap_or_else(|e| panic!("case `{label}`: {e:?}"));
+                assert_eq!(response.status(), status, "case `{label}`");
+                assert_eq!(response.text().await.unwrap(), body, "case `{label}`");
+            }
+            Err((status, body)) => {
+                let err = result.expect_err(&format!("case `{label}` should fail"));
+                assert!(
+                    matches!(
+                        err,
+                        ClientError::HttpStatus { status: code, body: ref text }
+                            if code == status && text == body
+                    ),
+                    "case `{label}`: got {err:?}"
+                );
+            }
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            expected_calls,
+            "case `{label}`"
+        );
     }
-}
-
-#[tokio::test]
-async fn send_with_retry_returns_error_when_retries_exhausted() {
-    let server = MockServer::start().await;
-    let calls = Arc::new(AtomicUsize::new(0));
-    Mock::given(method("POST"))
-        .respond_with(SequenceResponder {
-            responses: vec![ResponseTemplate::new(503).set_body_string("unavailable")],
-            calls: Arc::clone(&calls),
-        })
-        .mount(&server)
-        .await;
-
-    let mut cfg = test_provider_config(ProviderWire::Google);
-    cfg.max_retries = Some(2);
-    cfg.retry_base_delay_ms = Some(1);
-    let http = build_http_client(&cfg).unwrap();
-
-    let err = send_with_retry(&cfg, || http.post(server.uri()))
-        .await
-        .expect_err("exhausted retries must return error");
-    assert!(matches!(
-        err,
-        ClientError::HttpStatus { status: 503, ref body } if body == "unavailable"
-    ));
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
 #[tokio::test]

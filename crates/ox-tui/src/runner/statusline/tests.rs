@@ -7,7 +7,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio::io::BufReader;
 use tokio::net::UnixListener;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use super::{
     PluginTransport, StatuslineRefresher, connect_transport_with, is_width_only_change,
@@ -144,6 +144,7 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
     let dir = TempDir::new().expect("tempdir");
     let sock_path = dir.path().join("statusline.sock");
     let listener = UnixListener::bind(&sock_path).expect("bind test unix socket");
+    let (release_stalled_tx, release_stalled_rx) = oneshot::channel::<()>();
 
     let server = tokio::spawn(async move {
         let (stream1, _) = listener.accept().await.expect("accept client 1");
@@ -180,7 +181,7 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
 
         let (_stalled1, _) = listener.accept().await.expect("accept stalled 1");
         let (_stalled2, _) = listener.accept().await.expect("accept stalled 2");
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        _ = release_stalled_rx.await;
     });
 
     let app = test_app();
@@ -240,6 +241,7 @@ async fn unix_socket_transport_renders_reconnects_once_and_recovers_from_timeout
     assert_eq!(timed_out.len(), 0);
     assert!(transport.is_none());
 
+    _ = release_stalled_tx.send(());
     server.await.expect("server task finished");
 }
 

@@ -293,166 +293,181 @@ fn effective_max_bytes_takes_stricter_of_config_and_model() {
 }
 
 #[tokio::test]
-async fn auto_policy_passes_through_native_and_converts_unsupported_or_oversized() {
-    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
-    let plugin = converter_plugin(
-        "doc-converter",
-        vec!["application/pdf", "image/*"],
-        "converted text",
-    )
-    .await;
-    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
-    let cfg = AttachmentsConfig {
-        policy: AttachmentPolicy::Auto,
-        max_bytes: 8,
-        converters: BTreeMap::new(),
-    };
-    let resolver = AttachmentResolver::new(cfg, model).with_plugins(plugins);
+async fn resolve_block_enforces_attachment_policy_matrix() {
+    enum Expected {
+        PassThrough,
+        Converted(&'static str),
+        Unsupported,
+        Rejected,
+        TooLarge { size_bytes: usize, max_bytes: usize },
+    }
 
-    let small_img = base64_attachment("image/png", "aGVsbG8=");
-    let out = resolver.resolve_block(&small_img).await.unwrap();
-    assert_eq!(out, vec![small_img]);
+    let default_max = AttachmentsConfig::default().max_bytes;
+    let matrix = [
+        (
+            "auto with converter",
+            AttachmentPolicy::Auto,
+            8,
+            None,
+            Some((
+                "doc-converter",
+                &["application/pdf", "image/*"][..],
+                "converted text",
+            )),
+            &[
+                ("image/png", "aGVsbG8=", Expected::PassThrough),
+                (
+                    "application/pdf",
+                    "aGVsbG8=",
+                    Expected::Converted("converted text"),
+                ),
+                (
+                    "image/png",
+                    "aGVsbG8gd29ybGQh",
+                    Expected::Converted("converted text"),
+                ),
+            ][..],
+        ),
+        (
+            "auto without converter",
+            AttachmentPolicy::Auto,
+            default_max,
+            Some(4),
+            None,
+            &[
+                ("application/pdf", "aGVsbG8=", Expected::Unsupported),
+                (
+                    "image/png",
+                    "aGVsbG8=",
+                    Expected::TooLarge {
+                        size_bytes: 5,
+                        max_bytes: 4,
+                    },
+                ),
+            ][..],
+        ),
+        (
+            "auto with zero max_bytes",
+            AttachmentPolicy::Auto,
+            0,
+            None,
+            None,
+            &[(
+                "image/png",
+                "YQ==",
+                Expected::TooLarge {
+                    size_bytes: 1,
+                    max_bytes: 0,
+                },
+            )][..],
+        ),
+        (
+            "native_only ignores converter",
+            AttachmentPolicy::NativeOnly,
+            6,
+            None,
+            Some(("pdf-converter", &["application/pdf"][..], "converted")),
+            &[
+                ("image/png", "aGVsbG8=", Expected::PassThrough),
+                ("application/pdf", "aGVsbG8=", Expected::Unsupported),
+                (
+                    "image/png",
+                    "aGVsbG8gd29ybGQh",
+                    Expected::TooLarge {
+                        size_bytes: 12,
+                        max_bytes: 6,
+                    },
+                ),
+            ][..],
+        ),
+        (
+            "plugin_first prefers converter then native",
+            AttachmentPolicy::PluginFirst,
+            64,
+            None,
+            Some(("img-ocr", &["image/png"][..], "ocr text")),
+            &[
+                ("image/png", "aGVsbG8=", Expected::Converted("ocr text")),
+                ("image/jpeg", "aGVsbG8=", Expected::PassThrough),
+            ][..],
+        ),
+        (
+            "error rejects non-text and enforces limit",
+            AttachmentPolicy::Error,
+            6,
+            None,
+            None,
+            &[
+                ("image/png", "aGVsbG8=", Expected::Rejected),
+                ("text/plain", "aGVsbG8=", Expected::PassThrough),
+                (
+                    "text/plain",
+                    "aGVsbG8gd29ybGQh",
+                    Expected::TooLarge {
+                        size_bytes: 12,
+                        max_bytes: 6,
+                    },
+                ),
+            ][..],
+        ),
+    ];
 
-    let pdf = base64_attachment("application/pdf", "aGVsbG8=");
-    let out = resolver.resolve_block(&pdf).await.unwrap();
-    assert_eq!(
-        out,
-        vec![ContentBlock::Text {
-            text: "converted text".into(),
-        }]
-    );
-
-    let big_img = base64_attachment("image/png", "aGVsbG8gd29ybGQh");
-    let out = resolver.resolve_block(&big_img).await.unwrap();
-    assert_eq!(
-        out,
-        vec![ContentBlock::Text {
-            text: "converted text".into(),
-        }]
-    );
-}
-
-#[tokio::test]
-async fn auto_policy_errors_when_no_converter_available() {
-    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], Some(4));
-    let resolver = AttachmentResolver::new(AttachmentsConfig::default(), model);
-
-    let pdf = base64_attachment("application/pdf", "aGVsbG8=");
-    assert!(matches!(
-        resolver.resolve_block(&pdf).await,
-        Err(AttachmentError::Unsupported { .. })
-    ));
-
-    let big_img = base64_attachment("image/png", "aGVsbG8=");
-    assert!(matches!(
-        resolver.resolve_block(&big_img).await,
-        Err(AttachmentError::TooLarge {
-            size_bytes: 5,
-            max_bytes: 4,
-            ..
-        })
-    ));
-
-    let zero_resolver = AttachmentResolver::new(
-        AttachmentsConfig {
-            policy: AttachmentPolicy::Auto,
-            max_bytes: 0,
+    for (label, policy, max_bytes, model_max, converter, checks) in matrix {
+        let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], model_max);
+        let cfg = AttachmentsConfig {
+            policy,
+            max_bytes,
             converters: BTreeMap::new(),
-        },
-        test_catalog_model(vec![InputModality::Text, InputModality::Image], None),
-    );
-    let one_byte_img = base64_attachment("image/png", "YQ==");
-    assert!(matches!(
-        zero_resolver.resolve_block(&one_byte_img).await,
-        Err(AttachmentError::TooLarge {
-            size_bytes: 1,
-            max_bytes: 0,
-            ..
-        })
-    ));
-}
+        };
+        let mut resolver = AttachmentResolver::new(cfg, model);
+        if let Some((name, mimes, text)) = converter {
+            let plugin = converter_plugin(name, mimes.to_vec(), text).await;
+            resolver = resolver.with_plugins(Arc::new(PluginManager::from_clients(vec![plugin])));
+        }
 
-#[tokio::test]
-async fn native_only_policy_never_invokes_plugins() {
-    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
-    let plugin = converter_plugin("pdf-converter", vec!["application/pdf"], "converted").await;
-    let plugins = Arc::new(PluginManager::from_clients(vec![plugin]));
-    let cfg = AttachmentsConfig {
-        policy: AttachmentPolicy::NativeOnly,
-        max_bytes: 6,
-        converters: BTreeMap::new(),
-    };
-    let resolver = AttachmentResolver::new(cfg, model).with_plugins(plugins);
-
-    let small_img = base64_attachment("image/png", "aGVsbG8=");
-    assert_eq!(
-        resolver.resolve_block(&small_img).await.unwrap(),
-        vec![small_img]
-    );
-
-    let pdf = base64_attachment("application/pdf", "aGVsbG8=");
-    assert!(matches!(
-        resolver.resolve_block(&pdf).await,
-        Err(AttachmentError::Unsupported { .. })
-    ));
-
-    let big_img = base64_attachment("image/png", "aGVsbG8gd29ybGQh");
-    assert!(matches!(
-        resolver.resolve_block(&big_img).await,
-        Err(AttachmentError::TooLarge { .. })
-    ));
-}
-
-#[tokio::test]
-async fn plugin_first_policy_prefers_converter_and_falls_back_to_native() {
-    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
-    let img_plugin = converter_plugin("img-ocr", vec!["image/png"], "ocr text").await;
-    let plugins = Arc::new(PluginManager::from_clients(vec![img_plugin]));
-    let cfg = AttachmentsConfig {
-        policy: AttachmentPolicy::PluginFirst,
-        max_bytes: 64,
-        converters: BTreeMap::new(),
-    };
-    let resolver = AttachmentResolver::new(cfg, model).with_plugins(plugins);
-
-    let png = base64_attachment("image/png", "aGVsbG8=");
-    let out = resolver.resolve_block(&png).await.unwrap();
-    assert_eq!(
-        out,
-        vec![ContentBlock::Text {
-            text: "ocr text".into(),
-        }]
-    );
-
-    let jpeg = base64_attachment("image/jpeg", "aGVsbG8=");
-    let out = resolver.resolve_block(&jpeg).await.unwrap();
-    assert_eq!(out, vec![jpeg]);
-}
-
-#[tokio::test]
-async fn error_policy_rejects_non_text_and_allows_text_within_limit() {
-    let model = test_catalog_model(vec![InputModality::Text, InputModality::Image], None);
-    let cfg = AttachmentsConfig {
-        policy: AttachmentPolicy::Error,
-        max_bytes: 6,
-        converters: BTreeMap::new(),
-    };
-    let resolver = AttachmentResolver::new(cfg, model);
-
-    let img = base64_attachment("image/png", "aGVsbG8=");
-    assert!(matches!(
-        resolver.resolve_block(&img).await,
-        Err(AttachmentError::Rejected { .. })
-    ));
-
-    let txt = base64_attachment("text/plain", "aGVsbG8=");
-    assert_eq!(resolver.resolve_block(&txt).await.unwrap(), vec![txt]);
-
-    let big_txt = base64_attachment("text/plain", "aGVsbG8gd29ybGQh");
-    assert!(matches!(
-        resolver.resolve_block(&big_txt).await,
-        Err(AttachmentError::TooLarge { .. })
-    ));
+        for (mime, b64, expected) in checks {
+            let block = base64_attachment(mime, b64);
+            let result = resolver.resolve_block(&block).await;
+            match expected {
+                Expected::PassThrough => {
+                    let out = result.unwrap_or_else(|e| panic!("case `{label}` ({mime}): {e:?}"));
+                    assert_eq!(out, vec![block], "case `{label}` ({mime})");
+                }
+                Expected::Converted(text) => {
+                    let out = result.unwrap_or_else(|e| panic!("case `{label}` ({mime}): {e:?}"));
+                    assert_eq!(
+                        out,
+                        vec![ContentBlock::Text {
+                            text: (*text).into()
+                        }],
+                        "case `{label}` ({mime})"
+                    );
+                }
+                Expected::Unsupported => assert!(
+                    matches!(result, Err(AttachmentError::Unsupported { .. })),
+                    "case `{label}` ({mime}): got {result:?}"
+                ),
+                Expected::Rejected => assert!(
+                    matches!(result, Err(AttachmentError::Rejected { .. })),
+                    "case `{label}` ({mime}): got {result:?}"
+                ),
+                Expected::TooLarge {
+                    size_bytes,
+                    max_bytes,
+                } => assert!(
+                    matches!(
+                        result,
+                        Err(AttachmentError::TooLarge {
+                            size_bytes: actual_size,
+                            max_bytes: actual_max,
+                            ..
+                        }) if actual_size == *size_bytes && actual_max == *max_bytes
+                    ),
+                    "case `{label}` ({mime}): got {result:?}"
+                ),
+            }
+        }
+    }
 }
 
 #[tokio::test]
