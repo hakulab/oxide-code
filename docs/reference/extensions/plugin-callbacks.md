@@ -1,0 +1,269 @@
+---
+title: Plugin Callbacks
+description: Plugin-to-host JSON-RPC 2.0 callback schemas (host/*) for logging, permissions, tools, completions, hints, and agent messaging.
+sidebar:
+  order: 3
+---
+
+Plugins can send standardized `host/*` JSON-RPC requests or notifications back to the host while handling an in-flight request. See [Plugin Protocol] for concurrency, error codes, and transport rules, and [Plugin Methods] for host-to-plugin capability requests.
+
+| Method                                       | Purpose                                                                |
+| -------------------------------------------- | ---------------------------------------------------------------------- |
+| [`host/log`](#hostlog)                       | Emit structured diagnostic logs to the host log stream                 |
+| [`host/ask_permission`](#hostask_permission) | Prompt the unified host permission gate before sensitive operations    |
+| [`host/invoke_tool`](#hostinvoke_tool)       | Invoke another registered tool through the host tool registry          |
+| [`host/complete`](#hostcomplete)             | Request a one-shot LLM completion using host profiles or models        |
+| [`host/emit_hint`](#hostemit_hint)           | Queue a dynamic contextual hint for the TUI hint bar                   |
+| [`host/send_message`](#hostsend_message)     | Deliver a direct or broadcast message through the active agent mailbox |
+| [`host/list_peers`](#hostlist_peers)         | List registered peer identifiers and live cross-process `ox` sessions  |
+
+## `host/log`
+
+Emits a structured diagnostic log entry to the host log stream. May be sent as either a request (replying `{}`) or a notification without `id`.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 101,
+  "method": "host/log",
+  "params": {
+    "level": "info",
+    "message": "connected to upstream server",
+    // Optional (omitted when unset)
+    "target": "mcp"
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 101,
+  "result": {}
+}
+```
+
+## `host/ask_permission`
+
+Prompts the unified host permission gate (`PermissionRequest` hooks and any attached interactive handler) before executing a sensitive operation (see [Permissions]).
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 102,
+  "method": "host/ask_permission",
+  "params": {
+    "tool_name": "deploy",
+    "arguments": {
+      "environment": "staging"
+    },
+    // Optional (omitted when unset)
+    "reason": "Deploys build artifacts to staging"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 102,
+  "result": {
+    "decision": "allow",
+    // Optional (omitted when unset)
+    "reason": "Approved by user"
+  }
+}
+```
+
+## `host/invoke_tool`
+
+Invokes another tool registered in the host tool registry after passing through the unified permission gate (see [Permissions]):
+
+- `is_error` defaults to `false` when omitted, and denied or unapproved calls return `is_error: true`.
+- To prevent re-entrant deadlocks and recursive `Stop` loops, the host excludes the calling plugin from the permission hook runner and from spawned child hook runners on `invoke_subagent` (with `max_stop_blocks = 0`).
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 103,
+  "method": "host/invoke_tool",
+  "params": {
+    "name": "read",
+    "arguments": {
+      "path": "Cargo.toml"
+    }
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 103,
+  "result": {
+    "content": "[workspace]\n...",
+    // Optional
+    "is_error": false // defaults to false, omitted when false
+  }
+}
+```
+
+## `host/complete`
+
+Requests a one-shot LLM completion through the host's configured `[profiles]`, `[models]`, and `[providers]` tables. `profile` and `model` are mutually exclusive.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 104,
+  "method": "host/complete",
+  "params": {
+    "prompt": "Summarize the recent diff.",
+    // Optional (omitted when unset)
+    "system": "Be concise.",
+    "profile": "fast", // mutually exclusive with `model`
+    "reasoning_effort": "low",
+    "max_tokens": 512
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 104,
+  "result": {
+    "content": "Updated parser error handling."
+  }
+}
+```
+
+## `host/emit_hint`
+
+Queues a dynamic contextual hint for the TUI hint bar. Hints are normalized to a single line, capped at priority `20`, and subject to the host's TUI rate limits. Returns `accepted: true` when queued for TUI evaluation, or `accepted: false` with a `reason` for invalid hints and non-TUI hosts.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 105,
+  "method": "host/emit_hint",
+  "params": {
+    "id": "review_tip",
+    "text": "Run /review to inspect pending changes",
+    // Optional
+    "priority": 10 // defaults to 0, capped at 20
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 105,
+  "result": {
+    "accepted": true
+  }
+}
+```
+
+## `host/send_message`
+
+Delivers a message through the active agent mailbox:
+
+- **Direct delivery**: Sends to a registered in-process peer or another live `ox` session (`session:<id>`).
+- **Broadcast (`"*"`)**: Sends to every registered in-process peer other than the sender (broadcasts never cross process boundaries).
+- **Errors**: Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer. Returns `-32603` (`internal error`) when a cross-process session peer is unreachable.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 106,
+  "method": "host/send_message",
+  "params": {
+    "to": "reviewer",
+    "body": "Diff is ready for inspection.",
+    // Optional (omitted when unset)
+    "from": "worker" // defaults to the calling plugin's name
+  }
+}
+```
+
+Response:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 106,
+  "result": {
+    "delivered_to": ["reviewer"]
+  }
+}
+```
+
+## `host/list_peers`
+
+Lists all peer identifiers currently registered in the active agent mailbox together with live cross-process `ox` sessions (`session:<id>`) in sorted order:
+
+- **Parameters**: Accepts either `{}` or `null` for `params`, and returns an empty `peers` array when no agent mailbox is attached.
+- **Session metadata (`sessions`)**: Present when other live `ox` sessions are discovered (omitted when empty).
+
+Request:
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 107,
+  "method": "host/list_peers",
+  "params": {}
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 107,
+  "result": {
+    "peers": ["lead", "reviewer", "session:abc123"],
+    // Optional (omitted when empty)
+    "sessions": [
+      {
+        "peer_id": "session:abc123",
+        "session_id": "abc123",
+        "pid": 4242,
+        "cwd": "/workspace/repo",
+        // Optional (omitted when unset)
+        "repo_root": "/workspace/repo",
+        "title": "Backend"
+      }
+    ]
+  }
+}
+```
+
+[Permissions]: ../core/permissions.md
+[Plugin Methods]: plugin-methods.md
+[Plugin Protocol]: plugin-protocol.md#plugin-to-host-callbacks

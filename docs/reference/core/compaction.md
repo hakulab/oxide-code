@@ -1,11 +1,28 @@
 ---
 title: Compaction
 description: Automatic and manual conversation compaction into structured summaries.
+sidebar:
+  order: 8
 ---
 
 Conversation compaction shrinks older turns into a structured `<compaction-summary>` message when a long session approaches the model context window, while preserving recent turns verbatim and keeping critical state deterministic.
 
 Each compaction pass runs through these steps:
+
+```mermaid
+flowchart TD
+  Trigger["1. Trigger: auto threshold or /compact"] --> Pre["2. Run PreCompact hooks"]
+  Pre --> Cut["3. Find safe user-turn cut point"]
+  Cut --> Rebuild["4. Rebuild active skills, subagent outputs, and prior summary"]
+  Rebuild --> Plugin["5. Dispatch compaction/compact to plugin"]
+  Plugin -->|Success| Wrap["6. Wrap envelope, persist epoch, refresh system prompt"]
+  Plugin -->|"Transient failure (auto)"| Retry{"Retries remaining?"}
+  Retry -->|"Yes (backoff)"| Plugin
+  Retry -->|No| Breaker["Trip high-water breaker: pause auto-compaction"]
+  Wrap --> NextTurn{"Next turn still at threshold?"}
+  NextTurn -->|No| Ready(["Resume normal turns"])
+  NextTurn -->|"Yes (auto)"| Breaker
+```
 
 1. Trigger automatically when context usage crosses the threshold (when `[compaction].enabled = true` and the high-water breaker is clear), or manually via `/compact`.
 2. Run `PreCompact` hooks to gather optional guidance.

@@ -1,6 +1,8 @@
 ---
 title: Skills
 description: Skill discovery, progressive disclosure, and auto-loading via SKILL.md.
+sidebar:
+  order: 6
 ---
 
 `ox-core` discovers `SKILL.md` skill files from ordered search roots and exposes them through progressive disclosure and deterministic auto-loading.

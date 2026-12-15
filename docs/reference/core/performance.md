@@ -1,6 +1,8 @@
 ---
 title: Performance
 description: Measured binary footprint, startup latency, memory usage, and Criterion hot-path benchmarks for ox.
+sidebar:
+  order: 10
 ---
 
 This page records measured binary size, startup latency, memory footprint, and Criterion microbenchmark numbers for `ox`, along with how to reproduce them locally.
@@ -35,7 +37,7 @@ The script prints structured JSON to stdout. Omit `--compare` and `--criterion` 
 
 ## CLI Footprint and Startup
 
-The table below compares `ox` against other coding agent CLIs installed on the same host. These tools ship different architectures and runtimes: `ox` is a stripped native Rust binary with out-of-process extensions, `codex` is a larger native binary, and `claude` and `omp` are standalone Bun-compiled executables that bundle a JavaScript runtime. Because `--version` exits before initializing full interactive UIs, plugin hosts, or network clients, it measures baseline binary launch overhead.
+The table below compares `ox` against other coding agent CLIs installed on the same host, spanning native binaries (`ox`, `codex`) and Bun-bundled JavaScript executables (`claude`, `omp`). Because `--version` exits before initializing interactive UIs, plugin hosts, or network clients, it measures baseline binary launch overhead.
 
 | CLI      | Version                 | Runtime / Packaging         | Binary Size | `--version` Median | `--version` p95 | `--version` Peak RSS | Idle PTY RSS |
 | -------- | ----------------------- | --------------------------- | ----------: | -----------------: | --------------: | -------------------: | -----------: |

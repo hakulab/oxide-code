@@ -1,6 +1,8 @@
 ---
 title: System Prompt Sections
 description: Ordered named prompt sections assembled via SystemPromptBuilder and Markdown overrides.
+sidebar:
+  order: 4
 ---
 
 `ox-core` assembles system prompts from an ordered list of named sections (`PromptSection`) via `SystemPromptBuilder`. Callers can override individual sections programmatically or from a directory of Markdown files without replacing the entire prompt.

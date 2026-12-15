@@ -76,9 +76,7 @@ Each Claude Code surface maps onto one of `ox`'s orthogonal primitives or out-of
 
 ## Migrate with an Agent Skill
 
-You do not need to migrate from Claude Code by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run Claude Code (or `ox`) inside this repository, and invoke the project-scope skill `/migrate-from-claude-code` (`.agents/skills/migrate-from-claude-code/SKILL.md`).
-
-The skill scans your local Claude Code configs, rules, skills, commands, agents, hooks, MCP definitions, and session transcripts, presents a concise migration plan for confirmation before writing any file, and migrates supported items on your behalf. Unsupported items are reported with tracking issues so you can re-run `/migrate-from-claude-code` incrementally after future `ox` releases or local config changes without clobbering existing `ox` customizations.
+Run `/migrate-from-claude-code` (`.agents/skills/migrate-from-claude-code/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local Claude Code configs, rules, skills, commands, agents, hooks, MCP definitions, and session transcripts. See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
@@ -151,7 +149,6 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [Commands]: ../../reference/tui/commands.md
 [Compaction Plugin]: ../../../plugins/ox-plugin-compaction/README.md
 [Configuration]: ../../reference/core/configuration.md
-[Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-47584540]: https://news.ycombinator.com/item?id=47584540
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
@@ -162,6 +159,7 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Memory Plugin]: https://github.com/hakulab/agent-memory
+[migrate-skill]: index.md#migrate-with-an-agent-skill
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Sessions]: ../../reference/core/sessions.md

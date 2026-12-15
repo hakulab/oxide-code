@@ -71,7 +71,7 @@ Surface lightweight, contextual tips in the TUI hint bar either statically throu
 
 ## Host Callbacks
 
-While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin-to-Host Callbacks] for parameter and result fields:
+While handling an in-flight request, a plugin can send JSON-RPC requests or notifications back to the host on stdout. See [Plugin Callbacks] for full parameter and result schemas, and [Plugin-to-Host Callbacks] for concurrency and error rules:
 
 | Method                | Purpose                                                                |
 | --------------------- | ---------------------------------------------------------------------- |
@@ -80,11 +80,14 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 | `host/invoke_tool`    | Call another registered tool through the host                          |
 | `host/complete`       | Request a one-shot LLM completion from the configured provider         |
 | `host/emit_hint`      | Emit a dynamic contextual hint to the TUI hint bar                     |
+| `host/send_message`   | Deliver a direct or broadcast message through the active agent mailbox |
+| `host/list_peers`     | List registered peer identifiers and live cross-process `ox` sessions  |
 
 ## Next Steps
 
 - [Plugin Protocol]: Transport, lifecycle, configuration, callbacks, and cancellation.
-- [Plugin Methods]: Request and response schemas for tools, commands, hooks, prompts, attachments, and compaction.
+- [Plugin Methods]: Host-to-plugin request and response schemas for tools, commands, hooks, prompts, attachments, and compaction.
+- [Plugin Callbacks]: Plugin-to-host `host/*` callback schemas for logging, permissions, tools, completions, hints, and messaging.
 - [Plugin UI]: Shared `RenderContext`, ANSI statuslines, fullscreen view shell, and `ToolDisplay` blocks.
 - [Official Plugins]: Full catalog of shipped plugins under `plugins/`, installation, configuration, and reference implementations.
 - [Configuration]: Layering `[[plugins]]` and distributing plugins via `package_roots`.
@@ -94,6 +97,7 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../reference/plugins/index.md
 [ox-plugin-stats]: ../../plugins/ox-plugin-stats/README.md
+[Plugin Callbacks]: ../reference/extensions/plugin-callbacks.md
 [Plugin Methods]: ../reference/extensions/plugin-methods.md
 [Plugin Protocol]: ../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../reference/extensions/plugin-ui.md

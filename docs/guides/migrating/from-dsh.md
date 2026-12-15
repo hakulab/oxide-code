@@ -50,9 +50,7 @@ Each DeepSeek Harness surface projects onto `ox`'s orthogonal primitives or out-
 
 ## Migrate with an Agent Skill
 
-You do not need to migrate from DeepSeek Harness by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run DSH (or `ox`) inside this repository, and invoke the project-scope skill `/migrate-from-dsh` (`.agents/skills/migrate-from-dsh/SKILL.md`).
-
-The skill scans your local DSH configuration, provider relays, workspace instructions, skills, hooks, MCP definitions, and session storage, presents a concise migration plan for confirmation before writing any file, and migrates supported items on your behalf. Unsupported items (such as in-process Cordis plugins or desktop-only settings) are reported with tracking issues so you can re-run `/migrate-from-dsh` incrementally after future `ox` releases or local config changes without clobbering existing `ox` customizations.
+Run `/migrate-from-dsh` (`.agents/skills/migrate-from-dsh/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local DSH configuration, provider relays, workspace instructions, skills, hooks, MCP definitions, and session storage (in-process Cordis plugins and desktop-only settings are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
@@ -97,7 +95,6 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [dsh-14186]: https://github.com/deepseek-ai/deepseek-harness/discussions/14186
 [dsh-15208]: https://github.com/deepseek-ai/deepseek-harness/discussions/15208
 [dsh-15334]: https://github.com/deepseek-ai/deepseek-harness/discussions/15334
-[Getting Started]: ../getting-started.md
 [ghsa-8m2g-8cgm-3vcp]: https://github.com/advisories/GHSA-8m2g-8cgm-3vcp
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-49289293]: https://news.ycombinator.com/item?id=49289293
@@ -105,6 +102,7 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md

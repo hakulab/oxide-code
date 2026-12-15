@@ -1,6 +1,8 @@
 ---
 title: Mid-Stream Steering
 description: Frontend-agnostic steering channels for queuing and interrupting active agent turns.
+sidebar:
+  order: 9
 ---
 
 `ox-core` exposes a frontend-agnostic steering channel on `Agent` so callers can inject user guidance while a multi-turn loop is running. For SQLite session schema, sequence ordering, and rewind semantics, see [Sessions and Rewind].

@@ -1,6 +1,8 @@
 ---
 title: Configuration
 description: Read-only TOML configuration discovery, layering, drop-ins, and schema reference.
+sidebar:
+  order: 1
 ---
 
 `ox` loads its primary TOML configuration file from the first matching source:
@@ -12,6 +14,19 @@ description: Read-only TOML configuration discovery, layering, drop-ins, and sch
 Paths using `$XDG_CONFIG_HOME`, `$XDG_DATA_HOME`, and `$XDG_STATE_HOME` follow the XDG Base Directory Specification (`~/.config`, `~/.local/share`, and `~/.local/state` when unset or empty).
 
 Configuration loading is strictly read-only: `ox` follows symlinks and never creates or mutates files inside its configuration directory, so Nix, Home Manager, or dotfile-managed read-only trees work without wrapper scripts.
+
+## Where `ox` Stores Files
+
+| Path                                                 | Mode       | Purpose                                                                           |
+| ---------------------------------------------------- | ---------- | --------------------------------------------------------------------------------- |
+| `$XDG_CONFIG_HOME/ox/config.toml`, `config.d/*.toml` | Read-only  | Primary TOML configuration and lexicographically merged preference drop-ins       |
+| `$XDG_CONFIG_HOME/ox/<kind>/`                        | Read-only  | User providers, models, profiles, hooks, plugins, themes, TUI presets, and skills |
+| `$XDG_CONFIG_HOME/ox/models.toml`, `.ox/models.toml` | Read-only  | Local model catalog and pricing overrides (project file requires workspace trust) |
+| `.ox/` and `.agents/skills/`                         | Read-only  | Project prompts, profiles, skills, guard, and MCP configs (requires trust)        |
+| `$XDG_DATA_HOME/ox/sessions.db`                      | Read-write | SQLite session transcripts, blobs, and compaction epochs (`--session-db`)         |
+| `$XDG_STATE_HOME/ox/state.db`                        | Read-write | SQLite usage events and plugin state database (forwarded as `OX_STATE_DB`)        |
+| `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])    |
+| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (5 MiB limit, 3 retained backups)               |
 
 ## Directory Layout and Layering
 
@@ -276,6 +291,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [models-section]: #modelsname
 [Official Plugins]: ../plugins/index.md
 [Plugin Protocol]: ../extensions/plugin-protocol.md#configuration
+[Project Trust]: trust.md
 [Provider Flags]: cli.md#provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping
 [Skills]: ../extensions/skills.md

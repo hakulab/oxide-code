@@ -26,8 +26,9 @@ sidebar:
 
 ## Plugin and Extension Author Perspective
 
-AI models and agent workflows evolve quickly, and today's best practice can become outdated in months. `ox` is built around full replaceability: every capability above the minimal `ox-core` loop, from a single tool such as `edit` up to the memory system (`ox-plugin-memory`) or compaction algorithm (`ox-plugin-compaction`), runs as an external plugin over [`ox-protocol`][Plugin Protocol] v1 (stdio newline-delimited JSON-RPC 2.0). Users and teams can customize any layer or swap in a better third-party implementation, including replacing any official plugin, so the harness adapts as models and agent techniques advance while avoiding the monolithic legacy weight that accumulates in closed or tightly coupled harnesses like Claude Code and Codex.
+AI models and agent workflows evolve quickly, so `ox` keeps `ox-core` minimal and runs every higher-level capability as an external plugin over [`ox-protocol`][Plugin Protocol] v1 (stdio newline-delimited JSON-RPC 2.0). Teams can customize or replace any layer without inheriting monolithic legacy weight from tightly coupled harnesses like Claude Code and Codex:
 
+- **Full replaceability**: Swap any capability from a single tool (`edit`) to persistent memory (`ox-plugin-memory`) or compaction (`ox-plugin-compaction`), including replacing official plugins with third-party implementations.
 - **Process isolation in any language**: Write plugins in Rust, Python, TypeScript, Go, or shell scripts. A plugin crash terminates only its child process, and stderr logs cleanly to `$XDG_STATE_HOME/ox/logs/ox.log`.
 - **Same contract for official and third-party plugins**: Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`) ship as standalone executables using the same wire protocol as third-party code (see [Building Plugins]).
 - **Single protocol across surfaces**: One executable can register tools, slash commands, lifecycle hooks, prompt sections, compaction handlers, and fullscreen ANSI SGR views under host-enforced `timeout_ms` and `$/cancelRequest` (see [Plugin UI]).

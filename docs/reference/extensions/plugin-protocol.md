@@ -1,6 +1,8 @@
 ---
 title: Plugin Protocol
 description: Stdio NDJSON JSON-RPC 2.0 wire protocol, lifecycle, callbacks, and cancellation for out-of-process oxide-code plugins.
+sidebar:
+  order: 1
 ---
 
 `oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr and forwards each line into `tracing::warn!` (written to the log file) so plugin diagnostics never corrupt the TUI, and terminates the child process on exit.
@@ -218,7 +220,7 @@ While handling an in-flight host request, a plugin may send JSON-RPC requests or
 
 The host handles each incoming request, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) receive no reply.
 
-Standardized `host/*` callback methods (see [Host Callbacks] in [Plugin Methods] for full request and response schemas):
+Standardized `host/*` callback methods (see [Plugin Callbacks] for full request and response schemas):
 
 | Method                                   | Purpose                                                          |
 | ---------------------------------------- | ---------------------------------------------------------------- |
@@ -284,14 +286,14 @@ The harness stubs `host/*` callbacks deterministically without live network or L
 [Commands]: ../tui/commands.md#plugin-commands
 [compaction-compact]: plugin-methods.md#compactioncompact
 [hook-invoke]: plugin-methods.md#hookinvoke
-[Host Callbacks]: plugin-methods.md#host-callbacks
-[host-ask-perm]: plugin-methods.md#hostask_permission
-[host-complete]: plugin-methods.md#hostcomplete
-[host-emit-hint]: plugin-methods.md#hostemit_hint
-[host-invoke-tool]: plugin-methods.md#hostinvoke_tool
-[host-list-peers]: plugin-methods.md#hostlist_peers
-[host-log]: plugin-methods.md#hostlog
-[host-send-message]: plugin-methods.md#hostsend_message
+[host-ask-perm]: plugin-callbacks.md#hostask_permission
+[host-complete]: plugin-callbacks.md#hostcomplete
+[host-emit-hint]: plugin-callbacks.md#hostemit_hint
+[host-invoke-tool]: plugin-callbacks.md#hostinvoke_tool
+[host-list-peers]: plugin-callbacks.md#hostlist_peers
+[host-log]: plugin-callbacks.md#hostlog
+[host-send-message]: plugin-callbacks.md#hostsend_message
+[Plugin Callbacks]: plugin-callbacks.md
 [Plugin Methods]: plugin-methods.md
 [prompt-sections]: plugin-methods.md#promptsections
 [tool-call]: plugin-methods.md#toolcall

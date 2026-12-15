@@ -1,6 +1,8 @@
 ---
 title: Sessions and Rewind
 description: SQLite conversation persistence, schema migrations, and rewind primitives.
+sidebar:
+  order: 5
 ---
 
 `ox-core` persists conversations in a SQLite database managed by `SessionStore` and exposes frontend-agnostic rewind primitives on `Agent`. For mid-stream steering persistence, see [Mid-Stream Steering].
@@ -96,6 +98,29 @@ Forking creates a new independent session from an existing parent session withou
 ## Compaction Epochs
 
 Compaction records in the `compactions` table partition a session's messages into chronological epochs without deleting earlier messages.
+
+```mermaid
+flowchart LR
+  subgraph E1["Epoch 1"]
+    direction LR
+    M0["seq 0..=2"]
+  end
+  subgraph E2["Epoch 2"]
+    direction LR
+    C1["Compaction 1"] --> M3["seq 3..=4"]
+  end
+  subgraph Cur["Current"]
+    direction LR
+    C2["Compaction 2"] --> M5["seq 5..=6"]
+  end
+  M0 --> C1
+  M3 --> C2
+  subgraph Fork["Forked Session (forked_from_seq 4)"]
+    direction LR
+    F0["Copied seq 0..=4"] --> F5["seq 5.."]
+  end
+  M3 -. "/fork" .-> F0
+```
 
 - `SessionStore::list_session_epochs` derives 1-based `SessionEpoch` entries from `compactions` and `messages`, returning a single current epoch when no compaction records exist or `[Epoch 1, ..., Epoch k, Current]` when compaction boundaries exist.
 

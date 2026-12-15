@@ -56,9 +56,7 @@ Each Codex CLI surface projects onto `ox`'s orthogonal core primitives or out-of
 
 ## Migrate with an Agent Skill
 
-You do not need to migrate from Codex CLI by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run Codex (or `ox`) inside this repository, and invoke the project-scope skill `/migrate-from-codex` (`.agents/skills/migrate-from-codex/SKILL.md`).
-
-The skill scans your local Codex `config.toml`, `AGENTS.md` layers, skills, custom prompts, profiles, hooks, MCP definitions, and session transcripts, presents a concise migration plan for confirmation before writing any file, and migrates supported items on your behalf. Unsupported items are reported with tracking issues so you can re-run `/migrate-from-codex` incrementally after future `ox` releases or local config changes without clobbering existing `ox` customizations.
+Run `/migrate-from-codex` (`.agents/skills/migrate-from-codex/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local Codex `config.toml`, `AGENTS.md` layers, skills, custom prompts, profiles, hooks, MCP definitions, and session transcripts. See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
@@ -108,7 +106,6 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
-[Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [hn-50060694]: https://news.ycombinator.com/item?id=50060694
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
@@ -116,6 +113,7 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Issue 999]: https://github.com/hakulab/oxide-code/issues/999
 [Issue 1174]: https://github.com/hakulab/oxide-code/issues/1174
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md

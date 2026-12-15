@@ -55,9 +55,7 @@ Each OpenCode and OMO concept projects onto `ox`'s orthogonal primitives or out-
 
 ## Migrate with an Agent Skill
 
-You do not need to migrate from OpenCode or OMO by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run OpenCode (or `ox`) inside this repository, and invoke the project-scope skill `/migrate-from-opencode` (`.agents/skills/migrate-from-opencode/SKILL.md`).
-
-The skill scans your local `opencode.json`, `AGENTS.md`, skills, custom commands, agent / plan profiles, MCP definitions, and session storage, presents a concise migration plan for confirmation before writing any file, and migrates supported items on your behalf. Unsupported items (such as custom Bun / Effect-TS plugins or OMO orchestration hooks) are reported with tracking issues so you can re-run `/migrate-from-opencode` incrementally after future `ox` releases or local config changes without clobbering existing `ox` customizations.
+Run `/migrate-from-opencode` (`.agents/skills/migrate-from-opencode/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local `opencode.json`, `AGENTS.md`, skills, custom commands, agent / plan profiles, MCP definitions, and session storage (custom Bun / Effect-TS plugins and OMO orchestration hooks are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
@@ -86,13 +84,13 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [Command Hooks]: ../../reference/extensions/hooks.md
 [Commands]: ../../reference/tui/commands.md
 [Configuration]: ../../reference/core/configuration.md
-[Getting Started]: ../getting-started.md
 [Guard Plugin]: ../../../plugins/ox-plugin-guard/README.md
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 1478]: https://github.com/hakulab/oxide-code/issues/1478
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
+[migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
 [Oh-My-OpenAgent]: https://github.com/code-yeongyu/oh-my-openagent
 [omo-379]: https://github.com/code-yeongyu/oh-my-openagent/issues/379
