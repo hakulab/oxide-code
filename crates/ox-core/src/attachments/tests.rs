@@ -255,15 +255,20 @@ fn media_type_matching_handles_exact_wildcards_and_params() {
 }
 
 #[test]
-fn decoded_base64_len_handles_short_padded_and_no_padding_inputs() {
+fn decoded_base64_len_handles_short_padded_no_padding_and_whitespace_inputs() {
     let cases = [
         ("empty", "", 0),
+        ("whitespace only", "  \n\t\r\n ", 0),
         ("single pad", "=", 0),
         ("double pad", "==", 0),
-        ("padded 5 bytes", "aGVsbG8=", 5),
-        ("no padding 5 bytes", "aGVsbG8", 5),
         ("padded 1 byte", "YQ==", 1),
         ("padded 2 bytes", "YWI=", 2),
+        ("full quad", "aW1n", 3),
+        ("padded 5 bytes", "aGVsbG8=", 5),
+        ("no padding 1 byte", "YQ", 1),
+        ("no padding 2 bytes", "YWI", 2),
+        ("no padding 5 bytes", "aGVsbG8", 5),
+        ("multiline whitespace", " aGVs\r\n bG8= \n", 5),
     ];
 
     for (label, encoded, expected) in cases {
@@ -718,27 +723,4 @@ async fn text_attachments_reject_invalid_base64_and_utf8() {
         resolver.resolve_block(&invalid_utf8).await,
         Err(AttachmentError::InvalidText { ref media_type, .. }) if media_type == "text/markdown"
     ));
-}
-
-#[test]
-fn decoded_base64_len_handles_empty_padding_no_padding_and_whitespace() {
-    let cases = [
-        ("empty", "", 0),
-        ("whitespace only", "  \n\t\r\n ", 0),
-        ("double padding", "YQ==", 1),
-        ("single padding", "YWI=", 2),
-        ("full quad", "aW1n", 3),
-        ("hello", "aGVsbG8=", 5),
-        ("no padding 1 byte", "YQ", 1),
-        ("no padding 2 bytes", "YWI", 2),
-        ("multiline whitespace", " aGVs\r\n bG8= \n", 5),
-    ];
-
-    for (label, input, expected) in cases {
-        assert_eq!(
-            decoded_base64_len(input),
-            expected,
-            "decoded_base64_len case: {label}"
-        );
-    }
 }

@@ -489,7 +489,9 @@ impl ResumeState {
             }
 
             _ => {
-                self.query_cursor = self.query_cursor.min(self.query.len());
+                self.query_cursor = self
+                    .query
+                    .floor_char_boundary(self.query_cursor.min(self.query.len()));
                 if handle_text_cursor_key(&mut self.query, &mut self.query_cursor, key) {
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
@@ -898,7 +900,8 @@ impl ResumeState {
 
             _ => {
                 if let Some((_, draft)) = self.renaming.as_mut() {
-                    self.rename_cursor = self.rename_cursor.min(draft.len());
+                    self.rename_cursor =
+                        draft.floor_char_boundary(self.rename_cursor.min(draft.len()));
                     _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
                 }
             }
