@@ -22,6 +22,7 @@ use ox_core::plugin::{
 };
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver, SpawnError,
+    TeamHandle,
 };
 use ox_core::tools::{Tool as _, ToolContext, ToolRegistry};
 use serde_json::{Value, json};
@@ -32,6 +33,7 @@ pub(crate) struct WorkspaceHostCallback {
     hooks: RwLock<Option<HookRunner>>,
     tools: RwLock<Option<Arc<ToolRegistry>>>,
     base_spawner: RwLock<Option<AgentSpawner>>,
+    team: RwLock<Option<Arc<TeamHandle>>>,
     mailbox: RwLock<Option<Arc<AgentMailbox>>>,
     permission_handler: RwLock<Option<Arc<dyn PermissionHandler>>>,
     session_id: Arc<RwLock<Option<String>>>,
@@ -54,6 +56,7 @@ impl WorkspaceHostCallback {
             hooks: RwLock::new(None),
             tools: RwLock::new(None),
             base_spawner: RwLock::new(None),
+            team: RwLock::new(None),
             mailbox: RwLock::new(None),
             permission_handler: RwLock::new(None),
             session_id: Arc::new(RwLock::new(None)),
@@ -92,6 +95,11 @@ impl WorkspaceHostCallback {
             .write()
             .unwrap_or_else(PoisonError::into_inner);
         *guard = Some(spawner);
+    }
+
+    pub(crate) fn set_team(&self, team: Option<Arc<TeamHandle>>) {
+        let mut guard = self.team.write().unwrap_or_else(PoisonError::into_inner);
+        *guard = team;
     }
 
     pub(crate) fn set_mailbox(&self, mailbox: Option<Arc<AgentMailbox>>) {
@@ -244,9 +252,16 @@ impl WorkspaceHostCallback {
             if let Some(handler) = handler {
                 spawner = spawner.with_permission_handler(handler);
             }
-            InvokeSubagentTool::new(spawner)
-                .execute(&ctx, invoke.arguments)
-                .await
+            let team = self
+                .team
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone();
+            let tool = match team {
+                Some(team) => InvokeSubagentTool::with_team(spawner, team),
+                None => InvokeSubagentTool::new(spawner),
+            };
+            tool.execute(&ctx, invoke.arguments).await
         } else {
             let tools = self
                 .tools
@@ -538,6 +553,7 @@ mod tests {
     };
     use ox_core::subagent::{
         AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, ResolvedModelTarget,
+        TeamEvent, TeamHandle, TeammateState,
     };
     use ox_core::test_support::{
         ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn, events_turn,
@@ -1757,6 +1773,94 @@ mod tests {
 
         handle_b.shutdown().await;
         handle_a.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn workspace_host_callback_invoke_tool_spawns_background_subagent_on_shared_team() {
+        let dir = TempDir::new().expect("create temp dir");
+        let callback = test_callback(dir.path());
+        let wire: Arc<dyn Wire> =
+            Arc::new(ScriptedWire::from_turns([text_turn("background complete")]));
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (root_tx, _root_rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, root_tx);
+        let (event_tx, mut event_rx) = tokio::sync::mpsc::unbounded_channel();
+
+        let placeholder =
+            AgentSpawner::new(Arc::clone(&wire), Arc::new(ToolRegistry::new()), TEST_MODEL);
+        let team = Arc::new(
+            TeamHandle::with_mailbox(placeholder, Arc::clone(&mailbox)).with_event_sender(event_tx),
+        );
+        let spawner =
+            AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL).with_team(&team);
+        team.set_spawner(spawner.clone());
+        callback.set_base_spawner(spawner);
+        callback.set_team(Some(Arc::clone(&team)));
+
+        let val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "consolidate notes",
+                        "background": true,
+                        "name": "dream-worker",
+                    },
+                }),
+            )
+            .await
+            .expect("background invoke_subagent should succeed");
+        let res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize invoke_subagent result");
+        assert!(!res.is_error, "unexpected error: {}", res.content);
+        assert!(res.content.contains("dream-worker"));
+
+        loop {
+            let event = event_rx
+                .recv()
+                .await
+                .expect("team event channel should remain open until completion");
+            if matches!(
+                event,
+                TeamEvent::StateChanged {
+                    ref name,
+                    state: TeammateState::Completed,
+                    ..
+                } if name == "dream-worker"
+            ) {
+                break;
+            }
+        }
+
+        let inbox = mailbox.drain_inbox(ROOT_PEER_ID);
+        assert_eq!(inbox.len(), 1);
+        assert!(inbox[0].body.contains("background complete"));
+
+        _ = team.shutdown_all().await;
+
+        callback.set_team(None);
+        let unsupported_val = callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "should fail",
+                        "background": true,
+                    },
+                }),
+            )
+            .await
+            .expect("unsupported background invocation returns tool error result");
+        let unsupported_res: HostInvokeToolResult =
+            serde_json::from_value(unsupported_val).expect("deserialize unsupported result");
+        assert!(unsupported_res.is_error);
+        assert!(
+            unsupported_res
+                .content
+                .contains("background subagents are not supported in this runtime")
+        );
     }
 
     #[tokio::test]

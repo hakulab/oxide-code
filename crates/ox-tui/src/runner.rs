@@ -395,6 +395,9 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
         host,
     )
     .await;
+    if let Some(team) = app.take_team() {
+        _ = team.shutdown_all().await;
+    }
     if let Some(handle) = app.take_peer_handle() {
         handle.shutdown().await;
     }

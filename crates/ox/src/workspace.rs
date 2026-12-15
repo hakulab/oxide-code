@@ -17,6 +17,7 @@ use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_
 use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginManager};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
+use ox_core::subagent::{AgentSpawner, TeamEvent, TeamHandle};
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
@@ -47,12 +48,14 @@ pub(crate) struct AssembledAgent {
     pub(crate) agent: Agent,
     pub(crate) plugins: Vec<Arc<PluginClient>>,
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
+    pub(crate) team: Option<Arc<TeamHandle>>,
 }
 
 #[derive(Default)]
 pub(crate) struct PluginChannels {
-    pub(crate) hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
-    pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    pub(crate) hint: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
+    pub(crate) lifecycle: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    pub(crate) team_event: Option<mpsc::UnboundedSender<TeamEvent>>,
 }
 
 pub(crate) struct PluginReloadInputs<'a> {
@@ -63,6 +66,7 @@ pub(crate) struct PluginReloadInputs<'a> {
     pub(crate) explicit_system: Option<&'a str>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
+    pub(crate) team: Option<Arc<TeamHandle>>,
     pub(crate) lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
 }
 
@@ -116,8 +120,8 @@ impl WorkspaceRuntime {
             wire: &self.wire,
             wire_model: &self.runtime.model.wire_model,
             model_resolver: Some(model_resolver),
-            hint_tx: channels.hint_tx,
-            lifecycle_tx: channels.lifecycle_tx,
+            hint_tx: channels.hint,
+            lifecycle_tx: channels.lifecycle,
         })
         .await?;
         let prompt_sections =
@@ -141,10 +145,11 @@ impl WorkspaceRuntime {
         agent_cfg: AgentConfig,
         skills: Arc<SkillRegistry>,
         state_db_path: Option<&Path>,
-        channels: PluginChannels,
+        mut channels: PluginChannels,
         permission_handler: Option<Arc<dyn PermissionHandler>>,
         mailbox: Option<Arc<AgentMailbox>>,
     ) -> Result<AssembledAgent> {
+        let team_event_tx = channels.team_event.take();
         let plugins = self.start_plugins(state_db_path, channels).await?;
         if let Some(handler) = &permission_handler {
             plugins
@@ -152,6 +157,19 @@ impl WorkspaceRuntime {
                 .set_permission_handler(Arc::clone(handler));
         }
         plugins.host_callback.set_mailbox(mailbox.clone());
+
+        let team = mailbox.as_ref().map(|mailbox| {
+            let placeholder = AgentSpawner::new(
+                Arc::clone(&self.wire),
+                Arc::new(ToolRegistry::new()),
+                &agent_cfg.model,
+            );
+            let mut handle = TeamHandle::with_mailbox(placeholder, Arc::clone(mailbox));
+            if let Some(tx) = team_event_tx {
+                handle = handle.with_event_sender(tx);
+            }
+            Arc::new(handle)
+        });
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
@@ -171,10 +189,12 @@ impl WorkspaceRuntime {
                 profiles,
                 permission_handler: permission_handler.clone(),
                 mailbox,
+                team: team.clone(),
             },
         );
         plugins.host_callback.set_tools(Arc::clone(&tools));
         plugins.host_callback.set_base_spawner(spawner);
+        plugins.host_callback.set_team(team.clone());
 
         let mut agent = self.build_agent(
             self.workdir.clone(),
@@ -193,6 +213,7 @@ impl WorkspaceRuntime {
             agent,
             plugins: plugins.clients,
             host_callback: plugins.host_callback,
+            team,
         })
     }
 
@@ -233,10 +254,12 @@ impl WorkspaceRuntime {
                 profiles,
                 permission_handler: inputs.permission_handler,
                 mailbox: inputs.mailbox,
+                team: inputs.team.clone(),
             },
         );
         inputs.host_callback.set_tools(Arc::clone(&tools));
         inputs.host_callback.set_base_spawner(spawner);
+        inputs.host_callback.set_team(inputs.team);
 
         let prompt_sections =
             collect_plugin_prompt_sections(&clients, &self.workdir, self.trust).await;

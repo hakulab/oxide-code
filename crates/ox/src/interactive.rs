@@ -13,6 +13,7 @@ use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
 use ox_core::session::generate_session_id;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
+use ox_core::subagent::TeamHandle;
 use ox_core::trust::TrustDecision;
 use ox_tui::{
     App, Keymap, PluginReloadOutcome, PluginReloader, StatusLineConfig, Theme, TuiConfig,
@@ -111,6 +112,7 @@ impl AcpSessionFactory {
                 profiles: Arc::new(profiles),
                 permission_handler: None,
                 mailbox: None,
+                team: None,
             },
         );
         self.plugins.host_callback.set_workdir(workdir.clone());
@@ -137,16 +139,24 @@ type ActivePlugins = Arc<Mutex<Vec<Arc<PluginClient>>>>;
 
 pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
     let (agent, app, active_plugins) =
-        build_chat_agent(chat, resolve_default_config_path(), true).await?;
-    let result = ox_tui::run_tui(agent, app).await;
+        Box::pin(build_chat_agent(chat, resolve_default_config_path(), true)).await?;
+    let team = app.team().cloned();
+    let result = Box::pin(ox_tui::run_tui(agent, app)).await;
     let latest_plugins = {
         let mut guard = active_plugins
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::mem::take(&mut *guard)
     };
-    shutdown_plugins(&latest_plugins).await;
+    shutdown_team_and_plugins(team.as_ref(), &latest_plugins).await;
     result
+}
+
+async fn shutdown_team_and_plugins(team: Option<&Arc<TeamHandle>>, plugins: &[Arc<PluginClient>]) {
+    if let Some(team) = team {
+        _ = team.shutdown_all().await;
+    }
+    shutdown_plugins(plugins).await;
 }
 
 async fn build_chat_agent(
@@ -175,53 +185,55 @@ async fn build_chat_agent(
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
     let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
-    let assembled = ws
+    let crate::workspace::AssembledAgent {
+        agent,
+        plugins,
+        host_callback,
+        team,
+    } = ws
         .assemble_agent(
             agent_cfg,
             Arc::clone(&skills),
             state_db_path.as_deref(),
             PluginChannels {
-                hint_tx: Some(hint_tx),
-                lifecycle_tx: Some(lifecycle_tx.clone()),
+                hint: Some(hint_tx),
+                lifecycle: Some(lifecycle_tx.clone()),
+                team_event: None,
             },
             Some(Arc::clone(&permission_handler)),
             Some(Arc::clone(&mailbox)),
         )
         .await?;
-    let agent = assembled.agent;
-    let plugins = assembled.plugins;
-    let host_callback = assembled.host_callback;
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(plugins.clone()));
 
-    let app = match build_chat_app(
+    let setup = build_chat_app(
         &mut ws,
         plugins.clone(),
         hint_rx,
         lifecycle_rx,
         &skills,
         state_store,
-    ) {
-        Ok(app) => app
+    )
+    .and_then(|app| {
+        let mut app = app
             .with_permission_receiver(permission_rx)
-            .with_mailbox(Arc::clone(&mailbox), mailbox_notify),
-
-        Err(err) => {
-            shutdown_plugins(&plugins).await;
-            return Err(err);
+            .with_mailbox(Arc::clone(&mailbox), mailbox_notify);
+        if let Some(team) = &team {
+            app = app.with_team(Arc::clone(team));
         }
-    };
-
-    let (app, agent, session_title) = match attach_chat_session(
-        app,
-        agent,
-        chat.session,
-        &ws.runtime.model.wire_model,
-        &ws.workdir,
-    ) {
+        attach_chat_session(
+            app,
+            agent,
+            chat.session,
+            &ws.runtime.model.wire_model,
+            &ws.workdir,
+        )
+    });
+    let (app, agent, session_title) = match setup {
         Ok(attached) => attached,
 
         Err(err) => {
-            shutdown_plugins(&plugins).await;
+            shutdown_team_and_plugins(team.as_ref(), &plugins).await;
             return Err(err);
         }
     };
@@ -244,6 +256,7 @@ async fn build_chat_agent(
         explicit_system,
         permission_handler: Some(permission_handler),
         mailbox: Some(mailbox),
+        team,
         lifecycle_tx: Some(lifecycle_tx),
         active_plugins: Arc::clone(&active_plugins),
     });
@@ -428,6 +441,7 @@ struct WorkspacePluginReloader {
     explicit_system: Option<String>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
+    team: Option<Arc<TeamHandle>>,
     lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
     active_plugins: ActivePlugins,
 }
@@ -454,6 +468,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     explicit_system: self.explicit_system.as_deref(),
                     permission_handler: self.permission_handler.clone(),
                     mailbox: self.mailbox.clone(),
+                    team: self.team.clone(),
                     lifecycle_tx: self.lifecycle_tx.clone(),
                 },
             )
@@ -581,6 +596,66 @@ mod tests {
                 "project prompt override trust_flag={trust_flag}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn acp_session_factory_rejects_background_subagents() {
+        use ox_core::plugin::{HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostInvokeToolResult};
+        use ox_core::subagent::INVOKE_SUBAGENT_TOOL_NAME;
+
+        let dir = TempDir::new().expect("temp dir");
+        let wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir.path().to_path_buf(),
+                trust: TrustDecision::Untrusted,
+                runtime: test_resolved_runtime(),
+                wire,
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&host_callback),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: Some(DEFAULT_MAX_TURNS),
+            trust_flag: false,
+        };
+
+        _ = factory
+            .create_session(None)
+            .expect("create_session should succeed");
+
+        let val = host_callback
+            .handle_request(
+                HOST_METHOD_INVOKE_TOOL,
+                serde_json::json!({
+                    "name": INVOKE_SUBAGENT_TOOL_NAME,
+                    "arguments": {
+                        "prompt": "run in background",
+                        "background": true,
+                    },
+                }),
+            )
+            .await
+            .expect("host/invoke_tool should return structured tool error");
+        let res: HostInvokeToolResult =
+            serde_json::from_value(val).expect("deserialize invoke_tool result");
+        assert!(res.is_error);
+        assert!(
+            res.content
+                .contains("background subagents are not supported in this runtime")
+        );
     }
 
     #[tokio::test]
