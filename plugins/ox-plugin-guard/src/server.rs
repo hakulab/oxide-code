@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_jsonrpc::{
-    Request, Response, RpcError, parse_optional_params, parse_request, read_line_into,
-    write_message,
+    DispatchAction, LineReader, Request, Response, RpcError, call_peer, parse_optional_params,
+    serve_ndjson, write_message,
 };
 use ox_protocol::plugin::{
     HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HookErrorPolicy, HookEvent,
@@ -14,7 +14,7 @@ use ox_protocol::plugin::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::config::{DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardKind, GuardRule};
 use crate::render::{DEFAULT_SYSTEM_PROMPT, render_template};
@@ -36,94 +36,44 @@ struct HookInvokeMeta {
 }
 
 /// Serves NDJSON-RPC 2.0 plugin requests from `reader` and writes responses to `writer`.
-pub async fn serve<R, W>(reader: R, mut writer: W, initial_config: GuardConfig) -> Result<()>
+pub async fn serve<R, W>(reader: R, writer: W, initial_config: GuardConfig) -> Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut lines = BufReader::new(reader);
-    let mut line_buf = Vec::new();
     let mut active_config = initial_config;
     let mut next_callback_id: u64 = 1;
 
-    while let Some(line) = read_line_into(&mut lines, &mut line_buf)
-        .await
-        .context("failed to read NDJSON-RPC message")?
-    {
-        if is_response_frame(&line) {
-            continue;
-        }
-
-        let req = match parse_request(&line) {
-            Ok(req) => req,
-            Err(err_resp) => {
-                write_message(&mut writer, &err_resp)
-                    .await
-                    .context("failed to write JSON-RPC error response")?;
-                continue;
-            }
-        };
-
-        let Some(id) = req.id else {
-            continue;
-        };
+    serve_ndjson(reader, writer, async move |lines, writer, req| {
+        let id = req.id.expect("serve_ndjson filters notifications");
         let params = req.params.unwrap_or(Value::Null);
 
         match req.method.as_str() {
-            "initialize" => {
-                let resp = match handle_initialize(params, &mut active_config) {
-                    Ok(manifest) => Response::ok(id, manifest),
-                    Err(err) => Response::err(id, err),
-                };
-                write_message(&mut writer, &resp)
-                    .await
-                    .context("failed to write initialize response")?;
-            }
+            "initialize" => match handle_initialize(params, &mut active_config) {
+                Ok(manifest) => DispatchAction::Reply(Response::ok(id, manifest)),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
+            },
 
-            "hook/invoke" => {
-                let resp = match handle_hook_invoke(
-                    params,
-                    &active_config,
-                    &mut lines,
-                    &mut line_buf,
-                    &mut writer,
-                    &mut next_callback_id,
-                )
-                .await
-                {
-                    Ok(value) => Response::ok(id, value),
-                    Err(err) => Response::err(id, err),
-                };
-                write_message(&mut writer, &resp)
-                    .await
-                    .context("failed to write hook/invoke response")?;
-            }
+            "hook/invoke" => match handle_hook_invoke(
+                params,
+                &active_config,
+                lines,
+                writer,
+                &mut next_callback_id,
+            )
+            .await
+            {
+                Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                Err(err) => DispatchAction::Reply(Response::err(id, err)),
+            },
 
-            "shutdown" => {
-                write_message(&mut writer, &Response::ok(id, json!({})))
-                    .await
-                    .context("failed to write shutdown response")?;
-                break;
-            }
+            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
 
-            other => {
-                write_message(
-                    &mut writer,
-                    &Response::err(id, RpcError::method_not_found(other)),
-                )
-                .await
-                .context("failed to write method-not-found response")?;
-            }
+            other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
         }
-    }
-
-    Ok(())
-}
-
-fn is_response_frame(line: &str) -> bool {
-    serde_json::from_str::<Value>(line).is_ok_and(|val| {
-        val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
     })
+    .await
+    .context("failed to serve NDJSON-RPC loop")
 }
 
 fn handle_initialize(
@@ -164,13 +114,12 @@ fn handle_initialize(
 async fn handle_hook_invoke<R, W>(
     params: Value,
     config: &GuardConfig,
-    lines: &mut R,
-    line_buf: &mut Vec<u8>,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
 ) -> std::result::Result<Value, RpcError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let meta: HookInvokeMeta = serde_json::from_value(params.clone())
@@ -185,7 +134,7 @@ where
         }
 
         let label = rule.label(idx);
-        let outcome = evaluate_rule(rule, &params, lines, line_buf, writer, next_callback_id).await;
+        let outcome = evaluate_rule(rule, &params, lines, writer, next_callback_id).await;
 
         match outcome {
             Ok(result) => {
@@ -235,13 +184,12 @@ where
 async fn evaluate_rule<R, W>(
     rule: &GuardRule,
     hook_input: &Value,
-    lines: &mut R,
-    line_buf: &mut Vec<u8>,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
 ) -> Result<PluginHookResult>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let prompt = render_template(&rule.prompt, hook_input);
@@ -264,15 +212,8 @@ where
                     reasoning_effort: rule.reasoning_effort,
                     max_tokens: rule.max_tokens,
                 };
-                let result: HostCompleteResult = request_host(
-                    lines,
-                    line_buf,
-                    writer,
-                    callback_id,
-                    HOST_METHOD_COMPLETE,
-                    params,
-                )
-                .await?;
+                let result: HostCompleteResult =
+                    request_host(lines, writer, callback_id, HOST_METHOD_COMPLETE, &params).await?;
                 Ok(result.content)
             }
 
@@ -282,15 +223,9 @@ where
                     name: INVOKE_SUBAGENT_TOOL.to_owned(),
                     arguments,
                 };
-                let result: HostInvokeToolResult = request_host(
-                    lines,
-                    line_buf,
-                    writer,
-                    callback_id,
-                    HOST_METHOD_INVOKE_TOOL,
-                    params,
-                )
-                .await?;
+                let result: HostInvokeToolResult =
+                    request_host(lines, writer, callback_id, HOST_METHOD_INVOKE_TOOL, &params)
+                        .await?;
                 if result.is_error {
                     return Err(anyhow!(
                         "subagent tool returned error: {}",
@@ -345,56 +280,27 @@ fn build_subagent_arguments(rule: &GuardRule, prompt: String, system: String) ->
 }
 
 async fn request_host<R, W, P, T>(
-    lines: &mut R,
-    line_buf: &mut Vec<u8>,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     callback_id: u64,
     method: &str,
-    params: P,
+    params: &P,
 ) -> Result<T>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    P: serde::Serialize,
+    P: serde::Serialize + ?Sized,
     T: serde::de::DeserializeOwned,
 {
-    let req_id = Value::from(format!("guard-{callback_id}"));
-    let params_val =
-        serde_json::to_value(params).with_context(|| format!("failed to serialize `{method}`"))?;
-    let host_req = Request::new(req_id.clone(), method, params_val);
-
-    write_message(writer, &host_req)
-        .await
-        .with_context(|| format!("failed to write `{method}` request"))?;
-
-    loop {
-        let Some(line) = read_line_into(lines, line_buf)
-            .await
-            .with_context(|| format!("failed to read `{method}` response"))?
-        else {
-            return Err(anyhow!(
-                "host closed connection while awaiting `{method}` response"
-            ));
-        };
-
-        if !is_response_frame(&line) {
-            continue;
-        }
-
-        let Ok(resp) = serde_json::from_str::<Response>(&line) else {
-            continue;
-        };
-
-        if resp.id != req_id {
-            continue;
-        }
-
-        let result = resp
-            .into_result()
-            .map_err(|err| anyhow!("`{method}` RPC error ({}): {}", err.code, err.message))?;
-        return serde_json::from_value(result)
-            .with_context(|| format!("invalid `{method}` result payload"));
-    }
+    call_peer(
+        lines,
+        writer,
+        format!("guard-{callback_id}"),
+        method,
+        params,
+    )
+    .await
+    .map_err(|err| anyhow!("`{method}` RPC error ({}): {}", err.code, err.message))
 }
 
 async fn emit_host_log<W>(writer: &mut W, level: HostLogLevel, message: &str)

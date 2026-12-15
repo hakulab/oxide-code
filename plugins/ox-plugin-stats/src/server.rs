@@ -4,7 +4,11 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{DispatchAction, Response, RpcError, parse_optional_params, serve_ndjson};
-use ox_protocol::plugin::{HookEvent, HookInput};
+use ox_protocol::plugin::{
+    CommandListResult, HookErrorPolicy, HookEvent, HookInput, PROTOCOL_VERSION, PluginCapabilities,
+    PluginCommand, PluginCommandArg, PluginCommandOutput, PluginCommandOutputMode, PluginHint,
+    PluginHookSubscription, PluginManifest,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -66,15 +70,23 @@ where
                 Ok(parsed) => {
                     config_db_path = parsed.config.and_then(|cfg| cfg.db_path);
                     store = None;
-                    DispatchAction::Reply(Response::ok(id, plugin_manifest_json()))
+                    match serialize_rpc_value(&plugin_manifest(), "plugin manifest") {
+                        Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                        Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                    }
                 }
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
-            "command/list" => DispatchAction::Reply(Response::ok(
-                id,
-                json!({ "commands": [stats_command_json()] }),
-            )),
+            "command/list" => {
+                let result = CommandListResult {
+                    commands: vec![stats_command()],
+                };
+                match serialize_rpc_value(&result, "command list") {
+                    Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                    Err(err) => DispatchAction::Reply(Response::err(id, err)),
+                }
+            }
 
             "command/invoke" => match handle_command_invoke(params, config_db_path.as_deref()) {
                 Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
@@ -97,38 +109,62 @@ where
     .context("failed to serve NDJSON-RPC loop")
 }
 
-fn plugin_manifest_json() -> Value {
-    json!({
-        "name": PLUGIN_NAME,
-        "version": env!("CARGO_PKG_VERSION"),
-        "tools": [],
-        "commands": [stats_command_json()],
-        "hooks": [
-            { "event": "TurnEnd" },
-            { "event": "PostToolUse" }
+fn plugin_manifest() -> PluginManifest {
+    PluginManifest {
+        name: PLUGIN_NAME.to_owned(),
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        protocol_version: Some(PROTOCOL_VERSION),
+        supported_protocol_versions: Vec::new(),
+        capabilities: PluginCapabilities::default(),
+        tools: Vec::new(),
+        commands: vec![stats_command()],
+        hooks: vec![
+            PluginHookSubscription {
+                event: HookEvent::TurnEnd,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
+            PluginHookSubscription {
+                event: HookEvent::PostToolUse,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            },
         ],
-        "hints": [
-            {
-                "id": "stats_command",
-                "text": "Run /stats [7d|30d|all] [--plain] to inspect usage, models, tools, and session context.",
-                "priority": 0
-            }
-        ]
-    })
+        prompt_sections: Vec::new(),
+        attachment_converters: Vec::new(),
+        hints: vec![PluginHint {
+            id: "stats_command".to_owned(),
+            text: "Run /stats [7d|30d|all] [--plain] to inspect usage, models, tools, and session context."
+                .to_owned(),
+            priority: 0,
+        }],
+        compaction: false,
+        services: Vec::new(),
+    }
 }
 
-fn stats_command_json() -> Value {
-    json!({
-        "name": "stats",
-        "description": "Show usage analytics, model and tool breakdowns, and session context",
-        "arguments": [
-            {
-                "name": "range",
-                "description": "Time window: 7d, 30d, or all (default: 30d, supports --plain)",
-                "required": false
-            }
-        ]
-    })
+fn stats_command() -> PluginCommand {
+    PluginCommand {
+        name: "stats".to_owned(),
+        description: "Show usage analytics, model and tool breakdowns, and session context"
+            .to_owned(),
+        default_keybinding: None,
+        arguments: vec![PluginCommandArg {
+            name: "range".to_owned(),
+            description: Some(
+                "Time window: 7d, 30d, or all (default: 30d, supports --plain)".to_owned(),
+            ),
+            required: false,
+        }],
+    }
+}
+
+fn serialize_rpc_value<T: serde::Serialize>(
+    value: &T,
+    label: &str,
+) -> std::result::Result<Value, RpcError> {
+    serde_json::to_value(value)
+        .map_err(|err| RpcError::internal_error(format!("failed to serialize {label}: {err}")))
 }
 
 fn handle_command_invoke(
@@ -158,28 +194,28 @@ fn handle_command_invoke(
 
     let content = format_usage_markdown(parsed.range, &report.usage);
     let description = format!("Usage summary ({})", parsed.range.label());
-
-    if parsed.plain {
-        Ok(json!({
-            "content": content,
-            "description": description,
-            "mode": "markdown"
-        }))
+    let view = if parsed.plain {
+        None
     } else {
         let render_ctx = RenderContext::from_value(invoke.context.render.as_ref());
-        let view = build_stats_view(
+        let stats_view = build_stats_view(
             parsed.range,
             &report,
             invoke.context.session_context.as_ref(),
             &render_ctx,
         );
-        Ok(json!({
-            "content": content,
-            "description": description,
-            "mode": "markdown",
-            "view": view
-        }))
-    }
+        Some(serialize_rpc_value(&stats_view, "stats view")?)
+    };
+
+    serialize_rpc_value(
+        &PluginCommandOutput {
+            content,
+            description: Some(description),
+            mode: PluginCommandOutputMode::Markdown,
+            view,
+        },
+        "command output",
+    )
 }
 
 fn parse_command_args(raw: &str) -> std::result::Result<ParsedStatsArgs, String> {
@@ -460,6 +496,10 @@ mod tests {
             serde_json::from_value(init_resp.result.expect("initialize should succeed"))
                 .expect("manifest should deserialize");
         assert_eq!(manifest.name, "ox-plugin-stats");
+        assert_eq!(
+            manifest.protocol_version,
+            Some(ox_protocol::plugin::PROTOCOL_VERSION)
+        );
         assert_eq!(manifest.commands.len(), 1);
         assert_eq!(manifest.commands[0].name, "stats");
         assert_eq!(manifest.hooks.len(), 2);

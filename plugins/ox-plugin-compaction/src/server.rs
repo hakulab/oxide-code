@@ -2,11 +2,10 @@
 
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
-    DispatchAction, Request, Response, RpcError, parse_optional_params, read_line, serve_ndjson,
-    write_message,
+    DispatchAction, LineReader, Response, RpcError, call_peer, parse_optional_params, serve_ndjson,
 };
 use serde_json::{Map, Value};
-use tokio::io::{AsyncBufRead, AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::prompt::resolve_compaction_prompt;
 use crate::protocol::{
@@ -92,12 +91,12 @@ fn serialize_rpc_value<T: serde::Serialize>(
 async fn handle_compaction<R, W>(
     params: Value,
     max_tokens: Option<u32>,
-    lines: &mut R,
+    lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
 ) -> std::result::Result<Value, RpcError>
 where
-    R: AsyncBufRead + Unpin,
+    R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let compact: CompactionParams = serde_json::from_value(params).map_err(|err| {
@@ -138,11 +137,12 @@ where
     let callback_id = *next_callback_id;
     *next_callback_id = next_callback_id.saturating_add(1);
 
-    let completed = request_host_complete(
+    let completed: HostCompleteResult = call_peer(
         lines,
         writer,
-        callback_id,
-        HostCompleteParams {
+        format!("compaction-{callback_id}"),
+        HOST_METHOD_COMPLETE,
+        &HostCompleteParams {
             prompt,
             system: Some(system),
             profile: None,
@@ -167,47 +167,4 @@ where
     let summary = format_summary(&body, &files);
 
     serialize_rpc_value(&CompactionRpcResult { summary }, "compaction result")
-}
-
-async fn request_host_complete<R, W>(
-    lines: &mut R,
-    writer: &mut W,
-    callback_id: u64,
-    params: HostCompleteParams,
-) -> std::result::Result<HostCompleteResult, RpcError>
-where
-    R: AsyncBufRead + Unpin,
-    W: AsyncWrite + Unpin,
-{
-    let req_id = Value::from(format!("compaction-{callback_id}"));
-    let params_val = serialize_rpc_value(&params, "host/complete params")?;
-    let host_req = Request::new(req_id.clone(), HOST_METHOD_COMPLETE, params_val);
-
-    write_message(writer, &host_req)
-        .await
-        .map_err(|err| RpcError::internal_error(format!("failed to write host/complete: {err}")))?;
-
-    loop {
-        let Some(line) = read_line(lines).await.map_err(|err| {
-            RpcError::internal_error(format!("failed to read host/complete response: {err}"))
-        })?
-        else {
-            return Err(RpcError::internal_error(
-                "host closed connection while awaiting host/complete response",
-            ));
-        };
-
-        let Ok(resp) = serde_json::from_str::<Response>(&line) else {
-            continue;
-        };
-
-        if resp.id != req_id {
-            continue;
-        }
-
-        let result = resp.into_result()?;
-        return serde_json::from_value(result).map_err(|err| {
-            RpcError::internal_error(format!("invalid host/complete result: {err}"))
-        });
-    }
 }

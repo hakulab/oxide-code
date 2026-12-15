@@ -9,14 +9,14 @@ use std::time::Duration;
 
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, Notification, Request, Response,
-    RpcError, parse_request, read_line, write_message,
+    CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, LineReader, Notification, Request,
+    Response, RpcError, is_response_frame, parse_request, write_message,
 };
 
 /// Action returned by a [`serve_ndjson`] request handler.
@@ -34,16 +34,21 @@ pub enum DispatchAction {
 /// [`DispatchAction::Shutdown`].
 ///
 /// Parse and protocol-version errors are answered automatically with JSON-RPC error responses.
-/// Notifications (requests without an `id`) are ignored without invoking `handler`.
+/// Notifications (requests without an `id`) and stray JSON-RPC response frames (such as late
+/// replies to timed-out peer calls) are ignored without invoking `handler`.
 pub async fn serve_ndjson<R, W, F>(reader: R, mut writer: W, mut handler: F) -> io::Result<()>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
-    F: AsyncFnMut(&mut BufReader<R>, &mut W, Request) -> DispatchAction,
+    F: AsyncFnMut(&mut LineReader<R>, &mut W, Request) -> DispatchAction,
 {
-    let mut lines = BufReader::new(reader);
+    let mut lines = LineReader::new(reader);
 
-    while let Some(line) = read_line(&mut lines).await? {
+    while let Some(line) = lines.read_line().await? {
+        if is_response_frame(&line) {
+            continue;
+        }
+
         let req = match parse_request(&line) {
             Ok(req) => req,
             Err(err_resp) => {
@@ -156,11 +161,11 @@ impl Drop for InFlightGuard {
 /// Runs a concurrent NDJSON-RPC 2.0 server loop over `reader` and `writer` with per-request
 /// `$/cancelRequest` cancellation, out-of-band notifications, and graceful shutdown draining.
 ///
-/// Parse and protocol-version errors are answered automatically. `$/cancelRequest` notifications
-/// cancel the [`CancellationToken`] associated with the matching in-flight request ID, while other
-/// notifications are ignored. Each request invocation receives a shared [`NotificationSender`]
-/// that handlers or spawned tasks can clone to emit out-of-band JSON-RPC 2.0 notifications on the
-/// server's writer stream.
+/// Parse and protocol-version errors are answered automatically, while stray JSON-RPC response
+/// frames are ignored. `$/cancelRequest` notifications cancel the [`CancellationToken`] associated
+/// with the matching in-flight request ID, while other notifications are ignored. Each request
+/// invocation receives a shared [`NotificationSender`] that handlers or spawned tasks can clone to
+/// emit out-of-band JSON-RPC 2.0 notifications on the server's writer stream.
 ///
 /// On EOF, read error, or [`ConcurrentAction::Shutdown`], all in-flight request tokens are
 /// cancelled and tasks are drained up to `drain_timeout` before aborting stragglers, closing the
@@ -176,7 +181,7 @@ where
     W: AsyncWrite + Unpin + Send + 'static,
     F: FnMut(Request, CancellationToken, &NotificationSender) -> ConcurrentAction,
 {
-    let mut lines = BufReader::new(reader);
+    let mut lines = LineReader::new(reader);
     let (writer_tx, writer_rx) = mpsc::unbounded_channel::<OutboundFrame>();
     let notifications = NotificationSender {
         tx: writer_tx.clone(),
@@ -190,7 +195,7 @@ where
     loop {
         while tasks.try_join_next().is_some() {}
 
-        let line = match read_line(&mut lines).await {
+        let line = match lines.read_line().await {
             Ok(Some(line)) => line,
             Ok(None) => break,
             Err(err) => {
@@ -198,6 +203,10 @@ where
                 break;
             }
         };
+
+        if is_response_frame(&line) {
+            continue;
+        }
 
         let req = match parse_request(&line) {
             Ok(req) => req,
@@ -358,7 +367,7 @@ mod tests {
     };
     use crate::{
         CANCEL_REQUEST_METHOD, INVALID_PARAMS, Notification, PARSE_ERROR, REQUEST_CANCELLED,
-        Request, Response, RpcError, read_line, write_message,
+        Request, Response, RpcError, call_peer, read_line, write_message,
     };
 
     #[tokio::test]
@@ -389,6 +398,8 @@ mod tests {
     async fn serve_ndjson_handles_parse_error_notifications_reply_ignore_and_shutdown() {
         let input = indoc! {r#"
             not valid json
+            {"jsonrpc":"2.0","id":"late-cb","result":{"ignored":true}}
+            {"jsonrpc":"2.0","id":"late-err","error":{"code":-32603,"message":"late"}}
             {"jsonrpc":"2.0","method":"notify","params":{}}
             {"jsonrpc":"2.0","id":1,"method":"ignore","params":{}}
             {"jsonrpc":"2.0","id":2,"method":"echo","params":{"x":42}}
@@ -436,6 +447,91 @@ mod tests {
         assert_eq!(responses[2].result, Some(json!({})));
     }
 
+    #[tokio::test]
+    async fn serve_ndjson_preserves_partial_line_across_cancelled_call_peer() {
+        let (mut host_tx, server_rx) = tokio::io::duplex(1024);
+        let (server_tx, host_rx) = tokio::io::duplex(1024);
+        let mut host_lines = BufReader::new(host_rx);
+
+        let server = tokio::spawn(serve_ndjson(
+            server_rx,
+            server_tx,
+            async |lines, writer, req| {
+                let id = req.id.expect("request should have id");
+                match req.method.as_str() {
+                    "call_with_timeout" => {
+                        let timed_out = tokio::time::timeout(
+                            Duration::from_millis(30),
+                            call_peer::<_, _, _, Value>(
+                                lines,
+                                writer,
+                                "cb-1",
+                                "host/complete",
+                                &json!({}),
+                            ),
+                        )
+                        .await
+                        .is_err();
+                        DispatchAction::Reply(Response::ok(id, json!({ "timed_out": timed_out })))
+                    }
+                    "ping" => DispatchAction::Reply(Response::ok(id, json!({ "pong": true }))),
+                    "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
+                    other => {
+                        DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other)))
+                    }
+                }
+            },
+        ));
+
+        write_message(
+            &mut host_tx,
+            &Request::new(1, "call_with_timeout", json!({})),
+        )
+        .await
+        .expect("write call_with_timeout");
+
+        let cb_line = read_line(&mut host_lines)
+            .await
+            .expect("read callback")
+            .expect("callback line");
+        let cb_req: Request = serde_json::from_str(&cb_line).expect("parse callback request");
+        assert_eq!(cb_req.id, Some(json!("cb-1")));
+        assert_eq!(cb_req.method, "host/complete");
+
+        // Write only the first half of the late response before call_peer times out.
+        host_tx
+            .write_all(br#"{"jsonrpc":"2.0","id":"cb-1","#)
+            .await
+            .expect("write partial late response");
+        host_tx.flush().await.expect("flush partial late response");
+
+        let first_resp = read_response(&mut host_lines).await;
+        assert_eq!(first_resp.id, json!(1));
+        assert_eq!(first_resp.result, Some(json!({ "timed_out": true })));
+
+        // Deliver the rest of the late response followed by a normal request.
+        host_tx
+            .write_all(b"\"result\":{\"ok\":true}}\n")
+            .await
+            .expect("write rest of late response");
+        write_message(&mut host_tx, &Request::new(2, "ping", json!({})))
+            .await
+            .expect("write ping");
+
+        // The completed late response must be silently skipped without emitting -32700.
+        let ping_resp = read_response(&mut host_lines).await;
+        assert_eq!(ping_resp.id, json!(2));
+        assert_eq!(ping_resp.result, Some(json!({ "pong": true })));
+
+        write_message(&mut host_tx, &Request::new(3, "shutdown", json!({})))
+            .await
+            .expect("write shutdown");
+        let shutdown_resp = read_response(&mut host_lines).await;
+        assert_eq!(shutdown_resp.id, json!(3));
+
+        server.await.expect("join server").expect("server ok");
+    }
+
     async fn read_response<R: tokio::io::AsyncBufRead + Unpin>(reader: &mut R) -> Response {
         let line = read_line(reader).await.expect("read").expect("line");
         serde_json::from_str(&line).expect("parse response")
@@ -476,6 +572,13 @@ mod tests {
             .expect("write invalid json");
         let parse_err = read_response(&mut client_lines).await;
         assert_eq!(parse_err.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
+
+        write_message(
+            &mut client_write,
+            &Response::ok("stray-cb", json!({ "ignored": true })),
+        )
+        .await
+        .expect("write stray response");
 
         write_message(
             &mut client_write,
