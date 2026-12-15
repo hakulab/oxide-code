@@ -733,7 +733,8 @@ fn render_resume_footer(
 
     if let Some((_, draft)) = &view.state.renaming {
         let prefix = "Rename: ";
-        let draft_text = format!("{draft}_");
+        let cursor = draft.floor_char_boundary(view.state.rename_cursor.min(draft.len()));
+        let draft_text = format!("{}_{}", &draft[..cursor], &draft[cursor..]);
         let sep = hint_separator(ascii);
         let suffix = format!("  (Enter save{sep}Esc cancel)");
         let full_w = prefix.width() + draft_text.width() + suffix.width();

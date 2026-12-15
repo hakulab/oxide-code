@@ -41,7 +41,7 @@ impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
     ///
     /// When composing an inline follow-up message in `TaskPreview`, pasted text is flattened onto
-    /// one line and appended to the draft. Paste events are ignored in other fullscreen modes,
+    /// one line and inserted at the cursor. Paste events are ignored in other fullscreen modes,
     /// inline overlays, and while the background task strip is focused.
     pub fn handle_paste(&mut self, text: String) {
         self.handle_paste_with_remote(text, is_remote_session());
@@ -56,7 +56,9 @@ impl App {
                     && let Some(draft) = state.message_draft.as_mut()
                 {
                     let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
-                    draft.push_str(&flattened);
+                    let cursor = draft.floor_char_boundary(state.message_cursor.min(draft.len()));
+                    draft.insert_str(cursor, &flattened);
+                    state.message_cursor = cursor + flattened.len();
                 }
                 return;
             }
@@ -229,6 +231,7 @@ impl App {
                     Some(FullscreenMode::TaskPreview(state)) => {
                         if state.message_draft.is_some() {
                             state.message_draft = None;
+                            state.message_cursor = 0;
                         } else {
                             self.close_task_preview();
                         }

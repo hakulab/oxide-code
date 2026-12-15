@@ -93,6 +93,7 @@ impl ResumeState {
         Self {
             sessions,
             query: String::new(),
+            query_cursor: 0,
             selected: 0,
             all_projects: cwd.is_none(),
             show_preview: false,
@@ -104,6 +105,7 @@ impl ResumeState {
             list_page_size: Cell::new(DEFAULT_RESUME_PAGE_SIZE),
             confirm_delete: None,
             renaming: None,
+            rename_cursor: 0,
             notice: None,
         }
     }
@@ -479,6 +481,7 @@ impl ResumeState {
                     ResumeOutcome::Close
                 } else {
                     self.query.clear();
+                    self.query_cursor = 0;
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
                     ResumeOutcome::Continue
@@ -486,8 +489,10 @@ impl ResumeState {
             }
 
             _ => {
-                let mut cursor = self.query.len();
-                if handle_text_cursor_key(&mut self.query, &mut cursor, key) {
+                self.query_cursor = self
+                    .query
+                    .floor_char_boundary(self.query_cursor.min(self.query.len()));
+                if handle_text_cursor_key(&mut self.query, &mut self.query_cursor, key) {
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
                 }
@@ -680,6 +685,7 @@ impl ResumeState {
             .map(|session| (session.id.clone(), session.title.clone()))
         {
             self.notice = None;
+            self.rename_cursor = title.len();
             self.renaming = Some((id, title));
         }
     }
@@ -860,12 +866,14 @@ impl ResumeState {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, KeyModifiers::NONE) => {
                 self.renaming = None;
+                self.rename_cursor = 0;
             }
 
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 let Some((id, draft)) = self.renaming.take() else {
                     return;
                 };
+                self.rename_cursor = 0;
                 let title = draft.trim().to_owned();
                 if title.is_empty() {
                     return;
@@ -892,8 +900,9 @@ impl ResumeState {
 
             _ => {
                 if let Some((_, draft)) = self.renaming.as_mut() {
-                    let mut cursor = draft.len();
-                    _ = handle_text_cursor_key(draft, &mut cursor, key);
+                    self.rename_cursor =
+                        draft.floor_char_boundary(self.rename_cursor.min(draft.len()));
+                    _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
                 }
             }
         }

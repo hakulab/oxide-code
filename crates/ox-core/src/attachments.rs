@@ -544,19 +544,29 @@ fn attachment_size_bytes(source: &AttachmentSource) -> usize {
     }
 }
 
-fn decoded_base64_len(data: &str) -> usize {
+/// Returns the decoded byte length of a base64 string, ignoring ASCII whitespace and handling
+/// inputs with or without `=` padding.
+#[must_use]
+pub fn decoded_base64_len(data: &str) -> usize {
     let trimmed = data.trim();
     if trimmed.is_empty() {
         return 0;
     }
-    let padding = trimmed.bytes().rev().take(2).filter(|&b| b == b'=').count();
-    let payload_len = trimmed.len().saturating_sub(padding);
-    (payload_len / 4) * 3
-        + match payload_len % 4 {
-            2 => 1,
-            3 => 2,
-            _ => 0,
-        }
+    let non_ws = trimmed.bytes().filter(|b| !b.is_ascii_whitespace()).count();
+    let padding = trimmed
+        .bytes()
+        .rev()
+        .filter(|b| !b.is_ascii_whitespace())
+        .take_while(|&b| b == b'=')
+        .count()
+        .min(2);
+    let full_quads = non_ws / 4;
+    let tail_bytes = match non_ws % 4 {
+        2 => 1,
+        3 => 2,
+        _ => 0,
+    };
+    (full_quads * 3 + tail_bytes).saturating_sub(padding)
 }
 
 #[cfg(test)]

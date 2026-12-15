@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ox_core::attachments::load_attachment_from_path;
+use ox_core::attachments::{decoded_base64_len, load_attachment_from_path};
 use ox_core::message::{AttachmentSource, ContentBlock};
 use serde::Deserialize;
 
@@ -136,28 +136,6 @@ fn validate_inline_base64_size(data: &str, max_bytes: usize) -> Result<(), Strin
     Ok(())
 }
 
-fn decoded_base64_len(data: &str) -> usize {
-    let trimmed = data.trim();
-    if trimmed.is_empty() {
-        return 0;
-    }
-    let non_ws = trimmed.bytes().filter(|b| !b.is_ascii_whitespace()).count();
-    let padding = trimmed
-        .bytes()
-        .rev()
-        .filter(|b| !b.is_ascii_whitespace())
-        .take_while(|&b| b == b'=')
-        .count()
-        .min(2);
-    let full_quads = non_ws / 4;
-    let tail_bytes = match non_ws % 4 {
-        2 => 1,
-        3 => 2,
-        _ => 0,
-    };
-    (full_quads * 3 + tail_bytes).saturating_sub(padding)
-}
-
 fn filename_from_uri(uri: &str) -> Option<String> {
     let trimmed = uri.trim_end_matches('/');
     let segment = trimmed.split('/').next_back()?;
@@ -219,30 +197,7 @@ mod tests {
     use serde_json::json;
     use tempfile::TempDir;
 
-    use super::{PromptBlock, PromptInput, decoded_base64_len, filename_from_uri, parse_file_uri};
-
-    #[test]
-    fn decoded_base64_len_handles_empty_padding_no_padding_and_whitespace() {
-        let cases = [
-            ("empty", "", 0),
-            ("whitespace only", "  \n\t\r\n ", 0),
-            ("double padding", "YQ==", 1),
-            ("single padding", "YWI=", 2),
-            ("full quad", "aW1n", 3),
-            ("hello", "aGVsbG8=", 5),
-            ("no padding 1 byte", "YQ", 1),
-            ("no padding 2 bytes", "YWI", 2),
-            ("multiline whitespace", " aGVs\r\n bG8= \n", 5),
-        ];
-
-        for (label, input, expected) in cases {
-            assert_eq!(
-                decoded_base64_len(input),
-                expected,
-                "decoded_base64_len case: {label}"
-            );
-        }
-    }
+    use super::{PromptBlock, PromptInput, filename_from_uri, parse_file_uri};
 
     #[test]
     fn inline_base64_blocks_enforce_attachment_max_bytes() {

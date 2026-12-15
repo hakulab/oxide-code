@@ -246,7 +246,15 @@ fn render_footer(
 
     if let Some(draft) = &view.state.message_draft {
         let recipient = record.map_or("agent", |r| r.name.as_str());
-        render_message_draft_footer(view, recipient, draft, ascii, frame, area);
+        render_message_draft_footer(
+            view,
+            recipient,
+            draft,
+            view.state.message_cursor,
+            ascii,
+            frame,
+            area,
+        );
         return;
     }
 
@@ -329,13 +337,15 @@ fn render_message_draft_footer(
     view: TaskPreviewRenderCtx<'_>,
     recipient: &str,
     draft: &str,
+    cursor: usize,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
     let width = usize::from(area.width);
     let prefix = format!("Message {recipient}: ");
-    let draft_text = format!("{draft}_");
+    let cursor = draft.floor_char_boundary(cursor.min(draft.len()));
+    let draft_text = format!("{}_{}", &draft[..cursor], &draft[cursor..]);
     let sep = hint_separator(ascii);
     let suffix = format!("  (Enter send{sep}Esc cancel)");
     let full_w = prefix.width() + draft_text.width() + suffix.width();

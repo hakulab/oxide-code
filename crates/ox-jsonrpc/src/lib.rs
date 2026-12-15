@@ -457,7 +457,10 @@ where
     }
 }
 
-pub(crate) fn is_response_frame(line: &str) -> bool {
+/// Returns `true` when `line` parses as a JSON-RPC 2.0 response frame (no `method` field, with
+/// `result` or `error`).
+#[must_use]
+pub fn is_response_frame(line: &str) -> bool {
     serde_json::from_str::<Value>(line).is_ok_and(|val| {
         val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
     })

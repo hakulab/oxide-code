@@ -1154,6 +1154,40 @@ async fn cancel_drains_session_end_hook_and_closed_stdout_exits_cleanly() -> Res
 }
 
 #[tokio::test]
+async fn stray_response_frames_outside_prompt_are_ignored_without_parse_error() -> Result<()> {
+    let dir = TempDir::new()?;
+    let wire = Arc::new(ScriptedWire::from_turns([]));
+    let mut harness = TestHarness::spawn_with_wire(wire, dir.path().to_path_buf());
+
+    harness
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": "ox-perm-1",
+            "result": { "outcome": { "outcome": "selected", "optionId": "allow_once" } },
+        }))
+        .await?;
+    harness
+        .send(&json!({
+            "jsonrpc": "2.0",
+            "id": "ox-perm-2",
+            "error": { "code": -32800, "message": "cancelled" },
+        }))
+        .await?;
+
+    harness.send_rpc(1, "initialize", None).await?;
+    let init = harness.read().await?;
+    assert_eq!(init["id"], 1);
+    assert_eq!(init["result"]["protocolVersion"], 1);
+
+    harness.send_rpc(2, "shutdown", None).await?;
+    let shutdown = harness.read().await?;
+    assert_eq!(shutdown["id"], 2);
+    assert_eq!(shutdown["result"], json!({}));
+
+    harness.finish().await
+}
+
+#[tokio::test]
 async fn compaction_updates_adapt_to_client_capabilities() -> Result<()> {
     let fallback_updates = run_compaction_case(false).await?;
     assert!(

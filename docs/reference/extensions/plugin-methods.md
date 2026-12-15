@@ -16,6 +16,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`prompt/sections`](#promptsections)       | Return dynamic system prompt sections for `cwd`                           |
 | [`attachment/convert`](#attachmentconvert) | Convert an unsupported attachment into wire-neutral `ContentBlock` items  |
 | [`compaction/compact`](#compactioncompact) | Summarize older messages during automatic or manual compaction            |
+| [`task/cancel`](#taskcancel)               | Request cancellation of an active plugin-managed background task          |
 
 ## `tool/call`
 

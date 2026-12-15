@@ -15,13 +15,13 @@ use ox_core::hooks::PermissionDecision;
 use ox_core::message::{Message, Role};
 use ox_core::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, Notification as RpcNotification, Request as RpcRequest,
+    CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
     Response as RpcResponse, RpcError,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc;
 
 use crate::permissions::{
@@ -47,8 +47,7 @@ where
     Fut: Future<Output = Result<AcpSession>>,
 {
     let mut server = Server {
-        reader: BufReader::new(reader),
-        line_buf: Vec::new(),
+        reader: LineReader::new(reader),
         writer,
         output_closed: false,
         attachment_max_bytes,
@@ -79,8 +78,7 @@ enum WriteStatus {
 }
 
 struct Server<R, W, F> {
-    reader: BufReader<R>,
-    line_buf: Vec<u8>,
+    reader: LineReader<R>,
     writer: W,
     output_closed: bool,
     attachment_max_bytes: usize,
@@ -99,8 +97,7 @@ where
 {
     async fn run(&mut self) -> Result<()> {
         while !self.output_closed
-            && let Some(line) =
-                ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf).await?
+            && let Some(line) = self.reader.read_line().await?
         {
             if self.handle_line(&line).await? {
                 break;
@@ -110,6 +107,11 @@ where
     }
 
     async fn handle_line(&mut self, line: &str) -> Result<bool> {
+        if ox_jsonrpc::is_response_frame(line) {
+            tracing::debug!("ignoring stray JSON-RPC response frame outside active prompt");
+            return Ok(self.output_closed);
+        }
+
         let Some(req) = self.parse_request(line).await? else {
             return Ok(self.output_closed);
         };
@@ -484,7 +486,7 @@ where
                     }
                 }
 
-                line = ox_jsonrpc::read_line_into(&mut self.reader, &mut self.line_buf) => {
+                line = self.reader.read_line() => {
                     let Some(line) = line? else {
                         break LoopControl::Eof;
                     };
