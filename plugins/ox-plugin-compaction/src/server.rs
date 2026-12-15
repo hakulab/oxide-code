@@ -103,18 +103,19 @@ where
         RpcError::invalid_params(format!("invalid compaction/compact params: {err}"))
     })?;
 
-    if compact.messages.is_empty()
-        && compact
-            .previous_summary
-            .as_deref()
-            .is_none_or(|s| s.trim().is_empty())
-    {
+    let previous_summary = compact
+        .previous_summary
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    if compact.messages.is_empty() && previous_summary.is_none() {
         return Err(RpcError::invalid_params(
             "compaction/compact requires at least one message or a non-empty previous_summary",
         ));
     }
 
-    let is_incremental = compact.previous_summary.is_some();
+    let is_incremental = previous_summary.is_some();
     let trusted = compact.trusted == Some(true);
     let model = (!compact.model.is_empty()).then_some(compact.model.as_str());
     let system = resolve_compaction_prompt(
@@ -128,7 +129,7 @@ where
     )?;
     let prompt = format_transcript(
         &compact.messages,
-        compact.previous_summary.as_deref(),
+        previous_summary,
         compact.focus.as_deref(),
         compact.hook_guidance.as_deref(),
     );
@@ -161,7 +162,7 @@ where
         );
     }
 
-    let files = extract_files(&compact.messages, compact.previous_summary.as_deref());
+    let files = extract_files(&compact.messages, previous_summary);
     let summary = wrap_summary(
         &body,
         &files,

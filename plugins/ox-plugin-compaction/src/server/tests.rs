@@ -92,7 +92,10 @@ async fn serve_handles_initial_incremental_and_empty_compaction() {
             name: "empty_reply",
             max_tokens: None,
             req_id: 5,
-            params: sample_compaction_params(vec![Message::user("Compact this")], "manual"),
+            params: CompactionRpcParams {
+                previous_summary: Some("   \n\t ".to_owned()),
+                ..sample_compaction_params(vec![Message::user("Compact this")], "manual")
+            },
             sys_needle: "compacting an ongoing coding agent conversation",
             prompt_needles: &["Compact this"],
             model_reply: "   \n  ",

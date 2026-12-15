@@ -131,15 +131,21 @@ pub(crate) fn format_transcript(
 }
 
 pub(crate) fn sanitize_model_summary(raw: &str) -> String {
-    let mut text = raw.trim();
-    while let Some(inner) = text
-        .strip_prefix(SUMMARY_OPEN_TAG)
-        .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
-    {
-        text = inner.trim();
+    let mut cleaned = strip_echoed_metadata_blocks(raw);
+    loop {
+        let trimmed = cleaned.trim();
+        let Some(inner) = trimmed
+            .strip_prefix(SUMMARY_OPEN_TAG)
+            .and_then(|rest| rest.strip_suffix(SUMMARY_CLOSE_TAG))
+        else {
+            return trimmed.to_owned();
+        };
+        cleaned = strip_echoed_metadata_blocks(inner);
     }
+}
 
-    let mut cleaned = text.to_owned();
+fn strip_echoed_metadata_blocks(text: &str) -> String {
+    let mut cleaned = text.trim().to_owned();
     for (open, close) in [
         ("<modified-files>", "</modified-files>"),
         ("<read-files>", "</read-files>"),
@@ -595,6 +601,21 @@ mod tests {
         let cleaned_empty = sanitize_model_summary(wrapper_only);
 
         assert_eq!(cleaned_empty, "");
+
+        let trailing_metadata = indoc! {"
+            <compaction-summary>
+            ## Goal
+            Ship compaction.
+            </compaction-summary>
+
+            <modified-files>
+            src/echoed.rs
+            </modified-files>"
+        };
+
+        let cleaned_trailing = sanitize_model_summary(trailing_metadata);
+
+        assert_eq!(cleaned_trailing, "## Goal\nShip compaction.");
     }
 
     #[test]
