@@ -323,17 +323,13 @@ async fn send_post_json<B>(
     config: &ProviderConfig,
     url: &str,
     body: &B,
-    headers: &[(HeaderName, HeaderValue)],
+    headers: &HeaderMap,
 ) -> Result<reqwest::Response, ClientError>
 where
     B: Serialize + Sync,
 {
     send_with_retry(config, || {
-        let mut request = http.post(url).json(body);
-        for (name, value) in headers {
-            request = request.header(name, value.clone());
-        }
-        request
+        http.post(url).json(body).headers(headers.clone())
     })
     .await
 }
