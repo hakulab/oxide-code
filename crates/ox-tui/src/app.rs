@@ -63,9 +63,7 @@ pub use self::types::{
 use crate::hints::{ActiveHint, HintEngine};
 use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
-use crate::input::overlay::{
-    Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice,
-};
+use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::trigger::ActiveTrigger;
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
@@ -1268,11 +1266,12 @@ impl App {
         }
     }
 
-    pub(super) fn resolve_active_permission_choice(&mut self, choice: PermissionChoice) {
+    pub(super) fn resolve_active_permission(&mut self, allowed: bool) {
         if let Some((_, active)) = self.active_permission.take() {
-            let decision = match choice {
-                PermissionChoice::Allow => PermissionDecision::Allow,
-                PermissionChoice::Deny => PermissionDecision::Deny,
+            let decision = if allowed {
+                PermissionDecision::Allow
+            } else {
+                PermissionDecision::Deny
             };
             active.respond(decision);
         }

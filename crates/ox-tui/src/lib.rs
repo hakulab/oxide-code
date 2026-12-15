@@ -35,7 +35,7 @@ pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,
     KeymapError, parse_keybindings_table,
 };
-pub use input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget, PermissionChoice};
+pub use input::overlay::{FilterableList, Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 pub use input::trigger::{
     ActiveTrigger, TriggerCandidate, TriggerContext, TriggerRouter, TriggerScope, TriggerSource,
     expand_inline_skills,

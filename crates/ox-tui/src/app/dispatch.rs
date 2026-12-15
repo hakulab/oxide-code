@@ -14,7 +14,7 @@ use super::{
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, PluginCmd, SideChatCmd};
 use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
-use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget, PermissionChoice};
+use crate::input::overlay::{Overlay, OverlayOutcome, PaletteTarget};
 use crate::input::paste::{
     PasteResult, parse_missing_local_media_paths, parse_pasted_data_uri, parse_pasted_file_paths,
 };
@@ -384,11 +384,8 @@ impl App {
                     })
             }
             (OverlayKind::PermissionConfirm, outcome) => {
-                let choice = match outcome {
-                    OverlayOutcome::Permission(choice) => *choice,
-                    _ => PermissionChoice::Deny,
-                };
-                self.resolve_active_permission_choice(choice);
+                let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
+                self.resolve_active_permission(allowed);
                 None
             }
             _ => None,

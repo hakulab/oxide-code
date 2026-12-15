@@ -10,7 +10,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 use unicode_width::UnicodeWidthStr;
 
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
-use crate::input::overlay::{Overlay, PaletteEntry, PermissionChoice};
+use crate::input::overlay::{Overlay, PaletteEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
@@ -42,22 +42,20 @@ pub(super) fn overlay_height(
     match overlay {
         Overlay::Select { .. } => searchable_list_height(overlay.filtered_items().len()),
 
-        Overlay::Confirm { message, .. } => {
+        Overlay::Confirm {
+            message,
+            confirm_label,
+            cancel_label,
+            ..
+        } => {
             let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
             let message_rows =
                 u16::try_from(confirm_message_lines(message, content_width, ctx, ascii).len())
                     .unwrap_or(u16::MAX);
-            // Borders (2) + message lines + blank separator (1) + buttons (1)
-            message_rows.saturating_add(4)
-        }
-
-        Overlay::Permission { message, .. } => {
-            let content_width = ctx.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-            let message_rows =
-                u16::try_from(confirm_message_lines(message, content_width, ctx, ascii).len())
-                    .unwrap_or(u16::MAX);
-            let button_rows =
-                u16::try_from(permission_button_rows(content_width).len()).unwrap_or(1);
+            let button_rows = u16::try_from(
+                confirm_button_rows(confirm_label, cancel_label, content_width).len(),
+            )
+            .unwrap_or(1);
             // Borders (2) + message lines + blank separator (1) + button rows
             message_rows.saturating_add(3).saturating_add(button_rows)
         }
@@ -107,77 +105,47 @@ pub(super) fn render_overlay(
 ) {
     hits.push(area, HitTarget::OverlaySurface);
     match overlay {
-        Overlay::Select {
-            title,
-            selected,
-            filter,
-            ..
-        } => {
+        Overlay::Select { title, list } => {
             let items = overlay.filtered_items();
-            let view = SelectView {
+            let view = ListView {
                 title,
-                selected: *selected,
-                filter,
+                query: &list.query,
+                selected: list.selected,
                 items: &items,
             };
-            render_select_overlay(
-                view,
-                ctx,
-                chrome.search_icon,
-                chrome.ascii,
-                frame,
-                area,
-                hits,
-            );
+            render_select_overlay(view, ctx, chrome, frame, area, hits);
         }
 
         Overlay::Confirm {
             title,
             message,
             selected,
+            confirm_label,
+            cancel_label,
         } => {
             let view = ConfirmView {
                 title,
                 message,
                 selected: *selected,
+                confirm_label,
+                cancel_label,
             };
             render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
-        }
-
-        Overlay::Permission {
-            title,
-            message,
-            selected,
-        } => {
-            let view = PermissionView {
-                title,
-                message,
-                selected: *selected,
-            };
-            render_permission_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
         Overlay::Input { title, value, .. } => {
             render_input_overlay(title, value, ctx, chrome.ascii, frame, area);
         }
 
-        Overlay::Palette {
-            title,
-            selected,
-            query,
-            ..
-        } => {
+        Overlay::Palette { title, list } => {
             let entries = overlay.filtered_palette_entries();
-            let view = PaletteView::new(title, *selected, query, &entries);
-            render_palette_overlay(
-                view,
-                ctx,
-                chrome.search_icon,
-                chrome.ascii,
-                frame,
-                area,
-                hits,
-            );
+            let view = ListView {
+                title,
+                query: &list.query,
+                selected: list.selected,
+                items: &entries,
+            };
+            render_palette_overlay(view, ctx, chrome, frame, area, hits);
         }
 
         Overlay::Info {
@@ -199,18 +167,17 @@ pub(super) fn render_overlay(
 }
 
 #[derive(Clone, Copy)]
-struct SelectView<'a> {
+struct ListView<'a, T> {
     title: &'a str,
+    query: &'a str,
     selected: usize,
-    filter: &'a str,
-    items: &'a [&'a str],
+    items: &'a [T],
 }
 
 fn render_select_overlay(
-    view: SelectView<'_>,
+    view: ListView<'_, &str>,
     ctx: RenderCtx<'_>,
-    search_icon: &str,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
@@ -219,18 +186,17 @@ fn render_select_overlay(
         &SearchableListSpec {
             title: view.title,
             hint: "Enter select, Esc cancel",
-            query: view.filter,
+            query: view.query,
             empty_label: "(no matches)",
             selected: view.selected,
             items: view.items,
-            search_icon,
-            ascii,
+            search_icon: chrome.search_icon,
+            ascii: chrome.ascii,
         },
         ctx,
         frame,
         area,
         hits,
-        HitTarget::SelectRow,
         |visible, local_selected, inner_width, gutter_width| {
             visible
                 .iter()
@@ -247,10 +213,10 @@ fn render_select_overlay(
                     let row_text = if inner_width > prefix_w {
                         format!(
                             "{prefix}{}",
-                            truncate_to_width(item, inner_width - prefix_w, ascii)
+                            truncate_to_width(item, inner_width - prefix_w, chrome.ascii)
                         )
                     } else {
-                        truncate_to_width(&prefix, inner_width, ascii)
+                        truncate_to_width(&prefix, inner_width, chrome.ascii)
                     };
                     Line::from(Span::styled(row_text, style))
                 })
@@ -264,90 +230,28 @@ struct ConfirmView<'a> {
     title: &'a str,
     message: &'a str,
     selected: bool,
+    confirm_label: &'a str,
+    cancel_label: &'a str,
 }
 
-fn render_confirm_overlay(
-    view: ConfirmView<'_>,
-    ctx: RenderCtx<'_>,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let block_title = format_overlay_title(
-        view.title,
-        "y/n, Esc cancel",
-        usize::from(area.width.saturating_sub(2)),
-        ascii,
-    );
-    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
-    let inner = block.inner(area);
+const CONFIRM_BUTTON_GAP: &str = "  ";
 
-    let yes_style = if view.selected {
-        ctx.theme.overlay.selected
-    } else {
-        ctx.theme.overlay.item
-    };
-    let no_style = if view.selected {
-        ctx.theme.overlay.item
-    } else {
-        ctx.theme.overlay.selected
-    };
-    let content_width = area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME);
-    let mut lines = confirm_message_lines(view.message, content_width, ctx, ascii);
-    lines.push(Line::default());
-    let button_row_offset = lines.len();
-    let yes_label = " [Yes] ";
-    let gap = "  ";
-    let no_label = " [No] ";
-    lines.push(Line::from(vec![
-        Span::styled(yes_label, yes_style),
-        Span::raw(gap),
-        Span::styled(no_label, no_style),
-    ]));
-
-    let yes_w = yes_label.width();
-    hits.push_row_span(
-        inner,
-        button_row_offset,
-        0,
-        yes_w,
-        HitTarget::ConfirmButton(true),
-    );
-    hits.push_row_span(
-        inner,
-        button_row_offset,
-        yes_w + gap.width(),
-        no_label.width(),
-        HitTarget::ConfirmButton(false),
-    );
-
-    let widget = Paragraph::new(lines).block(block);
-    frame.render_widget(widget, area);
-}
-
-#[derive(Clone, Copy)]
-struct PermissionView<'a> {
-    title: &'a str,
-    message: &'a str,
-    selected: PermissionChoice,
-}
-
-const PERMISSION_BUTTONS: [(PermissionChoice, &str); 2] = [
-    (PermissionChoice::Allow, " [y] Allow "),
-    (PermissionChoice::Deny, " [n] Deny "),
-];
-
-const PERMISSION_BUTTON_GAP: &str = "  ";
-
-fn permission_button_rows(content_width: u16) -> Vec<Vec<(PermissionChoice, &'static str)>> {
+fn confirm_button_rows(
+    confirm_label: &str,
+    cancel_label: &str,
+    content_width: u16,
+) -> Vec<Vec<(bool, String)>> {
+    let buttons = [
+        (true, format!(" {confirm_label} ")),
+        (false, format!(" {cancel_label} ")),
+    ];
     let max_width = usize::from(content_width);
-    let gap_width = PERMISSION_BUTTON_GAP.width();
-    let mut rows: Vec<Vec<(PermissionChoice, &'static str)>> = Vec::new();
-    let mut current_row: Vec<(PermissionChoice, &'static str)> = Vec::new();
+    let gap_width = CONFIRM_BUTTON_GAP.width();
+    let mut rows: Vec<Vec<(bool, String)>> = Vec::new();
+    let mut current_row: Vec<(bool, String)> = Vec::new();
     let mut current_width = 0usize;
 
-    for &(choice, label) in &PERMISSION_BUTTONS {
+    for (choice, label) in buttons {
         let label_width = label.width();
         let added = if current_row.is_empty() {
             label_width
@@ -369,8 +273,8 @@ fn permission_button_rows(content_width: u16) -> Vec<Vec<(PermissionChoice, &'st
     rows
 }
 
-fn render_permission_overlay(
-    view: PermissionView<'_>,
+fn render_confirm_overlay(
+    view: ConfirmView<'_>,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
@@ -390,14 +294,14 @@ fn render_permission_overlay(
     let mut lines = confirm_message_lines(view.message, content_width, ctx, ascii);
     lines.push(Line::default());
 
-    let gap_width = PERMISSION_BUTTON_GAP.width();
-    for row in permission_button_rows(content_width) {
+    let gap_width = CONFIRM_BUTTON_GAP.width();
+    for row in confirm_button_rows(view.confirm_label, view.cancel_label, content_width) {
         let row_offset = lines.len();
         let mut spans = Vec::new();
         let mut col_offset = 0usize;
         for (idx, (choice, label)) in row.into_iter().enumerate() {
             if idx > 0 {
-                spans.push(Span::raw(PERMISSION_BUTTON_GAP));
+                spans.push(Span::raw(CONFIRM_BUTTON_GAP));
                 col_offset += gap_width;
             }
             let style = if view.selected == choice {
@@ -412,7 +316,7 @@ fn render_permission_overlay(
                 row_offset,
                 col_offset,
                 label_width,
-                HitTarget::PermissionChoice(choice),
+                HitTarget::ConfirmButton(choice),
             );
             col_offset += label_width;
         }
@@ -472,55 +376,29 @@ fn render_input_overlay(
     frame.render_widget(widget, area);
 }
 
-#[derive(Clone, Copy)]
-struct PaletteView<'a> {
-    title: &'a str,
-    selected: usize,
-    query: &'a str,
-    entries: &'a [&'a PaletteEntry],
-}
-
-impl<'a> PaletteView<'a> {
-    const fn new(
-        title: &'a str,
-        selected: usize,
-        query: &'a str,
-        entries: &'a [&'a PaletteEntry],
-    ) -> Self {
-        Self {
-            title,
-            selected,
-            query,
-            entries,
-        }
-    }
-}
-
 fn render_palette_overlay(
-    palette: PaletteView<'_>,
+    view: ListView<'_, &PaletteEntry>,
     ctx: RenderCtx<'_>,
-    search_icon: &str,
-    ascii: bool,
+    chrome: OverlayChrome<'_>,
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
 ) {
     render_searchable_list_overlay(
         &SearchableListSpec {
-            title: palette.title,
+            title: view.title,
             hint: "Enter run, Esc cancel",
-            query: palette.query,
+            query: view.query,
             empty_label: "(no matching commands)",
-            selected: palette.selected,
-            items: palette.entries,
-            search_icon,
-            ascii,
+            selected: view.selected,
+            items: view.items,
+            search_icon: chrome.search_icon,
+            ascii: chrome.ascii,
         },
         ctx,
         frame,
         area,
         hits,
-        HitTarget::PaletteRow,
         |visible, local_selected, inner_width, gutter_width| {
             let name_col_width = visible
                 .iter()
@@ -550,7 +428,7 @@ fn render_palette_overlay(
                         inner_width,
                         name_style,
                         detail_style,
-                        ascii,
+                        chrome.ascii,
                     )
                 })
                 .collect()
@@ -742,7 +620,6 @@ fn render_searchable_list_overlay<T>(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-    hit_target: impl Fn(usize) -> HitTarget,
     render_rows: impl FnOnce(&[T], usize, usize, usize) -> Vec<Line<'static>>,
 ) {
     let title = format_overlay_title(
@@ -787,7 +664,7 @@ fn render_searchable_list_overlay<T>(
                 header_rows + offset,
                 0,
                 usize::from(inner.width),
-                hit_target(start + offset),
+                HitTarget::OverlayListRow(start + offset),
             );
         }
     }
@@ -865,7 +742,7 @@ mod tests {
 
     use super::{OverlayChrome, fit_palette_row, overlay_height, render_overlay};
     use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
-    use crate::render::hit_map::HitMap;
+    use crate::render::hit_map::{HitMap, HitTarget};
     use crate::style::theme::{RenderCtx, Theme};
     use crate::test_support::{buffer_text, line_text};
 
@@ -1058,5 +935,73 @@ mod tests {
         assert!(text.contains("(c copy, Esc close)"));
         assert!(!text.contains("scroll"));
         assert!(!text.contains("1-1/1"));
+    }
+
+    #[test]
+    fn confirm_overlay_renders_custom_labels_and_wraps_buttons_when_narrow() {
+        let theme = Theme::default();
+        let wide_ctx = RenderCtx {
+            width: 40,
+            theme: &theme,
+            expanded: false,
+        };
+        let narrow_ctx = RenderCtx {
+            width: 18,
+            theme: &theme,
+            expanded: false,
+        };
+        let chrome = OverlayChrome {
+            search_icon: "?",
+            spinner: "⠋",
+            ascii: false,
+        };
+
+        let permission = Overlay::permission("Permission Required", "Allow `bash`?");
+        let wide_h = overlay_height(&permission, wide_ctx, 20, false);
+        let narrow_h = overlay_height(&permission, narrow_ctx, 20, false);
+        assert_eq!(wide_h, 5);
+        assert!(
+            narrow_h > wide_h,
+            "narrow width should wrap permission buttons onto an extra row"
+        );
+
+        let mut terminal = Terminal::new(TestBackend::new(18, narrow_h)).expect("test terminal");
+        let mut hits = HitMap::default();
+        terminal
+            .draw(|frame| {
+                render_overlay(
+                    &permission,
+                    narrow_ctx,
+                    chrome,
+                    frame,
+                    Rect::new(0, 0, 18, narrow_h),
+                    &mut hits,
+                );
+            })
+            .expect("draw wrapped permission overlay");
+        let text = buffer_text(terminal.backend().buffer());
+        assert!(text.contains("[y] Allow"));
+        assert!(text.contains("[n] Deny"));
+
+        let allow_row = text
+            .lines()
+            .position(|line| line.contains("[y] Allow"))
+            .expect("allow button row");
+        let deny_row = text
+            .lines()
+            .position(|line| line.contains("[n] Deny"))
+            .expect("deny button row");
+        assert_ne!(
+            allow_row, deny_row,
+            "buttons should render on separate rows"
+        );
+        assert_eq!(
+            hits.hit_test(3, u16::try_from(allow_row).expect("row fits in u16"),),
+            Some(HitTarget::ConfirmButton(true))
+        );
+        assert_eq!(
+            hits.hit_test(3, u16::try_from(deny_row).expect("row fits in u16"),),
+            Some(HitTarget::ConfirmButton(false))
+        );
     }
 }

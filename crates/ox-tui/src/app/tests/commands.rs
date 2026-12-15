@@ -280,15 +280,15 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Select { title, items, .. })
+        Some(Overlay::Select { title, list })
             if title == "Copy code block"
-                && items.len() == 2
-                && items[0].contains("[rust]")
-                && items[0].contains("fn one() {}")
-                && items[0].contains("(1 line)")
-                && items[1].contains("[python]")
-                && items[1].contains("print(2)")
-                && items[1].contains("(2 lines)")
+                && list.items.len() == 2
+                && list.items[0].contains("[rust]")
+                && list.items[0].contains("fn one() {}")
+                && list.items[0].contains("(1 line)")
+                && list.items[1].contains("[python]")
+                && list.items[1].contains("print(2)")
+                && list.items[1].contains("(2 lines)")
     ));
 
     // Move selection to second block and confirm.

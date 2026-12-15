@@ -392,9 +392,7 @@ impl App {
                             let step = self.tui_config.input.mouse.scroll_lines;
                             active.overlay.scroll_info(step, up);
                         }
-                        Overlay::Confirm { .. }
-                        | Overlay::Permission { .. }
-                        | Overlay::Input { .. } => {}
+                        Overlay::Confirm { .. } | Overlay::Input { .. } => {}
                     }
                 }
                 None
@@ -419,13 +417,9 @@ impl App {
                         Some(HitTarget::ConfirmButton(choice)),
                     ) => overlay.confirm_choice(choice),
                     (
-                        Some(overlay @ Overlay::Permission { .. }),
-                        Some(HitTarget::PermissionChoice(choice)),
-                    ) => overlay.permission_choice(choice),
-                    (Some(overlay @ Overlay::Select { .. }), Some(HitTarget::SelectRow(idx)))
-                    | (Some(overlay @ Overlay::Palette { .. }), Some(HitTarget::PaletteRow(idx))) => {
-                        overlay.select_filtered_row(idx)
-                    }
+                        Some(overlay @ (Overlay::Select { .. } | Overlay::Palette { .. })),
+                        Some(HitTarget::OverlayListRow(idx)),
+                    ) => overlay.select_filtered_row(idx),
                     _ if inside_surface => return None,
                     _ => Some(OverlayOutcome::Dismissed),
                 };

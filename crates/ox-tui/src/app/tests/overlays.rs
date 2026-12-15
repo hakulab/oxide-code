@@ -122,10 +122,11 @@ fn unbound_keybinding_ignores_former_default_and_shows_no_palette_shortcut() {
     assert!(!app.expanded());
 
     app.open_palette();
-    let Some(Overlay::Palette { entries, .. }) = app.overlay() else {
+    let Some(Overlay::Palette { list, .. }) = app.overlay() else {
         panic!("expected palette overlay");
     };
-    let entry = entries
+    let entry = list
+        .items
         .iter()
         .find(|entry| {
             entry.target == crate::input::overlay::PaletteTarget::KeyAction(CommandId::ToggleExpand)
