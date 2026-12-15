@@ -74,7 +74,8 @@ impl AcpSessionFactory {
             None => self.ws.workdir.clone(),
         };
         let trust_decision = resolve_workspace_trust(&workdir, self.trust_flag, false);
-        let project_root = (trust_decision == TrustDecision::Allowed).then_some(workdir.as_path());
+        let is_trusted = trust_decision == TrustDecision::Allowed;
+        let project_root = is_trusted.then_some(workdir.as_path());
         let skills = discover_skills(
             &workdir,
             trust_decision,
@@ -107,7 +108,7 @@ impl AcpSessionFactory {
                 wire_model: &self.ws.runtime.model.wire_model,
                 max_turns: agent_cfg.max_turns,
                 max_stop_blocks: agent_cfg.max_stop_blocks,
-                trusted: Some(trust_decision == TrustDecision::Allowed),
+                trusted: Some(is_trusted),
                 hooks: &self.plugins.hook_runner,
                 model_resolver,
                 profiles: Arc::new(profiles),
@@ -117,7 +118,6 @@ impl AcpSessionFactory {
                 team: None,
             },
         );
-        let is_trusted = trust_decision == TrustDecision::Allowed;
         self.plugins.host_callback.set_workdir(workdir.clone());
         self.plugins.host_callback.set_trusted(Some(is_trusted));
         self.plugins.host_callback.set_tools(Arc::clone(&tools));

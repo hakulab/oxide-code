@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_util::StreamExt as _;
 use indoc::formatdoc;
@@ -11,7 +11,11 @@ use super::{FixedPermissionHandler, GatedStreamWire, sh_hook, stub_file_tools_re
 use crate::client::{ResponseEvent, StopReason, Wire};
 use crate::hooks::{HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use crate::message::{ContentBlock, Message, Role};
-use crate::test_support::{AgentTestBuilder, ScriptedWire, events_turn, text_turn, tool_call_turn};
+use crate::plugin::{PluginHookSubscription, ToolDefinition, register_plugin_tools};
+use crate::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, events_turn,
+    test_manifest, text_turn, tool_call_turn,
+};
 use crate::tools::{ToolContext, ToolRegistry};
 
 #[tokio::test]
@@ -771,11 +775,6 @@ async fn pre_tool_use_block_emits_tool_call_start_and_error_without_permission_o
 
 #[tokio::test]
 async fn agent_workspace_trust_propagates_to_plugin_tools_and_hooks() {
-    use std::sync::Mutex;
-
-    use crate::plugin::{PluginHookSubscription, ToolDefinition, register_plugin_tools};
-    use crate::test_support::{ScriptedPlugin, ScriptedReply, TEST_MODEL, test_manifest};
-
     for trusted in [None, Some(false), Some(true)] {
         let dir = tempdir().expect("tempdir");
         let seen_tools = Arc::new(Mutex::new(Vec::new()));

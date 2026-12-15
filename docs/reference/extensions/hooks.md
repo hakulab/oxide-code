@@ -98,7 +98,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 }
 ```
 
-Event-specific optional fields are omitted when absent:
+Optional and event-specific fields are omitted when absent:
 
 - **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted).
 - **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.

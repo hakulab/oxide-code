@@ -514,6 +514,7 @@ impl AgentSpawner {
         options: RunOptions,
     ) -> Result<SpawnResult, SpawnError> {
         let subagent_cwd = spec.cwd.clone();
+        let effective_trust = spec.trusted.or(self.trusted);
         let lifecycle = spec.lifecycle;
         let fire_hooks = spec.fire_hooks;
         let prefix_len = match &spec.context {
@@ -591,7 +592,7 @@ impl AgentSpawner {
                 .ok()
                 .map(|result| result.text.clone())
                 .filter(|text| !text.is_empty());
-            self.run_subagent_stop_hook(&subagent_cwd, last_assistant_message)
+            self.run_subagent_stop_hook(&subagent_cwd, effective_trust, last_assistant_message)
                 .await;
         }
 
@@ -647,9 +648,6 @@ impl AgentSpawner {
 
         let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
-        if let Some(trusted) = effective_trust {
-            agent = agent.with_workspace_trust(trusted);
-        }
         if spec.fire_hooks {
             agent = agent.with_hooks(self.hooks.clone());
         }
@@ -750,6 +748,7 @@ impl AgentSpawner {
     pub(super) async fn run_subagent_stop_hook(
         &self,
         cwd: &Path,
+        trusted: Option<bool>,
         last_assistant_message: Option<String>,
     ) {
         if self.hooks.is_empty() {
@@ -759,7 +758,7 @@ impl AgentSpawner {
             .hooks
             .run(
                 &HookInput::subagent_stop(cwd)
-                    .with_trusted(self.trusted)
+                    .with_trusted(trusted)
                     .with_last_assistant_message(last_assistant_message),
             )
             .await;
