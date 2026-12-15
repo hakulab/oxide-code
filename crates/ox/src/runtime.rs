@@ -163,10 +163,6 @@ pub(crate) struct ProviderLookup<'a> {
     pub(crate) reasoning_effort_arg: Option<ReasoningEffort>,
 }
 
-pub(crate) fn build_wire(provider_cfg: ProviderConfig) -> Result<Arc<dyn Wire>> {
-    Ok(ox_core::client::build_wire(provider_cfg)?)
-}
-
 pub(crate) fn resolve_workdir(cwd: Option<PathBuf>) -> Result<PathBuf> {
     let workdir = match cwd {
         Some(dir) => dir,
@@ -225,12 +221,7 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         .context("config loader task panicked")?
         .with_context(|| format!("failed to read config {}", path.display()))?;
 
-        if !is_dir_fallback
-            || !loaded.sources.is_empty()
-            || !loaded.package_roots.is_empty()
-            || !loaded.themes.is_empty()
-            || !loaded.tui_presets.is_empty()
-        {
+        if !is_empty_dir_fallback(is_dir_fallback, &loaded) {
             return resolve_runtime_from_config(loaded, &path, lookup, &catalog);
         }
     }
@@ -486,6 +477,14 @@ fn apply_provider_overrides(
     }
 }
 
+pub(crate) fn is_empty_dir_fallback(is_dir_fallback: bool, loaded: &LoadedConfig) -> bool {
+    is_dir_fallback
+        && loaded.sources.is_empty()
+        && loaded.package_roots.is_empty()
+        && loaded.themes.is_empty()
+        && loaded.tui_presets.is_empty()
+}
+
 pub(crate) enum ConfigSource {
     File(PathBuf),
     Dir(PathBuf),
@@ -542,13 +541,13 @@ mod tests {
 
     use indoc::{formatdoc, indoc};
     use ox_core::catalog::ModelCatalog;
-    use ox_core::client::ReasoningEffort;
+    use ox_core::client::{ReasoningEffort, build_wire};
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
-        ProviderLookup, ResolvedRuntime, apply_provider_overrides, build_wire, resolve_provider,
+        ProviderLookup, ResolvedRuntime, apply_provider_overrides, resolve_provider,
         resolve_reasoning_effort, resolve_workdir,
     };
 

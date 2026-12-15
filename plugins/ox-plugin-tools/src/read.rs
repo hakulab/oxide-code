@@ -50,7 +50,8 @@ pub(crate) fn spec() -> ToolDefinition {
                     "description": "Optional maximum number of lines to return."
                 }
             },
-            "required": ["path"]
+            "required": ["path"],
+            "additionalProperties": false
         }),
         deferred: false,
         read_only: true,

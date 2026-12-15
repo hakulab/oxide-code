@@ -9,30 +9,14 @@ mod plugin_test;
 mod runtime;
 mod sessions;
 #[cfg(test)]
-pub(crate) mod test_support {
-    use std::path::{Path, PathBuf};
-
-    pub(crate) fn mock_plugin_script() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh")
-    }
-
-    pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
-        let mut command = vec![
-            "sh".to_owned(),
-            mock_plugin_script().to_string_lossy().into_owned(),
-            mode.to_owned(),
-        ];
-        command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
-        command
-    }
-}
+pub(crate) mod test_support;
 mod workspace;
 
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use clap::{Args, Parser, Subcommand};
-use ox_core::client::{ReasoningEffort, Request};
+use ox_core::client::{ReasoningEffort, Request, build_wire};
 use ox_core::message::Message;
 use ox_core::trust::TrustDecision;
 
@@ -41,7 +25,7 @@ use crate::headless::{run_complete, run_headless};
 use crate::interactive::{run_acp, run_chat};
 use crate::mcp::{resolve_socket_path, run_mcp_call, run_mcp_list};
 use crate::plugin_test::{PluginTestArgs, run_plugin_test};
-use crate::runtime::{ProviderLookup, build_wire, resolve_default_config_path, resolve_provider};
+use crate::runtime::{ProviderLookup, resolve_default_config_path, resolve_provider};
 use crate::sessions::{
     SessionMode, open_session_store, run_sessions_delete, run_sessions_list, run_sessions_live,
     run_sessions_show,
@@ -209,7 +193,7 @@ enum Command {
         #[command(flatten)]
         common: PromptArgs,
     },
-    /// Run offline read-only diagnostics and display recent hook execution traces.
+    /// Run offline read-only diagnostics for configuration, plugins, hooks, and storage.
     Doctor(DoctorArgs),
     /// Call and inspect MCP tools over a local Unix socket.
     Mcp {

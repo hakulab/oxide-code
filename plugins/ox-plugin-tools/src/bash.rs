@@ -13,15 +13,15 @@ use ox_sys::process::ProcessGroupChild;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tempfile::TempPath;
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufWriter};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::process::Command;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::display::clamped_text_block;
 use crate::tasks::SpawnTaskRequest;
 use crate::{
-    DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay,
-    ToolError, ToolOutput, sanitize_single_line,
+    BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
+    ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
 };
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -317,10 +317,8 @@ struct SpillResult {
 }
 
 struct SpillWriter {
-    sink: Option<(BufWriter<tokio::fs::File>, TempPath)>,
+    sink: Option<(BoundedLogWriter, TempPath)>,
     max_bytes: usize,
-    written: usize,
-    capped: bool,
     failed: bool,
 }
 
@@ -329,8 +327,6 @@ impl SpillWriter {
         Self {
             sink: None,
             max_bytes,
-            written: 0,
-            capped: false,
             failed: false,
         }
     }
@@ -354,7 +350,7 @@ impl SpillWriter {
             Ok(Ok(tmp)) => {
                 let (std_file, path) = tmp.into_parts();
                 let file = tokio::fs::File::from_std(std_file);
-                self.sink = Some((BufWriter::new(file), path));
+                self.sink = Some((BoundedLogWriter::new(file, self.max_bytes), path));
                 self.write_chunk(first).await;
                 self.write_chunk(second).await;
             }
@@ -365,35 +361,28 @@ impl SpillWriter {
     }
 
     async fn write_chunk(&mut self, data: &[u8]) {
-        if self.failed || self.capped || data.is_empty() {
+        if self.failed || data.is_empty() {
             return;
         }
         let Some((writer, _)) = self.sink.as_mut() else {
             return;
         };
 
-        let remaining = self.max_bytes.saturating_sub(self.written);
-        let to_write = data.len().min(remaining);
-        if to_write > 0 {
-            if writer.write_all(&data[..to_write]).await.is_err() {
-                self.sink = None;
-                self.failed = true;
-                return;
-            }
-            self.written += to_write;
-        }
-        if to_write < data.len() {
-            self.capped = true;
+        _ = writer.write_chunk(data).await;
+        if writer.has_failed() {
+            self.sink = None;
+            self.failed = true;
         }
     }
 
     async fn finish(mut self) -> Option<SpillFile> {
         let (mut writer, path) = self.sink.take()?;
-        writer.flush().await.ok()?;
-        writer.shutdown().await.ok()?;
+        if !writer.finish().await {
+            return None;
+        }
         Some(SpillFile {
             path,
-            capped: self.capped,
+            capped: writer.is_capped(),
         })
     }
 }

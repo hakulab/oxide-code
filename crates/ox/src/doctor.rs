@@ -24,8 +24,9 @@ use serde::Serialize;
 
 use crate::logging;
 use crate::runtime::{
-    ConfigSource, load_model_catalog, project_catalog_path, resolve_config_source,
-    resolve_default_config_path, resolve_workdir, user_catalog_path_from_config,
+    ConfigSource, is_empty_dir_fallback, load_model_catalog, project_catalog_path,
+    resolve_config_source, resolve_default_config_path, resolve_workdir,
+    user_catalog_path_from_config,
 };
 use crate::sessions::resolve_session_db_path;
 use crate::workspace::{collect_skill_roots, resolve_effective_plugins, resolve_workspace_trust};
@@ -149,8 +150,10 @@ async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
         check_config(args.config.clone(), default_config_path.clone());
     checks.push(config_check);
 
-    let catalog_config_path = args.config.as_deref().or(default_config_path.as_deref());
-    checks.push(check_models_catalog(catalog_config_path, project_root));
+    checks.push(check_models_catalog(
+        default_config_path.as_deref(),
+        project_root,
+    ));
 
     checks.push(check_instructions(
         loaded_config.as_ref(),
@@ -273,12 +276,7 @@ fn check_config(
         }
     };
 
-    if is_dir_fallback
-        && loaded.sources.is_empty()
-        && loaded.package_roots.is_empty()
-        && loaded.themes.is_empty()
-        && loaded.tui_presets.is_empty()
-    {
+    if is_empty_dir_fallback(is_dir_fallback, &loaded) {
         return (
             DiagnosticCheck {
                 name: "config".to_owned(),
@@ -958,33 +956,7 @@ mod tests {
         CheckStatus, DoctorArgs, check_hooks, collect_report, redact_proxy_url, run_doctor,
         storage_check_from_inspection,
     };
-    use crate::test_support::mock_plugin_script;
-
-    const DISABLE_OFFICIAL_PLUGINS_TOML: &str = indoc! {r#"
-        [[plugins]]
-        name = "compaction"
-        enabled = false
-
-        [[plugins]]
-        name = "memory"
-        enabled = false
-
-        [[plugins]]
-        name = "stats"
-        enabled = false
-
-        [[plugins]]
-        name = "tools"
-        enabled = false
-
-        [[plugins]]
-        name = "guard"
-        enabled = false
-
-        [[plugins]]
-        name = "mcp"
-        enabled = false
-    "#};
+    use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
     const NOOP_HOOK_SCRIPT: &str = indoc! {"
         #!/bin/sh
@@ -1116,7 +1088,7 @@ mod tests {
         let report = collect_report(&DoctorArgs {
             config: Some(config_path.clone()),
             cwd: Some(workdir.clone()),
-            trust: false,
+            trust: true,
             session_db: Some(session_db.clone()),
             stats_db: Some(stats_db.clone()),
             json: false,
@@ -1144,7 +1116,7 @@ mod tests {
             DoctorArgs {
                 config: Some(config_path),
                 cwd: Some(workdir),
-                trust: false,
+                trust: true,
                 session_db: Some(session_db),
                 stats_db: Some(stats_db),
                 json: false,
@@ -1160,10 +1132,11 @@ mod tests {
     async fn run_doctor_fails_on_broken_plugin_and_malformed_models_catalog() {
         let dir = TempDir::new().expect("tempdir");
         let workdir = dir.path().join("work");
-        std::fs::create_dir_all(&workdir).expect("create workdir");
+        let project_ox = workdir.join(".ox");
+        std::fs::create_dir_all(&project_ox).expect("create workdir .ox");
 
-        std::fs::write(dir.path().join("models.toml"), "not = [valid toml")
-            .expect("write malformed models.toml");
+        std::fs::write(project_ox.join("models.toml"), "not = [valid toml")
+            .expect("write malformed project models.toml");
         let config_path = dir.path().join("config.toml");
         std::fs::write(
             &config_path,
@@ -1192,7 +1165,7 @@ mod tests {
         let report = collect_report(&DoctorArgs {
             config: Some(config_path.clone()),
             cwd: Some(workdir.clone()),
-            trust: false,
+            trust: true,
             session_db: Some(session_db.clone()),
             stats_db: Some(stats_db.clone()),
             json: false,
@@ -1228,7 +1201,7 @@ mod tests {
             DoctorArgs {
                 config: Some(config_path),
                 cwd: Some(workdir),
-                trust: false,
+                trust: true,
                 session_db: Some(session_db),
                 stats_db: Some(stats_db),
                 json: false,

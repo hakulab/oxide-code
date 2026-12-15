@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
 use ox_core::attachments::AttachmentResolver;
-use ox_core::client::Wire;
+use ox_core::client::{Wire, build_wire};
 use ox_core::hooks::HookRunner;
 use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::plugin::{
@@ -37,7 +37,7 @@ pub(crate) use self::plugins::{
 use self::prompt::{SystemPromptInputs, build_system_prompt_and_refresher};
 pub(crate) use self::prompt::{collect_skill_roots, discover_skills};
 use crate::WorkspaceArgs;
-use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_workdir};
+use crate::runtime::{ResolvedRuntime, resolve_provider, resolve_workdir};
 
 pub(crate) struct WorkspacePlugins {
     pub(crate) host_callback: Arc<WorkspaceHostCallback>,
@@ -487,7 +487,7 @@ fn resolve_workspace_trust_in_store(
 
     _ = write!(
         writer,
-        "Trust workspace {} to load project-local AGENTS.md, skills, profiles, MCP configs, and prompt overrides? [y/N] ",
+        "Trust workspace {} to load project-local AGENTS.md, skills, profiles, models, guard, MCP configs, and prompt overrides? [y/N] ",
         workdir.display()
     );
     _ = writer.flush();

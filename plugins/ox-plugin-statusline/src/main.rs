@@ -11,8 +11,20 @@ use ox_plugin_statusline::render::StatuslineEngine;
 use ox_plugin_statusline::server::{DEFAULT_IDLE_TIMEOUT, serve_socket, serve_stdio};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
+const USAGE: &str = "\
+Usage: ox-plugin-statusline [OPTIONS]
+
+Options:
+      --once                    Render one StatusLineInput JSON object from stdin and exit
+      --socket <PATH>           Serve JSON-RPC requests over a Unix domain socket
+      --idle-timeout <SECONDS>  Exit socket server after inactivity (requires --socket)
+  -h, --help                    Print help
+  -V, --version                 Print version
+";
+
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {
+    Help,
     Version,
     Once,
     Socket {
@@ -66,6 +78,8 @@ where
     W: AsyncWrite + Unpin,
 {
     match mode {
+        Mode::Help => write_stdout(&mut stdout, USAGE.as_bytes()).await,
+
         Mode::Version => {
             let line = format!("ox-plugin-statusline {}\n", env!("CARGO_PKG_VERSION"));
             write_stdout(&mut stdout, line.as_bytes()).await
@@ -114,6 +128,7 @@ async fn write_stdout<W: AsyncWrite + Unpin>(stdout: &mut W, bytes: &[u8]) -> Re
 
 fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     let mut iter = args.into_iter();
+    let mut help = false;
     let mut version = false;
     let mut once = false;
     let mut socket: Option<PathBuf> = None;
@@ -122,6 +137,7 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
 
     while let Some(arg) = iter.next() {
         match arg.as_str() {
+            "--help" | "-h" => help = true,
             "--version" | "-V" => version = true,
             "--once" => once = true,
             "--socket" => {
@@ -144,6 +160,9 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
         }
     }
 
+    if help {
+        return Ok(Mode::Help);
+    }
     if version {
         return Ok(Mode::Version);
     }
@@ -204,6 +223,32 @@ mod tests {
 
         fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn execute_help_prints_usage_and_succeeds() {
+        for flag in ["--help", "-h"] {
+            let mut stdout = Vec::new();
+            let mut stderr = Vec::new();
+
+            let code = execute(
+                [flag.to_owned()],
+                tokio::io::empty(),
+                &mut stdout,
+                &mut stderr,
+            )
+            .await;
+
+            assert_eq!(code, ExitCode::SUCCESS, "flag {flag}");
+            let output = String::from_utf8(stdout).expect("utf-8 stdout");
+            assert!(
+                output.contains("Usage: ox-plugin-statusline"),
+                "flag {flag}"
+            );
+            assert!(output.contains("--once"), "flag {flag}");
+            assert!(output.contains("--socket"), "flag {flag}");
+            assert_eq!(String::from_utf8_lossy(&stderr), "", "flag {flag}");
         }
     }
 
@@ -378,6 +423,8 @@ mod tests {
     #[test]
     fn parse_args_handles_all_cli_modes_and_rejects_invalid_inputs() {
         let valid_cases: &[(&[&str], Mode)] = &[
+            (&["--help"], Mode::Help),
+            (&["-h"], Mode::Help),
             (&["--version"], Mode::Version),
             (&["-V"], Mode::Version),
             (&["--once"], Mode::Once),

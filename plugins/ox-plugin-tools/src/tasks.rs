@@ -17,7 +17,7 @@ use ox_protocol::plugin::{
 use ox_sys::process::ProcessGroupChild;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufWriter};
+use tokio::io::{AsyncRead, AsyncReadExt as _};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -25,8 +25,8 @@ use tokio_util::sync::CancellationToken;
 use crate::bash::{DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, signal_name};
 use crate::display::clamped_text_block;
 use crate::{
-    DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay,
-    ToolError, ToolOutput, sanitize_single_line,
+    BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
+    ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
 };
 
 /// Maximum number of concurrently running background bash tasks.
@@ -429,66 +429,6 @@ impl TailRingBuffer {
     }
 }
 
-struct LogFileWriter {
-    writer: Option<BufWriter<tokio::fs::File>>,
-    max_bytes: usize,
-    written: usize,
-    capped: bool,
-    failed: bool,
-}
-
-impl LogFileWriter {
-    fn new(file: tokio::fs::File, max_bytes: usize) -> Self {
-        Self {
-            writer: Some(BufWriter::new(file)),
-            max_bytes,
-            written: 0,
-            capped: false,
-            failed: false,
-        }
-    }
-
-    async fn write_chunk(&mut self, data: &[u8]) -> bool {
-        if self.failed || self.capped || data.is_empty() {
-            return self.capped;
-        }
-        let Some(writer) = self.writer.as_mut() else {
-            return self.capped;
-        };
-
-        let remaining = self.max_bytes.saturating_sub(self.written);
-        let to_write = data.len().min(remaining);
-        if to_write > 0 {
-            if writer.write_all(&data[..to_write]).await.is_err() {
-                self.writer = None;
-                self.failed = true;
-                return self.capped;
-            }
-            self.written += to_write;
-        }
-        if to_write < data.len() {
-            self.capped = true;
-        }
-        self.capped
-    }
-
-    async fn flush(&mut self) {
-        if let Some(writer) = self.writer.as_mut()
-            && writer.flush().await.is_err()
-        {
-            self.writer = None;
-            self.failed = true;
-        }
-    }
-
-    async fn finish(&mut self) {
-        if let Some(mut writer) = self.writer.take() {
-            _ = writer.flush().await;
-            _ = writer.shutdown().await;
-        }
-    }
-}
-
 async fn create_task_log_file(task_id: &str) -> Result<tempfile::NamedTempFile, ToolError> {
     let prefix = format!("ox-{task_id}-");
     let tmp = tokio::task::spawn_blocking(move || {
@@ -535,7 +475,7 @@ async fn run_background_task(run: BackgroundTaskRun) {
 
     let stdout = child.take_stdout().expect("stdout piped");
     let stderr = child.take_stderr().expect("stderr piped");
-    let log_writer = Arc::new(AsyncMutex::new(LogFileWriter::new(
+    let log_writer = Arc::new(AsyncMutex::new(BoundedLogWriter::new(
         log_file,
         MAX_SPILL_BYTES,
     )));
@@ -586,7 +526,7 @@ async fn run_background_task(run: BackgroundTaskRun) {
         }
     };
 
-    log_writer.lock().await.finish().await;
+    _ = log_writer.lock().await.finish().await;
 
     let (final_state, exit_code, summary) = classify_termination(termination);
     {
@@ -627,7 +567,7 @@ async fn read_background_stream<R: AsyncRead + Unpin>(
     stream: TaskOutputStream,
     task_id: String,
     entry: Arc<TaskEntry>,
-    log_writer: Arc<AsyncMutex<LogFileWriter>>,
+    log_writer: Arc<AsyncMutex<BoundedLogWriter>>,
     notifications: Option<NotificationSender>,
 ) {
     let mut chunk = vec![0u8; 8192];

@@ -33,7 +33,8 @@ pub(crate) fn spec() -> ToolDefinition {
                     "description": "Full text content to write to the file."
                 }
             },
-            "required": ["path", "content"]
+            "required": ["path", "content"],
+            "additionalProperties": false
         }),
         deferred: false,
         read_only: false,

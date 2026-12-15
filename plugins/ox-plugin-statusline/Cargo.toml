@@ -17,6 +17,7 @@ anstyle.workspace = true
 anstyle-parse.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
+ox-sys.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std", "net"] }

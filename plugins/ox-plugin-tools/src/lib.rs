@@ -24,6 +24,7 @@ use std::sync::Arc;
 use globset::{GlobBuilder, GlobMatcher};
 use ox_jsonrpc::NotificationSender;
 use serde::Serialize;
+use tokio::io::{AsyncWriteExt as _, BufWriter};
 use tokio_util::sync::CancellationToken;
 
 pub use self::server::serve;
@@ -263,4 +264,74 @@ pub(crate) async fn commit_tracked_write(
         .map_err(|err| ToolError::Io(io::Error::other(err)))??;
     ctx.file_tracker.record_read(tracked_path)?;
     Ok(())
+}
+
+/// Buffered async log file writer enforcing a hard byte cap and tolerating I/O failures.
+pub(crate) struct BoundedLogWriter {
+    writer: Option<BufWriter<tokio::fs::File>>,
+    max_bytes: usize,
+    written: usize,
+    capped: bool,
+    failed: bool,
+}
+
+impl BoundedLogWriter {
+    pub(crate) fn new(file: tokio::fs::File, max_bytes: usize) -> Self {
+        Self {
+            writer: Some(BufWriter::new(file)),
+            max_bytes,
+            written: 0,
+            capped: false,
+            failed: false,
+        }
+    }
+
+    pub(crate) const fn is_capped(&self) -> bool {
+        self.capped
+    }
+
+    pub(crate) const fn has_failed(&self) -> bool {
+        self.failed
+    }
+
+    pub(crate) async fn write_chunk(&mut self, data: &[u8]) -> bool {
+        if self.failed || self.capped || data.is_empty() {
+            return self.capped;
+        }
+        let Some(writer) = self.writer.as_mut() else {
+            return self.capped;
+        };
+
+        let remaining = self.max_bytes.saturating_sub(self.written);
+        let to_write = data.len().min(remaining);
+        if to_write > 0 {
+            if writer.write_all(&data[..to_write]).await.is_err() {
+                self.writer = None;
+                self.failed = true;
+                return self.capped;
+            }
+            self.written += to_write;
+        }
+        if to_write < data.len() {
+            self.capped = true;
+        }
+        self.capped
+    }
+
+    pub(crate) async fn flush(&mut self) {
+        if let Some(writer) = self.writer.as_mut()
+            && writer.flush().await.is_err()
+        {
+            self.writer = None;
+            self.failed = true;
+        }
+    }
+
+    /// Flushes and shuts down the underlying writer, returning whether both succeeded.
+    pub(crate) async fn finish(&mut self) -> bool {
+        let Some(mut writer) = self.writer.take() else {
+            return false;
+        };
+        writer.flush().await.is_ok() && writer.shutdown().await.is_ok()
+    }
 }

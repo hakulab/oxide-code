@@ -1,0 +1,45 @@
+//! Shared test fixtures for `ox` unit tests.
+
+use std::path::{Path, PathBuf};
+
+use indoc::indoc;
+
+pub(crate) const DISABLE_OFFICIAL_PLUGINS_TOML: &str = indoc! {r#"
+    [[plugins]]
+    name = "compaction"
+    enabled = false
+
+    [[plugins]]
+    name = "memory"
+    enabled = false
+
+    [[plugins]]
+    name = "stats"
+    enabled = false
+
+    [[plugins]]
+    name = "tools"
+    enabled = false
+
+    [[plugins]]
+    name = "guard"
+    enabled = false
+
+    [[plugins]]
+    name = "mcp"
+    enabled = false
+"#};
+
+pub(crate) fn mock_plugin_script() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mock_plugin.sh")
+}
+
+pub(crate) fn mock_plugin_command(mode: &str, args: &[&Path]) -> Vec<String> {
+    let mut command = vec![
+        "sh".to_owned(),
+        mock_plugin_script().to_string_lossy().into_owned(),
+        mode.to_owned(),
+    ];
+    command.extend(args.iter().map(|path| path.to_string_lossy().into_owned()));
+    command
+}

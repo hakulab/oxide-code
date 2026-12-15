@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 anyhow.workspace = true
 indoc.workspace = true
+jiff.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
 ox-sys.workspace = true
