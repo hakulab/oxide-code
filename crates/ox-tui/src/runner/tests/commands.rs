@@ -1080,6 +1080,7 @@ async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
     assert!(client.is_unavailable());
     apply_plugin_reload_outcome(&mut app, first);
     assert_eq!(app.plugins().len(), 1);
+    assert_eq!(app.unavailable_plugin_count(), 1);
     assert!(matches!(
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.starts_with("Reloaded 0 plugins, 1 failed (retryable:")
@@ -1091,6 +1092,7 @@ async fn reload_plugins_in_place_retains_failed_plugin_for_subsequent_retry() {
     assert!(!client.is_unavailable());
     apply_plugin_reload_outcome(&mut app, second);
     assert_eq!(app.plugins().len(), 1);
+    assert_eq!(app.unavailable_plugin_count(), 0);
     assert_eq!(
         app.entries().last(),
         Some(&TranscriptEntry::System("Reloaded 1 plugin.".into()))

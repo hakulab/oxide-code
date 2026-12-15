@@ -19,7 +19,7 @@ use crate::sessions::{
     SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
 };
 use crate::workspace::{
-    WorkspaceRuntime, discover_skills, shutdown_plugins, start_peer_session_handle,
+    PluginChannels, WorkspaceRuntime, discover_skills, shutdown_plugins, start_peer_session_handle,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
@@ -122,7 +122,7 @@ async fn run_agent_with_io(
             agent_cfg,
             skills,
             state_db_path,
-            None,
+            PluginChannels::default(),
             None,
             Some(Arc::clone(&mailbox)),
         )

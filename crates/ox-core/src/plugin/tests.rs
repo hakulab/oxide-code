@@ -1633,6 +1633,7 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
         true,
     );
 
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let cfg = script_plugin_config("crash-once", &script);
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
         .await
@@ -1641,7 +1642,8 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
             Duration::from_millis(5),
             Duration::from_millis(10),
             Duration::from_millis(20),
-        ]);
+        ])
+        .with_lifecycle_sender(lifecycle_tx);
 
     let out = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -1652,6 +1654,24 @@ async fn crashed_plugin_restarts_with_backoff_and_retries_call() {
     assert_eq!(client.unavailable_reason(), None);
     assert_eq!(read_spawn_count(&count_file), "2");
 
+    let mut events = Vec::new();
+    while let Ok(event) = lifecycle_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events,
+        vec![
+            PluginLifecycleEvent::Restarting {
+                plugin: "crash-once".into(),
+                attempt: 1,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::Restarted {
+                plugin: "crash-once".into(),
+            },
+        ]
+    );
+
     client.shutdown().await.expect("shutdown");
 }
 
@@ -1661,17 +1681,18 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     let count_file = dir.path().join("spawn-count");
     let script = write_flaky_restart_script(dir.path(), &count_file);
 
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let cfg = script_plugin_config("flaky", &script);
     let client = Arc::new(
         PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
             .await
             .expect("initial spawn")
-            .with_restart_backoffs([
-                Duration::from_millis(5),
-                Duration::from_millis(5),
-                Duration::from_millis(5),
-            ]),
+            .with_restart_backoffs([Duration::from_millis(5); MAX_PLUGIN_RESTART_ATTEMPTS])
+            .with_lifecycle_sender(lifecycle_tx),
     );
+    let manager = PluginManager::from_clients(vec![Arc::clone(&client)]);
+    assert_eq!(manager.unavailable_count(), 0);
+    assert_eq!(manager.unavailable_plugins(), Vec::<String>::new());
 
     let err = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
@@ -1692,7 +1713,11 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
     assert!(err.to_string().contains("/plugin reload"));
     assert!(client.is_unavailable());
     assert!(client.unavailable_reason().is_some());
+    assert_eq!(manager.unavailable_count(), 1);
+    assert_eq!(manager.unavailable_plugins(), vec!["flaky".to_owned()]);
     assert_eq!(read_spawn_count(&count_file), "4");
+
+    assert_exhausted_lifecycle_events(&mut lifecycle_rx, "flaky");
 
     let singular = PluginError::Unavailable {
         plugin: "flaky".into(),
@@ -1704,16 +1729,80 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
         "got: {singular}"
     );
 
+    assert_unavailable_fast_fails(&client, dir.path(), &count_file).await;
+
+    client
+        .reload()
+        .await
+        .expect_err("failing manual reload should return error");
+    assert!(client.is_unavailable());
+    assert!(client.unavailable_reason().is_some());
+    assert_eq!(manager.unavailable_count(), 1);
+    assert_eq!(read_spawn_count(&count_file), "5");
+    assert!(matches!(
+        lifecycle_rx.try_recv(),
+        Ok(PluginLifecycleEvent::Unavailable { ref plugin, .. }) if plugin == "flaky"
+    ));
+
+    client.reload().await.expect("manual reload should recover");
+    assert!(!client.is_unavailable());
+    assert_eq!(client.unavailable_reason(), None);
+    assert_eq!(manager.unavailable_count(), 0);
+    assert_eq!(manager.unavailable_plugins(), Vec::<String>::new());
+    assert_eq!(read_spawn_count(&count_file), "6");
+    assert_eq!(
+        lifecycle_rx.try_recv().ok(),
+        Some(PluginLifecycleEvent::Restarted {
+            plugin: "flaky".into(),
+        })
+    );
+
+    let out = client
+        .call_tool("ping", json!({}), ToolCallOptions::default())
+        .await
+        .expect("call after reload should succeed");
+    assert_eq!(out, ToolOutput::ok("reloaded-ok-6"));
+
+    client.shutdown().await.expect("shutdown");
+}
+
+fn assert_exhausted_lifecycle_events(
+    rx: &mut mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    expected_plugin: &str,
+) {
+    let mut events = Vec::new();
+    while let Ok(event) = rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(events.len(), MAX_PLUGIN_RESTART_ATTEMPTS + 1);
+    for attempt in 1..=MAX_PLUGIN_RESTART_ATTEMPTS {
+        assert_eq!(
+            events[attempt - 1],
+            PluginLifecycleEvent::Restarting {
+                plugin: expected_plugin.to_owned(),
+                attempt,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            }
+        );
+    }
+    assert!(matches!(
+        &events[MAX_PLUGIN_RESTART_ATTEMPTS],
+        PluginLifecycleEvent::Unavailable { plugin, reason }
+            if plugin == expected_plugin && !reason.is_empty()
+    ));
+}
+
+async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, count_file: &Path) {
     let fast_fail = client
         .call_tool("ping", json!({}), ToolCallOptions::default())
         .await
         .expect_err("unavailable plugin should fast-fail");
     assert!(matches!(fast_fail, PluginError::Unavailable { .. }));
-    assert_eq!(read_spawn_count(&count_file), "4");
+    assert_eq!(read_spawn_count(count_file), "4");
 
-    let tool = PluginTool::new(Arc::clone(&client), client.manifest().tools[0].clone());
+    let tool = PluginTool::new(Arc::clone(client), client.manifest().tools[0].clone());
     let tool_err = tool
-        .execute(&ToolContext::new(dir.path()), json!({}))
+        .execute(&ToolContext::new(dir), json!({}))
         .await
         .expect_err("PluginTool should surface unavailable error");
     assert!(
@@ -1727,28 +1816,7 @@ async fn exhausted_restarts_mark_unavailable_fast_fail_and_reload_recovers() {
         .expect_err("unavailable plugin command should fast-fail");
     assert!(matches!(cmd_err, PluginError::Unavailable { .. }));
     assert!(cmd_err.to_string().contains("/plugin reload"));
-    assert_eq!(read_spawn_count(&count_file), "4");
-
-    client
-        .reload()
-        .await
-        .expect_err("failing manual reload should return error");
-    assert!(client.is_unavailable());
-    assert!(client.unavailable_reason().is_some());
-    assert_eq!(read_spawn_count(&count_file), "5");
-
-    client.reload().await.expect("manual reload should recover");
-    assert!(!client.is_unavailable());
-    assert_eq!(client.unavailable_reason(), None);
-    assert_eq!(read_spawn_count(&count_file), "6");
-
-    let out = client
-        .call_tool("ping", json!({}), ToolCallOptions::default())
-        .await
-        .expect("call after reload should succeed");
-    assert_eq!(out, ToolOutput::ok("reloaded-ok-6"));
-
-    client.shutdown().await.expect("shutdown");
+    assert_eq!(read_spawn_count(count_file), "4");
 }
 
 #[tokio::test]
@@ -1800,11 +1868,13 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
         false,
     );
 
+    let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let cfg = script_plugin_config("cancel-backoff", &script);
     let client = PluginClient::spawn(&cfg, Arc::new(NoopHostCallback), None)
         .await
         .expect("initial spawn")
-        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS]);
+        .with_restart_backoffs([Duration::from_secs(30); MAX_PLUGIN_RESTART_ATTEMPTS])
+        .with_lifecycle_sender(lifecycle_tx);
 
     let cancel = CancellationToken::new();
     let trigger = cancel.clone();
@@ -1830,6 +1900,23 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
     assert!(matches!(err, PluginError::Cancelled), "got {err:?}");
     assert!(!client.is_unavailable());
     assert_eq!(read_spawn_count(&count_file), "1");
+    let mut cancel_events = Vec::new();
+    while let Ok(event) = lifecycle_rx.try_recv() {
+        cancel_events.push(event);
+    }
+    assert_eq!(
+        cancel_events,
+        vec![
+            PluginLifecycleEvent::Restarting {
+                plugin: "cancel-backoff".into(),
+                attempt: 1,
+                max_attempts: MAX_PLUGIN_RESTART_ATTEMPTS,
+            },
+            PluginLifecycleEvent::RestartCancelled {
+                plugin: "cancel-backoff".into(),
+            },
+        ]
+    );
 
     let pre_cancelled = client
         .call_tool(
@@ -1846,6 +1933,7 @@ async fn cancelled_restart_backoff_aborts_without_marking_unavailable() {
         matches!(pre_cancelled, PluginError::Cancelled),
         "got {pre_cancelled:?}"
     );
+    assert_eq!(lifecycle_rx.try_recv().ok(), None);
     assert_eq!(read_spawn_count(&count_file), "1");
 
     client.shutdown().await.expect("shutdown");

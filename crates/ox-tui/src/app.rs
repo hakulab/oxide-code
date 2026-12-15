@@ -26,7 +26,9 @@ use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract
 use ox_core::hooks::PermissionDecision;
 use ox_core::mailbox::AgentMailbox;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::plugin::{PluginClient, PluginCommandContext, PluginHint, SessionContextSnapshot};
+use ox_core::plugin::{
+    PluginClient, PluginCommandContext, PluginHint, PluginLifecycleEvent, SessionContextSnapshot,
+};
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
@@ -48,8 +50,8 @@ use self::types::{
 };
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FullscreenMode, PendingAttachment,
-    PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState,
-    SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
+    PluginRestartStatus, PluginViewState, QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState,
+    RewindState, SubagentState, SubagentStatus, ToolCallStatus, TranscriptEntry,
 };
 use crate::compaction::{CompactionRequestReceiver, PendingCompactionRequest};
 use crate::hints::{ActiveHint, HintEngine};
@@ -98,6 +100,9 @@ pub struct App {
     subagents: Vec<SubagentStatus>,
     hint_engine: HintEngine,
     plugin_hint_rx: Option<mpsc::UnboundedReceiver<(String, PluginHint)>>,
+    plugin_lifecycle_rx: Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>>,
+    restarting_plugins: Vec<PluginRestartStatus>,
+    unavailable_plugins: BTreeSet<String>,
     plugin_reloader: Option<DebugPluginReloader>,
     permission_rx: Option<PermissionRequestReceiver>,
     mailbox: Option<Arc<AgentMailbox>>,
@@ -139,6 +144,9 @@ impl App {
             subagents: Vec::new(),
             hint_engine,
             plugin_hint_rx: None,
+            plugin_lifecycle_rx: None,
+            restarting_plugins: Vec::new(),
+            unavailable_plugins: BTreeSet::new(),
             plugin_reloader: None,
             permission_rx: None,
             mailbox: None,
@@ -242,6 +250,12 @@ impl App {
                 }
             }
         }
+        self.restarting_plugins.clear();
+        self.unavailable_plugins = plugins
+            .iter()
+            .filter(|client| client.is_unavailable())
+            .map(|client| client.manifest().name.clone())
+            .collect();
         self.session.plugins = plugins;
     }
 
@@ -252,6 +266,16 @@ impl App {
         rx: mpsc::UnboundedReceiver<(String, PluginHint)>,
     ) -> Self {
         self.plugin_hint_rx = Some(rx);
+        self
+    }
+
+    /// Attaches a receiver for plugin restart and unavailability lifecycle events.
+    #[must_use]
+    pub fn with_plugin_lifecycle_receiver(
+        mut self,
+        rx: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    ) -> Self {
+        self.plugin_lifecycle_rx = Some(rx);
         self
     }
 
@@ -483,6 +507,93 @@ impl App {
         &mut self,
     ) -> Option<mpsc::UnboundedReceiver<(String, PluginHint)>> {
         self.plugin_hint_rx.take()
+    }
+
+    /// Takes the plugin lifecycle event receiver for polling in the TUI event loop.
+    pub fn take_plugin_lifecycle_receiver(
+        &mut self,
+    ) -> Option<mpsc::UnboundedReceiver<PluginLifecycleEvent>> {
+        self.plugin_lifecycle_rx.take()
+    }
+
+    /// Returns the currently restarting plugin status, if any automatic restart is in progress.
+    #[must_use]
+    pub fn active_plugin_restart(&self) -> Option<&PluginRestartStatus> {
+        self.restarting_plugins.first()
+    }
+
+    /// Returns the number of plugins currently marked unavailable.
+    #[must_use]
+    pub fn unavailable_plugin_count(&self) -> usize {
+        self.unavailable_plugins.len()
+    }
+
+    /// Returns the sorted names of plugins currently marked unavailable.
+    #[must_use]
+    pub const fn unavailable_plugins(&self) -> &BTreeSet<String> {
+        &self.unavailable_plugins
+    }
+
+    /// Marks `plugin` as unavailable in the persistent status indicator without appending a new
+    /// transcript notice.
+    pub fn mark_plugin_unavailable(&mut self, plugin: impl Into<String>) {
+        let name = plugin.into();
+        self.restarting_plugins.retain(|entry| entry.plugin != name);
+        self.unavailable_plugins.insert(name);
+    }
+
+    /// Clears all in-progress plugin restart indicators.
+    pub fn clear_restarting_plugins(&mut self) {
+        self.restarting_plugins.clear();
+    }
+
+    /// Applies a [`PluginLifecycleEvent`] to inline restart status, persistent unavailable state,
+    /// and transcript notices.
+    pub fn apply_plugin_lifecycle_event(&mut self, event: PluginLifecycleEvent) {
+        match event {
+            PluginLifecycleEvent::Restarting {
+                plugin,
+                attempt,
+                max_attempts,
+            } => {
+                if let Some(existing) = self
+                    .restarting_plugins
+                    .iter_mut()
+                    .find(|entry| entry.plugin == plugin)
+                {
+                    existing.attempt = attempt;
+                    existing.max_attempts = max_attempts;
+                } else {
+                    self.restarting_plugins.push(PluginRestartStatus {
+                        plugin,
+                        attempt,
+                        max_attempts,
+                    });
+                }
+            }
+
+            PluginLifecycleEvent::Restarted { plugin } => {
+                self.restarting_plugins
+                    .retain(|entry| entry.plugin != plugin);
+                self.unavailable_plugins.remove(&plugin);
+            }
+
+            PluginLifecycleEvent::RestartCancelled { plugin } => {
+                self.restarting_plugins
+                    .retain(|entry| entry.plugin != plugin);
+            }
+
+            PluginLifecycleEvent::Unavailable { plugin, reason } => {
+                self.restarting_plugins
+                    .retain(|entry| entry.plugin != plugin);
+                if self.unavailable_plugins.insert(plugin.clone()) {
+                    let summary = summarize_plugin_error(&reason);
+                    self.transcript.push_system_message(format!(
+                        "Plugin `{plugin}` is unavailable ({summary}). Run `/plugin reload` to restart it, check `ox.log`, or run `ox doctor`."
+                    ));
+                }
+            }
+        }
     }
 
     /// Takes the interactive permission request receiver for polling in the TUI event loop.
@@ -807,6 +918,7 @@ impl App {
     #[must_use]
     pub fn needs_spinner(&self) -> bool {
         (self.is_busy() && self.tui_config.chrome.activity_indicator)
+            || self.active_plugin_restart().is_some()
             || self.visible_entries().iter().any(|entry| {
                 matches!(
                     entry,
@@ -1337,6 +1449,15 @@ fn format_compaction_confirm_prompt(request: &PendingCompactionRequest) -> Strin
         Context usage reached {used} / {window} tokens ({pct}%, threshold {threshold}).
         Summarize {compact} of {total} messages now?"
     }
+}
+
+fn summarize_plugin_error(reason: &str) -> String {
+    let first_line = reason
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("restart failed");
+    first_line.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]

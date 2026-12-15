@@ -175,7 +175,8 @@ const MAX_HINT_ROWS: u16 = 2;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, subagent
-/// strip, transient contextual hint, live activity indicator, and queued steering strip.
+/// strip, transient contextual hint, live activity indicator, queued steering strip, and plugin
+/// unavailable badge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
@@ -185,6 +186,7 @@ enum ResolvedSlot {
     ContextualHint,
     ActivityIndicator,
     PendingSteering,
+    PluginUnavailable,
 }
 
 struct LayoutPlanInputs<'a> {
@@ -194,7 +196,8 @@ struct LayoutPlanInputs<'a> {
     has_subagents: bool,
     has_active_hint: bool,
     hint_height: u16,
-    has_activity: bool,
+    show_activity: bool,
+    unavailable_plugins: usize,
     pending_steering_rows: u16,
     input_height: u16,
     statusline_height: u16,
@@ -311,7 +314,9 @@ fn render_main_layout(
         has_subagents: !app.subagents().is_empty(),
         has_active_hint: app.quit_confirm_hint().is_some() || app.active_hint().is_some(),
         hint_height,
-        has_activity: app.is_busy(),
+        show_activity: (app.is_busy() && config.chrome.activity_indicator)
+            || app.active_plugin_restart().is_some(),
+        unavailable_plugins: app.unavailable_plugin_count(),
         pending_steering_rows,
         input_height,
         statusline_height,
@@ -373,6 +378,10 @@ fn render_main_layout(
 
             ResolvedSlot::PendingSteering => {
                 render_pending_steering(&pending_steering, ctx, ascii, frame, area);
+            }
+
+            ResolvedSlot::PluginUnavailable => {
+                render_plugin_unavailable_badge(app, ctx, config, ascii, frame, area);
             }
         }
     }
@@ -477,21 +486,23 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let config = inputs.config;
     let needs_transient_hint =
         inputs.has_active_hint && !config.layout.slots.contains(&LayoutSlot::Hints);
-    let show_activity = inputs.has_activity && config.chrome.activity_indicator;
+    let show_unavailable = inputs.unavailable_plugins > 0;
     let transient = [
         (inputs.overlay_height.is_some(), ResolvedSlot::Overlay),
         (inputs.completion.is_some(), ResolvedSlot::CompletionPopup),
         (inputs.has_subagents, ResolvedSlot::SubagentStrip),
         (needs_transient_hint, ResolvedSlot::ContextualHint),
-        (show_activity, ResolvedSlot::ActivityIndicator),
+        (inputs.show_activity, ResolvedSlot::ActivityIndicator),
         (
             inputs.pending_steering_rows > 0,
             ResolvedSlot::PendingSteering,
         ),
     ];
-    let extra = transient.iter().filter(|&&(active, _)| active).count();
+    let extra =
+        transient.iter().filter(|&&(active, _)| active).count() + usize::from(show_unavailable);
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
     let mut transients_inserted = false;
+    let mut unavailable_inserted = false;
 
     for &slot in &config.layout.slots {
         if slot == LayoutSlot::Input && !transients_inserted {
@@ -504,6 +515,10 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             transients_inserted = true;
         }
         slots.push(ResolvedSlot::Configured(slot));
+        if slot == LayoutSlot::Input && show_unavailable && !unavailable_inserted {
+            slots.push(ResolvedSlot::PluginUnavailable);
+            unavailable_inserted = true;
+        }
     }
 
     if !transients_inserted {
@@ -513,6 +528,9 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
                 .filter(|&&(active, _)| active)
                 .map(|&(_, s)| s),
         );
+    }
+    if show_unavailable && !unavailable_inserted {
+        slots.push(ResolvedSlot::PluginUnavailable);
     }
 
     let overlay_h = inputs.overlay_height.unwrap_or(0);
@@ -529,7 +547,8 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             }
             ResolvedSlot::Configured(LayoutSlot::Header)
             | ResolvedSlot::SubagentStrip
-            | ResolvedSlot::ActivityIndicator => Constraint::Length(1),
+            | ResolvedSlot::ActivityIndicator
+            | ResolvedSlot::PluginUnavailable => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
                 Constraint::Length(inputs.hint_height)
             }
@@ -744,10 +763,17 @@ fn render_activity_indicator(
     frame: &mut Frame,
     area: Rect,
 ) {
-    let label = match app.status() {
-        AppStatus::Idle => return,
-        AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
-        AppStatus::RunningTool(name) => format!("Running {name}..."),
+    let label = if let Some(restart) = app.active_plugin_restart() {
+        format!(
+            "Restarting plugin {} (attempt {}/{})...",
+            restart.plugin, restart.attempt, restart.max_attempts
+        )
+    } else {
+        match app.status() {
+            AppStatus::Idle => return,
+            AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
+            AppStatus::RunningTool(name) => format!("Running {name}..."),
+        }
     };
     let width = usize::from(area.width);
     if width == 0 {
@@ -854,6 +880,40 @@ fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
         (true, Some(tag)) => format!("{prefix}{tag}"),
         (true, None) => prefix.trim_end().to_owned(),
     }
+}
+
+fn render_plugin_unavailable_badge(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let count = app.unavailable_plugin_count();
+    let width = usize::from(area.width);
+    if count == 0 || width == 0 {
+        return;
+    }
+
+    let noun = if count == 1 { "plugin" } else { "plugins" };
+    let glyph = &config.glyphs.tool_error;
+    let badge = format!("{glyph} {count} {noun} unavailable");
+    let sep = &config.glyphs.status_separator;
+    let hint = format!("{sep}/plugin reload");
+
+    let spans = if badge.width() + hint.width() <= width {
+        vec![
+            Span::styled(badge, ctx.theme.tool.error),
+            Span::styled(hint, ctx.theme.chrome.muted),
+        ]
+    } else {
+        vec![Span::styled(
+            truncate_to_width(&badge, width, ascii),
+            ctx.theme.tool.error,
+        )]
+    };
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 #[cfg(test)]

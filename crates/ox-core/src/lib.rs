@@ -18,6 +18,7 @@ pub mod message;
 pub mod permissions;
 pub mod plugin;
 pub mod prompt;
+pub mod retry;
 pub mod session;
 pub mod skills;
 pub mod sqlite;

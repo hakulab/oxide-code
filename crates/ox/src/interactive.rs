@@ -9,7 +9,7 @@ use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, PeerSessionHandle, ROOT_PEER_ID};
-use ox_core::plugin::{PluginClient, PluginHint};
+use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
 use ox_core::session::generate_session_id;
 use ox_core::skills::SkillRegistry;
 use ox_core::state::StateStore;
@@ -25,16 +25,18 @@ use crate::runtime::{
 };
 use crate::sessions::{SessionContext, open_session_store, prepare_session};
 use crate::workspace::{
-    PluginReloadInputs, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime,
-    build_tool_registry, discover_skills, resolve_workspace_trust, shutdown_plugins,
-    start_peer_session_handle,
+    PluginChannels, PluginReloadInputs, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
+    WorkspaceRuntime, build_tool_registry, discover_skills, resolve_workspace_trust,
+    shutdown_plugins, start_peer_session_handle,
 };
 use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
     let state_db_path = ox_core::state::default_state_db_path();
-    let plugins = ws.start_plugins(state_db_path.as_deref(), None).await?;
+    let plugins = ws
+        .start_plugins(state_db_path.as_deref(), PluginChannels::default())
+        .await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
     let factory = AcpSessionFactory {
@@ -173,6 +175,7 @@ async fn build_chat_agent(
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());
     let (initial_steering_tx, _initial_steering_rx) = steering_channel();
     let mailbox_notify = mailbox.register(ROOT_PEER_ID, initial_steering_tx);
@@ -181,7 +184,10 @@ async fn build_chat_agent(
             agent_cfg,
             Arc::clone(&skills),
             state_db_path.as_deref(),
-            Some(hint_tx),
+            PluginChannels {
+                hint_tx: Some(hint_tx),
+                lifecycle_tx: Some(lifecycle_tx.clone()),
+            },
             Some(Arc::clone(&permission_handler)),
             Some(Arc::clone(&mailbox)),
         )
@@ -193,7 +199,14 @@ async fn build_chat_agent(
     let host_callback = assembled.host_callback;
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(plugins.clone()));
 
-    let app = match build_chat_app(&mut ws, plugins.clone(), hint_rx, &skills, state_store) {
+    let app = match build_chat_app(
+        &mut ws,
+        plugins.clone(),
+        hint_rx,
+        lifecycle_rx,
+        &skills,
+        state_store,
+    ) {
         Ok(app) => app
             .with_permission_receiver(permission_rx)
             .with_compaction_confirm_receiver(compaction_confirm_rx)
@@ -238,6 +251,7 @@ async fn build_chat_agent(
         explicit_system,
         permission_handler: Some(permission_handler),
         mailbox: Some(mailbox),
+        lifecycle_tx: Some(lifecycle_tx),
         active_plugins: Arc::clone(&active_plugins),
     });
     let app = app.with_plugin_reloader(reloader);
@@ -272,6 +286,7 @@ fn build_chat_app(
     ws: &mut WorkspaceRuntime,
     plugins: Vec<Arc<PluginClient>>,
     hint_rx: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
+    lifecycle_rx: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
     skills: &Arc<SkillRegistry>,
     state_store: Option<Arc<Mutex<StateStore>>>,
 ) -> Result<App> {
@@ -287,6 +302,7 @@ fn build_chat_app(
             .with_statusline(parsed_tui.statusline)
             .with_plugins(plugins)
             .with_plugin_hint_receiver(hint_rx)
+            .with_plugin_lifecycle_receiver(lifecycle_rx)
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         state_store,
@@ -416,6 +432,7 @@ struct WorkspacePluginReloader {
     explicit_system: Option<String>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
     mailbox: Option<Arc<AgentMailbox>>,
+    lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
     active_plugins: ActivePlugins,
 }
 
@@ -441,6 +458,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     explicit_system: self.explicit_system.as_deref(),
                     permission_handler: self.permission_handler.clone(),
                     mailbox: self.mailbox.clone(),
+                    lifecycle_tx: self.lifecycle_tx.clone(),
                 },
             )
             .await;
