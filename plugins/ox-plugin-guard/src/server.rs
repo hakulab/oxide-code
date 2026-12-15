@@ -50,7 +50,7 @@ where
 
         match req.method.as_str() {
             "initialize" => match handle_initialize(params, &mut active_config) {
-                Ok(manifest) => DispatchAction::Reply(Response::ok(id, manifest)),
+                Ok(manifest) => DispatchAction::Reply(Response::ok_serialize(id, &manifest)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
@@ -63,7 +63,7 @@ where
             )
             .await
             {
-                Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
 
@@ -79,7 +79,7 @@ where
 fn handle_initialize(
     params: Value,
     active_config: &mut GuardConfig,
-) -> std::result::Result<Value, RpcError> {
+) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams = parse_optional_params("initialize", params)?;
 
     if !parsed.config.rules.is_empty() {
@@ -90,7 +90,7 @@ fn handle_initialize(
         .validate()
         .map_err(|err| RpcError::invalid_params(err.to_string()))?;
 
-    let manifest = PluginManifest {
+    Ok(PluginManifest {
         name: PLUGIN_NAME.to_owned(),
         version: env!("CARGO_PKG_VERSION").to_owned(),
         protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
@@ -104,10 +104,6 @@ fn handle_initialize(
         hints: Vec::new(),
         compaction: false,
         services: Vec::new(),
-    };
-
-    serde_json::to_value(manifest).map_err(|err| {
-        RpcError::internal_error(format!("failed to serialize plugin manifest: {err}"))
     })
 }
 
@@ -117,7 +113,7 @@ async fn handle_hook_invoke<R, W>(
     lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
-) -> std::result::Result<Value, RpcError>
+) -> std::result::Result<PluginHookResult, RpcError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -139,7 +135,7 @@ where
         match outcome {
             Ok(result) => {
                 if result.block {
-                    return serialize_hook_result(&result);
+                    return Ok(result);
                 }
                 if let Some(msg) = result.system_message {
                     system_messages.push(msg);
@@ -157,19 +153,18 @@ where
                 emit_host_log(writer, HostLogLevel::Warn, &message).await;
 
                 if rule.on_error == HookErrorPolicy::Block {
-                    let blocked = PluginHookResult {
+                    return Ok(PluginHookResult {
                         block: true,
                         reason: Some(message),
                         system_message: None,
                         hook_specific_output: None,
-                    };
-                    return serialize_hook_result(&blocked);
+                    });
                 }
             }
         }
     }
 
-    let combined = PluginHookResult {
+    Ok(PluginHookResult {
         block: false,
         reason: None,
         system_message: (!system_messages.is_empty()).then(|| system_messages.join("\n")),
@@ -177,8 +172,7 @@ where
             additional_context: Some(additional_contexts.join("\n")),
             ..HookSpecificOutput::default()
         }),
-    };
-    serialize_hook_result(&combined)
+    })
 }
 
 async fn evaluate_rule<R, W>(
@@ -316,12 +310,6 @@ where
         let notification = Request::notification(HOST_METHOD_LOG, params_val);
         _ = write_message(writer, &notification).await;
     }
-}
-
-fn serialize_hook_result(result: &PluginHookResult) -> std::result::Result<Value, RpcError> {
-    serde_json::to_value(result).map_err(|err| {
-        RpcError::internal_error(format!("failed to serialize hook/invoke result: {err}"))
-    })
 }
 
 #[cfg(test)]

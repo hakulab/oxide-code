@@ -36,10 +36,7 @@ where
             "initialize" => match parse_optional_params::<InitializeParams>("initialize", params) {
                 Ok(parsed) => {
                     max_tokens = parsed.config.max_tokens;
-                    match serialize_rpc_value(&plugin_manifest(), "plugin manifest") {
-                        Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
-                        Err(err) => DispatchAction::Reply(Response::err(id, err)),
-                    }
+                    DispatchAction::Reply(Response::ok_serialize(id, &plugin_manifest()))
                 }
                 Err(err) => DispatchAction::Reply(Response::err(id, err)),
             },
@@ -48,7 +45,7 @@ where
                 match handle_compaction(params, max_tokens, lines, writer, &mut next_callback_id)
                     .await
                 {
-                    Ok(value) => DispatchAction::Reply(Response::ok(id, value)),
+                    Ok(result) => DispatchAction::Reply(Response::ok_serialize(id, &result)),
                     Err(err) => DispatchAction::Reply(Response::err(id, err)),
                 }
             }
@@ -80,21 +77,13 @@ fn plugin_manifest() -> PluginManifest {
     }
 }
 
-fn serialize_rpc_value<T: serde::Serialize>(
-    value: &T,
-    label: &str,
-) -> std::result::Result<Value, RpcError> {
-    serde_json::to_value(value)
-        .map_err(|err| RpcError::internal_error(format!("failed to serialize {label}: {err}")))
-}
-
 async fn handle_compaction<R, W>(
     params: Value,
     max_tokens: Option<u32>,
     lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
-) -> std::result::Result<Value, RpcError>
+) -> std::result::Result<CompactionRpcResult, RpcError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -155,16 +144,13 @@ where
 
     let body = sanitize_model_summary(&completed.content);
     if body.is_empty() {
-        return serialize_rpc_value(
-            &CompactionRpcResult {
-                summary: String::new(),
-            },
-            "compaction result",
-        );
+        return Ok(CompactionRpcResult {
+            summary: String::new(),
+        });
     }
 
     let files = extract_files(&compact.messages, previous_summary);
     let summary = format_summary(&body, &files);
 
-    serialize_rpc_value(&CompactionRpcResult { summary }, "compaction result")
+    Ok(CompactionRpcResult { summary })
 }

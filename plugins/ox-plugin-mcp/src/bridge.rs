@@ -109,7 +109,7 @@ impl McpBridge {
             return RpcResponse::err(id, err);
         }
         let manifest = self.initialize().await;
-        json_response(id, manifest)
+        RpcResponse::ok_serialize(id, &manifest)
     }
 
     fn merge_initialize_config(&mut self, params: Value) -> Result<(), RpcError> {
@@ -303,7 +303,7 @@ impl McpBridge {
             }
         };
         match handler(self, params).await {
-            Ok(result) => json_response(id, result),
+            Ok(result) => RpcResponse::ok_serialize(id, &result),
 
             Err(err) => RpcResponse::err(id, err),
         }
@@ -484,11 +484,4 @@ fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSect
         name: "mcp_tools".to_owned(),
         content,
     })
-}
-
-fn json_response(id: Value, value: impl Serialize) -> RpcResponse {
-    match serde_json::to_value(value) {
-        Ok(val) => RpcResponse::ok(id, val),
-        Err(err) => RpcResponse::err(id, RpcError::internal_error(err.to_string())),
-    }
 }
