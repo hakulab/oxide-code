@@ -108,6 +108,9 @@ pub enum ConcurrentAction {
     Reply(Response),
     /// Cancel all in-flight tasks, drain them, send the response, and exit the server loop.
     Shutdown(Response),
+    /// Cancel and drain all in-flight tasks, await a cleanup future to produce the shutdown
+    /// response while notifications can still be flushed, send it, and exit the server loop.
+    ShutdownAsync(Pin<Box<dyn Future<Output = Response> + Send>>),
     /// Spawn a concurrent request task tracked by request ID for `$/cancelRequest` routing.
     Spawn(Pin<Box<dyn Future<Output = Response> + Send>>),
     /// Do not write a response and continue reading requests.
@@ -164,7 +167,7 @@ impl Drop for InFlightGuard {
 /// writer loop, and flushing queued frames.
 pub async fn serve_ndjson_concurrent<R, W, F>(
     reader: R,
-    mut writer: W,
+    writer: W,
     drain_timeout: Duration,
     mut handler: F,
 ) -> io::Result<()>
@@ -174,22 +177,11 @@ where
     F: FnMut(Request, CancellationToken, &NotificationSender) -> ConcurrentAction,
 {
     let mut lines = BufReader::new(reader);
-    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<OutboundFrame>();
+    let (writer_tx, writer_rx) = mpsc::unbounded_channel::<OutboundFrame>();
     let notifications = NotificationSender {
         tx: writer_tx.clone(),
     };
-    let writer_task = tokio::spawn(async move {
-        while let Some(frame) = writer_rx.recv().await {
-            match frame {
-                OutboundFrame::Response(response) => write_message(&mut writer, &response).await?,
-                OutboundFrame::Notification(notification) => {
-                    write_message(&mut writer, &notification).await?;
-                }
-                OutboundFrame::Close => break,
-            }
-        }
-        Ok::<(), io::Error>(())
-    });
+    let writer_task = spawn_writer_task(writer, writer_rx);
 
     let in_flight: InFlightMap = Arc::new(StdMutex::new(HashMap::new()));
     let mut tasks = JoinSet::new();
@@ -246,6 +238,14 @@ where
                 break;
             }
 
+            ConcurrentAction::ShutdownAsync(fut) => {
+                cancel_all(&in_flight);
+                drain_tasks(&mut tasks, drain_timeout).await;
+                let resp = fut.await;
+                _ = writer_tx.send(OutboundFrame::Response(resp));
+                break;
+            }
+
             ConcurrentAction::Spawn(fut) => {
                 if let Some(ref k) = key {
                     _ = in_flight
@@ -283,6 +283,27 @@ where
         return Err(err);
     }
     write_res
+}
+
+fn spawn_writer_task<W>(
+    mut writer: W,
+    mut writer_rx: mpsc::UnboundedReceiver<OutboundFrame>,
+) -> tokio::task::JoinHandle<io::Result<()>>
+where
+    W: AsyncWrite + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        while let Some(frame) = writer_rx.recv().await {
+            match frame {
+                OutboundFrame::Response(response) => write_message(&mut writer, &response).await?,
+                OutboundFrame::Notification(notification) => {
+                    write_message(&mut writer, &notification).await?;
+                }
+                OutboundFrame::Close => break,
+            }
+        }
+        Ok(())
+    })
 }
 
 fn cancel_all(in_flight: &InFlightMap) {

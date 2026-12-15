@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::io::Cursor;
 
+use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
@@ -26,12 +27,12 @@ struct ReadArgs {
     limit: Option<usize>,
 }
 
-/// Returns the JSON manifest entry for the `read` tool.
-pub(crate) fn spec() -> Value {
-    json!({
-        "name": "read",
-        "description": "Read a file from disk with 1-indexed line numbers.",
-        "input_schema": {
+/// Returns the manifest definition for the `read` tool.
+pub(crate) fn spec() -> ToolDefinition {
+    ToolDefinition {
+        name: "read".to_owned(),
+        description: "Read a file from disk with 1-indexed line numbers.".to_owned(),
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "path": {
@@ -50,11 +51,11 @@ pub(crate) fn spec() -> Value {
                 }
             },
             "required": ["path"]
-        },
-        "deferred": false,
-        "read_only": true,
-        "display_arg": "path"
-    })
+        }),
+        deferred: false,
+        read_only: true,
+        display_arg: Some("path".to_owned()),
+    }
 }
 
 /// Executes the `read` tool with the given context and JSON arguments.

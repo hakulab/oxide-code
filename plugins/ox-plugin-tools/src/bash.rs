@@ -3,11 +3,12 @@
 
 use std::collections::VecDeque;
 use std::os::unix::process::ExitStatusExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
 use indoc::formatdoc;
+use ox_protocol::plugin::ToolDefinition;
 use ox_sys::process::ProcessGroupChild;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ use tokio::process::Command;
 use tokio::task::{AbortHandle, JoinHandle};
 
 use crate::display::clamped_text_block;
+use crate::tasks::SpawnTaskRequest;
 use crate::{
     DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext, ToolDisplay,
     ToolError, ToolOutput, sanitize_single_line,
@@ -24,22 +26,25 @@ use crate::{
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 
-const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
-const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
+pub(crate) const MAX_SPILL_BYTES: usize = 10 * 1024 * 1024;
+pub(crate) const DRAIN_TIMEOUT: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BashArgs {
     command: String,
     timeout_secs: Option<u64>,
+    #[serde(default)]
+    run_in_background: bool,
+    description: Option<String>,
 }
 
-/// Returns the JSON manifest entry for the `bash` tool.
-pub(crate) fn spec() -> Value {
-    json!({
-        "name": "bash",
-        "description": "Execute a shell command via `sh -c` in the workspace directory.",
-        "input_schema": {
+/// Returns the manifest definition for the `bash` tool.
+pub(crate) fn spec() -> ToolDefinition {
+    ToolDefinition {
+        name: "bash".to_owned(),
+        description: "Execute a shell command via `sh -c` in the workspace directory.".to_owned(),
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "command": {
@@ -49,14 +54,39 @@ pub(crate) fn spec() -> Value {
                 "timeout_secs": {
                     "type": "integer",
                     "minimum": 1,
-                    "description": "Optional timeout in seconds (defaults to 120)."
+                    "description": "Optional timeout in seconds (defaults to 120 for foreground commands, unbounded for background commands unless specified)."
+                },
+                "run_in_background": {
+                    "type": "boolean",
+                    "description": "When true, run the command asynchronously in the background and return immediately with a task_id and output_path."
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Optional short description of the command shown in background task status."
                 }
             },
-            "required": ["command"]
-        },
-        "deferred": false,
-        "display_arg": "command"
-    })
+            "required": ["command"],
+            "additionalProperties": false
+        }),
+        deferred: false,
+        read_only: false,
+        display_arg: Some("command".to_owned()),
+    }
+}
+
+/// Builds a non-interactive `sh -c` [`Command`] rooted at `cwd` with piped stdout and stderr.
+pub(crate) fn build_shell_command(command: &str, cwd: &Path) -> Command {
+    let mut cmd = Command::new("sh");
+    cmd.arg("-c")
+        .arg(command)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("EDITOR", "true")
+        .env("GIT_EDITOR", "true")
+        .env("VISUAL", "true");
+    cmd
 }
 
 /// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
@@ -65,8 +95,7 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
     let args: BashArgs =
         serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
 
-    let timeout_secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
-    if timeout_secs == 0 {
+    if args.timeout_secs == Some(0) {
         return Err(ToolError::InvalidArgs(
             "timeout_secs must be greater than 0".into(),
         ));
@@ -80,17 +109,47 @@ pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput
         return Ok(ToolOutput::error("[cancelled]").with_display(display));
     }
 
-    let mut cmd = Command::new("sh");
-    cmd.arg("-c")
-        .arg(&args.command)
-        .current_dir(&ctx.cwd)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .env("EDITOR", "true")
-        .env("GIT_EDITOR", "true")
-        .env("VISUAL", "true");
+    if args.run_in_background {
+        let started = ctx
+            .tasks
+            .spawn(SpawnTaskRequest {
+                command: &args.command,
+                cwd: &ctx.cwd,
+                description: args.description,
+                timeout_secs: args.timeout_secs,
+                agent_id: ctx.agent_id.clone(),
+                notifications: ctx.notifications.clone(),
+            })
+            .await?;
 
+        let task_id = &started.task_id;
+        let output_path = started.output_path.display().to_string();
+        let content = formatdoc! {"
+            Started background bash task `{task_id}`.
+            output_path: {output_path}
+            Use `bash_output` to inspect output or `bash_stop` to terminate it."
+        };
+        let display = ToolDisplay::default()
+            .with_summary(started.label)
+            .with_preview(format!("background ({task_id})"))
+            .with_block(DisplayBlock::Fields {
+                title: None,
+                fields: vec![
+                    DisplayField {
+                        key: "task_id".to_owned(),
+                        value: started.task_id,
+                    },
+                    DisplayField {
+                        key: "output_path".to_owned(),
+                        value: output_path,
+                    },
+                ],
+            });
+        return Ok(ToolOutput::ok(content).with_display(display));
+    }
+
+    let timeout_secs = args.timeout_secs.unwrap_or(DEFAULT_TIMEOUT_SECS);
+    let mut cmd = build_shell_command(&args.command, &ctx.cwd);
     let mut child = ProcessGroupChild::spawn(&mut cmd)?;
 
     let stdout = child.take_stdout().expect("stdout piped");
@@ -413,7 +472,7 @@ async fn capture_stream<R: AsyncRead + Unpin>(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Termination {
+pub(crate) enum Termination {
     Exited(i32),
     Signaled(i32),
     TimedOut(u64),
@@ -421,7 +480,7 @@ enum Termination {
 }
 
 impl Termination {
-    fn from_exit_status(status: ExitStatus) -> Self {
+    pub(crate) fn from_exit_status(status: ExitStatus) -> Self {
         if let Some(code) = status.code() {
             Self::Exited(code)
         } else if let Some(sig) = status.signal() {
@@ -700,7 +759,7 @@ fn format_signal_status(sig: i32) -> String {
     }
 }
 
-fn signal_name(sig: i32) -> Option<&'static str> {
+pub(crate) fn signal_name(sig: i32) -> Option<&'static str> {
     match sig {
         1 => Some("SIGHUP"),
         2 => Some("SIGINT"),

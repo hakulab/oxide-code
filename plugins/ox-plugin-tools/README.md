@@ -1,6 +1,6 @@
 # ox-plugin-tools
 
-`ox-plugin-tools` is the official core filesystem, search, and shell tools plugin for `oxide-code`. It serves `read`, `write`, `edit`, `glob`, `grep`, and `bash` over the stdio NDJSON-RPC 2.0 [Plugin Protocol] with a session-scoped file drift tracker, atomic writes, process-group isolation, and `$/cancelRequest` cancellation.
+`ox-plugin-tools` is the official core filesystem, search, and shell tools plugin for `oxide-code`. It serves `read`, `write`, `edit`, `glob`, `grep`, `bash`, and deferred background task tools (`bash_output`, `bash_stop`) over the stdio NDJSON-RPC 2.0 [Plugin Protocol] with a session-scoped file drift tracker, atomic writes, process-group isolation, `task/*` notifications, and `$/cancelRequest` cancellation.
 
 ## Building
 
@@ -11,14 +11,16 @@ nix build '.#ox-plugin-tools'
 
 ## Provided Tools
 
-| Tool    | `display_arg` | `read_only` | Behavior                                                                                                                                                                                        |
-| ------- | ------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `read`  | `path`        | `true`      | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks                                                              |
-| `write` | `path`        | `false`     | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates                                                               |
-| `edit`  | `path`        | `false`     | Applies an atomic `edits` batch (with per-edit `replace_all`) with BOM / CRLF preservation and unified diff display                                                                             |
-| `glob`  | `pattern`     | `true`      | Finds files matching a relative glob pattern (bare patterns match recursively), respecting `.gitignore` / `.ignore`, skipping VCS dirs, with `include_hidden` (default `true`) and `limit` caps |
-| `grep`  | `pattern`     | `true`      | Searches text files line-by-line by Rust regex or `literal` string with `glob`, `case_insensitive`, `context`, `files_only`, `include_hidden`, per-file caps, and binary skipping               |
-| `bash`  | `command`     | `false`     | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120`), 64 KiB output caps, and spill log files                                                                     |
+| Tool          | `display_arg` | `read_only` | `deferred` | Behavior                                                                                                                                                                                        |
+| ------------- | ------------- | ----------- | ---------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `read`        | `path`        | `true`      | `false`    | Reads files with 1-indexed line numbers, `offset` / `limit` slicing, 64 KiB output capping, UTF-8 BOM stripping, and binary checks                                                              |
+| `write`       | `path`        | `false`     | `false`    | Creates parent directories, writes atomically via same-directory rename while preserving permissions, and checks drift on updates                                                               |
+| `edit`        | `path`        | `false`     | `false`    | Applies an atomic `edits` batch (with per-edit `replace_all`) with BOM / CRLF preservation and unified diff display                                                                             |
+| `glob`        | `pattern`     | `true`      | `false`    | Finds files matching a relative glob pattern (bare patterns match recursively), respecting `.gitignore` / `.ignore`, skipping VCS dirs, with `include_hidden` (default `true`) and `limit` caps |
+| `grep`        | `pattern`     | `true`      | `false`    | Searches text files line-by-line by Rust regex or `literal` string with `glob`, `case_insensitive`, `context`, `files_only`, `include_hidden`, per-file caps, and binary skipping               |
+| `bash`        | `command`     | `false`     | `false`    | Runs `sh -c` in an isolated Unix process group with `timeout_secs` (default `120` foreground, unbounded background), 64 KiB output caps, spill log files, and optional `run_in_background`      |
+| `bash_output` | `task_id`     | `true`      | `true`     | Reads buffered 64 KiB tail output, status, elapsed time, and `output_path` for a background bash task with optional `tail_lines` and `wait_secs`                                                |
+| `bash_stop`   | `task_id`     | `false`     | `true`     | Stops a running background bash task and terminates its process group (`SIGTERM`, 200 ms grace period, then `SIGKILL`)                                                                          |
 
 Shared behavior across these tools:
 
@@ -42,10 +44,12 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 
 ## Protocol Behavior
 
-- **`initialize`**: Returns a `PluginManifest` named `"ox-plugin-tools"` advertising `read`, `write`, `edit`, `glob`, `grep`, and `bash` with `deferred: false`.
-- **`tool/call`**: Dispatches each call concurrently on its own task while serializing JSON-RPC response frames through a dedicated writer task, so fast filesystem and search calls complete without blocking behind a long-running `bash` command.
+- **`initialize`**: Returns a `PluginManifest` named `"ox-plugin-tools"` with `protocol_version: 1`, `capabilities: { cancellation: true, background_tasks: true }`, eager core tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`), and deferred background task tools (`bash_output`, `bash_stop`).
+- **`tool/call`**: Dispatches each call concurrently on its own task while serializing JSON-RPC response and notification frames through a dedicated writer task, so fast filesystem and search calls complete without blocking behind a long-running `bash` command.
+- **`task/*` notifications**: Background `bash` tasks (`run_in_background: true`, capped at 16 concurrent tasks with pre-created 10 MiB log files and 64 KiB per-stream tail ring buffers) emit `task/started`, throttled `task/output` (100 ms / 4 KiB), and `task/finished` notifications.
+- **`task/cancel`**: Cancels a running background task by `task_id`, terminates its process group, emits `task/finished` with `state: "cancelled"`, and replies `{ "cancelled": true }` (or `{ "cancelled": false }` if unknown or already finished).
 - **`$/cancelRequest`**: Cancels the matching in-flight request token, terminates any running `bash` process group (`SIGTERM`, 200 ms grace period, then `SIGKILL` escalation), and replies with JSON-RPC error `-32800` (`request cancelled`) while keeping the server healthy for subsequent calls.
-- **`shutdown`**: Cancels and drains all remaining in-flight tasks, replies `{}`, and exits cleanly (stdin EOF also cancels and drains in-flight tasks before exit).
+- **`shutdown`**: Cancels and drains all remaining in-flight RPCs and live background bash tasks, replies `{}`, and exits cleanly (stdin EOF also cancels and drains in-flight and background tasks before exit).
 
 [Official Plugins]: ../../docs/reference/plugins/index.md
 [Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md

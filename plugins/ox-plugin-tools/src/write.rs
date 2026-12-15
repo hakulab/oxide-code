@@ -1,5 +1,6 @@
 //! `write` tool for creating or overwriting files atomically.
 
+use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -15,12 +16,12 @@ struct WriteArgs {
     content: String,
 }
 
-/// Returns the JSON manifest entry for the `write` tool.
-pub(crate) fn spec() -> Value {
-    json!({
-        "name": "write",
-        "description": "Write content to a file, creating parent directories if needed. Existing files must be read first.",
-        "input_schema": {
+/// Returns the manifest definition for the `write` tool.
+pub(crate) fn spec() -> ToolDefinition {
+    ToolDefinition {
+        name: "write".to_owned(),
+        description: "Write content to a file, creating parent directories if needed. Existing files must be read first.".to_owned(),
+        input_schema: json!({
             "type": "object",
             "properties": {
                 "path": {
@@ -33,10 +34,11 @@ pub(crate) fn spec() -> Value {
                 }
             },
             "required": ["path", "content"]
-        },
-        "deferred": false,
-        "display_arg": "path"
-    })
+        }),
+        deferred: false,
+        read_only: false,
+        display_arg: Some("path".to_owned()),
+    }
 }
 
 /// Atomically writes a file after verifying that any existing target is tracked and unchanged,
