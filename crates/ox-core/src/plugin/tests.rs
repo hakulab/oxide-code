@@ -1584,6 +1584,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
         cancellation: true,
         dynamic_commands: true,
         dynamic_prompt_sections: false,
+        background_tasks: false,
     };
     let reply_manifest = manifest.clone();
 
@@ -1612,6 +1613,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
                 cancellation: true,
                 dynamic_commands: true,
                 dynamic_prompt_sections: false,
+                background_tasks: false,
             },
         }
     );

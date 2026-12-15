@@ -1515,6 +1515,10 @@
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
     "properties": {
+      "background_tasks": {
+        "description": "Whether the plugin emits `task/*` notifications and handles `task/cancel` requests.",
+        "type": "boolean"
+      },
       "cancellation": {
         "description": "Whether the plugin honors `$/cancelRequest` notifications.",
         "type": "boolean"
@@ -2236,6 +2240,10 @@
       "PluginCapabilities": {
         "description": "Optional plugin-side protocol capabilities advertised in [`PluginManifest`].",
         "properties": {
+          "background_tasks": {
+            "description": "Whether the plugin emits `task/*` notifications and handles `task/cancel` requests.",
+            "type": "boolean"
+          },
           "cancellation": {
             "description": "Whether the plugin honors `$/cancelRequest` notifications.",
             "type": "boolean"
@@ -3563,6 +3571,190 @@
     },
     "required": ["lines"],
     "title": "StatusLineOutput",
+    "type": "object"
+  },
+  "TaskCancelParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `task/cancel` host request.",
+    "properties": {
+      "task_id": {
+        "description": "Plugin-local identifier of the background task to cancel.",
+        "type": "string"
+      }
+    },
+    "required": ["task_id"],
+    "title": "TaskCancelParams",
+    "type": "object"
+  },
+  "TaskCancelResult": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Result returned by a plugin in response to `task/cancel`.",
+    "properties": {
+      "cancelled": {
+        "description": "Whether an active task with the given identifier was found and cancelled.",
+        "type": "boolean"
+      }
+    },
+    "required": ["cancelled"],
+    "title": "TaskCancelResult",
+    "type": "object"
+  },
+  "TaskFinalState": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Terminal state reported by a `task/finished` notification.",
+    "oneOf": [
+      {
+        "const": "completed",
+        "description": "Task exited successfully.",
+        "type": "string"
+      },
+      {
+        "const": "failed",
+        "description": "Task exited with an error or non-zero status.",
+        "type": "string"
+      },
+      {
+        "const": "cancelled",
+        "description": "Task was cancelled before completion.",
+        "type": "string"
+      }
+    ],
+    "title": "TaskFinalState"
+  },
+  "TaskFinishedParams": {
+    "$defs": {
+      "TaskFinalState": {
+        "description": "Terminal state reported by a `task/finished` notification.",
+        "oneOf": [
+          {
+            "const": "completed",
+            "description": "Task exited successfully.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "Task exited with an error or non-zero status.",
+            "type": "string"
+          },
+          {
+            "const": "cancelled",
+            "description": "Task was cancelled before completion.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `task/finished` plugin notification.",
+    "properties": {
+      "exit_code": {
+        "description": "Optional process exit code when applicable.",
+        "format": "int32",
+        "type": ["integer", "null"]
+      },
+      "state": {
+        "$ref": "#/$defs/TaskFinalState",
+        "description": "Terminal state of the task."
+      },
+      "summary": {
+        "description": "Optional short summary of the task outcome.",
+        "type": ["string", "null"]
+      },
+      "task_id": {
+        "description": "Plugin-local identifier of the background task.",
+        "type": "string"
+      }
+    },
+    "required": ["task_id", "state"],
+    "title": "TaskFinishedParams",
+    "type": "object"
+  },
+  "TaskOutputParams": {
+    "$defs": {
+      "TaskOutputStream": {
+        "description": "Output stream identifier for `task/output` notifications.",
+        "oneOf": [
+          {
+            "const": "stdout",
+            "description": "Standard output stream.",
+            "type": "string"
+          },
+          {
+            "const": "stderr",
+            "description": "Standard error stream.",
+            "type": "string"
+          }
+        ]
+      }
+    },
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `task/output` plugin notification.",
+    "properties": {
+      "chunk": {
+        "description": "Incremental UTF-8 output chunk.",
+        "type": "string"
+      },
+      "stream": {
+        "$ref": "#/$defs/TaskOutputStream",
+        "description": "Stream from which the chunk originated."
+      },
+      "task_id": {
+        "description": "Plugin-local identifier of the background task.",
+        "type": "string"
+      }
+    },
+    "required": ["task_id", "stream", "chunk"],
+    "title": "TaskOutputParams",
+    "type": "object"
+  },
+  "TaskOutputStream": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Output stream identifier for `task/output` notifications.",
+    "oneOf": [
+      {
+        "const": "stdout",
+        "description": "Standard output stream.",
+        "type": "string"
+      },
+      {
+        "const": "stderr",
+        "description": "Standard error stream.",
+        "type": "string"
+      }
+    ],
+    "title": "TaskOutputStream"
+  },
+  "TaskStartedParams": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Parameters for the `task/started` plugin notification.",
+    "properties": {
+      "agent_id": {
+        "description": "Optional identifier of the agent that started the task.",
+        "type": ["string", "null"]
+      },
+      "description": {
+        "description": "Optional human-readable description of the task.",
+        "type": ["string", "null"]
+      },
+      "kind": {
+        "description": "Short task kind identifier (for example `\"bash\"`).",
+        "type": "string"
+      },
+      "label": {
+        "description": "Concise display label for the task.",
+        "type": "string"
+      },
+      "output_path": {
+        "description": "Optional path to the task's log or output file on disk.",
+        "type": ["string", "null"]
+      },
+      "task_id": {
+        "description": "Plugin-local unique identifier for the background task.",
+        "type": "string"
+      }
+    },
+    "required": ["task_id", "kind", "label"],
+    "title": "TaskStartedParams",
     "type": "object"
   },
   "ThemeInput": {

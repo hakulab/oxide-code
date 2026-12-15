@@ -32,7 +32,7 @@ where
         reader,
         writer,
         SHUTDOWN_DRAIN_TIMEOUT,
-        move |req, cancel| dispatch_request(req, cancel, &file_tracker),
+        move |req, cancel, _notifications| dispatch_request(req, cancel, &file_tracker),
     )
     .await
     .context("failed to serve NDJSON-RPC requests")

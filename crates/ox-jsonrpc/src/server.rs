@@ -15,8 +15,8 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CANCEL_REQUEST_METHOD, CancelRequestParams, Request, Response, RpcError, parse_request,
-    read_line, write_message,
+    CANCEL_REQUEST_METHOD, CancelRequestParams, JSONRPC_VERSION, Notification, Request, Response,
+    RpcError, parse_request, read_line, write_message,
 };
 
 /// Action returned by a [`serve_ndjson`] request handler.
@@ -71,6 +71,35 @@ where
     }
 
     Ok(())
+}
+
+/// Cloneable handle for sending out-of-band JSON-RPC 2.0 notifications through a
+/// [`serve_ndjson_concurrent`] writer loop.
+#[derive(Debug, Clone)]
+pub struct NotificationSender {
+    tx: mpsc::UnboundedSender<OutboundFrame>,
+}
+
+impl NotificationSender {
+    /// Queues a JSON-RPC 2.0 notification for delivery on the server's NDJSON writer stream.
+    ///
+    /// Returns [`io::ErrorKind::BrokenPipe`] if the server writer loop has already exited.
+    pub fn send(&self, method: impl Into<String>, params: Option<Value>) -> io::Result<()> {
+        let notification = Notification {
+            jsonrpc: JSONRPC_VERSION.to_owned(),
+            method: method.into(),
+            params,
+        };
+        self.tx
+            .send(OutboundFrame::Notification(notification))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "notification writer closed"))
+    }
+}
+
+enum OutboundFrame {
+    Response(Response),
+    Notification(Notification),
+    Close,
 }
 
 /// Action returned by a [`serve_ndjson_concurrent`] request dispatcher.
@@ -139,13 +168,22 @@ pub async fn serve_ndjson_concurrent<R, W, F>(
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin + Send + 'static,
-    F: FnMut(Request, CancellationToken) -> ConcurrentAction,
+    F: FnMut(Request, CancellationToken, &NotificationSender) -> ConcurrentAction,
 {
     let mut lines = BufReader::new(reader);
-    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<Response>();
+    let (writer_tx, mut writer_rx) = mpsc::unbounded_channel::<OutboundFrame>();
+    let notifications = NotificationSender {
+        tx: writer_tx.clone(),
+    };
     let writer_task = tokio::spawn(async move {
-        while let Some(response) = writer_rx.recv().await {
-            write_message(&mut writer, &response).await?;
+        while let Some(frame) = writer_rx.recv().await {
+            match frame {
+                OutboundFrame::Response(response) => write_message(&mut writer, &response).await?,
+                OutboundFrame::Notification(notification) => {
+                    write_message(&mut writer, &notification).await?;
+                }
+                OutboundFrame::Close => break,
+            }
         }
         Ok::<(), io::Error>(())
     });
@@ -163,7 +201,7 @@ where
         let req = match parse_request(&line) {
             Ok(req) => req,
             Err(err_resp) => {
-                _ = writer_tx.send(err_resp);
+                _ = writer_tx.send(OutboundFrame::Response(err_resp));
                 continue;
             }
         };
@@ -187,15 +225,15 @@ where
         let key = RequestKey::from_value(id);
         let cancel = CancellationToken::new();
 
-        match handler(req, cancel.clone()) {
+        match handler(req, cancel.clone(), &notifications) {
             ConcurrentAction::Reply(resp) => {
-                _ = writer_tx.send(resp);
+                _ = writer_tx.send(OutboundFrame::Response(resp));
             }
 
             ConcurrentAction::Shutdown(resp) => {
                 cancel_all(&in_flight);
                 drain_tasks(&mut tasks, drain_timeout).await;
-                _ = writer_tx.send(resp);
+                _ = writer_tx.send(OutboundFrame::Response(resp));
                 break;
             }
 
@@ -215,7 +253,7 @@ where
                     });
                     let response = fut.await;
                     drop(guard);
-                    _ = task_writer.send(response);
+                    _ = task_writer.send(OutboundFrame::Response(response));
                 });
             }
 
@@ -225,6 +263,8 @@ where
 
     cancel_all(&in_flight);
     drain_tasks(&mut tasks, drain_timeout).await;
+    _ = writer_tx.send(OutboundFrame::Close);
+    drop(notifications);
     drop(writer_tx);
     writer_task
         .await
@@ -379,7 +419,7 @@ mod tests {
             server_read,
             server_write,
             Duration::from_secs(1),
-            |req, cancel| {
+            |req, cancel, _notifications| {
                 let id = req.id.expect("request should have id");
                 match req.method.as_str() {
                     "slow" => ConcurrentAction::Spawn(Box::pin(async move {
@@ -451,6 +491,110 @@ mod tests {
         assert_eq!(second_shutdown_line.result, Some(json!({})));
 
         server.await.expect("join server").expect("server ok");
+    }
+
+    #[tokio::test]
+    async fn serve_ndjson_concurrent_interleaves_notifications_and_closes_cleanly() {
+        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+        let (client_read, mut client_write) = tokio::io::split(client_io);
+        let (server_read, server_write) = tokio::io::split(server_io);
+        let mut client_lines = BufReader::new(client_read);
+
+        let (sender_tx, sender_rx) = tokio::sync::oneshot::channel();
+        let mut sender_tx = Some(sender_tx);
+
+        let server = tokio::spawn(serve_ndjson_concurrent(
+            server_read,
+            server_write,
+            Duration::from_secs(1),
+            move |req, _cancel, notifications| {
+                let id = req.id.expect("request should have id");
+                match req.method.as_str() {
+                    "start" => {
+                        if let Some(tx) = sender_tx.take() {
+                            _ = tx.send(notifications.clone());
+                        }
+                        let task_notifications = notifications.clone();
+                        ConcurrentAction::Spawn(Box::pin(async move {
+                            task_notifications
+                                .send("task/started", Some(json!({ "task_id": "t1" })))
+                                .expect("send started");
+                            task_notifications
+                                .send("task/ping", None)
+                                .expect("send ping without params");
+                            Response::ok(id, json!({ "started": true }))
+                        }))
+                    }
+                    "echo" => ConcurrentAction::Reply(Response::ok(id, json!({ "ok": true }))),
+                    "shutdown" => ConcurrentAction::Shutdown(Response::ok(id, json!({}))),
+                    other => ConcurrentAction::Reply(Response::err(
+                        id,
+                        RpcError::method_not_found(other),
+                    )),
+                }
+            },
+        ));
+
+        write_message(&mut client_write, &Request::new(1, "start", json!({})))
+            .await
+            .expect("write start");
+        write_message(&mut client_write, &Request::new(2, "echo", json!({})))
+            .await
+            .expect("write echo");
+
+        let external_sender = sender_rx.await.expect("receive cloned NotificationSender");
+        external_sender
+            .send(
+                "task/output",
+                Some(json!({ "task_id": "t1", "chunk": "hi" })),
+            )
+            .expect("send out-of-band notification");
+
+        let mut responses = Vec::new();
+        let mut notifications = Vec::new();
+        for _ in 0..5 {
+            let line = read_line(&mut client_lines)
+                .await
+                .expect("read frame")
+                .expect("non-eof frame");
+            let value: Value = serde_json::from_str(&line).expect("valid JSON line");
+            if value.get("id").is_some() {
+                responses.push(serde_json::from_value::<Response>(value).expect("parse response"));
+            } else {
+                notifications
+                    .push(serde_json::from_value::<Notification>(value).expect("parse note"));
+            }
+        }
+
+        assert_eq!(responses.len(), 2);
+        assert!(responses.iter().any(|r| r.id == json!(1)));
+        assert!(responses.iter().any(|r| r.id == json!(2)));
+        assert_eq!(notifications.len(), 3);
+        assert!(notifications.iter().any(|n| {
+            n.method == "task/started" && n.params == Some(json!({ "task_id": "t1" }))
+        }));
+        assert!(
+            notifications
+                .iter()
+                .any(|n| n.method == "task/ping" && n.params.is_none())
+        );
+        assert!(notifications.iter().any(|n| {
+            n.method == "task/output" && n.params == Some(json!({ "task_id": "t1", "chunk": "hi" }))
+        }));
+
+        // Shutdown must complete without hanging even while external_sender is still alive.
+        write_message(&mut client_write, &Request::new(3, "shutdown", json!({})))
+            .await
+            .expect("write shutdown");
+        let shutdown_resp = read_response(&mut client_lines).await;
+        assert_eq!(shutdown_resp.id, json!(3));
+
+        server.await.expect("join server").expect("server ok");
+
+        let err = external_sender
+            .send("task/finished", Some(json!({ "task_id": "t1" })))
+            .expect_err("send after writer shutdown should fail");
+        assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
     }
 
     #[test]
