@@ -6,7 +6,7 @@ mod prompt;
 
 use std::io::IsTerminal as _;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::Result;
 use ox_core::agent::{Agent, AgentConfig, PermissionHandler};
@@ -17,7 +17,6 @@ use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_
 use ox_core::plugin::{PluginClient, PluginHint, PluginManager};
 use ox_core::prompt::PromptSection;
 use ox_core::skills::SkillRegistry;
-use ox_core::state::StateStore;
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
@@ -39,7 +38,6 @@ use crate::runtime::{ResolvedRuntime, build_wire, resolve_provider, resolve_work
 #[derive(Clone, Default)]
 pub(crate) struct RuntimeWiring {
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
-    pub(crate) state_store: Option<Arc<Mutex<StateStore>>>,
 }
 
 pub(crate) struct WorkspacePlugins {
@@ -103,7 +101,6 @@ impl WorkspaceRuntime {
     pub(crate) async fn start_plugins(
         &self,
         state_db_path: Option<&Path>,
-        state_store: Option<Arc<Mutex<StateStore>>>,
         hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     ) -> Result<WorkspacePlugins> {
         let model_resolver = self
@@ -114,7 +111,6 @@ impl WorkspaceRuntime {
             plugins: &self.runtime.extensions.plugins,
             hooks: self.runtime.extensions.hooks.clone(),
             state_db_path,
-            state_store,
             wire: &self.wire,
             wire_model: &self.runtime.model.wire_model,
             model_resolver: Some(model_resolver),
@@ -146,9 +142,7 @@ impl WorkspaceRuntime {
         runtime_wiring: RuntimeWiring,
         mailbox: Option<Arc<AgentMailbox>>,
     ) -> Result<AssembledAgent> {
-        let plugins = self
-            .start_plugins(state_db_path, runtime_wiring.state_store.clone(), hint_tx)
-            .await?;
+        let plugins = self.start_plugins(state_db_path, hint_tx).await?;
         if let Some(handler) = &runtime_wiring.permission_handler {
             plugins
                 .host_callback
@@ -213,11 +207,8 @@ impl WorkspaceRuntime {
         )
         .await;
 
-        let mut hook_runner =
+        let hook_runner =
             HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.clone());
-        if let Some(store) = inputs.runtime_wiring.state_store.clone() {
-            hook_runner = hook_runner.with_state_store(store);
-        }
         inputs.host_callback.set_hooks(hook_runner.clone());
 
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());

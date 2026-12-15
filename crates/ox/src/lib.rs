@@ -439,7 +439,6 @@ mod tests {
         assert_eq!(args.session_db, None);
         assert_eq!(args.state_db, None);
         assert!(!args.json);
-        assert_eq!(args.trace_limit, 20);
 
         let full_cli = Cli::try_parse_from([
             "ox",
@@ -454,8 +453,6 @@ mod tests {
             "--state-db",
             "/tmp/state.db",
             "--json",
-            "--trace-limit",
-            "5",
         ])
         .expect("parse full ox doctor");
         let Some(Command::Doctor(full)) = full_cli.command else {
@@ -467,7 +464,6 @@ mod tests {
         assert_eq!(full.session_db, Some(PathBuf::from("/tmp/sessions.db")));
         assert_eq!(full.state_db, Some(PathBuf::from("/tmp/state.db")));
         assert!(full.json);
-        assert_eq!(full.trace_limit, 5);
     }
 
     #[test]

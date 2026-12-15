@@ -33,11 +33,9 @@ use crate::{ChatArgs, WorkspaceArgs};
 
 pub(crate) async fn run_acp(acp: WorkspaceArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(&acp, resolve_default_config_path(), false, true).await?;
-    let state_store = open_state_store_gracefully().map(|store| Arc::new(Mutex::new(store)));
-    let state_db_path = state_store_db_path(state_store.as_ref());
-    let plugins = ws
-        .start_plugins(state_db_path.as_deref(), state_store, None)
-        .await?;
+    let state_db_path =
+        open_state_store_gracefully().and_then(|store| store.path().map(PathBuf::from));
+    let plugins = ws.start_plugins(state_db_path.as_deref(), None).await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
     let clients = plugins.clients.clone();
     let factory = AcpSessionFactory {
@@ -177,7 +175,6 @@ async fn build_chat_agent(
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
     let runtime_wiring = RuntimeWiring {
         permission_handler: Some(permission_handler),
-        state_store: state_store.clone(),
     };
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let mailbox = Arc::new(AgentMailbox::new());

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
 use ox_core::agent::{Agent, PermissionHandler};
@@ -22,7 +22,6 @@ use ox_core::plugin::{
 };
 use ox_core::prompt::PromptSection;
 use ox_core::skills::{LoadSkillTool, SkillRegistry};
-use ox_core::state::StateStore;
 use ox_core::subagent::{
     AgentSpawner, INVOKE_SUBAGENT_TOOL_NAME, InvokeSubagentTool, ModelResolver,
     filter_tool_registry,
@@ -277,7 +276,6 @@ pub(super) struct PluginSpawnInputs<'a> {
     pub(super) plugins: &'a [PluginConfig],
     pub(super) hooks: Vec<HookConfig>,
     pub(super) state_db_path: Option<&'a Path>,
-    pub(super) state_store: Option<Arc<Mutex<StateStore>>>,
     pub(super) wire: &'a Arc<dyn Wire>,
     pub(super) wire_model: &'a str,
     pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
@@ -300,10 +298,7 @@ pub(super) async fn spawn_plugins_and_hooks(
     ));
     let clients =
         spawn_plugins(inputs.plugins, Arc::clone(&callback), inputs.state_db_path).await?;
-    let mut hook_runner = HookRunner::new(inputs.hooks).with_plugins(clients.clone());
-    if let Some(store) = inputs.state_store {
-        hook_runner = hook_runner.with_state_store(store);
-    }
+    let hook_runner = HookRunner::new(inputs.hooks).with_plugins(clients.clone());
     callback.set_hooks(hook_runner.clone());
     Ok((callback, hook_runner, clients))
 }

@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use indoc::indoc;
 use serde_json::json;
@@ -9,7 +9,6 @@ use super::{
     PromptWaitKind,
 };
 use crate::plugin::{PluginClient, PluginHookSubscription, PluginManifest, RpcError};
-use crate::state::StateStore;
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, assert_process_exits, fixture_script, test_manifest,
     wait_for_pid_file,
@@ -927,11 +926,8 @@ fn prompt_wait_parses_from_toml_and_serializes_wait_kind() {
 }
 
 #[tokio::test]
-async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_without_plugin() {
+async fn runner_enforces_command_plugin_and_error_policy_decisions() {
     let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        StateStore::open_in_memory().expect("open in-memory state store"),
-    ));
 
     let plugin = Arc::new(
         ScriptedPlugin::new(hook_plugin_manifest(
@@ -956,15 +952,14 @@ async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_wi
             r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}'"#,
         ),
     ])
-    .with_plugins(vec![plugin])
-    .with_state_store(Arc::clone(&store));
+    .with_plugins(vec![plugin]);
 
     let pre = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }))
-        .with_session_id(Some("s-trace".into()));
+        .with_session_id(Some("s-1".into()));
     assert!(matches!(runner.run(&pre).await, HookOutcome::Allow { .. }));
 
     let perm = HookInput::permission_request(dir.path(), "bash", json!({}), None)
-        .with_session_id(Some("s-trace".into()));
+        .with_session_id(Some("s-1".into()));
     let perm_outcome = runner.evaluate_permission(&perm).await;
     assert_eq!(
         perm_outcome.map(|o| o.decision),
@@ -973,32 +968,6 @@ async fn runner_records_command_and_plugin_hook_traces_and_preserves_store_on_wi
 
     let without = runner.without_plugin("audit");
     assert!(matches!(without.run(&pre).await, HookOutcome::Allow { .. }));
-
-    let traces = store
-        .lock()
-        .expect("lock store")
-        .list_hook_traces(10)
-        .expect("list traces");
-    assert_eq!(traces.len(), 4);
-    assert_eq!(traces[0].source_kind, "command");
-    assert_eq!(traces[0].event, "PreToolUse");
-    assert_eq!(traces[0].exit_code, Some(0));
-    assert_eq!(traces[0].decision, "allow");
-    assert_eq!(traces[1].event, "PermissionRequest");
-    assert_eq!(traces[1].decision, "allow");
-    assert_eq!(traces[2].source_kind, "plugin");
-    assert_eq!(traces[2].source, "audit");
-    assert_eq!(traces[2].exit_code, None);
-}
-
-#[tokio::test]
-async fn runner_records_block_error_policy_and_timeout_hook_traces() {
-    let dir = tempdir().expect("create tempdir");
-    let store = Arc::new(Mutex::new(
-        StateStore::open_in_memory().expect("open in-memory state store"),
-    ));
-    let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "ls" }))
-        .with_session_id(Some("s-err".into()));
 
     let mut err_allow = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo boom >&2; exit 1");
     err_allow.on_error = HookErrorPolicy::Allow;
@@ -1009,71 +978,22 @@ async fn runner_records_block_error_policy_and_timeout_hook_traces() {
     timed_out.on_error = HookErrorPolicy::Allow;
     let explicit_block = sh_hook(HookEvent::PreToolUse, Some("bash"), "echo nope >&2; exit 2");
 
-    let runner_err_allow = HookRunner::new(vec![err_allow]).with_state_store(Arc::clone(&store));
     assert!(matches!(
-        runner_err_allow.run(&input).await,
+        HookRunner::new(vec![err_allow]).run(&pre).await,
         HookOutcome::Error { .. }
     ));
-
-    let runner_timeout = HookRunner::new(vec![timed_out]).with_state_store(Arc::clone(&store));
     assert!(matches!(
-        runner_timeout.run(&input).await,
+        HookRunner::new(vec![timed_out]).run(&pre).await,
         HookOutcome::Error { .. }
     ));
-
-    let runner_err_block = HookRunner::new(vec![err_block]).with_state_store(Arc::clone(&store));
     assert!(matches!(
-        runner_err_block.run(&input).await,
+        HookRunner::new(vec![err_block]).run(&pre).await,
         HookOutcome::Block { .. }
     ));
-
-    let runner_explicit_block =
-        HookRunner::new(vec![explicit_block]).with_state_store(Arc::clone(&store));
     assert!(matches!(
-        runner_explicit_block.run(&input).await,
+        HookRunner::new(vec![explicit_block]).run(&pre).await,
         HookOutcome::Block { .. }
     ));
-
-    let traces = store
-        .lock()
-        .expect("lock store")
-        .list_hook_traces(10)
-        .expect("list traces");
-    assert_eq!(traces.len(), 4);
-
-    assert_eq!(traces[0].exit_code, Some(2));
-    assert_eq!(traces[0].decision, "block");
-    assert!(traces[0].error.is_none());
-
-    assert_eq!(traces[1].exit_code, Some(1));
-    assert_eq!(traces[1].on_error, "block");
-    assert_eq!(traces[1].decision, "block");
-    assert!(
-        traces[1]
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("fail"))
-    );
-
-    assert_eq!(traces[2].exit_code, None);
-    assert_eq!(traces[2].on_error, "allow");
-    assert_eq!(traces[2].decision, "error");
-    assert!(
-        traces[2]
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("timed out"))
-    );
-
-    assert_eq!(traces[3].exit_code, Some(1));
-    assert_eq!(traces[3].on_error, "allow");
-    assert_eq!(traces[3].decision, "error");
-    assert!(
-        traces[3]
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("boom"))
-    );
 }
 
 fn sh_hook(event: HookEvent, matcher: Option<&str>, script: &str) -> HookConfig {
