@@ -1,5 +1,6 @@
 //! Cross-process Unix domain socket registry and NDJSON transport for peer `ox` sessions.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -207,7 +208,6 @@ impl PeerRegistry {
         let digest = Sha256::digest(session_id.as_bytes());
         let mut short_hex = String::with_capacity(16);
         for byte in &digest[..8] {
-            use std::fmt::Write as _;
             _ = write!(short_hex, "{byte:02x}");
         }
         self.dir.join(format!("{short_hex}.sock"))

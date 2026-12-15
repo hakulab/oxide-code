@@ -316,6 +316,12 @@ async fn resolve_block_enforces_attachment_policy_matrix() {
             )),
             &[
                 ("image/png", "aGVsbG8=", Expected::PassThrough),
+                ("text/plain", "aGVsbG8=", Expected::Converted("hello")),
+                (
+                    "text/markdown",
+                    "IyB0aXRsZQ==",
+                    Expected::Converted("# title"),
+                ),
                 (
                     "application/pdf",
                     "aGVsbG8=",
@@ -399,7 +405,7 @@ async fn resolve_block_enforces_attachment_policy_matrix() {
             None,
             &[
                 ("image/png", "aGVsbG8=", Expected::Rejected),
-                ("text/plain", "aGVsbG8=", Expected::PassThrough),
+                ("text/plain", "aGVsbG8=", Expected::Converted("hello")),
                 (
                     "text/plain",
                     "aGVsbG8gd29ybGQh",
@@ -693,5 +699,23 @@ async fn converter_output_rejects_empty_and_invalid_attachment_blocks() {
             max_bytes: 6,
             ..
         })
+    ));
+}
+
+#[tokio::test]
+async fn text_attachments_reject_invalid_base64_and_utf8() {
+    let model = test_catalog_model(vec![InputModality::Text], None);
+    let resolver = AttachmentResolver::new(AttachmentsConfig::default(), model);
+
+    let invalid_base64 = base64_attachment("text/plain", "%%%not-base64%%%");
+    assert!(matches!(
+        resolver.resolve_block(&invalid_base64).await,
+        Err(AttachmentError::InvalidText { ref media_type, .. }) if media_type == "text/plain"
+    ));
+
+    let invalid_utf8 = base64_attachment("text/markdown", &BASE64_STANDARD.encode([0xFF, 0xFE]));
+    assert!(matches!(
+        resolver.resolve_block(&invalid_utf8).await,
+        Err(AttachmentError::InvalidText { ref media_type, .. }) if media_type == "text/markdown"
     ));
 }

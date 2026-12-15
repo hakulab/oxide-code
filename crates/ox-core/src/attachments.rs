@@ -255,6 +255,14 @@ pub enum AttachmentError {
         /// MIME media type of the attachment.
         media_type: String,
     },
+    /// Text attachment payload could not be decoded from base64 or UTF-8.
+    #[error("failed to decode text attachment `{media_type}`: {reason}")]
+    InvalidText {
+        /// MIME media type of the attachment.
+        media_type: String,
+        /// Human-readable decode failure reason.
+        reason: String,
+    },
     /// Converter plugin failed while processing an attachment.
     #[error("converter plugin `{plugin}` failed for `{media_type}`: {source}")]
     PluginConvert {
@@ -391,7 +399,7 @@ impl AttachmentResolver {
                     });
                 }
                 Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
-                return Ok(vec![block.clone()]);
+                return decode_text_or_passthrough(block, media_type, source);
             }
         };
 
@@ -405,7 +413,7 @@ impl AttachmentResolver {
 
         self.ensure_supported(media_type)?;
         Self::ensure_within_limit(media_type, size_bytes, max_bytes)?;
-        Ok(vec![block.clone()])
+        decode_text_or_passthrough(block, media_type, source)
     }
 
     async fn try_convert_with_plugin(
@@ -496,6 +504,31 @@ impl AttachmentResolver {
         }
         Ok(())
     }
+}
+
+fn decode_text_or_passthrough(
+    block: &ContentBlock,
+    media_type: &str,
+    source: &AttachmentSource,
+) -> Result<Vec<ContentBlock>, AttachmentError> {
+    if !is_text_media_type(media_type) {
+        return Ok(vec![block.clone()]);
+    }
+    let AttachmentSource::Base64 { data } = source else {
+        return Ok(vec![block.clone()]);
+    };
+    let bytes =
+        BASE64_STANDARD
+            .decode(data.trim())
+            .map_err(|err| AttachmentError::InvalidText {
+                media_type: media_type.to_owned(),
+                reason: err.to_string(),
+            })?;
+    let text = String::from_utf8(bytes).map_err(|err| AttachmentError::InvalidText {
+        media_type: media_type.to_owned(),
+        reason: err.to_string(),
+    })?;
+    Ok(vec![ContentBlock::Text { text }])
 }
 
 fn is_text_media_type(media_type: &str) -> bool {

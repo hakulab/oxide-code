@@ -11,7 +11,7 @@ publish.workspace = true
 workspace = true
 
 [features]
-test-support = ["dep:rustix"]
+test-support = ["ox-sys/test-support"]
 
 [dependencies]
 async-trait.workspace = true
@@ -25,7 +25,6 @@ ox-protocol.workspace = true
 ox-sys.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
-rustix = { workspace = true, optional = true }
 saphyr.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,8 +40,8 @@ tracing.workspace = true
 criterion.workspace = true
 insta.workspace = true
 ox-core = { workspace = true, features = ["test-support"] }
-rustix.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 wiremock.workspace = true
 
 [[bench]]

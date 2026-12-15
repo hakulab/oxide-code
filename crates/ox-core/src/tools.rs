@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use ox_protocol::display::{DisplayBlock, DisplayField, ToolDisplay};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -295,30 +296,34 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
     let mut message = format!(
         "Loaded tool schemas for: {loaded_summary}. They are now available to call in subsequent turns."
     );
-    let mut fields = vec![json!({
-        "key": "loaded",
-        "value": loaded_summary,
-    })];
+    let mut fields = vec![DisplayField {
+        key: "loaded".to_owned(),
+        value: loaded_summary.clone(),
+    }];
     if !missing.is_empty() {
         let unknown = missing.join(", ");
         _ = write!(message, "\nUnknown tools: {unknown}");
-        fields.push(json!({
-            "key": "unknown",
-            "value": unknown,
-        }));
+        fields.push(DisplayField {
+            key: "unknown".to_owned(),
+            value: unknown,
+        });
     }
 
     let loaded_count = loaded.len();
-    let display = json!({
-        "summary": loaded_summary,
-        "preview": format!("{loaded_count} loaded"),
-        "blocks": [{
-            "type": "fields",
-            "fields": fields,
-        }],
-    });
+    let display = ToolDisplay::default()
+        .with_summary(loaded_summary)
+        .with_preview(format!("{loaded_count} loaded"))
+        .with_block(DisplayBlock::Fields {
+            title: None,
+            fields,
+        });
+    let display_value =
+        serde_json::to_value(display).expect("ToolDisplay serialization is infallible");
 
-    (ToolOutput::ok(message).with_display(display), activated)
+    (
+        ToolOutput::ok(message).with_display(display_value),
+        activated,
+    )
 }
 
 #[cfg(test)]

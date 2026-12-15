@@ -629,24 +629,7 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
 }
 
 fn parse_list_field(parsed: &Frontmatter<'_>, key: &str) -> Vec<String> {
-    if let Some(items) = parsed.get_list(key) {
-        return items
-            .iter()
-            .map(|item| item.trim())
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect();
-    }
-
-    parsed.get(key).map(parse_csv_list).unwrap_or_default()
-}
-
-fn parse_csv_list(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|item| !item.is_empty())
-        .map(str::to_owned)
-        .collect()
+    parsed.get_string_list(key).unwrap_or_default()
 }
 
 #[cfg(test)]

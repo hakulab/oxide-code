@@ -298,6 +298,7 @@ pub struct ContextInput {
     /// Latest-turn context tokens used.
     pub used_tokens: u64,
     /// Maximum context window size in tokens, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub window_size: Option<u64>,
 }
 
@@ -426,44 +427,28 @@ fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
         return Some(format!("{prefix};2;{r};{g};{b}"));
     }
 
-    let code = match (color, is_bg) {
-        ("black", false) => "30",
-        ("red", false) => "31",
-        ("green", false) => "32",
-        ("yellow", false) => "33",
-        ("blue", false) => "34",
-        ("magenta", false) => "35",
-        ("cyan", false) => "36",
-        ("gray", false) => "37",
-        ("reset", false) => "39",
-        ("dark_gray", false) => "90",
-        ("light_red", false) => "91",
-        ("light_green", false) => "92",
-        ("light_yellow", false) => "93",
-        ("light_blue", false) => "94",
-        ("light_magenta", false) => "95",
-        ("light_cyan", false) => "96",
-        ("white", false) => "97",
-        ("black", true) => "40",
-        ("red", true) => "41",
-        ("green", true) => "42",
-        ("yellow", true) => "43",
-        ("blue", true) => "44",
-        ("magenta", true) => "45",
-        ("cyan", true) => "46",
-        ("gray", true) => "47",
-        ("reset", true) => "49",
-        ("dark_gray", true) => "100",
-        ("light_red", true) => "101",
-        ("light_green", true) => "102",
-        ("light_yellow", true) => "103",
-        ("light_blue", true) => "104",
-        ("light_magenta", true) => "105",
-        ("light_cyan", true) => "106",
-        ("white", true) => "107",
+    let base: u8 = match color {
+        "black" => 30,
+        "red" => 31,
+        "green" => 32,
+        "yellow" => 33,
+        "blue" => 34,
+        "magenta" => 35,
+        "cyan" => 36,
+        "gray" => 37,
+        "reset" => 39,
+        "dark_gray" => 90,
+        "light_red" => 91,
+        "light_green" => 92,
+        "light_yellow" => 93,
+        "light_blue" => 94,
+        "light_magenta" => 95,
+        "light_cyan" => 96,
+        "white" => 97,
         _ => return None,
     };
-    Some(code.to_owned())
+    let code = base + if is_bg { 10 } else { 0 };
+    Some(code.to_string())
 }
 
 #[cfg(test)]

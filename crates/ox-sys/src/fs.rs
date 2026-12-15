@@ -188,6 +188,7 @@ mod tests {
     use std::path::Path;
     use std::process::Command;
 
+    use indoc::indoc;
     use tempfile::TempDir;
 
     use super::{
@@ -314,10 +315,18 @@ mod tests {
     fn atomic_write_preserves_existing_file_permissions() {
         let dir = TempDir::new().expect("tempdir");
         let target = dir.path().join("script.sh");
-        fs::write(&target, "#!/bin/sh\necho old\n").expect("write initial");
+        let old_script = indoc! {"
+            #!/bin/sh
+            echo old
+        "};
+        let new_script = indoc! {"
+            #!/bin/sh
+            echo new
+        "};
+        fs::write(&target, old_script).expect("write initial");
         fs::set_permissions(&target, fs::Permissions::from_mode(0o755)).expect("chmod 0755");
 
-        atomic_write(&target, "#!/bin/sh\necho new\n").expect("atomic overwrite");
+        atomic_write(&target, new_script).expect("atomic overwrite");
 
         let mode = fs::metadata(&target)
             .expect("metadata")
@@ -327,7 +336,7 @@ mod tests {
         assert_eq!(mode, 0o755);
         assert_eq!(
             fs::read_to_string(&target).expect("read updated"),
-            "#!/bin/sh\necho new\n"
+            new_script
         );
     }
 

@@ -520,14 +520,9 @@ fn collect_prefix_subagent_outputs(prefix: &[Message], out: &mut Vec<SubagentOut
 }
 
 fn normalize_subagent_task(prompt: &str) -> String {
-    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_SUBAGENT_TASK_ATTR_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
+    ox_protocol::display::sanitize_single_line_checked(prompt, MAX_SUBAGENT_TASK_ATTR_CHARS)
+        .0
+        .unwrap_or_default()
 }
 
 fn format_subagent_outputs_block_with_budget(

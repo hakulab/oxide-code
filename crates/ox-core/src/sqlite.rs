@@ -112,100 +112,62 @@ pub(crate) fn open_sqlite_readonly(path: &Path) -> rusqlite::Result<Connection> 
 
 /// Performs a read-only inspection of a SQLite database at `path` without creating missing files.
 pub fn inspect_sqlite(path: &Path, max_supported_version: u32) -> SqliteInspection {
+    let mut inspection = SqliteInspection {
+        path: path.to_path_buf(),
+        exists: false,
+        size_bytes: 0,
+        wal_size_bytes: 0,
+        schema_version: None,
+        max_supported_version,
+        integrity_ok: false,
+        error: None,
+    };
+
     let meta = match fs::metadata(path) {
         Ok(meta) => meta,
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             if fs::symlink_metadata(path).is_ok() {
-                return SqliteInspection {
-                    path: path.to_path_buf(),
-                    exists: true,
-                    size_bytes: 0,
-                    wal_size_bytes: 0,
-                    schema_version: None,
-                    max_supported_version,
-                    integrity_ok: false,
-                    error: Some(err.to_string()),
-                };
+                inspection.exists = true;
+                inspection.error = Some(err.to_string());
             }
-            return SqliteInspection {
-                path: path.to_path_buf(),
-                exists: false,
-                size_bytes: 0,
-                wal_size_bytes: 0,
-                schema_version: None,
-                max_supported_version,
-                integrity_ok: false,
-                error: None,
-            };
+            return inspection;
         }
         Err(err) => {
-            return SqliteInspection {
-                path: path.to_path_buf(),
-                exists: fs::symlink_metadata(path).is_ok(),
-                size_bytes: 0,
-                wal_size_bytes: 0,
-                schema_version: None,
-                max_supported_version,
-                integrity_ok: false,
-                error: Some(err.to_string()),
-            };
+            inspection.exists = fs::symlink_metadata(path).is_ok();
+            inspection.error = Some(err.to_string());
+            return inspection;
         }
     };
 
-    let size_bytes = meta.len();
+    inspection.exists = true;
+    inspection.size_bytes = meta.len();
     let mut wal_os = path.as_os_str().to_os_string();
     wal_os.push("-wal");
-    let wal_size_bytes = fs::metadata(PathBuf::from(wal_os)).map_or(0, |m| m.len());
+    inspection.wal_size_bytes = fs::metadata(PathBuf::from(wal_os)).map_or(0, |m| m.len());
 
     let conn = match open_sqlite_readonly(path) {
         Ok(conn) => conn,
         Err(err) => {
-            return SqliteInspection {
-                path: path.to_path_buf(),
-                exists: true,
-                size_bytes,
-                wal_size_bytes,
-                schema_version: None,
-                max_supported_version,
-                integrity_ok: false,
-                error: Some(err.to_string()),
-            };
+            inspection.error = Some(err.to_string());
+            return inspection;
         }
     };
 
-    let schema_version = match conn.pragma_query_value(None, "user_version", |row| row.get(0)) {
-        Ok(version) => Some(version),
+    match conn.pragma_query_value(None, "user_version", |row| row.get(0)) {
+        Ok(version) => inspection.schema_version = Some(version),
         Err(err) => {
-            return SqliteInspection {
-                path: path.to_path_buf(),
-                exists: true,
-                size_bytes,
-                wal_size_bytes,
-                schema_version: None,
-                max_supported_version,
-                integrity_ok: false,
-                error: Some(err.to_string()),
-            };
+            inspection.error = Some(err.to_string());
+            return inspection;
         }
-    };
-
-    let (integrity_ok, error) =
-        match conn.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0)) {
-            Ok(result) if result.eq_ignore_ascii_case("ok") => (true, None),
-            Ok(result) => (false, Some(format!("SQLite quick_check failed: {result}"))),
-            Err(err) => (false, Some(err.to_string())),
-        };
-
-    SqliteInspection {
-        path: path.to_path_buf(),
-        exists: true,
-        size_bytes,
-        wal_size_bytes,
-        schema_version,
-        max_supported_version,
-        integrity_ok,
-        error,
     }
+
+    match conn.query_row("PRAGMA quick_check(1)", [], |row| row.get::<_, String>(0)) {
+        Ok(result) if result.eq_ignore_ascii_case("ok") => inspection.integrity_ok = true,
+        Ok(result) => inspection.error = Some(format!("SQLite quick_check failed: {result}")),
+        Err(err) => inspection.error = Some(err.to_string()),
+    }
+
+    inspection
 }
 
 #[cfg(test)]

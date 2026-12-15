@@ -10,9 +10,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+test-support = []
+
 [dependencies]
-etcetera.workspace = true
 rustix = { workspace = true, features = ["fs"] }
 tempfile.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+
+[dev-dependencies]
+indoc.workspace = true

@@ -194,12 +194,16 @@ pub enum HookErrorPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct HookSpecificOutput {
     /// Optional replacement tool input JSON (honored on [`HookEvent::PreToolUse`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub updated_input: Option<Value>,
     /// Optional additional context or system message from the hook.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub additional_context: Option<String>,
     /// Optional permission decision (honored on [`HookEvent::PermissionRequest`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_decision: Option<PermissionDecision>,
     /// Optional human-readable reason for [`Self::permission_decision`].
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub permission_decision_reason: Option<String>,
 }
 
@@ -582,6 +586,7 @@ pub struct PluginConfig {
     pub enabled: Option<bool>,
     /// Optional per-request timeout in milliseconds (defaults to [`DEFAULT_PLUGIN_TIMEOUT_MS`],
     /// or `0` to disable per-RPC timeouts while keeping `initialize` and `shutdown` bounded).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
     /// Additional environment variables passed to the plugin process.
     #[serde(default)]
@@ -1561,13 +1566,8 @@ impl HostRequest {
                 parse_params(method, params).map(|parsed| Some(Self::SendMessage(parsed)))
             }
 
-            HOST_METHOD_LIST_PEERS => {
-                if params.is_null() {
-                    Ok(Some(Self::ListPeers(HostListPeersParams::default())))
-                } else {
-                    parse_params(method, params).map(|parsed| Some(Self::ListPeers(parsed)))
-                }
-            }
+            HOST_METHOD_LIST_PEERS => ox_jsonrpc::parse_optional_params(method, params)
+                .map(|parsed| Some(Self::ListPeers(parsed))),
 
             _ => Ok(None),
         }

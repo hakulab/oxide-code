@@ -29,6 +29,41 @@ pub fn is_pid_alive(pid: u32) -> bool {
     matches!(test_kill_process(pid), Ok(()) | Err(Errno::PERM))
 }
 
+/// Polls `path` until it contains a newline-terminated non-zero Unix PID, failing after 5 seconds.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn wait_for_pid_file(path: &std::path::Path) -> u32 {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Ok(raw) = std::fs::read_to_string(path)
+            && raw.ends_with('\n')
+            && let Ok(pid) = raw.trim().parse::<u32>()
+            && pid > 0
+            && i32::try_from(pid).is_ok()
+        {
+            return pid;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for pid file {}",
+            path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+/// Polls until process `pid` no longer exists, panicking with `context` if it stays alive beyond
+/// 400 ms.
+#[cfg(any(test, feature = "test-support"))]
+pub async fn assert_process_exits(pid: u32, context: &str) {
+    for _ in 0..40 {
+        if !is_pid_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{context}: process {pid} still alive");
+}
+
 /// Outcome of awaiting a [`ProcessGroupChild`] with optional timeout and cancellation.
 #[derive(Debug)]
 pub enum ProcessOutput {
@@ -253,54 +288,24 @@ async fn read_pipe<R: AsyncRead + Unpin>(pipe: Option<R>) -> io::Result<Vec<u8>>
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
-    use rustix::io::Errno;
-    use rustix::process::{Pid, test_kill_process};
+    use rustix::process::Pid;
     use tempfile::tempdir;
     use tokio::process::Command;
     use tokio_util::sync::CancellationToken;
 
     use super::{
-        ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD, is_pid_alive,
+        ProcessGroupChild, ProcessGroupGuard, ProcessOutput, TERM_GRACE_PERIOD,
+        assert_process_exits, is_pid_alive, wait_for_pid_file,
     };
 
     fn fixture_script(name: &str) -> PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(name)
-    }
-
-    async fn wait_for_pid_file(path: &Path) -> Pid {
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Ok(raw) = fs::read_to_string(path)
-                && raw.ends_with('\n')
-                && let Ok(pid) = raw.trim().parse::<i32>()
-                && let Some(pid) = Pid::from_raw(pid)
-            {
-                return pid;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting for pid file {}",
-                path.display()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    }
-
-    async fn assert_process_exits(pid: Pid, context: &str) {
-        for _ in 0..40 {
-            if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-        panic!("{context}: process {} still alive", pid.as_raw_nonzero());
     }
 
     #[tokio::test]
@@ -348,7 +353,7 @@ mod tests {
         disarmed_guard.disarm();
         drop(disarmed_guard);
         assert!(
-            test_kill_process(disarmed_grandchild).is_ok(),
+            is_pid_alive(disarmed_grandchild),
             "dropping disarmed ProcessGroupGuard must not signal process group"
         );
 

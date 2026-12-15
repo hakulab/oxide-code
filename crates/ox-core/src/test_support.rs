@@ -1,7 +1,6 @@
 //! Shared test helpers for `ox-core` and workspace tests.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::fs;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -9,8 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream;
-use rustix::io::Errno;
-use rustix::process::{Pid, test_kill_process};
+pub use ox_sys::process::{assert_process_exits, wait_for_pid_file};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
@@ -645,38 +643,6 @@ impl RestartPluginFixture {
             config: Value::Null,
         }
     }
-}
-
-/// Polls `path` until it contains a newline-terminated non-zero Unix PID, failing after 5 seconds.
-pub async fn wait_for_pid_file(path: &Path) -> Pid {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-    loop {
-        if let Ok(raw) = fs::read_to_string(path)
-            && raw.ends_with('\n')
-            && let Ok(pid) = raw.trim().parse::<i32>()
-            && let Some(pid) = Pid::from_raw(pid)
-        {
-            return pid;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for pid file {}",
-            path.display()
-        );
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-}
-
-/// Polls until process `pid` no longer exists (`Errno::SRCH`), panicking with `context` if it
-/// stays alive beyond 400 ms.
-pub async fn assert_process_exits(pid: Pid, context: &str) {
-    for _ in 0..40 {
-        if matches!(test_kill_process(pid), Err(Errno::SRCH)) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    panic!("{context}: process {} still alive", pid.as_raw_nonzero());
 }
 
 /// Returns a minimal [`CatalogModel`] using [`TEST_MODEL`] and [`ProviderWire::OpenAi`].

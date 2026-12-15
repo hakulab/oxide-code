@@ -850,6 +850,32 @@ async fn spawn_stream_honors_external_cancellation() {
 }
 
 #[tokio::test]
+async fn invoke_subagent_tool_propagates_parent_cancellation() {
+    let dir = tempdir().unwrap();
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
+        "should not run",
+        5,
+        2,
+    )]));
+    let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
+    let tool = InvokeSubagentTool::new(spawner);
+
+    let cancel = crate::agent::CancellationToken::new();
+    cancel.cancel();
+    let ctx = ToolContext::new(dir.path()).with_cancel(cancel);
+
+    let output = tool
+        .execute(&ctx, json!({ "prompt": "cancelled foreground task" }))
+        .await
+        .expect("invoke_subagent returns ToolOutput");
+    assert!(
+        output.is_error,
+        "cancelled subagent should return error output"
+    );
+    assert_eq!(wire.recorded_requests().len(), 0);
+}
+
+#[tokio::test]
 async fn spawn_persist_new_creates_linked_child_session_and_persists_messages() {
     let dir = tempdir().unwrap();
     let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(

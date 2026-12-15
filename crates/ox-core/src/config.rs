@@ -224,82 +224,6 @@ impl Config {
         Ok(toml::from_str(input)?)
     }
 
-    /// Merges `overlay` on top of `self` with deterministic precedence:
-    ///
-    /// - Map entries (`providers`, `models`, `profiles`) are inserted / overridden by key.
-    /// - Top-level scalars (`default_model`, `max_stop_blocks`, `theme`) override when `Some`
-    ///   (and non-empty for strings).
-    /// - Opaque TOML tables (`tui`, `statusline`, `keybindings`) merge recursively by key, with
-    ///   overlay arrays and non-table values replacing base entries.
-    /// - `package_roots` appends unique paths while preserving first-seen order.
-    /// - Lists (`hooks`, `plugins`) append overlay items in order.
-    /// - `attachments` and `compaction` override individual fields when explicitly set, and
-    ///   `attachments.converters` merges by key.
-    pub fn merge(&mut self, overlay: Self) {
-        self.providers.extend(overlay.providers);
-        self.models.extend(overlay.models);
-        self.profiles.extend(overlay.profiles);
-
-        if let Some(model) = overlay.default_model.filter(|s| !s.trim().is_empty()) {
-            self.default_model = Some(model);
-        }
-        if overlay.max_stop_blocks.is_some() {
-            self.max_stop_blocks = overlay.max_stop_blocks;
-        }
-        if let Some(theme) = overlay.theme.filter(|s| !s.trim().is_empty()) {
-            self.theme = Some(theme);
-        }
-
-        deep_merge_table(&mut self.tui, overlay.tui);
-        deep_merge_table(&mut self.statusline, overlay.statusline);
-        deep_merge_table(&mut self.keybindings, overlay.keybindings);
-
-        for root in overlay.package_roots {
-            if !self.package_roots.contains(&root) {
-                self.package_roots.push(root);
-            }
-        }
-
-        self.hooks.extend(overlay.hooks);
-        self.plugins.extend(overlay.plugins);
-
-        if overlay.attachments.policy != AttachmentPolicy::default() {
-            self.attachments.policy = overlay.attachments.policy;
-        }
-        if overlay.attachments.max_bytes != DEFAULT_MAX_ATTACHMENT_BYTES {
-            self.attachments.max_bytes = overlay.attachments.max_bytes;
-        }
-        self.attachments
-            .converters
-            .extend(overlay.attachments.converters);
-
-        let default_compaction = CompactionConfig::default();
-        if overlay.compaction.enabled != default_compaction.enabled {
-            self.compaction.enabled = overlay.compaction.enabled;
-        }
-        if overlay.compaction.auto_compact_pct != default_compaction.auto_compact_pct {
-            self.compaction.auto_compact_pct = overlay.compaction.auto_compact_pct;
-        }
-        if overlay.compaction.reserve_tokens != default_compaction.reserve_tokens {
-            self.compaction.reserve_tokens = overlay.compaction.reserve_tokens;
-        }
-        if overlay.compaction.keep_recent_tokens != default_compaction.keep_recent_tokens {
-            self.compaction.keep_recent_tokens = overlay.compaction.keep_recent_tokens;
-        }
-        if overlay.compaction.max_attempts != default_compaction.max_attempts {
-            self.compaction.max_attempts = overlay.compaction.max_attempts;
-        }
-        if overlay.compaction.prompt.is_some() {
-            self.compaction.prompt = overlay.compaction.prompt;
-        }
-        if overlay.compaction.prompt_file.is_some() {
-            self.compaction.prompt_file = overlay.compaction.prompt_file;
-        }
-        if overlay.compaction.compact_prompt_append.is_some() {
-            self.compaction.compact_prompt_append = overlay.compaction.compact_prompt_append;
-        }
-    }
-
     /// Loads a config file, `config.d/*.toml`, per-kind directories (`providers/`, `models/`,
     /// `profiles/`, `hooks/`, `plugins/`, `themes/`, `tui/`), and declared `package_roots`.
     ///
@@ -428,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn attachments_config_parses_merges_and_rejects_unknown_fields() {
+    fn attachments_config_parses_and_rejects_unknown_fields() {
         let raw = indoc! {r#"
             [attachments]
             policy = "plugin_first"
@@ -457,12 +381,12 @@ mod tests {
             Some("ffmpeg-plugin")
         );
 
-        let mut base = Config::default();
-        assert_eq!(base.attachments.policy, AttachmentPolicy::Auto);
-        assert_eq!(base.attachments.max_bytes, DEFAULT_MAX_ATTACHMENT_BYTES);
-        base.merge(cfg);
-        assert_eq!(base.attachments.policy, AttachmentPolicy::PluginFirst);
-        assert_eq!(base.attachments.max_bytes, 1_048_576);
+        let default_cfg = Config::default();
+        assert_eq!(default_cfg.attachments.policy, AttachmentPolicy::Auto);
+        assert_eq!(
+            default_cfg.attachments.max_bytes,
+            DEFAULT_MAX_ATTACHMENT_BYTES
+        );
 
         let bad = indoc! {"
             [attachments]

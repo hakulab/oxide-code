@@ -862,3 +862,84 @@ fn load_merges_toml_and_markdown_profiles_with_whole_key_replacement() {
         Some("Markdown body from pkg_a.")
     );
 }
+
+#[test]
+fn load_layered_config_merges_attachments_and_compaction_tables() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    fs::write(
+        root.join("config.toml"),
+        indoc! {r#"
+            [attachments]
+            policy = "auto"
+            max_bytes = 2048
+
+            [attachments.converters]
+            "application/pdf" = "base-pdf"
+
+            [compaction]
+            enabled = true
+            auto_compact_pct = 85
+            reserve_tokens = 4096
+        "#},
+    )
+    .unwrap();
+
+    fs::create_dir_all(root.join("config.d")).unwrap();
+    fs::write(
+        root.join("config.d/10-override.toml"),
+        indoc! {r#"
+            [attachments]
+            policy = "plugin_first"
+            max_bytes = 1048576
+
+            [attachments.converters]
+            "video/*" = "ffmpeg-plugin"
+
+            [compaction]
+            enabled = false
+            auto_compact_pct = 75
+            reserve_tokens = 8192
+            keep_recent_tokens = 12000
+            max_attempts = 5
+            compact_prompt_append = "Preserve exact error traces."
+        "#},
+    )
+    .unwrap();
+
+    let loaded = Config::load_from_dir(root).unwrap();
+    assert_eq!(
+        loaded.config.attachments.policy,
+        crate::config::AttachmentPolicy::PluginFirst
+    );
+    assert_eq!(loaded.config.attachments.max_bytes, 1_048_576);
+    assert_eq!(
+        loaded
+            .config
+            .attachments
+            .converters
+            .get("application/pdf")
+            .map(String::as_str),
+        Some("base-pdf")
+    );
+    assert_eq!(
+        loaded
+            .config
+            .attachments
+            .converters
+            .get("video/*")
+            .map(String::as_str),
+        Some("ffmpeg-plugin")
+    );
+
+    assert!(!loaded.config.compaction.enabled);
+    assert_eq!(loaded.config.compaction.auto_compact_pct, 75);
+    assert_eq!(loaded.config.compaction.reserve_tokens, 8_192);
+    assert_eq!(loaded.config.compaction.keep_recent_tokens, 12_000);
+    assert_eq!(loaded.config.compaction.max_attempts, 5);
+    assert_eq!(
+        loaded.config.compaction.compact_prompt_append.as_deref(),
+        Some("Preserve exact error traces.")
+    );
+}

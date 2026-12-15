@@ -199,6 +199,19 @@ impl Response {
         }
     }
 
+    /// Serializes `value` into a successful JSON-RPC 2.0 response, falling back to an
+    /// [`RpcError::internal_error`] response when serialization fails.
+    pub fn ok_serialize<T: Serialize + ?Sized>(id: impl Into<Value>, value: &T) -> Self {
+        let id = id.into();
+        match serde_json::to_value(value) {
+            Ok(result) => Self::ok(id, result),
+            Err(err) => Self::err(
+                id,
+                RpcError::internal_error(format!("failed to serialize response: {err}")),
+            ),
+        }
+    }
+
     /// Constructs an error JSON-RPC 2.0 response.
     pub fn err(id: impl Into<Value>, error: RpcError) -> Self {
         Self {
@@ -239,11 +252,11 @@ pub fn parse_request(line: &str) -> Result<Request, Response> {
 
     if !request.is_valid_version() {
         let id = request.id.unwrap_or(Value::Null);
+        let version = &request.jsonrpc;
         return Err(Response::err(
             id,
             RpcError::invalid_request(format!(
-                "unsupported jsonrpc version: expected {JSONRPC_VERSION:?}, got {:?}",
-                request.jsonrpc
+                "unsupported jsonrpc version: expected {JSONRPC_VERSION:?}, got {version:?}"
             )),
         ));
     }
@@ -336,12 +349,10 @@ where
     let response: Response = serde_json::from_str(&line)
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
     if &response.id != expected_id {
+        let actual_id = &response.id;
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
-            format!(
-                "JSON-RPC response id mismatch: expected {expected_id}, got {}",
-                response.id
-            ),
+            format!("JSON-RPC response id mismatch: expected {expected_id}, got {actual_id}"),
         ));
     }
     Ok(response)
@@ -599,6 +610,29 @@ mod tests {
         };
         let missing_err = empty.into_result().expect_err("missing result should fail");
         assert_eq!(missing_err.code, INTERNAL_ERROR);
+    }
+
+    #[test]
+    fn response_ok_serialize_handles_success_and_serialization_error() {
+        struct FailingSerialize;
+
+        impl Serialize for FailingSerialize {
+            fn serialize<S: serde::Serializer>(&self, _serializer: S) -> Result<S::Ok, S::Error> {
+                Err(serde::ser::Error::custom("unserializable"))
+            }
+        }
+
+        let ok = Response::ok_serialize(7, &json!({ "ok": true }));
+        assert_eq!(ok, Response::ok(7, json!({ "ok": true })));
+
+        let err = Response::ok_serialize(8, &FailingSerialize);
+        assert_eq!(err.id, json!(8));
+        assert_eq!(err.result, None);
+        let rpc_err = err
+            .error
+            .expect("serialization failure should return error");
+        assert_eq!(rpc_err.code, INTERNAL_ERROR);
+        assert!(rpc_err.message.contains("unserializable"));
     }
 
     #[test]
