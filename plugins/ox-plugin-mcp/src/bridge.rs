@@ -423,16 +423,14 @@ async fn initialize_server(
     tokio::time::timeout(startup_timeout, async {
         let client = McpClient::connect(server_config)
             .await
-            .map_err(|err| format!("failed to connect to MCP server `{name}`: {err}"))?;
+            .map_err(|err| err.to_string())?;
 
         let tools = match client.list_tools(name, deferred).await {
             Ok(tools) => tools,
 
             Err(err) => {
                 client.shutdown().await;
-                return Err(format!(
-                    "failed to list tools from MCP server `{name}`: {err}"
-                ));
+                return Err(format!("failed to list tools: {err}"));
             }
         };
 
@@ -441,9 +439,7 @@ async fn initialize_server(
 
             Err(err) => {
                 client.shutdown().await;
-                return Err(format!(
-                    "failed to list prompts from MCP server `{name}`: {err}"
-                ));
+                return Err(format!("failed to list prompts: {err}"));
             }
         };
 
@@ -454,11 +450,7 @@ async fn initialize_server(
         })
     })
     .await
-    .unwrap_or_else(|_| {
-        Err(format!(
-            "MCP server `{name}` startup timed out after {timeout_ms}ms"
-        ))
-    })
+    .unwrap_or_else(|_| Err(format!("startup timed out after {timeout_ms}ms")))
 }
 
 fn build_mcp_tools_prompt_section(tools: &[ToolDefinition]) -> Option<PromptSection> {

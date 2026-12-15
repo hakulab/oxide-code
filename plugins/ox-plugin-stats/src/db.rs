@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use indoc::indoc;
+use jiff::Span;
+use jiff::civil::{Date, date};
 use ox_sys::{fs as ox_fs, xdg};
 use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
 use thiserror::Error;
@@ -910,44 +912,22 @@ fn compute_streaks(sorted_active_days: &[i64], today_epoch: i64) -> (u64, u64) {
     (current, longest)
 }
 
+const EPOCH_DATE: Date = date(1970, 1, 1);
+
 pub(crate) fn parse_ymd(ymd: &str) -> Option<(i64, u32)> {
-    let mut parts = ymd.split('-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: u32 = parts.next()?.parse().ok()?;
-    let day: u32 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    Some((
-        days_from_civil(year, i64::from(month), i64::from(day)),
-        month,
-    ))
+    let parsed: Date = ymd.parse().ok()?;
+    let days = i64::from(parsed.since(EPOCH_DATE).ok()?.get_days());
+    let month = u32::try_from(parsed.month()).ok()?;
+    Some((days, month))
 }
 
-/// Howard Hinnant's civil-to-days algorithm (days since 1970-01-01).
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
-    let era = if y >= 0 { y } else { y - 399 } / 400;
-    let yoe = y - era * 400;
-    let m_adj = if month > 2 { month - 3 } else { month + 9 };
-    let doy = (153 * m_adj + 2) / 5 + day - 1;
-    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-    era * 146_097 + doe - 719_468
-}
-
-/// Howard Hinnant's days-to-civil algorithm (inverse of [`days_from_civil`]).
 fn format_days_to_ymd(days: i64) -> String {
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let day = doy - (153 * mp + 2) / 5 + 1;
-    let month = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = y + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    let resolved = Span::new()
+        .try_days(days)
+        .ok()
+        .and_then(|span| EPOCH_DATE.checked_add(span).ok())
+        .unwrap_or(EPOCH_DATE);
+    resolved.to_string()
 }
 
 #[cfg(test)]
@@ -1173,7 +1153,18 @@ mod tests {
             let (days, _) = parse_ymd(date).expect("valid date should parse");
             assert_eq!(format_days_to_ymd(days), date);
         }
-        assert!(parse_ymd("not-a-date").is_none());
+        for invalid in [
+            "not-a-date",
+            "2026-02-31",
+            "2025-02-29",
+            "2026-04-31",
+            "2026-13-01",
+        ] {
+            assert!(
+                parse_ymd(invalid).is_none(),
+                "impossible date `{invalid}` must be rejected"
+            );
+        }
     }
 
     fn seed_state_store(now_ms: i64) -> (TempDir, std::path::PathBuf) {

@@ -26,7 +26,7 @@ use crate::runtime::{
     ModelRuntime, RawTuiConfig, resolve_default_config_path, resolve_reasoning_effort,
     resolve_workdir,
 };
-use crate::sessions::{SessionContext, SessionMode, open_session_store, prepare_session};
+use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
     AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels,
     PreparedWorkspacePlugins, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
@@ -318,22 +318,13 @@ fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
     (mailbox, notify)
 }
 
-fn open_optional_session_store(
-    session_mode: Option<&SessionMode>,
-    session_db: Option<PathBuf>,
-) -> Result<Option<Arc<Mutex<SessionStore>>>> {
-    session_mode
-        .map(|_| open_session_store(session_db))
-        .transpose()
-        .map(|store| store.map(|store| Arc::new(Mutex::new(store))))
-}
-
 struct ChatReceivers {
     hint: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
     lifecycle: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
     task_event: tokio::sync::mpsc::UnboundedReceiver<PluginTaskEvent>,
     team_event: Option<tokio::sync::mpsc::UnboundedReceiver<TeamEvent>>,
 }
+
 fn build_chat_app(
     ws: &mut WorkspaceRuntime,
     plugins: Vec<Arc<PluginClient>>,
@@ -579,7 +570,7 @@ mod tests {
     use crate::runtime::{
         ModelRuntime, RawTuiConfig, ResolvedRuntime, SubagentRuntimeConfig, WorkspaceExtensions,
     };
-    use crate::test_support::mock_plugin_script;
+    use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
     use crate::workspace::{
         WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, shutdown_plugins,
     };
@@ -1460,7 +1451,9 @@ mod tests {
             [[plugins]]
             name = "chat-plugin"
             command = ["sh", "{script_path_display}", "chat_prompt_shutdown", "{prompt_path}", "{shutdown_path}"]
-            timeout_ms = 5000"#
+            timeout_ms = 5000
+
+            {DISABLE_OFFICIAL_PLUGINS_TOML}"#
         };
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await

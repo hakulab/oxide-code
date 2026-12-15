@@ -292,11 +292,14 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
     assert_eq!(manifest.services[1].name, "b_bad");
     assert_eq!(manifest.services[1].state, PluginServiceState::Failed);
     assert_eq!(manifest.services[1].summary, None);
+    let bad_error = manifest.services[1]
+        .error
+        .as_deref()
+        .expect("failed server should report an error");
+    assert_ne!(bad_error, "");
     assert!(
-        manifest.services[1]
-            .error
-            .as_deref()
-            .is_some_and(|msg| msg.contains("b_bad"))
+        !bad_error.contains("b_bad"),
+        "service error should not repeat server name: {bad_error}"
     );
     assert!(bridge.initialized);
     assert!(bridge.clients.contains_key("a_good"));

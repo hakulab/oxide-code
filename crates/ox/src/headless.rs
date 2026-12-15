@@ -17,7 +17,7 @@ use tokio::sync::mpsc;
 use crate::RunArgs;
 use crate::runtime::resolve_default_config_path;
 use crate::sessions::{
-    SessionContext, SessionMode, open_session_store, persist_new_messages, prepare_session,
+    SessionContext, SessionMode, open_optional_session_store, persist_new_messages, prepare_session,
 };
 use crate::workspace::{
     AssembleAgentInputs, PluginChannels, WorkspaceRuntime, discover_skills, shutdown_plugins,
@@ -29,11 +29,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
         WorkspaceRuntime::resolve(&args.workspace, resolve_default_config_path(), false, false)
             .await?;
     let session_mode = args.session.to_mode();
-    let store = session_mode
-        .as_ref()
-        .map(|_| open_session_store(args.session.session_db))
-        .transpose()?
-        .map(|s| Arc::new(Mutex::new(s)));
+    let store = open_optional_session_store(session_mode.as_ref(), args.session.session_db)?;
     let attachments = args
         .attach
         .iter()

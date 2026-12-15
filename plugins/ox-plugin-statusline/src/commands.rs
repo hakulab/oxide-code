@@ -5,10 +5,11 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use tokio::process::Command;
 use tokio::sync::RwLock;
 use tokio::task::JoinSet;
-use tokio::time::{Instant, timeout};
+use tokio::time::Instant;
 
 /// Default cache time-to-live for command segment outputs.
 pub const DEFAULT_COMMAND_CACHE_TTL: Duration = Duration::from_secs(2);
@@ -137,17 +138,19 @@ async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
+        .stderr(Stdio::null());
     if !cwd.is_empty() {
         command.current_dir(cwd);
     }
 
-    let child = command.spawn().ok()?;
-    let output = timeout(cmd_timeout, child.wait_with_output())
+    let mut child = ProcessGroupChild::spawn(&mut command).ok()?;
+    let ProcessOutput::Completed(output) = child
+        .wait_with_output(None, Some(cmd_timeout), None)
         .await
         .ok()?
-        .ok()?;
+    else {
+        return None;
+    };
     if !output.status.success() {
         return None;
     }

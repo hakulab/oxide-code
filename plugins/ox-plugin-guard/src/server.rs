@@ -426,7 +426,7 @@ mod tests {
         assert_eq!(result.reason.as_deref(), Some("Destructive rm command"));
 
         send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-        let _shutdown = read_json(&mut host_in).await;
+        _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }
 
@@ -458,7 +458,7 @@ mod tests {
         let mut host_out = host_tx;
 
         send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-        let _init = read_json(&mut host_in).await;
+        _ = read_json(&mut host_in).await;
 
         send_json(
             &mut host_out,
@@ -519,7 +519,7 @@ mod tests {
         );
 
         send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-        let _shutdown = read_json(&mut host_in).await;
+        _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }
 
@@ -550,7 +550,7 @@ mod tests {
             let mut host_out = host_tx;
 
             send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-            let _init = read_json(&mut host_in).await;
+            _ = read_json(&mut host_in).await;
 
             send_json(
                 &mut host_out,
@@ -584,7 +584,7 @@ mod tests {
             assert_eq!(result.block, expect_block, "policy={policy_str}");
 
             send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
-            let _shutdown = read_json(&mut host_in).await;
+            _ = read_json(&mut host_in).await;
             server.await.expect("join").expect("clean shutdown");
         }
     }
@@ -609,7 +609,7 @@ mod tests {
         let mut host_out = host_tx;
 
         send_json(&mut host_out, &Request::new(1, "initialize", json!({}))).await;
-        let _init = read_json(&mut host_in).await;
+        _ = read_json(&mut host_in).await;
 
         send_json(
             &mut host_out,
@@ -671,7 +671,7 @@ mod tests {
         assert_eq!(second_result.reason.as_deref(), Some("Blocked on retry"));
 
         send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
-        let _shutdown = read_json(&mut host_in).await;
+        _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }
 }

@@ -3,8 +3,11 @@
 use std::fmt::Write as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, bail};
+use jiff::Timestamp;
+use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
 use ox_core::session::{ForkPoint, SessionStore, build_session_tree, generate_session_id};
@@ -53,6 +56,17 @@ pub(crate) fn open_session_store(override_path: Option<PathBuf>) -> Result<Sessi
     let db_path = resolve_session_db_path(override_path)?;
     SessionStore::open(&db_path)
         .with_context(|| format!("failed to open session database {}", db_path.display()))
+}
+
+/// Opens a shared SQLite session store when `session_mode` enables persistence.
+pub(crate) fn open_optional_session_store(
+    session_mode: Option<&SessionMode>,
+    session_db: Option<PathBuf>,
+) -> Result<Option<Arc<Mutex<SessionStore>>>> {
+    session_mode
+        .map(|_| open_session_store(session_db))
+        .transpose()
+        .map(|store| store.map(|store| Arc::new(Mutex::new(store))))
 }
 
 /// Resolves the SQLite session database path, honoring an explicit override or XDG defaults.
@@ -268,31 +282,17 @@ fn session_tree_prefix(
 
 /// Formats a Unix epoch millisecond timestamp as UTC `YYYY-MM-DD HH:MM:SSZ`.
 fn format_timestamp_millis(millis: i64) -> String {
-    let secs = millis.div_euclid(1_000);
-    let days = secs.div_euclid(86_400);
-    let secs_of_day = secs.rem_euclid(86_400);
-
-    let (year, month, day) = civil_from_days(days);
-    let hour = secs_of_day / 3_600;
-    let minute = (secs_of_day % 3_600) / 60;
-    let second = secs_of_day % 60;
-
-    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02}:{second:02}Z")
-}
-
-fn civil_from_days(days_since_epoch: i64) -> (i64, i64, i64) {
-    // Howard Hinnant's civil-from-days algorithm for the proleptic Gregorian calendar.
-    let z = days_since_epoch + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let y = yoe + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    let year = if m <= 2 { y + 1 } else { y };
-    (year, m, d)
+    let ts = Timestamp::from_millisecond(millis).unwrap_or(Timestamp::UNIX_EPOCH);
+    let dt = Offset::UTC.to_datetime(ts);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}Z",
+        dt.year(),
+        dt.month(),
+        dt.day(),
+        dt.hour(),
+        dt.minute(),
+        dt.second(),
+    )
 }
 
 /// Displays messages from a persisted session in active, full, or single-epoch mode.

@@ -89,7 +89,7 @@ The command palette and text input overlays support standard readline editing ch
 
 ## Background Task Strip
 
-When background subagents, persistent teammates, or plugin background tasks (such as background `bash` commands) are present, a unified chip strip renders below the composer showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and live truncated `summary`; see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to move focus into the strip.
+When background subagents, persistent teammates, or plugin background tasks (such as background `bash` commands) are present, a unified chip strip renders below the composer showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and live truncated `summary`, see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to move focus into the strip.
 
 | Key              | Behavior                                               |
 | ---------------- | ------------------------------------------------------ |

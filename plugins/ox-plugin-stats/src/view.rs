@@ -135,28 +135,10 @@ impl Default for RenderContext {
 }
 
 #[derive(Debug, Default, Deserialize)]
-#[serde(default)]
-struct WireTheme {
-    fg: ThemeStyle,
-    muted: ThemeStyle,
-    border: ThemeStyle,
-    border_focused: ThemeStyle,
-    title: ThemeStyle,
-    heading: ThemeStyle,
-    accent: ThemeStyle,
-    link: ThemeStyle,
-    table_border: ThemeStyle,
-    ok: ThemeStyle,
-    warn: ThemeStyle,
-    error: ThemeStyle,
-    info: ThemeStyle,
-}
-
-#[derive(Debug, Default, Deserialize)]
 struct WireRenderContext {
     width: Option<u16>,
     glyphs: Option<GlyphsInput>,
-    theme: Option<WireTheme>,
+    theme: Option<PluginThemeInput>,
 }
 
 impl RenderContext {
@@ -171,26 +153,10 @@ impl RenderContext {
         let Ok(wire) = serde_json::from_value::<WireRenderContext>(val.clone()) else {
             return defaults;
         };
-        let theme = wire.theme.map_or(defaults.theme, |wt| {
-            let d = defaults.theme;
-            resolve_theme_fields!(
-                wt,
-                d,
-                fg,
-                muted,
-                border,
-                border_focused,
-                title,
-                heading,
-                accent,
-                link,
-                table_border,
-                ok,
-                warn,
-                error,
-                info,
-            )
-        });
+        let theme = wire
+            .theme
+            .as_ref()
+            .map_or(defaults.theme, StatsTheme::from_input);
         Self {
             width: wire.width.unwrap_or(defaults.width).max(1),
             glyphs: wire.glyphs.unwrap_or(defaults.glyphs),
