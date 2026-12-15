@@ -14,7 +14,7 @@ use super::{
     ToolCallStatus, TranscriptEntry,
 };
 use crate::input::keymap::CommandId;
-use crate::input::plain_char;
+use crate::input::overlay::handle_text_cursor_key;
 use crate::render::markdown::MarkdownCache;
 
 /// Maximum number of transcript entries retained in a subagent's live preview buffer.
@@ -813,23 +813,10 @@ impl App {
                     body,
                 })
             }
-            (KeyCode::Backspace, _) => {
-                if let Some(draft) = state.message_draft.as_mut() {
-                    draft.pop();
-                }
-                None
-            }
-            (KeyCode::Char('u'), mods) if mods == KeyModifiers::CONTROL => {
-                if let Some(draft) = state.message_draft.as_mut() {
-                    draft.clear();
-                }
-                None
-            }
             _ => {
-                if let Some(ch) = plain_char(key)
-                    && let Some(draft) = state.message_draft.as_mut()
-                {
-                    draft.push(ch);
+                if let Some(draft) = state.message_draft.as_mut() {
+                    let mut cursor = draft.len();
+                    _ = handle_text_cursor_key(draft, &mut cursor, key);
                 }
                 None
             }

@@ -970,8 +970,9 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
         app.handle_mouse(wheel(MouseEventKind::ScrollUp, 10, 5)),
         None
     );
-    if let Some(FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert!(state.scroll.get() > 0);
+    match app.fullscreen() {
+        Some(FullscreenMode::SubagentPreview(state)) => assert!(state.scroll.get() > 0),
+        other => panic!("expected SubagentPreview after wheel scroll, got {other:?}"),
     }
 
     let (kill_col, kill_row) = find_text(&active_buf, "k kill");

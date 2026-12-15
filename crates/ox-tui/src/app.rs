@@ -1289,10 +1289,7 @@ impl App {
     }
 
     fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
-        if matches!(self.fullscreen, Some(FullscreenMode::SubagentPreview(_))) {
-            self.fullscreen = None;
-            self.last_click = None;
-        }
+        self.close_subagent_preview();
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
         let message = format_permission_prompt(&request);

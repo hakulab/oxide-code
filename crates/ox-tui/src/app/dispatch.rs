@@ -38,7 +38,9 @@ enum ChordDispatch {
 impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
     ///
-    /// Paste events are ignored while a fullscreen mode or inline overlay is open.
+    /// When composing an inline follow-up message in `SubagentPreview`, pasted text is flattened
+    /// onto one line and appended to the draft. Paste events are ignored in other fullscreen modes,
+    /// inline overlays, and while the subagent strip is focused.
     pub fn handle_paste(&mut self, text: String) {
         self.handle_paste_with_remote(text, is_remote_session());
     }
@@ -46,6 +48,13 @@ impl App {
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
         self.pending_quit = None;
+        if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut()
+            && let Some(draft) = state.message_draft.as_mut()
+        {
+            let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+            draft.push_str(&flattened);
+            return;
+        }
         if self.fullscreen.is_some() || self.overlay.is_some() || self.is_subagent_strip_focused() {
             return;
         }

@@ -495,6 +495,13 @@ fn subagent_strip_keyboard_focus_navigation_dismiss_and_cancel() {
     assert!(!app.is_subagent_strip_focused());
 }
 
+fn expect_subagent_preview(app: &super::super::App) -> &super::super::SubagentPreviewState {
+    match app.fullscreen() {
+        Some(super::super::FullscreenMode::SubagentPreview(state)) => state,
+        other => panic!("expected FullscreenMode::SubagentPreview, got {other:?}"),
+    }
+}
+
 #[test]
 fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_exit() {
     let mut app = test_app();
@@ -514,37 +521,23 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
     assert!(app.is_subagent_strip_focused());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(!app.is_subagent_strip_focused());
-    match app.fullscreen() {
-        Some(super::super::FullscreenMode::SubagentPreview(state)) => {
-            assert_eq!(state.agent_name, "worker-1");
-            assert!(!state.expanded);
-            assert_eq!(state.scroll.get(), 0);
-        }
-        other => panic!("expected SubagentPreview, got {other:?}"),
-    }
+    let state = expect_subagent_preview(&app);
+    assert_eq!(state.agent_name, "worker-1");
+    assert!(!state.expanded);
+    assert_eq!(state.scroll.get(), 0);
 
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        state.viewport_height.set(10);
-    }
+    state.viewport_height.set(10);
     app.handle_key(key(KeyCode::Up));
     app.handle_key(key(KeyCode::PageUp));
     app.handle_key(key(KeyCode::Down));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.scroll.get(), 8);
-    }
+    assert_eq!(expect_subagent_preview(&app).scroll.get(), 8);
     app.handle_key(key(KeyCode::Home));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.scroll.get(), u16::MAX);
-    }
+    assert_eq!(expect_subagent_preview(&app).scroll.get(), u16::MAX);
     app.handle_key(key(KeyCode::End));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.scroll.get(), 0);
-    }
+    assert_eq!(expect_subagent_preview(&app).scroll.get(), 0);
 
     app.handle_key(ctrl('o'));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert!(state.expanded);
-    }
+    assert!(expect_subagent_preview(&app).expanded);
 
     assert_eq!(
         app.handle_key(key(KeyCode::Char('k'))),
@@ -554,34 +547,27 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
     type_text(&mut app, "draft");
     app.handle_key(key(KeyCode::Esc));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.message_draft, None);
-    }
+    assert_eq!(expect_subagent_preview(&app).message_draft, None);
 
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    type_text(&mut app, "check tests!");
+    type_text(&mut app, "check ");
+    app.handle_paste("line1\r\nline2\nline3!".into());
     app.handle_key(key(KeyCode::Backspace));
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::SendSubagentMessage {
             to: "worker-1".into(),
-            body: "check tests".into(),
+            body: "check line1 line2 line3".into(),
         })
     );
 
     app.handle_key(key(KeyCode::Right));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.agent_name, "worker-2");
-    }
+    assert_eq!(expect_subagent_preview(&app).agent_name, "worker-2");
     assert_eq!(app.handle_key(key(KeyCode::Char('k'))), None);
     assert_eq!(app.handle_key(key(KeyCode::Char('m'))), None);
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.message_draft, None);
-    }
+    assert_eq!(expect_subagent_preview(&app).message_draft, None);
     app.handle_key(key(KeyCode::Left));
-    if let Some(super::super::FullscreenMode::SubagentPreview(state)) = app.fullscreen() {
-        assert_eq!(state.agent_name, "worker-1");
-    }
+    assert_eq!(expect_subagent_preview(&app).agent_name, "worker-1");
 
     app.handle_key(key(KeyCode::Char('q')));
     assert!(app.fullscreen().is_none());
@@ -600,6 +586,36 @@ fn subagent_preview_open_switch_scroll_expand_kill_message_and_permission_auto_e
     ));
     assert!(app.fullscreen().is_none());
     assert!(app.active_permission_prompt().is_some());
+}
+
+#[test]
+fn subagent_preview_syncs_target_on_removal_and_closes_when_empty() {
+    let mut app = test_app();
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-1",
+        "first",
+        TeammateState::Running,
+    )));
+    app.apply_team_event(TeamEvent::Spawned(spawn_snapshot(
+        "worker-2",
+        "second",
+        TeammateState::Running,
+    )));
+    assert!(app.open_subagent_preview(0));
+    expect_subagent_preview(&app).scroll.set(5);
+    app.set_subagent_preview_notice("temporary notice");
+    app.handle_key(key(KeyCode::Char('m')));
+    type_text(&mut app, "pending");
+
+    assert!(app.remove_subagent("worker-1"));
+    let state = expect_subagent_preview(&app);
+    assert_eq!(state.agent_name, "worker-2");
+    assert_eq!(state.scroll.get(), 0);
+    assert_eq!(state.message_draft, None);
+    assert_eq!(state.notice, None);
+
+    assert!(app.remove_subagent("worker-2"));
+    assert!(app.fullscreen().is_none());
 }
 
 fn spawn_snapshot(name: &str, description: &str, state: TeammateState) -> TeammateSnapshot {

@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::{EntriesView, render_entries};
@@ -324,7 +324,7 @@ fn render_message_draft_footer(
         Line::from(vec![
             Span::styled(prefix, view.render.theme.overlay.title),
             Span::styled(
-                truncate_to_width(&draft_text, rem, ascii),
+                tail_to_width(&draft_text, rem),
                 view.render.theme.overlay.selected,
             ),
         ])
@@ -335,6 +335,23 @@ fn render_message_draft_footer(
         ))
     };
     frame.render_widget(Paragraph::new(line), area);
+}
+
+fn tail_to_width(text: &str, max_width: usize) -> String {
+    if max_width == 0 {
+        return String::new();
+    }
+    let mut used = 0usize;
+    let mut start = text.len();
+    for (idx, ch) in text.char_indices().rev() {
+        let ch_w = ch.width().unwrap_or(0);
+        if used + ch_w > max_width {
+            break;
+        }
+        used += ch_w;
+        start = idx;
+    }
+    text[start..].to_owned()
 }
 
 fn format_state_label(state: &SubagentState, config: &TuiConfig) -> String {
