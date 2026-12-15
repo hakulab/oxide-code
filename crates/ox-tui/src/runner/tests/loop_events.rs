@@ -759,7 +759,7 @@ async fn run_paused_streaming_turn<F>(prompt_char: char, delta: &str, after_delt
 where
     F: AsyncFnOnce(&mut mpsc::UnboundedReceiver<String>),
 {
-    let mut app = test_app();
+    let mut app = test_app().with_statusline(StatusLineConfig::disabled());
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (agent_tx, agent_rx) = mpsc::unbounded_channel::<AgentEvent>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
@@ -1191,10 +1191,8 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() {
-    tokio::time::pause();
-
     let mut app = test_app();
     let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
     let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
