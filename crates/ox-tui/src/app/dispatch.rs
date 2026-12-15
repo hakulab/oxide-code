@@ -38,9 +38,9 @@ enum ChordDispatch {
 impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
     ///
-    /// When composing an inline follow-up message in `SubagentPreview`, pasted text is flattened
-    /// onto one line and appended to the draft. Paste events are ignored in other fullscreen modes,
-    /// inline overlays, and while the subagent strip is focused.
+    /// When composing an inline follow-up message in `TaskPreview`, pasted text is flattened onto
+    /// one line and appended to the draft. Paste events are ignored in other fullscreen modes,
+    /// inline overlays, and while the background task strip is focused.
     pub fn handle_paste(&mut self, text: String) {
         self.handle_paste_with_remote(text, is_remote_session());
     }
@@ -48,14 +48,14 @@ impl App {
     pub(crate) fn handle_paste_with_remote(&mut self, text: String, is_remote: bool) {
         self.pending_chord = None;
         self.pending_quit = None;
-        if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_mut()
+        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut()
             && let Some(draft) = state.message_draft.as_mut()
         {
             let flattened = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
             draft.push_str(&flattened);
             return;
         }
-        if self.fullscreen.is_some() || self.overlay.is_some() || self.is_subagent_strip_focused() {
+        if self.fullscreen.is_some() || self.overlay.is_some() || self.is_task_strip_focused() {
             return;
         }
         if self.is_side_chat_focused() {
@@ -188,10 +188,10 @@ impl App {
             return self.handle_side_chat_key(key);
         }
 
-        if self.is_subagent_strip_focused() {
+        if self.is_task_strip_focused() {
             self.pending_chord = None;
             self.pending_quit = None;
-            return self.handle_subagent_strip_key(key);
+            return self.handle_task_strip_key(key);
         }
 
         if self.composer.active_trigger.is_some() {
@@ -220,11 +220,11 @@ impl App {
                     self.fullscreen = None;
                     self.last_click = None;
                 }
-                FullscreenMode::SubagentPreview(state) => {
+                FullscreenMode::TaskPreview(state) => {
                     if state.message_draft.is_some() {
                         state.message_draft = None;
                     } else {
-                        self.close_subagent_preview();
+                        self.close_task_preview();
                     }
                 }
             }
@@ -241,9 +241,9 @@ impl App {
             return self.handle_side_chat_interrupt();
         }
 
-        if self.is_subagent_strip_focused() {
+        if self.is_task_strip_focused() {
             self.pending_quit = None;
-            self.unfocus_subagent_strip();
+            self.unfocus_task_strip();
             return None;
         }
 
@@ -310,7 +310,7 @@ impl App {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_key(key),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_key(key),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_key(key),
-            Some(FullscreenMode::SubagentPreview(_)) => self.handle_subagent_preview_key(key),
+            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_key(key),
             None => None,
         }
     }
@@ -764,7 +764,7 @@ impl App {
             }
             CommandId::HistoryNext => {
                 if !self.composer.input.move_down() && !self.composer.history_next() {
-                    _ = self.focus_subagent_strip();
+                    _ = self.focus_task_strip();
                 }
             }
             CommandId::ReverseSearch => self.open_reverse_search(),

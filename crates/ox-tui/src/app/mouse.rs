@@ -9,7 +9,7 @@ use super::{App, AppAction, FullscreenMode, LastClick};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::hit_map::{
     HitTarget, PluginViewFooterAction, ResumeFooterAction, RewindFooterAction,
-    SubagentPreviewFooterAction,
+    TaskPreviewFooterAction,
 };
 
 /// Maximum interval between two left-clicks on the same target to trigger a double-click action.
@@ -61,16 +61,16 @@ impl App {
             Some(FullscreenMode::Rewind(_)) => self.handle_rewind_mouse(mouse, now),
             Some(FullscreenMode::Resume(_)) => self.handle_resume_mouse(mouse, now),
             Some(FullscreenMode::PluginView(_)) => self.handle_plugin_view_mouse(mouse),
-            Some(FullscreenMode::SubagentPreview(_)) => self.handle_subagent_preview_mouse(mouse),
+            Some(FullscreenMode::TaskPreview(_)) => self.handle_task_preview_mouse(mouse),
             None => None,
         }
     }
 
-    fn handle_subagent_preview_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+    fn handle_task_preview_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
-                if let Some(FullscreenMode::SubagentPreview(state)) = self.fullscreen.as_ref() {
+                if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_ref() {
                     state.scroll_by(step, matches!(mouse.kind, MouseEventKind::ScrollUp));
                 }
                 None
@@ -82,36 +82,30 @@ impl App {
                 match hit {
                     Some(
                         HitTarget::TranscriptToggleExpand
-                        | HitTarget::SubagentPreviewAction(SubagentPreviewFooterAction::ToggleExpand),
+                        | HitTarget::TaskPreviewAction(TaskPreviewFooterAction::ToggleExpand),
                     ) => {
-                        if let Some(FullscreenMode::SubagentPreview(state)) =
-                            self.fullscreen.as_mut()
-                        {
+                        if let Some(FullscreenMode::TaskPreview(state)) = self.fullscreen.as_mut() {
                             state.expanded = !state.expanded;
                         }
                         None
                     }
 
-                    Some(HitTarget::SubagentPreviewAction(
-                        SubagentPreviewFooterAction::SwitchNext,
-                    )) => {
-                        self.switch_subagent_preview(1);
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::SwitchNext)) => {
+                        self.switch_task_preview(1);
                         None
                     }
 
-                    Some(HitTarget::SubagentPreviewAction(
-                        SubagentPreviewFooterAction::Message,
-                    )) => {
-                        self.start_subagent_preview_message();
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Message)) => {
+                        self.start_task_preview_message();
                         None
                     }
 
-                    Some(HitTarget::SubagentPreviewAction(SubagentPreviewFooterAction::Kill)) => {
-                        self.cancel_previewed_subagent()
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Kill)) => {
+                        self.cancel_previewed_task()
                     }
 
-                    Some(HitTarget::SubagentPreviewAction(SubagentPreviewFooterAction::Close)) => {
-                        self.close_subagent_preview();
+                    Some(HitTarget::TaskPreviewAction(TaskPreviewFooterAction::Close)) => {
+                        self.close_task_preview();
                         None
                     }
 
@@ -515,7 +509,7 @@ impl App {
                     )
                 };
                 if inside_side {
-                    self.unfocus_subagent_strip();
+                    self.unfocus_task_strip();
                     _ = self.focus_side_chat();
                     if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
                         self.transcript.expanded = !self.transcript.expanded;
@@ -526,21 +520,21 @@ impl App {
                     self.unfocus_side_chat();
                 }
                 match hit {
-                    Some(HitTarget::SubagentChip(idx)) => {
-                        _ = self.open_subagent_preview(idx);
+                    Some(HitTarget::TaskChip(idx)) => {
+                        _ = self.open_task_preview(idx);
                     }
                     Some(HitTarget::TranscriptToggleExpand) => {
-                        self.unfocus_subagent_strip();
+                        self.unfocus_task_strip();
                         self.transcript.expanded = !self.transcript.expanded;
                     }
                     Some(HitTarget::AttachmentChip(idx))
                         if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
                     {
-                        self.unfocus_subagent_strip();
+                        self.unfocus_task_strip();
                         self.composer.pending_attachments.remove(idx);
                     }
                     _ => {
-                        self.unfocus_subagent_strip();
+                        self.unfocus_task_strip();
                     }
                 }
                 None

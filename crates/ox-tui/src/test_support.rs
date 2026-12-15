@@ -1,8 +1,11 @@
 use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use ox_core::plugin::{PluginClient, PluginCommand, PluginManifest};
+use ox_core::plugin::{
+    PluginClient, PluginCommand, PluginManifest, PluginTaskEvent, TaskStartedParams,
+};
 use ox_core::session::SessionStore;
+use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::{ScriptedPlugin, SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use ratatui::text::Line;
@@ -65,6 +68,43 @@ pub(crate) fn type_text(app: &mut App, text: &str) {
 
 pub(crate) fn test_app() -> App {
     App::new(TEST_MODEL)
+}
+
+pub(crate) fn spawn_subagent_event(
+    name: &str,
+    description: &str,
+    state: TeammateState,
+) -> TeamEvent {
+    TeamEvent::Spawned(TeammateSnapshot {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        profile: None,
+        model: String::new(),
+        lifecycle: SpawnLifecycle::OneShot,
+        state,
+        turns: 0,
+        session_id: None,
+    })
+}
+
+pub(crate) fn plugin_task_started(
+    plugin_name: &str,
+    task_id: &str,
+    kind: &str,
+    label: &str,
+    description: Option<&str>,
+) -> PluginTaskEvent {
+    PluginTaskEvent::Started {
+        plugin_name: plugin_name.to_owned(),
+        params: TaskStartedParams {
+            task_id: task_id.to_owned(),
+            kind: kind.to_owned(),
+            label: label.to_owned(),
+            description: description.map(str::to_owned),
+            output_path: None,
+            agent_id: None,
+        },
+    }
 }
 
 pub(crate) fn plugin_cmd(name: &str, description: &str) -> PluginCommand {

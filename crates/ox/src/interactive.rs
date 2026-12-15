@@ -9,7 +9,7 @@ use ox_acp::AcpSession;
 use ox_core::agent::{Agent, PermissionHandler, steering_channel};
 use ox_core::client::ReasoningEffort;
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
-use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent};
+use ox_core::plugin::{PluginClient, PluginHint, PluginLifecycleEvent, PluginTaskEvent};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
@@ -190,7 +190,7 @@ async fn build_chat_agent(
         open_optional_session_store(session_mode.as_ref(), chat.session.session_db)?;
     let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
     let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (task_event_tx, _task_event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (task_event_tx, task_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (team_event_tx, team_event_rx) = tokio::sync::mpsc::unbounded_channel();
     let (mailbox, mailbox_notify) = init_root_mailbox();
     let assembled = ws
@@ -209,13 +209,16 @@ async fn build_chat_agent(
         })
         .await?;
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
-
+    let receivers = ChatReceivers {
+        hint: hint_rx,
+        lifecycle: lifecycle_rx,
+        task_event: task_event_rx,
+        team_event: assembled.team.as_ref().map(|_| team_event_rx),
+    };
     let setup = build_chat_app(
         &mut ws,
         assembled.plugins.clone(),
-        hint_rx,
-        lifecycle_rx,
-        assembled.team.as_ref().map(|_| team_event_rx),
+        receivers,
         &skills,
         hint_store,
     )
@@ -235,26 +238,14 @@ async fn build_chat_agent(
             &ws.workdir,
         )
     });
-    let (mut app, agent, session_title) = match setup {
+    let (app, agent, session_title) = match setup {
         Ok(attached) => attached,
-
         Err(err) => {
             shutdown_team_and_plugins(assembled.team.as_ref(), &assembled.plugins).await;
             return Err(err);
         }
     };
-
-    let peer_session_id = app
-        .session_id()
-        .map_or_else(generate_session_id, str::to_owned);
-    if let Some(handle) = start_peer_session_handle(
-        Arc::clone(&mailbox),
-        peer_session_id,
-        ws.workdir.clone(),
-        session_title,
-    ) {
-        app = app.with_peer_handle(handle);
-    }
+    let app = attach_peer_session_handle(app, &mailbox, &ws.workdir, session_title);
 
     let reloader: Arc<dyn PluginReloader> = Arc::new(WorkspacePluginReloader {
         ws: Arc::new(ws),
@@ -269,6 +260,27 @@ async fn build_chat_agent(
         active_plugins: Arc::clone(&active_plugins),
     });
     Ok((agent, app.with_plugin_reloader(reloader), active_plugins))
+}
+
+fn attach_peer_session_handle(
+    app: App,
+    mailbox: &Arc<AgentMailbox>,
+    workdir: &std::path::Path,
+    session_title: Option<String>,
+) -> App {
+    let peer_session_id = app
+        .session_id()
+        .map_or_else(generate_session_id, str::to_owned);
+    if let Some(handle) = start_peer_session_handle(
+        Arc::clone(mailbox),
+        peer_session_id,
+        workdir.to_path_buf(),
+        session_title,
+    ) {
+        app.with_peer_handle(handle)
+    } else {
+        app
+    }
 }
 
 fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
@@ -288,12 +300,16 @@ fn open_optional_session_store(
         .map(|store| store.map(|store| Arc::new(Mutex::new(store))))
 }
 
+struct ChatReceivers {
+    hint: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
+    lifecycle: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    task_event: tokio::sync::mpsc::UnboundedReceiver<PluginTaskEvent>,
+    team_event: Option<tokio::sync::mpsc::UnboundedReceiver<TeamEvent>>,
+}
 fn build_chat_app(
     ws: &mut WorkspaceRuntime,
     plugins: Vec<Arc<PluginClient>>,
-    hint_rx: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
-    lifecycle_rx: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
-    team_event_rx: Option<tokio::sync::mpsc::UnboundedReceiver<TeamEvent>>,
+    receivers: ChatReceivers,
     skills: &Arc<SkillRegistry>,
     hint_store: Option<HintStore>,
 ) -> Result<App> {
@@ -309,14 +325,15 @@ fn build_chat_app(
             .with_workspace_trust(ws.trust == TrustDecision::Allowed)
             .with_statusline(parsed_tui.statusline)
             .with_plugins(plugins)
-            .with_plugin_hint_receiver(hint_rx)
-            .with_plugin_lifecycle_receiver(lifecycle_rx)
+            .with_plugin_hint_receiver(receivers.hint)
+            .with_plugin_lifecycle_receiver(receivers.lifecycle)
+            .with_plugin_task_event_receiver(receivers.task_event)
             .with_skills(skills)
             .with_attachment_max_bytes(ws.runtime.extensions.attachments.max_bytes),
         hint_store,
         model,
     );
-    if let Some(rx) = team_event_rx {
+    if let Some(rx) = receivers.team_event {
         app = app.with_team_event_receiver(rx);
     }
     Ok(app)

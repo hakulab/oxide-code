@@ -11,12 +11,11 @@ use ratatui::buffer::Buffer;
 use serde_json::json;
 
 use super::{key, render_buffer, test_app, type_text};
-use crate::app::{
-    App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, SubagentState, SubagentStatus,
-};
+use crate::app::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TaskId};
 use crate::input::overlay::{Overlay, OverlayOutcome};
 use crate::render::statusline::parse_ansi_lines;
 use crate::test_support::buffer_text;
+use crate::test_support::spawn_subagent_event;
 
 #[test]
 fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_through() {
@@ -924,16 +923,16 @@ fn non_left_mouse_clicks_and_drag_events_are_ignored() {
 #[test]
 fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_events() {
     let mut app = test_app();
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "reviewer".into(),
-        state: SubagentState::Running("audit".into()),
-    });
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-2".into(),
-        role: "tester".into(),
-        state: SubagentState::Completed,
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "audit",
+        ox_core::subagent::TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "tester",
+        "",
+        ox_core::subagent::TeammateState::Completed,
+    ));
 
     let buf = render_buffer(&app, 80, 12);
     let (_, prompt_row) = find_text(&buf, "Ask anything...");
@@ -942,14 +941,16 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     assert_eq!(strip_row, second_row);
     assert!(
         strip_row > prompt_row,
-        "subagent strip row {strip_row} must appear below composer row {prompt_row}"
+        "task strip row {strip_row} must appear below composer row {prompt_row}"
     );
 
     assert_eq!(app.handle_mouse(left_click(second_col, strip_row)), None);
-    assert_eq!(app.selected_subagent_index(), Some(1));
+    assert_eq!(app.selected_task_index(), Some(1));
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.agent_name, "sub-2"),
-        other => panic!("expected SubagentPreview for sub-2, got {other:?}"),
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert_eq!(state.task_id, TaskId::Subagent("tester".into()));
+        }
+        other => panic!("expected TaskPreview for tester, got {other:?}"),
     }
 
     let preview_buf = render_buffer(&app, 80, 12);
@@ -959,10 +960,12 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
 
     _ = render_buffer(&app, 80, 12);
     assert_eq!(app.handle_mouse(left_click(first_col, strip_row)), None);
-    assert_eq!(app.selected_subagent_index(), Some(0));
+    assert_eq!(app.selected_task_index(), Some(0));
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.agent_name, "sub-1"),
-        other => panic!("expected SubagentPreview for sub-1, got {other:?}"),
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert_eq!(state.task_id, TaskId::Subagent("reviewer".into()));
+        }
+        other => panic!("expected TaskPreview for reviewer, got {other:?}"),
     }
 
     let active_buf = render_buffer(&app, 80, 12);
@@ -971,32 +974,32 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
         None
     );
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => assert!(state.scroll.get() > 0),
-        other => panic!("expected SubagentPreview after wheel scroll, got {other:?}"),
+        Some(FullscreenMode::TaskPreview(state)) => assert!(state.scroll.get() > 0),
+        other => panic!("expected TaskPreview after wheel scroll, got {other:?}"),
     }
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollDown, 10, 5)),
         None
     );
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.scroll.get(), 0),
-        other => panic!("expected SubagentPreview after wheel down, got {other:?}"),
+        Some(FullscreenMode::TaskPreview(state)) => assert_eq!(state.scroll.get(), 0),
+        other => panic!("expected TaskPreview after wheel down, got {other:?}"),
     }
 
     let (expand_col, expand_row) = find_text(&active_buf, "Ctrl+O expand");
     assert_eq!(app.handle_mouse(left_click(expand_col, expand_row)), None);
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => assert!(state.expanded),
-        other => panic!("expected SubagentPreview after expand click, got {other:?}"),
+        Some(FullscreenMode::TaskPreview(state)) => assert!(state.expanded),
+        other => panic!("expected TaskPreview after expand click, got {other:?}"),
     }
 
     let (msg_col, msg_row) = find_text(&active_buf, "m message");
     assert_eq!(app.handle_mouse(left_click(msg_col, msg_row)), None);
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => {
+        Some(FullscreenMode::TaskPreview(state)) => {
             assert_eq!(state.message_draft.as_deref(), Some(""));
         }
-        other => panic!("expected SubagentPreview after message click, got {other:?}"),
+        other => panic!("expected TaskPreview after message click, got {other:?}"),
     }
     app.handle_key(key(KeyCode::Esc));
 
@@ -1004,14 +1007,16 @@ fn clicking_subagent_chip_opens_fullscreen_preview_and_handles_preview_mouse_eve
     let (kill_col, kill_row) = find_text(&active_buf, "k kill");
     assert_eq!(
         app.handle_mouse(left_click(kill_col, kill_row)),
-        Some(AppAction::CancelSubagent("sub-1".into()))
+        Some(AppAction::CancelTask(TaskId::Subagent("reviewer".into())))
     );
 
     let (switch_col, switch_row) = find_text(&active_buf, "←/→ switch");
     assert_eq!(app.handle_mouse(left_click(switch_col, switch_row)), None);
     match app.fullscreen() {
-        Some(FullscreenMode::SubagentPreview(state)) => assert_eq!(state.agent_name, "sub-2"),
-        other => panic!("expected SubagentPreview switched to sub-2, got {other:?}"),
+        Some(FullscreenMode::TaskPreview(state)) => {
+            assert_eq!(state.task_id, TaskId::Subagent("tester".into()));
+        }
+        other => panic!("expected TaskPreview switched to tester, got {other:?}"),
     }
 }
 

@@ -22,7 +22,7 @@ use super::{
     LoopContext, LoopControl, PluginCommandOutcome, PluginReloadOutcome, RunnerHost,
     ShellCommandOutcome, prune_injected_peer_mail,
 };
-use crate::app::{App, AppAction};
+use crate::app::{App, AppAction, TaskId};
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
@@ -78,7 +78,9 @@ where
             start_side_chat_turn(ctx.app, prompt, ctx.active_side, ctx.host);
         }
         AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
-        AppAction::CancelSubagent(name) => handle_cancel_subagent(ctx.app, &name),
+        AppAction::CancelTask(task_id) => {
+            handle_cancel_task(ctx.app, task_id, &ctx.background_tx.task_cancel_notice);
+        }
         AppAction::SendSubagentMessage { to, body } => {
             handle_send_subagent_message(ctx.app, &to, &body);
         }
@@ -150,9 +152,44 @@ where
     }
 }
 
-fn handle_cancel_subagent(app: &App, name: &str) {
-    if let Some(team) = app.team() {
-        _ = team.cancel_agent(name);
+fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::UnboundedSender<String>) {
+    match target {
+        TaskId::Subagent(name) => {
+            if let Some(team) = app.team() {
+                _ = team.cancel_agent(&name);
+            } else {
+                app.set_task_preview_notice("team unavailable");
+            }
+        }
+
+        TaskId::Plugin {
+            plugin_name,
+            task_id,
+        } => {
+            let Some(client) = app.plugin_by_name(&plugin_name) else {
+                tracing::warn!(
+                    plugin = %plugin_name,
+                    task_id = %task_id,
+                    "cannot cancel plugin task: plugin not found"
+                );
+                app.set_task_preview_notice(format!(
+                    "Failed to cancel task: plugin `{plugin_name}` unavailable"
+                ));
+                return;
+            };
+            let notice_tx = notice_tx.clone();
+            tokio::spawn(async move {
+                if let Err(err) = client.cancel_task(&task_id).await {
+                    tracing::warn!(
+                        plugin = %plugin_name,
+                        task_id = %task_id,
+                        error = %err,
+                        "failed to cancel plugin background task"
+                    );
+                    _ = notice_tx.send(format!("Failed to cancel task: {err}"));
+                }
+            });
+        }
     }
 }
 
@@ -162,12 +199,12 @@ fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
         .cloned()
         .or_else(|| app.team().map(|team| std::sync::Arc::clone(team.mailbox())));
     let Some(mailbox) = mailbox else {
-        app.set_subagent_preview_notice("mailbox unavailable");
+        app.set_task_preview_notice("mailbox unavailable");
         return;
     };
     match mailbox.send(ROOT_PEER_ID, to, body) {
-        Ok(_) => app.set_subagent_preview_notice(format!("Sent message to {to}")),
-        Err(err) => app.set_subagent_preview_notice(format!("Failed to send message: {err}")),
+        Ok(_) => app.set_task_preview_notice(format!("Sent message to {to}")),
+        Err(err) => app.set_task_preview_notice(format!("Failed to send message: {err}")),
     }
 }
 

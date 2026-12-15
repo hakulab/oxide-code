@@ -16,6 +16,9 @@ Plugins can send standardized `host/*` JSON-RPC requests or notifications back t
 | [`host/emit_hint`](#hostemit_hint)           | Queue a dynamic contextual hint for the TUI hint bar                   |
 | [`host/send_message`](#hostsend_message)     | Deliver a direct or broadcast message through the active agent mailbox |
 | [`host/list_peers`](#hostlist_peers)         | List registered peer identifiers and live cross-process `ox` sessions  |
+| [`task/started`](#taskstarted)               | Notify the host that a plugin background task has started              |
+| [`task/output`](#taskoutput)                 | Stream incremental stdout or stderr chunks for a background task       |
+| [`task/finished`](#taskfinished)             | Notify the host that a plugin background task has terminated           |
 
 ## `host/log`
 
@@ -260,6 +263,66 @@ Response:
         "title": "Backend"
       }
     ]
+  }
+}
+```
+
+## `task/started`
+
+Notification emitted by a plugin (without `id`) when a background task starts. The host attributes the task to the sending plugin, tracks it until `task/finished` or plugin disconnect, and surfaces it in the interactive TUI background task strip.
+
+Notification:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "task/started",
+  "params": {
+    "task_id": "task-1",
+    "kind": "bash",
+    "label": "cargo test",
+    // Optional (omitted when unset)
+    "description": "Run workspace test suite",
+    "output_path": "/tmp/ox-task-1.log",
+    "agent_id": "root"
+  }
+}
+```
+
+## `task/output`
+
+Notification emitted by a plugin (without `id`) with an incremental UTF-8 output chunk for an active background task.
+
+Notification:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "task/output",
+  "params": {
+    "task_id": "task-1",
+    "stream": "stdout", // "stdout" or "stderr"
+    "chunk": "running 12 tests...\n"
+  }
+}
+```
+
+## `task/finished`
+
+Notification emitted by a plugin (without `id`) when a background task reaches a terminal state. In interactive and headless `ox` sessions with a mailbox, the host delivers a completion notice to the originating `agent_id` (defaulting to `"root"`).
+
+Notification:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "method": "task/finished",
+  "params": {
+    "task_id": "task-1",
+    "state": "completed", // "completed", "failed", or "cancelled"
+    // Optional (omitted when unset)
+    "exit_code": 0,
+    "summary": "All tests passed"
   }
 }
 ```

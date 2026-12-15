@@ -16,10 +16,12 @@ use super::{
     ThemeInput, parse_ansi_lines, parse_single_ansi_line, render_statusline,
     run_statusline_command, statusline_height, theme_input_from_theme,
 };
-use crate::app::{SubagentState, SubagentStatus};
+use ox_core::subagent::TeammateState;
+
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
+use crate::test_support::spawn_subagent_event;
 use crate::test_support::{line_text, test_app};
 
 fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
@@ -304,11 +306,11 @@ fn statusline_input_from_app_populates_telemetry_fields() {
         app.record_turn_throughput(tokens, duration);
         assert_eq!(app.output_tokens_per_sec(), Some(100.0));
     }
-    app.upsert_subagent(SubagentStatus {
-        id: "sub-1".into(),
-        role: "explorer".into(),
-        state: SubagentState::Running("rg".into()),
-    });
+    app.apply_team_event(spawn_subagent_event(
+        "explorer",
+        "rg",
+        TeammateState::Running,
+    ));
 
     let updated = app.statusline_input(100);
     assert_eq!(updated.cost_usd, Some(0.006));

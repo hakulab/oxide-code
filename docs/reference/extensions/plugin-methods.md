@@ -366,6 +366,35 @@ Response:
 
 The host owns the `<compaction-summary>` XML envelope and its deterministic `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks. Plugins receive only the unwrapped prior summary prose in `previous_summary` (with the leading prior summary message omitted from `messages`) and return plain summary prose in `summary`, which the host wraps before inserting or persisting it.
 
+## `task/cancel`
+
+Requests cancellation of an active background task started by the plugin. Plugins advertise support by setting `"background_tasks": true` in `PluginManifest.capabilities`.
+
+Request:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "method": "task/cancel",
+  "params": {
+    "task_id": "task-1"
+  }
+}
+```
+
+Response:
+
+```jsonc
+{
+  "jsonrpc": "2.0",
+  "id": 10,
+  "result": {
+    "cancelled": true // false when no active task matches `task_id`
+  }
+}
+```
+
 [Compaction]: ../core/compaction.md
 [Hooks]: hooks.md#stdin-payload
 [Plugin Callbacks]: plugin-callbacks.md

@@ -87,13 +87,15 @@ pub const PLUGIN_HINT_MAX_CHARS: usize = 120;
 /// Maximum priority allowed for a plugin hint so built-in high-priority hints stay ahead.
 pub const PLUGIN_HINT_MAX_PRIORITY: i32 = 20;
 
-/// Strips ANSI escape sequences and control characters, collapses whitespace, and caps length.
+/// Strips ANSI CSI/OSC escape sequences and control characters and collapses whitespace into a
+/// single line.
 ///
 /// Returns `None` when no printable text remains after sanitization.
 #[must_use]
-pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
-    let mut cleaned = String::with_capacity(raw.len());
+pub(crate) fn sanitize_single_line_text(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len());
     let mut chars = raw.chars().peekable();
+    let mut pending_space = false;
 
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
@@ -125,19 +127,26 @@ pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
             continue;
         }
 
-        if matches!(ch, '\r' | '\n' | '\t') {
-            cleaned.push(' ');
+        if ch.is_whitespace() {
+            pending_space = !out.is_empty();
         } else if !ch.is_control() {
-            cleaned.push(ch);
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
         }
     }
 
-    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.is_empty() {
-        return None;
-    }
+    (!out.is_empty()).then_some(out)
+}
 
-    Some(collapsed.chars().take(PLUGIN_HINT_MAX_CHARS).collect())
+/// Strips ANSI escape sequences and control characters, collapses whitespace, and caps length.
+///
+/// Returns `None` when no printable text remains after sanitization.
+#[must_use]
+pub fn sanitize_plugin_hint_text(raw: &str) -> Option<String> {
+    sanitize_single_line_text(raw).map(|text| text.chars().take(PLUGIN_HINT_MAX_CHARS).collect())
 }
 
 fn prepare_plugin_hint(

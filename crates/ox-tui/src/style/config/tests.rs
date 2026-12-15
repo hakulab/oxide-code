@@ -454,6 +454,27 @@ fn prefix_table_override_replaces_role_atomically() {
     assert_eq!(resolved.chrome.prefixes.user, MessagePrefix::simple("❯ "));
 }
 
+#[test]
+fn resolve_tui_config_deduplicates_task_segments_preserving_order() {
+    use super::TaskStripSegment;
+
+    let user: toml::Table = toml::from_str(indoc! {r#"
+        [tasks]
+        segments = ["summary", "elapsed", "summary", "model", "elapsed"]
+    "#})
+    .expect("tasks table should parse");
+
+    let resolved = resolve_tui_config(None, None, &user).expect("resolve tasks config");
+    assert_eq!(
+        resolved.tasks.segments,
+        vec![
+            TaskStripSegment::Summary,
+            TaskStripSegment::Elapsed,
+            TaskStripSegment::Model,
+        ]
+    );
+}
+
 fn write_base_preset(dir: &Path) -> PathBuf {
     let base_path = dir.join("base.toml");
     std::fs::write(

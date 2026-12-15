@@ -106,44 +106,48 @@ pub enum AppStatus {
     },
 }
 
-/// Execution state of a background subagent or teammate shown in the live status strip.
+/// Stable identifier for a background task in the bottom strip and fullscreen preview.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum TaskId {
+    /// Background subagent or persistent teammate identified by unique agent name.
+    Subagent(String),
+    /// Plugin background task identified by `(plugin_name, task_id)`.
+    Plugin {
+        /// Host-attributed plugin name.
+        plugin_name: String,
+        /// Plugin-local task identifier.
+        task_id: String,
+    },
+}
+
+/// Execution state of a background task (subagent, teammate, or plugin task) shown in the live
+/// status strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubagentState {
-    /// Subagent is actively working on a task or tool call.
+pub enum TaskState {
+    /// Task is actively working (with optional current tool or activity label for subagents).
     Running(String),
-    /// Subagent is idle and waiting for input or a peer response.
+    /// Persistent teammate is idle and waiting for input or a peer response.
     Waiting,
-    /// Subagent finished cleanly.
+    /// Task finished cleanly.
     Completed,
-    /// Subagent was cancelled before completion.
+    /// Task was cancelled before completion.
     Cancelled,
-    /// Subagent terminated due to an unrecoverable error.
+    /// Task terminated due to an error or non-zero exit status.
     Failed(String),
 }
 
-impl SubagentState {
-    /// Returns `true` while the subagent is running or waiting for peer messages.
+impl TaskState {
+    /// Returns `true` while the task is running or waiting for peer messages.
     #[must_use]
     pub const fn is_active(&self) -> bool {
         matches!(self, Self::Running(_) | Self::Waiting)
     }
 
-    /// Returns `true` once the subagent has reached a terminal state.
+    /// Returns `true` once the task has reached a terminal state.
     #[must_use]
     pub const fn is_finished(&self) -> bool {
         !self.is_active()
     }
-}
-
-/// Status entry for a background subagent displayed below the input box.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentStatus {
-    /// Stable subagent identifier.
-    pub id: String,
-    /// Human-readable role label.
-    pub role: String,
-    /// Current execution state.
-    pub state: SubagentState,
 }
 
 /// Active automatic restart attempt for a crashed plugin.
@@ -214,8 +218,8 @@ pub enum AppAction {
     },
     /// Cancel any in-flight Side Chat stream.
     CancelSideChat,
-    /// Cancel a running background subagent or teammate by name.
-    CancelSubagent(String),
+    /// Cancel a running background task (subagent, teammate, or plugin task).
+    CancelTask(TaskId),
     /// Send a follow-up message to an active background subagent or teammate via the mailbox.
     SendSubagentMessage {
         /// Recipient agent name registered in the shared mailbox.
@@ -403,18 +407,20 @@ pub struct PluginViewState {
     pub(crate) viewport_height: Cell<u16>,
 }
 
-/// State for the fullscreen live subagent / teammate preview mode.
+/// State for the fullscreen live background task preview mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SubagentPreviewState {
-    /// Name of the currently viewed [`super::SubagentRecord`].
-    pub agent_name: String,
+pub struct TaskPreviewState {
+    /// Stable identifier of the currently viewed [`super::BackgroundTaskRecord`].
+    pub task_id: TaskId,
     /// Lines scrolled upward from the bottom of the preview transcript (`0` = bottom / live tail).
     pub scroll: Cell<u16>,
     /// Number of body rows visible in the viewport, updated on each render.
     pub viewport_height: Cell<u16>,
-    /// Whether tool call outputs and thinking blocks are expanded inside this preview.
+    /// Whether tool call outputs, shell outputs, and thinking blocks are expanded inside this
+    /// preview.
     pub expanded: bool,
-    /// Inline follow-up message draft (`Some(draft)` while composing a mailbox message via `m`).
+    /// Inline follow-up message draft (`Some(draft)` while composing a mailbox message via `m`
+    /// for an active subagent).
     pub message_draft: Option<String>,
     /// Transient footer notice (for example delivery confirmation or error).
     pub notice: Option<String>,
@@ -429,8 +435,9 @@ pub enum FullscreenMode {
     Resume(ResumeState),
     /// Fullscreen interactive declarative view returned by a plugin slash command.
     PluginView(PluginViewState),
-    /// Fullscreen live transcript preview for a background subagent or teammate.
-    SubagentPreview(SubagentPreviewState),
+    /// Fullscreen live transcript / output preview for a background subagent, teammate, or plugin
+    /// task.
+    TaskPreview(TaskPreviewState),
 }
 
 /// Purpose-specific metadata attached to an active [`Overlay`].
