@@ -50,20 +50,16 @@ pub(crate) enum HitTarget {
     OverlayListRow(usize),
     CompletionPopup,
     CompletionRow(usize),
-    ResumeListPane,
     ResumePreviewPane,
     ResumeSessionRow(usize),
     ResumeChevron(usize),
     ResumeScopeToggle,
     ResumeAction(ResumeFooterAction),
-    RewindTranscriptPane,
     RewindTurn(usize),
     RewindAction(RewindFooterAction),
-    PluginViewBodyPane,
     PluginViewTab(usize),
     PluginViewFilter(usize),
     PluginViewAction(PluginViewFooterAction),
-    TaskPreviewBodyPane,
     TaskPreviewAction(TaskPreviewFooterAction),
     TranscriptPane,
     SideChatPane,
@@ -185,7 +181,7 @@ mod tests {
     #[test]
     fn hit_test_prefers_later_child_while_hit_test_matching_finds_enclosing_pane() {
         let mut hits = HitMap::default();
-        hits.push(Rect::new(0, 0, 40, 20), HitTarget::ResumeListPane);
+        hits.push(Rect::new(0, 0, 40, 20), HitTarget::ResumePreviewPane);
         hits.push(Rect::new(2, 4, 36, 2), HitTarget::ResumeSessionRow(2));
         hits.push(Rect::new(10, 4, 8, 1), HitTarget::ConfirmButton(true));
 
@@ -193,8 +189,9 @@ mod tests {
         let topmost_at_row = hits.hit_test(4, 5);
         let topmost_at_pane = hits.hit_test(1, 1);
         let outside = hits.hit_test(40, 20);
-        let enclosing_pane =
-            hits.hit_test_matching(12, 4, |target| matches!(target, HitTarget::ResumeListPane));
+        let enclosing_pane = hits.hit_test_matching(12, 4, |target| {
+            matches!(target, HitTarget::ResumePreviewPane)
+        });
         let enclosing_row = hits.hit_test_matching(12, 4, |target| {
             matches!(target, HitTarget::ResumeSessionRow(_))
         });
@@ -203,9 +200,9 @@ mod tests {
 
         assert_eq!(topmost_at_button, Some(HitTarget::ConfirmButton(true)));
         assert_eq!(topmost_at_row, Some(HitTarget::ResumeSessionRow(2)));
-        assert_eq!(topmost_at_pane, Some(HitTarget::ResumeListPane));
+        assert_eq!(topmost_at_pane, Some(HitTarget::ResumePreviewPane));
         assert_eq!(outside, None);
-        assert_eq!(enclosing_pane, Some(HitTarget::ResumeListPane));
+        assert_eq!(enclosing_pane, Some(HitTarget::ResumePreviewPane));
         assert_eq!(enclosing_row, Some(HitTarget::ResumeSessionRow(2)));
         assert_eq!(unmatched, None);
     }

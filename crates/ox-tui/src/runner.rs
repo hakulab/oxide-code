@@ -777,11 +777,13 @@ where
         tokio::select! {
             maybe_signal = signals.next(), if !signals_closed => match maybe_signal {
                 Some(SignalEvent::Terminate) => {
-                    active_turn.cancel_and_clear();
-                    active_btw.cancel_and_clear();
-                    active_side.cancel_and_clear();
-                    active_plugin_load.abort_and_clear();
-                    shell_cancel.cancel();
+                    cancel_all_active(
+                        &mut active_turn,
+                        &mut active_btw,
+                        &mut active_side,
+                        &mut active_plugin_load,
+                        &shell_cancel,
+                    );
                     break;
                 }
                 Some(SignalEvent::Continue) => {
@@ -863,7 +865,7 @@ where
             }
 
             Some(notice) = background_rx.task_cancel_notice.recv() => {
-                app.set_task_preview_notice(notice);
+                app.report_task_cancel_error(notice);
                 redraw.needs_redraw = true;
             }
 
@@ -885,13 +887,23 @@ where
             }
 
             maybe_task = next_from_rx(&mut plugin_task_event_rx), if plugin_task_event_rx.is_some() => {
-                if let Some(immediate) = drain_plugin_task_events(maybe_task, app, &mut plugin_task_event_rx) {
+                if let Some(immediate) = drain_unbounded_events(
+                    maybe_task,
+                    &mut plugin_task_event_rx,
+                    is_immediate_plugin_task_event,
+                    |event| app.apply_plugin_task_event(event),
+                ) {
                     schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
                 }
             }
 
             maybe_team = next_from_rx(&mut team_event_rx), if team_event_rx.is_some() => {
-                if let Some(immediate) = drain_team_events(maybe_team, app, &mut team_event_rx) {
+                if let Some(immediate) = drain_unbounded_events(
+                    maybe_team,
+                    &mut team_event_rx,
+                    is_immediate_team_event,
+                    |event| app.apply_team_event(event),
+                ) {
                     schedule_agent_redraw(immediate, &mut redraw, redraw_timer.as_mut());
                 }
             }
@@ -1334,25 +1346,40 @@ fn handle_side_event<B: Backend, H: RunnerHost<B>>(
     immediate
 }
 
-fn drain_plugin_task_events(
-    first: Option<PluginTaskEvent>,
-    app: &mut App,
-    rx: &mut Option<mpsc::UnboundedReceiver<PluginTaskEvent>>,
+fn cancel_all_active(
+    active_turn: &mut ActiveTurn,
+    active_btw: &mut ActiveBtw,
+    active_side: &mut ActiveSideTurn,
+    active_plugin_load: &mut ActivePluginLoad,
+    shell_cancel: &CancelOnDrop,
+) {
+    active_turn.cancel_and_clear();
+    active_btw.cancel_and_clear();
+    active_side.cancel_and_clear();
+    active_plugin_load.abort_and_clear();
+    shell_cancel.cancel();
+}
+
+fn drain_unbounded_events<T>(
+    first: Option<T>,
+    rx: &mut Option<mpsc::UnboundedReceiver<T>>,
+    is_immediate: impl Fn(&T) -> bool,
+    mut apply: impl FnMut(T),
 ) -> Option<bool> {
     let Some(first) = first else {
         *rx = None;
         return None;
     };
-    let mut immediate = is_immediate_plugin_task_event(&first);
-    app.apply_plugin_task_event(first);
+    let mut immediate = is_immediate(&first);
+    apply(first);
     for _ in 0..MAX_DRAIN_AGENT_EVENTS {
         let Some(inner) = rx.as_mut() else {
             break;
         };
         match inner.try_recv() {
             Ok(next) => {
-                immediate |= is_immediate_plugin_task_event(&next);
-                app.apply_plugin_task_event(next);
+                immediate |= is_immediate(&next);
+                apply(next);
             }
             Err(mpsc::error::TryRecvError::Empty) => break,
             Err(mpsc::error::TryRecvError::Disconnected) => {
@@ -1369,36 +1396,6 @@ const fn is_immediate_plugin_task_event(event: &PluginTaskEvent) -> bool {
         event,
         PluginTaskEvent::Started { .. } | PluginTaskEvent::Finished { .. }
     )
-}
-
-fn drain_team_events(
-    first: Option<TeamEvent>,
-    app: &mut App,
-    rx: &mut Option<mpsc::UnboundedReceiver<TeamEvent>>,
-) -> Option<bool> {
-    let Some(first) = first else {
-        *rx = None;
-        return None;
-    };
-    let mut immediate = is_immediate_team_event(&first);
-    app.apply_team_event(first);
-    for _ in 0..MAX_DRAIN_AGENT_EVENTS {
-        let Some(inner) = rx.as_mut() else {
-            break;
-        };
-        match inner.try_recv() {
-            Ok(next) => {
-                immediate |= is_immediate_team_event(&next);
-                app.apply_team_event(next);
-            }
-            Err(mpsc::error::TryRecvError::Empty) => break,
-            Err(mpsc::error::TryRecvError::Disconnected) => {
-                *rx = None;
-                break;
-            }
-        }
-    }
-    Some(immediate)
 }
 
 const fn is_immediate_team_event(event: &TeamEvent) -> bool {
@@ -1464,18 +1461,22 @@ fn prune_injected_peer_mail(app: &App, active_turn: &mut ActiveTurn) {
     }
 }
 
+fn finish_turn(app: &mut App, active_turn: &mut ActiveTurn) {
+    prune_injected_peer_mail(app, active_turn);
+    active_turn.stream = None;
+    active_turn.steering = None;
+    active_turn.cancel = None;
+    active_turn.clear_turn_metrics();
+    app.set_active_steering(None);
+}
+
 fn handle_agent_event(
     maybe_agent: Option<AgentEvent>,
     app: &mut App,
     active_turn: &mut ActiveTurn,
 ) -> (bool, Vec<PeerMessage>) {
     let Some(event) = maybe_agent else {
-        prune_injected_peer_mail(app, active_turn);
-        active_turn.stream = None;
-        active_turn.steering = None;
-        active_turn.cancel = None;
-        active_turn.clear_turn_metrics();
-        app.set_active_steering(None);
+        finish_turn(app, active_turn);
         if app.is_busy() {
             app.apply_agent_event(AgentEvent::Error("agent stream ended unexpectedly".into()));
         }
@@ -1529,20 +1530,14 @@ fn handle_agent_event(
         | AgentEvent::CompactionWarning(_) => {}
 
         AgentEvent::Done { .. } => {
-            prune_injected_peer_mail(app, active_turn);
-            active_turn.stream = None;
-            active_turn.steering = None;
-            active_turn.cancel = None;
-            active_turn.clear_turn_metrics();
-            app.set_active_steering(None);
+            finish_turn(app, active_turn);
             if let Some(mailbox) = app.mailbox() {
                 pending_mail = mailbox.drain_inbox(ROOT_PEER_ID);
             }
         }
 
         AgentEvent::Error(_) => {
-            prune_injected_peer_mail(app, active_turn);
-            active_turn.clear_turn_metrics();
+            finish_turn(app, active_turn);
         }
     }
     app.apply_agent_event(event);
@@ -1573,7 +1568,7 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
         }
     };
     let specs = agent.tools().specs();
-    let tool_count = specs.len() as u64;
+    let tool_count = u64::try_from(specs.len()).unwrap_or(u64::MAX);
     let tool_schema_tokens: u64 = specs
         .iter()
         .filter(|spec| !spec.deferred)

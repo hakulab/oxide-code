@@ -1,6 +1,6 @@
 //! Concurrent multi-turn Side Chat pane state and key handling for [`App`].
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use crossterm::event::KeyEvent;
 use ox_core::agent::{AgentEvent, AgentStopReason};
@@ -10,14 +10,11 @@ use super::dispatch::apply_text_input_command;
 use super::events::{
     apply_stream_event_to_entries, cancel_running_tool_calls, messages_to_transcript_entries,
 };
-use super::{App, AppAction, TranscriptEntry};
+use super::{App, AppAction, FocusTarget, NormalFocus, ScrollState, TranscriptEntry};
 use crate::input::keymap::CommandId;
 use crate::input::plain_char;
 use crate::input::text_input::TextInput;
 use crate::render::markdown::MarkdownCache;
-
-/// Default number of lines scrolled by `PageUp` and `PageDown` before a side pane frame renders.
-const DEFAULT_SIDE_PAGE_SCROLL_STEP: u16 = 5;
 
 /// State of the concurrent multi-turn Side Chat pane.
 #[derive(Debug)]
@@ -31,20 +28,17 @@ pub struct SideChatState {
     /// Visible side transcript starting with the fork divider followed by side-chat turns only.
     pub entries: Vec<TranscriptEntry>,
     pub(crate) input: TextInput,
-    /// Scroll offset in lines from the bottom of the side transcript (`0` = bottom).
-    pub scroll: u16,
-    pub(crate) viewport_height: Cell<u16>,
+    /// Bottom-anchored vertical scroll offset and rendered viewport height.
+    pub scroll: ScrollState,
     pub(crate) markdown_caches: RefCell<Vec<MarkdownCache>>,
     /// Whether a side-chat agent turn is currently streaming.
     pub streaming: bool,
     /// Whether the side-chat pane is shown (wide split or focused narrow drawer).
     pub visible: bool,
-    /// Whether keyboard input is currently routed to the side-chat composer.
-    pub focused: bool,
 }
 
 impl SideChatState {
-    /// Creates a new visible, focused [`SideChatState`] from `messages` with the first
+    /// Creates a new visible [`SideChatState`] from `messages` with the first
     /// `forked_prefix_len` messages summarized by a compact divider.
     #[must_use]
     pub fn new(
@@ -64,12 +58,10 @@ impl SideChatState {
             messages,
             entries,
             input: TextInput::default(),
-            scroll: 0,
-            viewport_height: Cell::new(0),
+            scroll: ScrollState::new(),
             markdown_caches: RefCell::new(Vec::new()),
             streaming: false,
             visible: true,
-            focused: true,
         }
     }
 
@@ -88,7 +80,7 @@ impl SideChatState {
     /// Returns the inner height in lines of the last rendered side transcript viewport.
     #[must_use]
     pub fn viewport_height(&self) -> u16 {
-        self.viewport_height.get()
+        self.scroll.viewport_height()
     }
 
     pub(crate) const fn markdown_caches(&self) -> &RefCell<Vec<MarkdownCache>> {
@@ -96,20 +88,11 @@ impl SideChatState {
     }
 
     pub(crate) fn page_scroll_step(&self) -> u16 {
-        let height = self.viewport_height.get();
-        if height == 0 {
-            DEFAULT_SIDE_PAGE_SCROLL_STEP
-        } else {
-            height.saturating_sub(2).max(1)
-        }
+        self.scroll.page_scroll_step()
     }
 
-    pub(crate) const fn scroll_by(&mut self, lines: u16, up: bool) {
-        self.scroll = if up {
-            self.scroll.saturating_add(lines)
-        } else {
-            self.scroll.saturating_sub(lines)
-        };
+    pub(crate) fn scroll_by(&self, lines: u16, up: bool) {
+        self.scroll.scroll_by(lines, up);
     }
 
     /// Applies an incremental [`AgentEvent`] to the side transcript without touching main state.
@@ -164,16 +147,12 @@ impl SideChatState {
     /// Appends a system notice to the side transcript and scrolls to the bottom.
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::System(msg.into()));
-        self.scroll = 0;
+        self.scroll.reset();
     }
 }
 
 fn forked_divider_label(forked_count: usize) -> String {
-    let noun = if forked_count == 1 {
-        "message"
-    } else {
-        "messages"
-    };
+    let noun = crate::pluralize(forked_count, "message", "messages");
     format!("Forked from main ({forked_count} {noun})")
 }
 
@@ -184,12 +163,10 @@ impl App {
         self.side_chat.as_ref()
     }
 
-    /// Returns `true` when the Side Chat pane is both visible and focused for keyboard input.
+    /// Returns `true` when the Side Chat pane is the active keyboard focus target.
     #[must_use]
     pub fn is_side_chat_focused(&self) -> bool {
-        self.side_chat
-            .as_ref()
-            .is_some_and(|side| side.visible && side.focused)
+        self.focus_target() == FocusTarget::Normal(NormalFocus::SideChat)
     }
 
     /// Opens (or replaces) the concurrent Side Chat pane and focuses it.
@@ -206,6 +183,7 @@ impl App {
             messages,
             forked_prefix_len,
         ));
+        self.normal_focus = NormalFocus::SideChat;
     }
 
     /// Shows and focuses an existing Side Chat pane, returning `true` when one was open.
@@ -213,22 +191,22 @@ impl App {
         let Some(side) = self.side_chat.as_mut() else {
             return false;
         };
-        self.tasks.unfocus();
         side.visible = true;
-        side.focused = true;
+        self.normal_focus = NormalFocus::SideChat;
         true
     }
 
     /// Returns keyboard focus to the main pane without cancelling an active side stream.
-    pub fn unfocus_side_chat(&mut self) {
-        if let Some(side) = self.side_chat.as_mut() {
-            side.focused = false;
+    pub const fn unfocus_side_chat(&mut self) {
+        if matches!(self.normal_focus, NormalFocus::SideChat) {
+            self.normal_focus = NormalFocus::Composer;
         }
     }
 
     /// Closes and clears the Side Chat pane (persisted SQLite history remains intact).
     pub fn close_side_chat(&mut self) {
         self.side_chat = None;
+        self.unfocus_side_chat();
     }
 
     /// Applies an incremental [`AgentEvent`] to the active Side Chat pane.
@@ -254,11 +232,11 @@ impl App {
                 session_id: None,
             });
         };
-        if side.visible {
-            side.focused = !side.focused;
+        if side.visible && self.normal_focus == NormalFocus::SideChat {
+            self.normal_focus = NormalFocus::Composer;
         } else {
             side.visible = true;
-            side.focused = true;
+            self.normal_focus = NormalFocus::SideChat;
         }
         None
     }
@@ -273,7 +251,7 @@ impl App {
             None
         } else {
             side.visible = false;
-            side.focused = false;
+            self.normal_focus = NormalFocus::Composer;
             None
         }
     }
@@ -365,7 +343,7 @@ impl App {
         }
         side.entries.push(TranscriptEntry::User(prompt.clone()));
         side.streaming = true;
-        side.scroll = 0;
+        side.scroll.reset();
         Some(AppAction::SubmitSideChat { prompt })
     }
 
@@ -478,21 +456,24 @@ mod tests {
 
         assert_eq!(app.side_chat().expect("side").viewport_height(), 0);
         app.handle_key(shift(KeyCode::Up));
-        assert_eq!(app.side_chat().expect("side").scroll, 1);
+        assert_eq!(app.side_chat().expect("side").scroll.offset(), 1);
 
         app.handle_key(shift(KeyCode::Down));
-        assert_eq!(app.side_chat().expect("side").scroll, 0);
+        assert_eq!(app.side_chat().expect("side").scroll.offset(), 0);
 
         app.handle_key(key(KeyCode::PageUp));
-        assert_eq!(app.side_chat().expect("side").scroll, 5);
+        assert_eq!(app.side_chat().expect("side").scroll.offset(), 5);
 
         app.handle_key(key(KeyCode::PageDown));
-        assert_eq!(app.side_chat().expect("side").scroll, 0);
+        assert_eq!(app.side_chat().expect("side").scroll.offset(), 0);
 
-        app.side_chat().expect("side").viewport_height.set(12);
+        app.side_chat()
+            .expect("side")
+            .scroll
+            .set_viewport_height(12);
         assert_eq!(app.side_chat().expect("side").viewport_height(), 12);
         app.handle_key(key(KeyCode::PageUp));
-        assert_eq!(app.side_chat().expect("side").scroll, 10);
+        assert_eq!(app.side_chat().expect("side").scroll.offset(), 10);
 
         let submitted = app.handle_key(key(KeyCode::Enter));
         assert!(matches!(submitted, Some(AppAction::SubmitSideChat { .. })));
@@ -567,6 +548,67 @@ mod tests {
             entries
                 .iter()
                 .any(|e| matches!(e, TranscriptEntry::System(msg) if msg == "side notice"))
+        );
+    }
+
+    #[test]
+    fn opening_or_toggling_side_chat_transfers_focus_from_task_strip_and_accepts_paste() {
+        use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+
+        use crate::app::{FocusTarget, NormalFocus};
+
+        let mut app = test_app();
+        app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+            name: "worker-1".into(),
+            description: "running".into(),
+            profile: None,
+            model: "test-model".into(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 1,
+            session_id: None,
+        }));
+        assert!(app.focus_task_strip());
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::TaskStrip)
+        );
+
+        app.open_side_chat(None, "Focus transfer".into(), Vec::new(), 0);
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::SideChat)
+        );
+        assert!(!app.is_task_strip_focused());
+        assert!(app.is_side_chat_focused());
+
+        app.handle_paste("pasted into side".into());
+        assert_eq!(app.side_chat().expect("side").input(), "pasted into side");
+        assert_eq!(app.input(), "");
+
+        assert!(app.focus_task_strip());
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::TaskStrip)
+        );
+        assert!(!app.is_side_chat_focused());
+
+        assert_eq!(app.handle_key(alt('s')), None);
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::TaskStrip)
+        );
+
+        app.unfocus_task_strip();
+        assert_eq!(app.handle_key(alt('s')), None);
+        assert_eq!(
+            app.focus_target(),
+            FocusTarget::Normal(NormalFocus::SideChat)
+        );
+        app.handle_paste(" again".into());
+        assert_eq!(
+            app.side_chat().expect("side").input(),
+            "pasted into side again"
         );
     }
 }

@@ -54,7 +54,7 @@ pub(super) fn render_plugin_view(
             None,
         );
     }
-    let scroll_summary = render_body(state, shell_ctx, frame, body_area, hits);
+    let scroll_summary = render_body(state, shell_ctx, frame, body_area);
     if let Some(area) = bottom_divider {
         render_divider(
             frame,
@@ -373,9 +373,7 @@ fn render_body(
     ctx: ShellRenderCtx<'_>,
     frame: &mut Frame,
     area: Rect,
-    hits: &mut HitMap,
 ) -> Option<ScrollSummary> {
-    hits.push(area, HitTarget::PluginViewBodyPane);
     state.viewport_height.set(area.height);
 
     if area.width == 0 || area.height == 0 {

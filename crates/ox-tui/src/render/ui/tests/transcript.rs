@@ -12,7 +12,7 @@ use super::{
 use crate::style::config::{
     Density, GlyphFrames, MessagePrefix, TuiConfig, load_builtin_tui_preset, resolve_tui_config,
 };
-use crate::test_support::spawn_subagent_event;
+use crate::test_support::{shift, spawn_subagent_event};
 
 #[test]
 fn render_displays_transcript_entries_collapsible_tools_and_markdown() {
@@ -666,4 +666,43 @@ fn render_custom_tool_running_frames_animate_independently_of_spinner() {
         );
         app.tick_spinner();
     }
+}
+
+#[test]
+fn render_clamps_upward_scroll_overshoot_for_transcript_and_side_chat() {
+    let mut app = test_app();
+    for idx in 0..10 {
+        app.push_system_message(format!("entry {idx}"));
+    }
+
+    for _ in 0..20 {
+        app.handle_key(key(KeyCode::PageUp));
+    }
+    assert!(app.scroll() > 20, "expected raw overshoot before render");
+
+    _ = render_buffer(&app, 80, 14);
+    let clamped = app.scroll();
+    assert!(
+        clamped < 20,
+        "render must clamp main transcript scroll to max_scroll, got {clamped}"
+    );
+    app.handle_key(shift(KeyCode::Down));
+    assert_eq!(app.scroll(), clamped.saturating_sub(1));
+
+    app.open_side_chat(None, "Clamp test".into(), Vec::new(), 0);
+    for idx in 0..6 {
+        app.push_side_system_message(format!("side {idx}"));
+    }
+    for _ in 0..20 {
+        app.handle_key(key(KeyCode::PageUp));
+    }
+    let side_raw = app.side_chat().expect("side").scroll.offset();
+    assert!(side_raw > 20, "expected raw side overshoot before render");
+
+    _ = render_buffer(&app, 120, 14);
+    let side_clamped = app.side_chat().expect("side").scroll.offset();
+    assert!(
+        side_clamped < side_raw,
+        "render must clamp side chat scroll to max_scroll, got {side_clamped}"
+    );
 }

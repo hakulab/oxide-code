@@ -516,28 +516,47 @@ fn handle_palette_key(
     Some(OverlayOutcome::PaletteSelected(entry.target.clone()))
 }
 
-fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
+fn handle_scroll_key(scroll: &Cell<u16>, key: KeyEvent, allow_jk: bool) -> bool {
     match (key.code, key.modifiers) {
         (KeyCode::Up, KeyModifiers::NONE) => {
             scroll.set(scroll.get().saturating_sub(1));
-            None
+            true
+        }
+
+        (KeyCode::Char('k'), KeyModifiers::NONE) if allow_jk => {
+            scroll.set(scroll.get().saturating_sub(1));
+            true
         }
 
         (KeyCode::Down, KeyModifiers::NONE) => {
             scroll.set(scroll.get().saturating_add(1));
-            None
+            true
+        }
+
+        (KeyCode::Char('j'), KeyModifiers::NONE) if allow_jk => {
+            scroll.set(scroll.get().saturating_add(1));
+            true
         }
 
         (KeyCode::PageUp, KeyModifiers::NONE) => {
             scroll.set(scroll.get().saturating_sub(INFO_PAGE_SCROLL_STEP));
-            None
+            true
         }
 
         (KeyCode::PageDown, KeyModifiers::NONE) => {
             scroll.set(scroll.get().saturating_add(INFO_PAGE_SCROLL_STEP));
-            None
+            true
         }
 
+        _ => false,
+    }
+}
+
+fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
+    if handle_scroll_key(scroll, key, false) {
+        return None;
+    }
+    match (key.code, key.modifiers) {
         (KeyCode::Char('c'), KeyModifiers::NONE) => {
             (!body.is_empty()).then(|| OverlayOutcome::Copied(body.to_owned()))
         }
@@ -549,27 +568,10 @@ fn handle_info_key(body: &str, scroll: &Cell<u16>, key: KeyEvent) -> Option<Over
 }
 
 fn handle_plugin_status_key(scroll: &Cell<u16>, key: KeyEvent) -> Option<OverlayOutcome> {
+    if handle_scroll_key(scroll, key, true) {
+        return None;
+    }
     match (key.code, key.modifiers) {
-        (KeyCode::Up | KeyCode::Char('k'), KeyModifiers::NONE) => {
-            scroll.set(scroll.get().saturating_sub(1));
-            None
-        }
-
-        (KeyCode::Down | KeyCode::Char('j'), KeyModifiers::NONE) => {
-            scroll.set(scroll.get().saturating_add(1));
-            None
-        }
-
-        (KeyCode::PageUp, KeyModifiers::NONE) => {
-            scroll.set(scroll.get().saturating_sub(INFO_PAGE_SCROLL_STEP));
-            None
-        }
-
-        (KeyCode::PageDown, KeyModifiers::NONE) => {
-            scroll.set(scroll.get().saturating_add(INFO_PAGE_SCROLL_STEP));
-            None
-        }
-
         (KeyCode::Char('r'), KeyModifiers::NONE) => Some(OverlayOutcome::ReloadPlugins),
 
         (KeyCode::Char('q'), KeyModifiers::NONE) => Some(OverlayOutcome::Dismissed),
@@ -676,7 +678,6 @@ mod tests {
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
         assert_eq!(overlay.handle_key(key(KeyCode::Up)), None);
 
-        // Filter to "alt"
         overlay.handle_key(key('a'));
         overlay.handle_key(key('l'));
         overlay.handle_key(key('t'));
@@ -689,11 +690,9 @@ mod tests {
             })
         );
 
-        // Backspace restores items matching "al"
         overlay.handle_key(key(KeyCode::Backspace));
         assert_eq!(overlay.filtered_items().len(), 2);
 
-        // Esc dismisses
         assert_eq!(
             overlay.handle_key(key(KeyCode::Esc)),
             Some(OverlayOutcome::Dismissed)
@@ -787,9 +786,7 @@ mod tests {
             overlay.handle_key(key(ch));
         }
 
-        // Unbound Alt+x must not insert `'x'`.
         overlay.handle_key(alt('x'));
-        // Move to start, forward one word, then kill to line end.
         overlay.handle_key(ctrl('a'));
         overlay.handle_key(alt('f'));
         overlay.handle_key(ctrl('k'));
@@ -798,7 +795,6 @@ mod tests {
             Some(OverlayOutcome::Submitted("one".into()))
         );
 
-        // Append more text, move word left, kill word right, kill word left, kill to line start.
         for ch in " two three".chars() {
             overlay.handle_key(key(ch));
         }
@@ -821,11 +817,9 @@ mod tests {
             vec!["alpha".into(), "beta".into(), "gamma".into()],
         );
 
-        // Unbound Alt+x must not modify the filter.
         overlay.handle_key(alt('x'));
         assert_eq!(overlay.filtered_items(), vec!["alpha", "beta", "gamma"]);
 
-        // Ctrl+R cycles through matches and wraps around.
         overlay.handle_key(ctrl('r'));
         overlay.handle_key(ctrl('r'));
         assert_eq!(
@@ -844,7 +838,6 @@ mod tests {
             })
         );
 
-        // Ctrl+R on an empty filter result is a safe no-op.
         overlay.handle_key(key('z'));
         assert_eq!(overlay.filtered_items(), [] as [&str; 0]);
         assert_eq!(overlay.handle_key(ctrl('r')), None);
@@ -862,7 +855,6 @@ mod tests {
             ],
         );
 
-        // Navigate with Ctrl+N / Ctrl+P.
         assert_eq!(overlay.handle_key(ctrl('n')), None);
         assert_eq!(overlay.handle_key(ctrl('n')), None);
         assert_eq!(overlay.handle_key(ctrl('p')), None);
@@ -874,12 +866,10 @@ mod tests {
             })
         );
 
-        // Edit query mid-string using cursor movement and readline chords.
         for ch in "one".chars() {
             overlay.handle_key(key(ch));
         }
         assert_eq!(overlay.filtered_items(), vec!["alpha-one", "beta-one"]);
-        // Moving selection then moving cursor without changing query preserves selection.
         overlay.handle_key(key(KeyCode::Down));
         overlay.handle_key(ctrl('a'));
         assert_eq!(
@@ -890,13 +880,11 @@ mod tests {
             })
         );
 
-        // Insert "alpha-" at cursor start, narrowing to "alpha-one".
         for ch in "alpha-".chars() {
             overlay.handle_key(key(ch));
         }
         assert_eq!(overlay.filtered_items(), vec!["alpha-one"]);
 
-        // Kill to end of line ("one") and insert "two" -> "alpha-two".
         overlay.handle_key(ctrl('k'));
         for ch in "two".chars() {
             overlay.handle_key(key(ch));
@@ -910,7 +898,6 @@ mod tests {
             })
         );
 
-        // Kill whole query with Ctrl+U and edit UTF-8 query mid-string.
         overlay.handle_key(ctrl('u'));
         for ch in "caé".chars() {
             overlay.handle_key(key(ch));
@@ -946,7 +933,6 @@ mod tests {
         let mut overlay = Overlay::palette("Command Palette", entries);
         assert_eq!(overlay.filtered_palette_entries().len(), 3);
 
-        // Navigate with Down / Ctrl+N and Up / Ctrl+P.
         assert_eq!(overlay.handle_key(key(KeyCode::Down)), None);
         assert_eq!(overlay.handle_key(ctrl('n')), None);
         assert_eq!(overlay.handle_key(ctrl('p')), None);
@@ -957,7 +943,6 @@ mod tests {
             )))
         );
 
-        // Typing resets selection and filters by shortcut, name, or description.
         for ch in "ctrl+l".chars() {
             overlay.handle_key(key(ch));
         }

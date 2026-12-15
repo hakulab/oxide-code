@@ -21,20 +21,21 @@ use ratatui::style::Style;
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{
-    App, AppStatus, BackgroundTaskRecord, FullscreenMode, RewindState, TaskState,
-    format_attachment_label, format_elapsed_compact,
+    App, AppStatus, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, RewindState,
+    TaskState, format_attachment_label, format_elapsed_compact,
 };
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::{render_statusline, statusline_height};
 use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, truncate_to_width, wrap_line, wrap_raw_line_ranges,
+    WrapOptions, clamp_wrapped_lines, ellipsis_for_width, truncate_styled_spans, truncate_to_width,
+    wrap_line, wrap_raw_line_ranges,
 };
 use crate::style::config::{LayoutSlot, TaskStripSegment, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -242,7 +243,10 @@ pub fn render(app: &App, frame: &mut Frame) {
             app.set_hit_map(hits);
             return;
         }
-        if !is_wide && side.visible && side.focused && app.overlay().is_none() {
+        if !is_wide
+            && side.visible
+            && app.focus_target() == FocusTarget::Normal(NormalFocus::SideChat)
+        {
             if frame_area.height >= NARROW_SPLIT_MIN_HEIGHT {
                 let [main_area, side_area] =
                     Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)])
@@ -798,15 +802,7 @@ fn render_background_task_strip(
 
     let total_width: usize = spans.iter().map(Span::width).sum();
     let (rendered_spans, visible_limit) = if total_width > width {
-        let ellipsis = if ascii {
-            if width < 3 {
-                ".".repeat(width)
-            } else {
-                "...".to_owned()
-            }
-        } else {
-            "…".to_owned()
-        };
+        let ellipsis = ellipsis_for_width(width, ascii);
         let visible_limit = width.saturating_sub(ellipsis.width());
         let truncated =
             truncate_styled_spans(spans, visible_limit, ellipsis, ctx.theme.chrome.muted);
@@ -915,44 +911,6 @@ fn allocate_summary_budgets(wants: &[usize], available: usize) -> Vec<usize> {
         active = next_active;
     }
     budgets
-}
-
-fn truncate_styled_spans(
-    spans: Vec<Span<'static>>,
-    visible_limit: usize,
-    ellipsis: String,
-    ellipsis_style: Style,
-) -> Vec<Span<'static>> {
-    let mut out = Vec::new();
-    let mut used = 0;
-    for span in spans {
-        if used >= visible_limit {
-            break;
-        }
-        let span_w = span.width();
-        if used + span_w <= visible_limit {
-            used += span_w;
-            out.push(span);
-            continue;
-        }
-        let mut fitted = String::new();
-        for ch in span.content.chars() {
-            let ch_w = ch.width().unwrap_or(0);
-            if used + ch_w > visible_limit {
-                break;
-            }
-            fitted.push(ch);
-            used += ch_w;
-        }
-        if !fitted.is_empty() {
-            out.push(Span::styled(fitted, span.style));
-        }
-        break;
-    }
-    if !ellipsis.is_empty() {
-        out.push(Span::styled(ellipsis, ellipsis_style));
-    }
-    out
 }
 
 #[derive(Clone, Copy)]

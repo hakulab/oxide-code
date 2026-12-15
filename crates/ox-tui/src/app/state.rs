@@ -24,7 +24,82 @@ use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::StatusLineConfig;
 
 /// Default number of lines scrolled by `PageUp` and `PageDown` before a frame is rendered.
-const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
+pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
+
+/// Shared bottom-anchored vertical scroll state with interior mutability for render-time clamping.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ScrollState {
+    scroll: Cell<u16>,
+    viewport_height: Cell<u16>,
+}
+
+impl ScrollState {
+    /// Creates a new [`ScrollState`] positioned at the bottom with an unmeasured viewport.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            scroll: Cell::new(0),
+            viewport_height: Cell::new(0),
+        }
+    }
+
+    /// Returns the current scroll offset in lines from the bottom (`0` = bottom).
+    #[must_use]
+    pub fn offset(&self) -> u16 {
+        self.scroll.get()
+    }
+
+    /// Sets the raw scroll offset in lines from the bottom.
+    pub fn set_offset(&self, offset: u16) {
+        self.scroll.set(offset);
+    }
+
+    /// Returns the inner height in lines of the last rendered viewport, or `0` before the first
+    /// frame.
+    #[must_use]
+    pub fn viewport_height(&self) -> u16 {
+        self.viewport_height.get()
+    }
+
+    /// Records the rendered viewport height in lines.
+    pub fn set_viewport_height(&self, height: u16) {
+        self.viewport_height.set(height);
+    }
+
+    /// Adjusts the scroll offset by `lines` (`up = true` scrolls toward older content).
+    pub fn scroll_by(&self, lines: u16, up: bool) {
+        let current = self.scroll.get();
+        let next = if up {
+            current.saturating_add(lines)
+        } else {
+            current.saturating_sub(lines)
+        };
+        self.scroll.set(next);
+    }
+
+    /// Clamps the stored scroll offset to at most `max_scroll` and returns the clamped value.
+    pub fn clamp(&self, max_scroll: u16) -> u16 {
+        let clamped = self.scroll.get().min(max_scroll);
+        self.scroll.set(clamped);
+        clamped
+    }
+
+    /// Resets the scroll offset back to the bottom (`0`).
+    pub fn reset(&self) {
+        self.scroll.set(0);
+    }
+
+    /// Returns the page scroll step derived from the last rendered viewport height.
+    #[must_use]
+    pub fn page_scroll_step(&self) -> u16 {
+        let height = self.viewport_height.get();
+        if height == 0 {
+            DEFAULT_PAGE_SCROLL_STEP
+        } else {
+            height.saturating_sub(2).max(1)
+        }
+    }
+}
 
 /// Session identity, persistence, and extension handles.
 #[derive(Debug)]
@@ -68,8 +143,7 @@ pub(super) struct TranscriptState {
     hidden_turns: usize,
     pub(super) clear_keep_turns: usize,
     pub(super) messages: Vec<Message>,
-    pub(super) scroll: u16,
-    pub(super) viewport_height: Cell<u16>,
+    pub(super) scroll: ScrollState,
     pub(super) expanded: bool,
     pub(super) markdown_caches: RefCell<Vec<MarkdownCache>>,
 }
@@ -82,8 +156,7 @@ impl Default for TranscriptState {
             hidden_turns: 0,
             clear_keep_turns: DEFAULT_CLEAR_KEEP_TURNS,
             messages: Vec::new(),
-            scroll: 0,
-            viewport_height: Cell::new(0),
+            scroll: ScrollState::new(),
             expanded: false,
             markdown_caches: RefCell::new(Vec::new()),
         }
@@ -100,38 +173,29 @@ impl TranscriptState {
     }
 
     pub(super) fn page_scroll_step(&self) -> u16 {
-        let height = self.viewport_height.get();
-        if height == 0 {
-            DEFAULT_PAGE_SCROLL_STEP
-        } else {
-            height.saturating_sub(2).max(1)
-        }
+        self.scroll.page_scroll_step()
     }
 
-    pub(super) const fn scroll_by(&mut self, lines: u16, up: bool) {
-        self.scroll = if up {
-            self.scroll.saturating_add(lines)
-        } else {
-            self.scroll.saturating_sub(lines)
-        };
+    pub(super) fn scroll_by(&self, lines: u16, up: bool) {
+        self.scroll.scroll_by(lines, up);
     }
 
     pub(super) fn replace_messages(&mut self, messages: Vec<Message>) {
         self.entries = messages_to_transcript_entries(&messages);
         self.visible_start = 0;
         self.hidden_turns = 0;
-        self.scroll = 0;
+        self.scroll.reset();
         self.messages = messages;
     }
 
     pub(super) fn push_system_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::System(msg.into()));
-        self.scroll = 0;
+        self.scroll.reset();
     }
 
     pub(super) fn push_markdown_message(&mut self, msg: impl Into<String>) {
         self.entries.push(TranscriptEntry::Markdown(msg.into()));
-        self.scroll = 0;
+        self.scroll.reset();
     }
 
     pub(super) fn record_shell_result(
@@ -156,7 +220,7 @@ impl TranscriptState {
             exit_code,
             injected,
         });
-        self.scroll = 0;
+        self.scroll.reset();
     }
 
     pub(super) fn clear_screen(&mut self, keep_turns: Option<usize>) {
@@ -181,7 +245,7 @@ impl TranscriptState {
             self.hidden_turns = 0;
         }
 
-        self.scroll = 0;
+        self.scroll.reset();
     }
 
     pub(super) fn clear(&mut self) {
@@ -189,7 +253,7 @@ impl TranscriptState {
         self.visible_start = 0;
         self.hidden_turns = 0;
         self.messages.clear();
-        self.scroll = 0;
+        self.scroll.reset();
     }
 
     pub(super) fn rewind_before_turn(&mut self, turn_index: usize) -> Option<String> {
@@ -218,7 +282,7 @@ impl TranscriptState {
             .take(self.visible_start)
             .filter(|entry| entry.is_user_turn_entry())
             .count();
-        self.scroll = 0;
+        self.scroll.reset();
 
         Some(prompt)
     }

@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 use super::{
     ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
     EditorOutcome, LoopContext, LoopControl, PluginCommandOutcome, PluginLoadOutcome,
-    PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ShellCommandOutcome,
+    PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ShellCommandOutcome, cancel_all_active,
     prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{App, AppAction, PluginLoadKind, TaskId};
@@ -129,10 +129,13 @@ where
             *ctx.terminal_size = (size.width, size.height);
         }
         AppAction::Quit => {
-            ctx.active_btw.cancel_and_clear();
-            ctx.active_side.cancel_and_clear();
-            ctx.active_plugin_load.abort_and_clear();
-            ctx.shell_cancel.cancel();
+            cancel_all_active(
+                ctx.active_turn,
+                ctx.active_btw,
+                ctx.active_side,
+                ctx.active_plugin_load,
+                ctx.shell_cancel,
+            );
             return Ok(LoopControl::Break);
         }
     }
@@ -193,7 +196,7 @@ fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::Unbounded
             if let Some(team) = app.team() {
                 _ = team.cancel_agent(&name);
             } else {
-                app.set_task_preview_notice("team unavailable");
+                app.report_task_cancel_error("team unavailable");
             }
         }
 
@@ -207,7 +210,7 @@ fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::Unbounded
                     task_id = %task_id,
                     "cannot cancel plugin task: plugin not found"
                 );
-                app.set_task_preview_notice(format!(
+                app.report_task_cancel_error(format!(
                     "Failed to cancel task: plugin `{plugin_name}` unavailable"
                 ));
                 return;
@@ -461,26 +464,24 @@ fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
     }
 
     let title = topic.unwrap_or("Side chat").to_owned();
-    let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
-        let messages = app.messages().to_vec();
-        let prefix_len = messages.len();
-        app.open_side_chat(None, title, messages, prefix_len);
-        return;
-    };
+    let fork_result = app
+        .session_id()
+        .map(ToOwned::to_owned)
+        .map(|current_id| host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)));
 
-    match host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)) {
-        Ok(Some(forked)) => {
+    match fork_result {
+        Some(Ok(Some(forked))) => {
             let prefix_len = forked.messages.len();
             app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
         }
 
-        Ok(None) => {
+        None | Some(Ok(None)) => {
             let messages = app.messages().to_vec();
             let prefix_len = messages.len();
             app.open_side_chat(None, title, messages, prefix_len);
         }
 
-        Err(err) => {
+        Some(Err(err)) => {
             app.push_system_message(format!("failed to open side chat: {err}"));
         }
     }
@@ -791,7 +792,7 @@ pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, te
     let now = Instant::now();
     match copy_to_clipboard(writer, text) {
         Ok(summary) => {
-            let line_word = if summary.lines == 1 { "line" } else { "lines" };
+            let line_word = crate::pluralize(summary.lines, "line", "lines");
             let mut msg = format!(
                 "Copied {} {line_word} ({} bytes) to clipboard",
                 summary.lines, summary.bytes
@@ -872,7 +873,7 @@ pub(super) fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
     match ox_sys::fs::atomic_write_private(path, content) {
         Ok(()) => {
             let (lines, bytes) = text_line_and_byte_counts(content);
-            let line_word = if lines == 1 { "line" } else { "lines" };
+            let line_word = crate::pluralize(lines, "line", "lines");
             app.push_system_message(format!(
                 "Exported {lines} {line_word} ({bytes} bytes) to {}",
                 path.display()
@@ -1147,11 +1148,7 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
                     .map(|(name, err)| format!("{name}: {err}"))
                     .collect::<Vec<_>>()
                     .join("; ");
-                let noun = if failed.len() == 1 {
-                    "plugin"
-                } else {
-                    "plugins"
-                };
+                let noun = crate::pluralize(failed.len(), "plugin", "plugins");
                 app.push_system_message(format!(
                     "Failed to load {} {noun} ({details}). Run `/plugin reload` to retry.",
                     failed.len()
@@ -1163,7 +1160,7 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
             if reloaded == 0 && failed.is_empty() {
                 app.push_system_message("No plugins configured to reload.");
             } else if failed.is_empty() {
-                let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+                let noun = crate::pluralize(reloaded, "plugin", "plugins");
                 app.push_system_message(format!("Reloaded {reloaded} {noun}."));
             } else {
                 let details = failed
@@ -1171,7 +1168,7 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
                     .map(|(name, err)| format!("{name}: {err}"))
                     .collect::<Vec<_>>()
                     .join("; ");
-                let noun = if reloaded == 1 { "plugin" } else { "plugins" };
+                let noun = crate::pluralize(reloaded, "plugin", "plugins");
                 let failed_count = failed.len();
                 app.push_system_message(format!(
                     "Reloaded {reloaded} {noun}, {failed_count} failed ({details})."

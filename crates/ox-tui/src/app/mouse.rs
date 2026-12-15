@@ -509,37 +509,29 @@ impl App {
                     )
                 };
                 if inside_side {
-                    self.unfocus_task_strip();
                     _ = self.focus_side_chat();
                     if matches!(hit, Some(HitTarget::TranscriptToggleExpand)) {
                         self.transcript.expanded = !self.transcript.expanded;
                     }
                     return None;
                 }
-                if self.is_side_chat_focused() {
-                    self.unfocus_side_chat();
-                }
+                self.focus_composer();
                 match hit {
                     Some(HitTarget::TaskChip(idx)) => {
                         _ = self.open_task_preview(idx);
                     }
                     Some(HitTarget::NoticeBar) => {
-                        self.unfocus_task_strip();
                         self.open_plugin_status_overlay();
                     }
                     Some(HitTarget::TranscriptToggleExpand) => {
-                        self.unfocus_task_strip();
                         self.transcript.expanded = !self.transcript.expanded;
                     }
                     Some(HitTarget::AttachmentChip(idx))
                         if !self.is_busy() && idx < self.composer.pending_attachments.len() =>
                     {
-                        self.unfocus_task_strip();
                         self.composer.pending_attachments.remove(idx);
                     }
-                    _ => {
-                        self.unfocus_task_strip();
-                    }
+                    _ => {}
                 }
                 None
             }

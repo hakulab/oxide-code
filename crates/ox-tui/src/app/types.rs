@@ -10,6 +10,7 @@ use ox_core::message::ContentBlock;
 use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
+use super::state::ScrollState;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
@@ -425,15 +426,36 @@ pub struct PluginViewState {
     pub(crate) viewport_height: Cell<u16>,
 }
 
+/// Focused interactive region in the normal (non-fullscreen, non-overlay) layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NormalFocus {
+    /// Main prompt composer.
+    #[default]
+    Composer,
+    /// Concurrent Side Chat pane.
+    SideChat,
+    /// Bottom background task strip.
+    TaskStrip,
+}
+
+/// Active keyboard focus target resolved by precedence (`Fullscreen > Overlay > Normal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusTarget {
+    /// Active fullscreen mode (`Rewind`, `Resume`, `PluginView`, or `TaskPreview`).
+    Fullscreen,
+    /// Active inline overlay above the composer.
+    Overlay,
+    /// Normal layout focus target.
+    Normal(NormalFocus),
+}
+
 /// State for the fullscreen live background task preview mode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskPreviewState {
     /// Stable identifier of the currently viewed [`super::BackgroundTaskRecord`].
     pub task_id: TaskId,
-    /// Lines scrolled upward from the bottom of the preview transcript (`0` = bottom / live tail).
-    pub scroll: Cell<u16>,
-    /// Number of body rows visible in the viewport, updated on each render.
-    pub viewport_height: Cell<u16>,
+    /// Bottom-anchored vertical scroll offset and rendered viewport height.
+    pub scroll: ScrollState,
     /// Whether tool call outputs, shell outputs, and thinking blocks are expanded inside this
     /// preview.
     pub expanded: bool,

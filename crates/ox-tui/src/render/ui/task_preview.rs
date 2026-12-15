@@ -1,10 +1,12 @@
 //! Fullscreen live output preview for background subagents, teammates, and plugin tasks.
 
+use std::time::Instant;
+
 use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
+use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::{EntriesView, render_entries};
@@ -13,7 +15,7 @@ use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };
 use crate::render::hit_map::{HitMap, HitTarget, TaskPreviewFooterAction};
-use crate::render::wrapping::truncate_to_width;
+use crate::render::wrapping::{tail_to_width, truncate_to_width};
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -58,7 +60,8 @@ pub(super) fn render_task_preview(
         return;
     };
 
-    render_header(view, record, index, total, frame, header_area);
+    let now = Instant::now();
+    render_header(view, record, index, total, now, frame, header_area);
     if let Some(area) = top_divider {
         render_divider(frame, area, view.render.theme.chrome.border, ascii, None);
     }
@@ -74,6 +77,7 @@ fn render_header(
     record: &BackgroundTaskRecord,
     index: usize,
     total: usize,
+    now: Instant,
     frame: &mut Frame,
     area: Rect,
 ) {
@@ -114,7 +118,7 @@ fn render_header(
                 parts.push(model.clone());
             }
             parts.push(format_state_label(&record.state, view.config));
-            let turn_word = if *turns == 1 { "turn" } else { "turns" };
+            let turn_word = crate::pluralize(*turns, "turn", "turns");
             parts.push(format!("{turns} {turn_word}"));
         }
 
@@ -130,7 +134,7 @@ fn render_header(
             }
         }
     }
-    parts.push(format_elapsed_compact(record.elapsed_now()));
+    parts.push(format_elapsed_compact(record.elapsed(now)));
 
     let header_text = parts.join(sep);
     let fitted = truncate_to_width(&header_text, usize::from(left_area.width), ascii);
@@ -165,7 +169,7 @@ fn render_body(
     hits: &mut HitMap,
 ) {
     if area.width == 0 || area.height == 0 {
-        view.state.viewport_height.set(0);
+        view.state.scroll.set_viewport_height(0);
         return;
     }
     let ascii = view.ascii();
@@ -187,9 +191,10 @@ fn render_body(
     };
 
     if record.entries.is_empty() {
-        hits.push(transcript_area, HitTarget::TaskPreviewBodyPane);
-        view.state.viewport_height.set(transcript_area.height);
-        view.state.scroll.set(0);
+        view.state
+            .scroll
+            .set_viewport_height(transcript_area.height);
+        view.state.scroll.reset();
         let placeholder = if record.is_active() {
             "Waiting for output..."
         } else {
@@ -205,15 +210,14 @@ fn render_body(
         return;
     }
 
-    let max_scroll = render_entries(
+    render_entries(
         EntriesView {
             entries: &record.entries,
             hidden_turns: 0,
-            scroll: view.state.scroll.get(),
-            viewport_height: &view.state.viewport_height,
+            scroll: &view.state.scroll,
             markdown_caches: view.app.task_preview_markdown_caches(),
             spinner_tick: view.app.spinner_tick(),
-            pane_target: HitTarget::TaskPreviewBodyPane,
+            pane_target: None,
         },
         RenderCtx {
             expanded: view.state.expanded,
@@ -224,9 +228,6 @@ fn render_body(
         transcript_area,
         hits,
     );
-    view.state
-        .scroll
-        .set(view.state.scroll.get().min(max_scroll));
 }
 
 fn render_footer(
@@ -360,23 +361,6 @@ fn render_message_draft_footer(
         ))
     };
     frame.render_widget(Paragraph::new(line), area);
-}
-
-fn tail_to_width(text: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    let mut used = 0usize;
-    let mut start = text.len();
-    for (idx, ch) in text.char_indices().rev() {
-        let ch_w = ch.width().unwrap_or(0);
-        if used + ch_w > max_width {
-            break;
-        }
-        used += ch_w;
-        start = idx;
-    }
-    text[start..].to_owned()
 }
 
 fn format_state_label(state: &TaskState, config: &TuiConfig) -> String {

@@ -1,7 +1,7 @@
 //! Transcript rendering and entry formatting.
 
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ops::Range;
 
 use ox_protocol::display::{MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, truncate_display_text};
@@ -11,7 +11,7 @@ use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 
-use crate::app::{App, RewindState, TranscriptEntry};
+use crate::app::{App, RewindState, ScrollState, TranscriptEntry};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::markdown::{MarkdownCache, MarkdownOptions, render_markdown_incremental};
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_owned_line};
@@ -49,11 +49,10 @@ struct PreparedTranscript<'a> {
 pub(super) struct EntriesView<'a> {
     pub(super) entries: &'a [TranscriptEntry],
     pub(super) hidden_turns: usize,
-    pub(super) scroll: u16,
-    pub(super) viewport_height: &'a Cell<u16>,
+    pub(super) scroll: &'a ScrollState,
     pub(super) markdown_caches: &'a RefCell<Vec<MarkdownCache>>,
     pub(super) spinner_tick: usize,
-    pub(super) pane_target: HitTarget,
+    pub(super) pane_target: Option<HitTarget>,
 }
 
 pub(super) fn render_entries(
@@ -63,9 +62,11 @@ pub(super) fn render_entries(
     frame: &mut Frame,
     area: Rect,
     hits: &mut HitMap,
-) -> u16 {
-    hits.push(area, view.pane_target);
-    view.viewport_height.set(area.height);
+) {
+    if let Some(target) = view.pane_target {
+        hits.push(area, target);
+    }
+    view.scroll.set_viewport_height(area.height);
     let prepared = PreparedTranscript {
         area,
         inner_height: usize::from(area.height),
@@ -92,8 +93,9 @@ pub(super) fn render_entries(
         wrap_owned_lines_with_offsets(raw_lines, usize::from(prepared.ctx.inner_width));
 
     let max_scroll = lines.len().saturating_sub(prepared.inner_height);
-    let scroll_offset = usize::from(view.scroll).min(max_scroll);
-    let start = max_scroll.saturating_sub(scroll_offset);
+    let max_scroll_u16 = u16::try_from(max_scroll).unwrap_or(u16::MAX);
+    let clamped_scroll = view.scroll.clamp(max_scroll_u16);
+    let start = max_scroll.saturating_sub(usize::from(clamped_scroll));
 
     finish_transcript_render(
         prepared,
@@ -104,7 +106,6 @@ pub(super) fn render_entries(
         frame,
         hits,
     );
-    u16::try_from(max_scroll).unwrap_or(u16::MAX)
 }
 
 pub(super) fn render_transcript(
@@ -115,15 +116,14 @@ pub(super) fn render_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    _ = render_entries(
+    render_entries(
         EntriesView {
             entries: app.visible_entries(),
             hidden_turns: app.hidden_turns(),
-            scroll: app.scroll(),
-            viewport_height: app.viewport_height_cell(),
+            scroll: app.scroll_state(),
             markdown_caches: app.markdown_caches(),
             spinner_tick: app.spinner_tick(),
-            pane_target: HitTarget::TranscriptPane,
+            pane_target: Some(HitTarget::TranscriptPane),
         },
         ctx,
         config,
@@ -142,7 +142,6 @@ pub(super) fn render_rewind_transcript(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    hits.push(area, HitTarget::RewindTranscriptPane);
     let prepared = prepare_transcript_frame(app, ctx, config, area);
     let mut caches = app.markdown_caches().borrow_mut();
     let (raw_lines, selected_raw_range, raw_spans) = build_transcript_lines(
@@ -450,11 +449,8 @@ fn push_hidden_turns_banner(
         return;
     }
     let bar = if ctx.ascii { "--" } else { "──" };
-    let label = if hidden_turns == 1 {
-        format!("{bar} 1 earlier turn hidden {bar}")
-    } else {
-        format!("{bar} {hidden_turns} earlier turns hidden {bar}")
-    };
+    let turn_word = crate::pluralize(hidden_turns, "turn", "turns");
+    let label = format!("{bar} {hidden_turns} earlier {turn_word} hidden {bar}");
     lines.push(Line::from(Span::styled(
         label,
         ctx.render.theme.chrome.muted,
@@ -542,7 +538,7 @@ fn collapsed_thinking_preview(
     } else {
         truncate_to_width(first, THINKING_PREVIEW_MAX_COLS, ascii)
     };
-    let noun = if extra_lines == 1 { "line" } else { "lines" };
+    let noun = crate::pluralize(extra_lines, "line", "lines");
     Some(format!(
         "{collapsed_marker} {preview} (+{extra_lines} {noun})"
     ))
