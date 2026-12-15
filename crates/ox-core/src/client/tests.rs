@@ -594,25 +594,37 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
         let dir = tempdir().unwrap();
         let counter = dir.path().join("count");
 
-        Mock::given(method("POST"))
+        let mut mock = Mock::given(method("POST"))
             .and(header(
                 fixture.cmd_auth_header,
                 WireFixture::format_token("tok-1", fixture.cmd_bearer),
             ))
             .and(header("x-tenant", "tenant-1"))
-            .and(header("x-override", "from-extra"))
-            .and(header("x-attempt", "1"))
-            .respond_with(
-                ResponseTemplate::new(200)
-                    .insert_header("content-type", "text/event-stream")
-                    .set_body_string(fixture.sse_ok),
-            )
-            .expect(2)
-            .mount(&server)
-            .await;
+            .and(header("x-override", "from-cred"))
+            .and(header("x-static", "from-extra"))
+            .and(header("x-attempt", "1"));
+        if wire_kind == ProviderWire::Anthropic {
+            mock = mock.and(header("anthropic-version", "2099-01-01"));
+        }
+        mock.respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(fixture.sse_ok),
+        )
+        .expect(2)
+        .mount(&server)
+        .await;
 
         let mut extra_headers = BTreeMap::new();
         extra_headers.insert("X-Override".into(), "from-extra".into());
+        extra_headers.insert("X-Static".into(), "from-extra".into());
+        extra_headers.insert(
+            fixture.cmd_auth_header.to_ascii_uppercase(),
+            WireFixture::format_token("stale-extra", fixture.cmd_bearer),
+        );
+        if wire_kind == ProviderWire::Anthropic {
+            extra_headers.insert("Anthropic-Version".into(), "2099-01-01".into());
+        }
         let wire = build_wire(auth_counter_config(
             fixture,
             &server.uri(),
@@ -634,6 +646,21 @@ async fn json_auth_command_injects_headers_and_caches_across_streams() {
             assert!(
                 events.contains(&ResponseEvent::TextDelta("ok".into())),
                 "wire {wire_kind:?} missing expected text delta: {events:?}"
+            );
+        }
+
+        let received = server.received_requests().await.unwrap();
+        assert_eq!(received.len(), 2);
+        for req in &received {
+            assert_eq!(
+                req.headers.get_all("x-override").iter().count(),
+                1,
+                "wire {wire_kind:?} should replace static x-override without duplicating"
+            );
+            assert_eq!(
+                req.headers.get_all(fixture.cmd_auth_header).iter().count(),
+                1,
+                "wire {wire_kind:?} should replace static auth header without duplicating"
             );
         }
 

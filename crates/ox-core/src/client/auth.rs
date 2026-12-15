@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use reqwest::header::{HeaderName, HeaderValue};
+use reqwest::header::{HeaderMap, HeaderName};
 use tokio::sync::Mutex;
 
 use super::{ClientError, has_extra_header, header_name, header_value};
@@ -32,8 +32,8 @@ pub(crate) struct WireAuthSpec {
 /// Resolved per-request headers and provenance metadata.
 #[derive(Clone)]
 pub(crate) struct ResolvedRequestAuth {
-    /// Per-request HTTP headers to attach (never shadowing `config.extra_headers`).
-    pub headers: Vec<(HeaderName, HeaderValue)>,
+    /// Per-request HTTP headers to attach, overriding matching `config.extra_headers`.
+    pub headers: HeaderMap,
     /// Whether the active credential came from `auth_command`.
     pub from_auth_command: bool,
     /// Cache generation observed when these headers were built.
@@ -42,7 +42,7 @@ pub(crate) struct ResolvedRequestAuth {
 
 impl fmt::Debug for ResolvedRequestAuth {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let header_names: Vec<&str> = self.headers.iter().map(|(k, _)| k.as_str()).collect();
+        let header_names: Vec<&str> = self.headers.keys().map(HeaderName::as_str).collect();
         f.debug_struct("ResolvedRequestAuth")
             .field("headers", &header_names)
             .field("from_auth_command", &self.from_auth_command)
@@ -103,7 +103,7 @@ impl CredentialCache {
         if config.auth_command.is_none()
             && has_existing_auth_header(config, spec.existing_auth_headers)
         {
-            let headers = build_request_headers(config, spec, None)?;
+            let headers = build_request_headers(config, spec, None, false)?;
             return Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command: false,
@@ -120,7 +120,8 @@ impl CredentialCache {
             let generation = guard.generation;
             let credential = cached.credential.clone();
             drop(guard);
-            let headers = build_request_headers(config, spec, Some(&credential))?;
+            let headers =
+                build_request_headers(config, spec, Some(&credential), from_auth_command)?;
             return Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command,
@@ -149,7 +150,8 @@ impl CredentialCache {
             let generation = guard.generation;
             let credential = cached.credential.clone();
             drop(guard);
-            let headers = build_request_headers(config, spec, Some(&credential))?;
+            let headers =
+                build_request_headers(config, spec, Some(&credential), from_auth_command)?;
             return Ok(ResolvedRequestAuth {
                 headers,
                 from_auth_command,
@@ -169,7 +171,8 @@ impl CredentialCache {
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let resolved = resolve_with_env_fallback(config, spec.env_var).await?;
         if let Some((credential, from_auth_command)) = resolved {
-            let headers = build_request_headers(config, spec, Some(&credential))?;
+            let headers =
+                build_request_headers(config, spec, Some(&credential), from_auth_command)?;
             guard.generation = guard.generation.wrapping_add(1);
             let generation = guard.generation;
             guard.entry = from_auth_command.then_some(CachedCredential {
@@ -182,7 +185,7 @@ impl CredentialCache {
                 generation,
             })
         } else {
-            let headers = build_request_headers(config, spec, None)?;
+            let headers = build_request_headers(config, spec, None, false)?;
             guard.entry = None;
             Ok(ResolvedRequestAuth {
                 headers,
@@ -208,53 +211,59 @@ impl CredentialCache {
 }
 
 /// Builds per-request headers enforcing strict precedence:
-/// `config.extra_headers` > `credential.headers` > `credential.token` > `spec.default_headers`.
+/// - Dynamic `auth_command` credentials:
+///   `credential.headers` > `credential.token` > `config.extra_headers` > `spec.default_headers`
+/// - Static credentials (`api_key`, `api_key_file`, environment variable):
+///   `config.extra_headers` > `credential.token` > `spec.default_headers`
 ///
-/// Any header already present in `config.extra_headers` (case-insensitive) is omitted from the
-/// returned list so it cannot override `reqwest::Client::default_headers`.
+/// Static `config.extra_headers` are attached via `reqwest::Client::default_headers`, which only
+/// fills headers absent from the per-request [`HeaderMap`]. Any header present in the returned map
+/// therefore replaces a matching static `extra_headers` entry case-insensitively.
 fn build_request_headers(
     config: &ProviderConfig,
     spec: WireAuthSpec,
     credential: Option<&ResolvedCredential>,
-) -> Result<Vec<(HeaderName, HeaderValue)>, ClientError> {
-    let mut headers = Vec::new();
+    from_auth_command: bool,
+) -> Result<HeaderMap, ClientError> {
+    let mut headers = HeaderMap::new();
+
+    for &(name, value) in spec.default_headers {
+        if !has_extra_header(config, name) {
+            headers.insert(header_name(name)?, header_value(name, value)?);
+        }
+    }
 
     if let Some(cred) = credential {
-        for (name, value) in &cred.headers {
-            let parsed_name = header_name(name)?;
-            let parsed_value = header_value(name, value)?;
-            if !has_extra_header(config, name) {
-                headers.push((parsed_name, parsed_value));
-            }
-        }
+        let cred_supplies_auth = spec.existing_auth_headers.iter().any(|existing| {
+            cred.headers
+                .keys()
+                .any(|key| key.eq_ignore_ascii_case(existing))
+        });
+        let static_extra_supplies_auth =
+            !from_auth_command && has_existing_auth_header(config, spec.existing_auth_headers);
 
-        let auth_already_supplied = has_existing_auth_header(config, spec.existing_auth_headers)
-            || spec.existing_auth_headers.iter().any(|existing| {
-                cred.headers
-                    .keys()
-                    .any(|key| key.eq_ignore_ascii_case(existing))
-            });
-
-        if !auth_already_supplied
+        if !cred_supplies_auth
+            && !static_extra_supplies_auth
             && let Some(token) = &cred.token
-            && !has_extra_header(config, spec.token_header)
+            && (from_auth_command || !has_extra_header(config, spec.token_header))
         {
             let raw = if spec.bearer {
                 format!("Bearer {token}")
             } else {
                 token.clone()
             };
-            let parsed_name = header_name(spec.token_header)?;
-            let parsed_value = header_value(spec.token_header, &raw)?;
-            headers.push((parsed_name, parsed_value));
+            headers.insert(
+                header_name(spec.token_header)?,
+                header_value(spec.token_header, &raw)?,
+            );
         }
-    }
 
-    for &(name, value) in spec.default_headers {
-        if !has_extra_header(config, name) && !has_header_ci(&headers, name) {
+        for (name, value) in &cred.headers {
             let parsed_name = header_name(name)?;
             let parsed_value = header_value(name, value)?;
-            headers.push((parsed_name, parsed_value));
+            if from_auth_command || !has_extra_header(config, name) {
+                headers.insert(parsed_name, parsed_value);
+            }
         }
     }
 
@@ -265,12 +274,6 @@ fn has_existing_auth_header(config: &ProviderConfig, existing_auth_headers: &[&s
     existing_auth_headers
         .iter()
         .any(|name| has_extra_header(config, name))
-}
-
-fn has_header_ci(headers: &[(HeaderName, HeaderValue)], name: &str) -> bool {
-    headers
-        .iter()
-        .any(|(existing, _)| existing.as_str().eq_ignore_ascii_case(name))
 }
 
 pub(crate) async fn resolve_with_env_fallback(
@@ -429,6 +432,8 @@ mod tests {
         let mut extra_headers = BTreeMap::new();
         extra_headers.insert("X-Custom".into(), "from-extra".into());
         extra_headers.insert("Anthropic-Version".into(), "2099-01-01".into());
+        extra_headers.insert("X-Api-Key".into(), "static-extra-key".into());
+        extra_headers.insert("X-Static-Only".into(), "keep-me".into());
         let cfg = ProviderConfig {
             extra_headers,
             ..test_provider_config(ProviderWire::Anthropic)
@@ -444,13 +449,30 @@ mod tests {
             expires_at: None,
         };
 
-        // Entries in extra_headers are omitted so reqwest's default_headers take effect.
-        let built = build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&cred)).unwrap();
+        let built = build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&cred), true).unwrap();
         let map = header_map(&built);
-        assert_eq!(map.get("x-custom"), None);
-        assert_eq!(map.get("anthropic-version"), None);
+        assert_eq!(map.get("x-custom").map(String::as_str), Some("from-cred"));
+        assert_eq!(
+            map.get("anthropic-version").map(String::as_str),
+            Some("2024-01-01")
+        );
         assert_eq!(map.get("x-tenant").map(String::as_str), Some("acme"));
         assert_eq!(map.get("x-api-key").map(String::as_str), Some("cred-tok"));
+        assert_eq!(map.get("x-static-only"), None);
+
+        let token_only = ResolvedCredential {
+            token: Some("tok-only".into()),
+            headers: BTreeMap::new(),
+            expires_at: None,
+        };
+        let built_extra_default =
+            build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&token_only), true).unwrap();
+        let map_extra_default = header_map(&built_extra_default);
+        assert_eq!(
+            map_extra_default.get("x-api-key").map(String::as_str),
+            Some("tok-only")
+        );
+        assert_eq!(map_extra_default.get("anthropic-version"), None);
 
         let plain_cfg = test_provider_config(ProviderWire::Anthropic);
         let mut auth_override_headers = BTreeMap::new();
@@ -462,7 +484,7 @@ mod tests {
             expires_at: None,
         };
         let built_override =
-            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&cred_override)).unwrap();
+            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&cred_override), true).unwrap();
         let map_override = header_map(&built_override);
         assert_eq!(
             map_override.get("authorization").map(String::as_str),
@@ -474,13 +496,8 @@ mod tests {
             Some("2025-05-01")
         );
 
-        let token_only = ResolvedCredential {
-            token: Some("tok-only".into()),
-            headers: BTreeMap::new(),
-            expires_at: None,
-        };
         let built_default =
-            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&token_only)).unwrap();
+            build_request_headers(&plain_cfg, ANTHROPIC_SPEC, Some(&token_only), true).unwrap();
         let map_default = header_map(&built_default);
         assert_eq!(
             map_default.get("x-api-key").map(String::as_str),
@@ -490,6 +507,12 @@ mod tests {
             map_default.get("anthropic-version").map(String::as_str),
             Some("2023-06-01")
         );
+
+        let built_static =
+            build_request_headers(&cfg, ANTHROPIC_SPEC, Some(&token_only), false).unwrap();
+        let map_static = header_map(&built_static);
+        assert_eq!(map_static.get("x-api-key"), None);
+        assert_eq!(map_static.get("anthropic-version"), None);
     }
 
     #[tokio::test]
@@ -602,7 +625,7 @@ mod tests {
         cache
     }
 
-    fn header_map(headers: &[(HeaderName, HeaderValue)]) -> BTreeMap<String, String> {
+    fn header_map(headers: &HeaderMap) -> BTreeMap<String, String> {
         headers
             .iter()
             .map(|(k, v)| (k.as_str().to_owned(), v.to_str().unwrap().to_owned()))
