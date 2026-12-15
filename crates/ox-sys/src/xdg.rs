@@ -4,12 +4,12 @@ use std::env;
 use std::ffi::OsStr;
 use std::path::PathBuf;
 
-use etcetera::BaseStrategy as _;
-use etcetera::base_strategy::Xdg;
-
 /// Returns the XDG config directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
 pub fn config_home() -> Option<PathBuf> {
-    resolve_live("XDG_CONFIG_HOME", |strategy| Some(strategy.config_dir()))
+    config_home_from(
+        env::var_os("XDG_CONFIG_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )
 }
 
 /// Resolves the XDG config directory from explicit `XDG_CONFIG_HOME` and `HOME` values.
@@ -19,7 +19,10 @@ pub fn config_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Pat
 
 /// Returns the XDG data directory (`$XDG_DATA_HOME` or `$HOME/.local/share`).
 pub fn data_home() -> Option<PathBuf> {
-    resolve_live("XDG_DATA_HOME", |strategy| Some(strategy.data_dir()))
+    data_home_from(
+        env::var_os("XDG_DATA_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )
 }
 
 /// Resolves the XDG data directory from explicit `XDG_DATA_HOME` and `HOME` values.
@@ -44,7 +47,10 @@ pub fn data_dirs_from(xdg: Option<&OsStr>) -> Vec<PathBuf> {
 
 /// Returns the XDG state directory (`$XDG_STATE_HOME` or `$HOME/.local/state`).
 pub fn state_home() -> Option<PathBuf> {
-    resolve_live("XDG_STATE_HOME", |strategy| strategy.state_dir())
+    state_home_from(
+        env::var_os("XDG_STATE_HOME").as_deref(),
+        env::var_os("HOME").as_deref(),
+    )
 }
 
 /// Resolves the XDG state directory from explicit `XDG_STATE_HOME` and `HOME` values.
@@ -60,13 +66,6 @@ pub fn runtime_dir() -> Option<PathBuf> {
 /// Resolves the XDG runtime directory from an explicit `XDG_RUNTIME_DIR` value.
 pub fn runtime_dir_from(xdg: Option<&OsStr>) -> Option<PathBuf> {
     xdg.filter(|value| !value.is_empty()).map(PathBuf::from)
-}
-
-fn resolve_live(var: &str, from_xdg: impl FnOnce(Xdg) -> Option<PathBuf>) -> Option<PathBuf> {
-    if let Some(dir) = env::var_os(var).filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(dir));
-    }
-    Xdg::new().ok().and_then(from_xdg)
 }
 
 fn resolve_dir(

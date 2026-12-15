@@ -196,9 +196,10 @@ impl HookRunner {
 
     /// Runs all hooks matching `input` in order (command hooks first, then plugin hooks).
     ///
-    /// Short-circuits on the first [`HookOutcome::Block`] or [`HookOutcome::Error`]. When a
-    /// [`HookEvent::PreToolUse`] hook returns `updated_input`, subsequent matching hooks receive
-    /// the updated input.
+    /// Short-circuits on the first [`HookOutcome::Block`]. Failing hooks with
+    /// [`HookErrorPolicy::Allow`] (or on non-blocking events) are logged and do not prevent
+    /// remaining command or plugin hooks from running. When a [`HookEvent::PreToolUse`] hook
+    /// returns `updated_input`, subsequent matching hooks receive the updated input.
     pub async fn run(&self, input: &HookInput) -> HookOutcome {
         let mut acc = HookAccumulator::default();
         if let Some(short_circuit) = self
@@ -217,7 +218,7 @@ impl HookRunner {
         {
             return short_circuit;
         }
-        acc.into_allow()
+        acc.into_outcome()
     }
 
     /// Evaluates matching [`HookEvent::PermissionRequest`] hooks in order (command hooks first,
@@ -387,6 +388,7 @@ fn log_hook_execution(input: &HookInput, meta: &HookLogMeta<'_>) {
 struct HookAccumulator {
     system_message: Option<String>,
     updated_input: Option<Value>,
+    first_error: Option<String>,
 }
 
 impl HookAccumulator {
@@ -427,24 +429,38 @@ impl HookAccumulator {
             }
 
             Ok(ExecutedHook {
-                outcome: outcome @ (HookOutcome::Block { .. } | HookOutcome::Error { .. }),
+                outcome: outcome @ HookOutcome::Block { .. },
                 ..
             }) => Some(outcome),
 
-            Err(message) => {
+            Ok(ExecutedHook {
+                outcome: HookOutcome::Error { message },
+                ..
+            })
+            | Err(message) => {
                 if on_error == HookErrorPolicy::Block && is_blocking_event(current_input.event) {
                     Some(HookOutcome::Block { reason: message })
                 } else {
-                    Some(HookOutcome::Error { message })
+                    self.first_error.get_or_insert(message);
+                    None
                 }
             }
         }
     }
 
-    fn into_allow(self) -> HookOutcome {
+    fn into_outcome(self) -> HookOutcome {
+        if self.system_message.is_some() || self.updated_input.is_some() {
+            return HookOutcome::Allow {
+                system_message: self.system_message,
+                updated_input: self.updated_input,
+            };
+        }
+        if let Some(message) = self.first_error {
+            return HookOutcome::Error { message };
+        }
         HookOutcome::Allow {
-            system_message: self.system_message,
-            updated_input: self.updated_input,
+            system_message: None,
+            updated_input: None,
         }
     }
 }

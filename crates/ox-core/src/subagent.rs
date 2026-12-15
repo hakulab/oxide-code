@@ -1190,7 +1190,8 @@ impl Tool for InvokeSubagentTool {
             ));
         }
 
-        match self.spawner.spawn(spec).await {
+        let options = RunOptions::default().with_cancel(ctx.cancel.clone());
+        match self.spawner.spawn_with_options(spec, options).await {
             Ok(result) => Ok(ToolOutput::ok(result.text)),
             Err(err) => Ok(ToolOutput::error(err.to_string())),
         }
@@ -1216,18 +1217,9 @@ fn generate_subagent_id() -> String {
 }
 
 fn derive_spawn_title(prompt: &str) -> String {
-    let normalized = prompt.split_whitespace().collect::<Vec<_>>().join(" ");
-    if normalized.is_empty() {
-        return "Untitled".to_owned();
-    }
-
-    let mut chars = normalized.chars();
-    let prefix: String = chars.by_ref().take(MAX_SPAWN_TITLE_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{prefix}...")
-    } else {
-        prefix
-    }
+    ox_protocol::display::sanitize_single_line_checked(prompt, MAX_SPAWN_TITLE_CHARS)
+        .0
+        .unwrap_or_else(|| "Untitled".to_owned())
 }
 
 fn derive_notify_peer(agent_id: Option<&str>) -> String {

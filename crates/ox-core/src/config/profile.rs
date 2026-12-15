@@ -222,8 +222,8 @@ pub fn parse_profile_content(
     let trimmed_body = body.trim();
     let system_prompt = (!trimmed_body.is_empty()).then(|| trimmed_body.to_owned());
 
-    let skills = parse_optional_list(&parsed, "skills").unwrap_or_default();
-    let tools = parse_optional_list(&parsed, "tools");
+    let skills = parsed.get_string_list("skills").unwrap_or_default();
+    let tools = parsed.get_string_list("tools");
 
     let read_only = match optional_trimmed(&parsed, "read_only").as_deref() {
         None | Some("false") => false,
@@ -450,26 +450,6 @@ fn optional_trimmed(parsed: &Frontmatter<'_>, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn parse_optional_list(parsed: &Frontmatter<'_>, key: &str) -> Option<Vec<String>> {
-    if let Some(items) = parsed.get_list(key) {
-        let list = items
-            .iter()
-            .map(|item| item.trim())
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect();
-        return Some(list);
-    }
-
-    parsed.get(key).map(|raw| {
-        raw.split(',')
-            .map(str::trim)
-            .filter(|item| !item.is_empty())
-            .map(str::to_owned)
-            .collect()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -542,9 +522,27 @@ mod tests {
     #[test]
     fn toml_profile_rejects_empty_shorthand_zero_max_turns_and_unknown_fields() {
         let cases = [
-            ("blank string", "[profiles]\nfast = \"   \"\n"),
-            ("zero max_turns", "[profiles.bad]\nmax_turns = 0\n"),
-            ("unknown field", "[profiles.bad]\nunknown_key = true\n"),
+            (
+                "blank string",
+                indoc! {r#"
+                    [profiles]
+                    fast = "   "
+                "#},
+            ),
+            (
+                "zero max_turns",
+                indoc! {"
+                    [profiles.bad]
+                    max_turns = 0
+                "},
+            ),
+            (
+                "unknown field",
+                indoc! {"
+                    [profiles.bad]
+                    unknown_key = true
+                "},
+            ),
         ];
 
         for (label, raw) in cases {
@@ -620,19 +618,63 @@ mod tests {
     fn markdown_profile_rejects_unknown_keys_and_invalid_values() {
         let cases = [
             ("missing frontmatter", "just body"),
-            ("unknown key", "---\nextra: 1\n---\n"),
-            ("profile key removed", "---\nprofile: fast\n---\n"),
-            ("list on scalar key", "---\nmodel:\n  - a\n---\n"),
+            (
+                "unknown key",
+                indoc! {"
+                    ---
+                    extra: 1
+                    ---
+                "},
+            ),
+            (
+                "profile key removed",
+                indoc! {"
+                    ---
+                    profile: fast
+                    ---
+                "},
+            ),
+            (
+                "list on scalar key",
+                indoc! {"
+                    ---
+                    model:
+                      - a
+                    ---
+                "},
+            ),
             (
                 "invalid reasoning_effort",
-                "---\nreasoning_effort: turbo\n---\n",
+                indoc! {"
+                    ---
+                    reasoning_effort: turbo
+                    ---
+                "},
             ),
-            ("zero max_turns", "---\nmax_turns: 0\n---\n"),
+            (
+                "zero max_turns",
+                indoc! {"
+                    ---
+                    max_turns: 0
+                    ---
+                "},
+            ),
             (
                 "max_turns exceeds i64::MAX",
-                "---\nmax_turns: 9223372036854775808\n---\n",
+                indoc! {"
+                    ---
+                    max_turns: 9223372036854775808
+                    ---
+                "},
             ),
-            ("invalid read_only", "---\nread_only: maybe\n---\n"),
+            (
+                "invalid read_only",
+                indoc! {"
+                    ---
+                    read_only: maybe
+                    ---
+                "},
+            ),
         ];
 
         for (label, doc) in cases {
@@ -669,7 +711,15 @@ mod tests {
         )
         .unwrap();
         std::fs::write(profiles_dir.join("toml-only.toml"), "model = \"only\"\n").unwrap();
-        std::fs::write(profiles_dir.join(".hidden.md"), "---\nmodel: nope\n---\n").unwrap();
+        std::fs::write(
+            profiles_dir.join(".hidden.md"),
+            indoc! {"
+                ---
+                model: nope
+                ---
+            "},
+        )
+        .unwrap();
         std::fs::write(profiles_dir.join("broken.md"), "no frontmatter").unwrap();
         std::fs::write(profiles_dir.join("broken.toml"), "max_turns = 0\n").unwrap();
         std::fs::write(profiles_dir.join("notes.txt"), "ignored").unwrap();

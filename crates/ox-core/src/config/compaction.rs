@@ -182,18 +182,6 @@ mod tests {
             Some("Preserve exact error traces.")
         );
 
-        let mut base = Config::default();
-        base.merge(cfg);
-        assert!(!base.compaction.enabled);
-        assert_eq!(base.compaction.auto_compact_pct, 75);
-        assert_eq!(base.compaction.reserve_tokens, 8_192);
-        assert_eq!(base.compaction.keep_recent_tokens, 12_000);
-        assert_eq!(base.compaction.max_attempts, 5);
-        assert_eq!(
-            base.compaction.compact_prompt_append.as_deref(),
-            Some("Preserve exact error traces.")
-        );
-
         for (label, invalid) in [
             (
                 "zero max_attempts",

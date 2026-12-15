@@ -40,6 +40,28 @@ impl Frontmatter<'_> {
     pub fn get_list(&self, key: &str) -> Option<&[String]> {
         self.lists.get(key).map(Vec::as_slice)
     }
+
+    /// Returns trimmed non-empty string items for `key` from either a YAML sequence or a
+    /// comma-separated scalar, or `None` when `key` is absent.
+    pub fn get_string_list(&self, key: &str) -> Option<Vec<String>> {
+        if let Some(items) = self.get_list(key) {
+            let list = items
+                .iter()
+                .map(|item| item.trim())
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect();
+            return Some(list);
+        }
+
+        self.get(key).map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|item| !item.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+    }
 }
 
 /// Parses a leading `---` YAML frontmatter block and returns its fields and remaining body.
@@ -198,6 +220,21 @@ mod tests {
         assert_eq!(
             parsed.get_list("flow_items"),
             Some(&["edit".to_owned(), "write".to_owned()][..])
+        );
+        assert_eq!(
+            parsed.get_string_list("on-files"),
+            Some(vec!["*.rs".to_owned(), "Cargo.toml".to_owned()])
+        );
+        assert_eq!(parsed.get_string_list("missing"), None);
+        let csv_parsed = parse(indoc! {"
+            ---
+            tools: read, , edit
+            ---
+        "})
+        .expect("parse csv scalar");
+        assert_eq!(
+            csv_parsed.get_string_list("tools"),
+            Some(vec!["read".to_owned(), "edit".to_owned()])
         );
         assert_eq!(
             parsed.body,

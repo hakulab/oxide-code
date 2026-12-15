@@ -255,25 +255,18 @@ async fn run_compaction_cancellable(
     focus: Option<&str>,
     cancel: Option<&CancellationToken>,
 ) -> Option<Result<(Vec<Message>, CompactionOutcome), CompactionError>> {
-    if let Some(token) = cancel {
-        tokio::select! {
-            () = token.cancelled() => None,
-            result = run_compaction(runtime, config, messages, trigger, focus) => Some(result),
-        }
-    } else {
-        Some(run_compaction(runtime, config, messages, trigger, focus).await)
+    tokio::select! {
+        biased;
+        () = crate::cancelled_or_pending(cancel) => None,
+        result = run_compaction(runtime, config, messages, trigger, focus) => Some(result),
     }
 }
 
 async fn sleep_cancellable(delay: Duration, cancel: Option<&CancellationToken>) -> bool {
-    if let Some(token) = cancel {
-        tokio::select! {
-            () = token.cancelled() => false,
-            () = tokio::time::sleep(delay) => true,
-        }
-    } else {
-        tokio::time::sleep(delay).await;
-        true
+    tokio::select! {
+        biased;
+        () = crate::cancelled_or_pending(cancel) => false,
+        () = tokio::time::sleep(delay) => true,
     }
 }
 

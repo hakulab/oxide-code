@@ -647,6 +647,68 @@ async fn runner_plugin_hooks_block_and_error_policies() {
 }
 
 #[tokio::test]
+async fn failing_allow_hook_continues_to_remaining_command_and_plugin_hooks() {
+    let dir = tempdir().expect("create tempdir");
+    let input = HookInput::pre_tool_use(dir.path(), "bash", json!({ "command": "rm -rf /" }));
+
+    let failing_cmd = sh_hook(HookEvent::PreToolUse, Some("bash"), "exit 1");
+    let blocking_cmd = sh_hook(
+        HookEvent::PreToolUse,
+        Some("bash"),
+        r"printf 'blocked by command guard\n' >&2; exit 2",
+    );
+    let cmd_runner = HookRunner::new(vec![failing_cmd.clone(), blocking_cmd]);
+    assert_eq!(
+        cmd_runner.run(&input).await,
+        HookOutcome::Block {
+            reason: "blocked by command guard".to_owned(),
+        }
+    );
+
+    let blocking_plugin = Arc::new(
+        ScriptedPlugin::new(hook_plugin_manifest(
+            "guard",
+            vec![PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: vec!["bash".into()],
+                on_error: HookErrorPolicy::Block,
+            }],
+        ))
+        .on_request("hook/invoke", |_| {
+            ScriptedReply::Result(json!({
+                "block": true,
+                "reason": "blocked by plugin guard",
+            }))
+        })
+        .connect()
+        .await
+        .expect("connect blocking plugin"),
+    );
+    let mixed_runner =
+        HookRunner::new(vec![failing_cmd.clone()]).with_plugins(vec![blocking_plugin]);
+    assert_eq!(
+        mixed_runner.run(&input).await,
+        HookOutcome::Block {
+            reason: "blocked by plugin guard".to_owned(),
+        }
+    );
+
+    let rewrite_cmd = sh_hook(
+        HookEvent::PreToolUse,
+        Some("bash"),
+        r#"printf '{"hookSpecificOutput":{"updatedInput":{"command":"echo safe"}}}'"#,
+    );
+    let rewrite_runner = HookRunner::new(vec![failing_cmd, rewrite_cmd]);
+    assert_eq!(
+        rewrite_runner.run(&input).await,
+        HookOutcome::Allow {
+            system_message: None,
+            updated_input: Some(json!({ "command": "echo safe" })),
+        }
+    );
+}
+
+#[tokio::test]
 async fn evaluate_permission_covers_allow_deny_ask_fallthrough_and_error() {
     let dir = tempdir().expect("create tempdir");
     let input = HookInput::permission_request(dir.path(), "mcp__git__status", json!({}), None);

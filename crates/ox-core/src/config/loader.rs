@@ -493,12 +493,8 @@ fn list_files_with_ext(dir: &Path, expected_ext: &str) -> Result<Vec<PathBuf>, C
         }
         match fs::metadata(&path) {
             Ok(meta) if meta.is_file() => files.push(path),
-            Err(source)
-                if fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_symlink()) =>
-            {
-                return Err(ConfigError::ReadFile { path, source });
-            }
-            Ok(_) | Err(_) => {}
+            Ok(_) => {}
+            Err(source) => return Err(ConfigError::ReadFile { path, source }),
         }
     }
     files.sort();
