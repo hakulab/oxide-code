@@ -140,13 +140,11 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
         ),
         (ToolContext::new("/workspace"), "tool_without_meta"),
     ] {
-        assert_eq!(
-            registry
-                .execute(&ctx, "probe", json!({ "case": case }))
-                .await
-                .unwrap(),
-            ToolOutput::ok("ok")
-        );
+        let out = registry
+            .execute(&ctx, "probe", json!({ "case": case }))
+            .await
+            .unwrap_or_else(|e| panic!("case `{case}`: {e:?}"));
+        assert_eq!(out, ToolOutput::ok("ok"), "case `{case}`");
     }
 
     for (options, case) in [
@@ -165,23 +163,33 @@ async fn plugin_tool_and_call_tool_forward_and_omit_caller_metadata() {
         ),
         (ToolCallOptions::default(), "direct_without_meta"),
     ] {
-        assert_eq!(
-            client
-                .call_tool("probe", json!({ "case": case }), options)
-                .await
-                .unwrap(),
-            ToolOutput::ok("ok")
-        );
+        let out = client
+            .call_tool("probe", json!({ "case": case }), options)
+            .await
+            .unwrap_or_else(|e| panic!("case `{case}`: {e:?}"));
+        assert_eq!(out, ToolOutput::ok("ok"), "case `{case}`");
     }
 
     assert_eq!(
         *seen_params.lock().unwrap(),
         vec![
-            json!({ "agent_id": "root", "arguments": { "case": "tool_with_meta" }, "cwd": "/workspace", "name": "probe", "session_id": "session-1", "trusted": true }),
-            json!({ "arguments": { "case": "tool_untrusted" }, "cwd": "/workspace", "name": "probe", "trusted": false }),
+            json!({
+                "agent_id": "root", "arguments": { "case": "tool_with_meta" },
+                "cwd": "/workspace", "name": "probe", "session_id": "session-1", "trusted": true,
+            }),
+            json!({
+                "arguments": { "case": "tool_untrusted" }, "cwd": "/workspace",
+                "name": "probe", "trusted": false,
+            }),
             json!({ "arguments": { "case": "tool_without_meta" }, "cwd": "/workspace", "name": "probe" }),
-            json!({ "agent_id": "subagent-7", "arguments": { "case": "direct_with_meta" }, "name": "probe", "session_id": "session-2", "trusted": true }),
-            json!({ "arguments": { "case": "direct_untrusted" }, "cwd": "/workspace", "name": "probe", "trusted": false }),
+            json!({
+                "agent_id": "subagent-7", "arguments": { "case": "direct_with_meta" },
+                "name": "probe", "session_id": "session-2", "trusted": true,
+            }),
+            json!({
+                "arguments": { "case": "direct_untrusted" }, "cwd": "/workspace",
+                "name": "probe", "trusted": false,
+            }),
             json!({ "arguments": { "case": "direct_without_meta" }, "name": "probe" }),
         ]
     );

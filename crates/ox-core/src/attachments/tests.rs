@@ -430,15 +430,19 @@ async fn resolve_block_enforces_attachment_policy_matrix() {
             let result = resolver.resolve_block(&block).await;
             match expected {
                 Expected::PassThrough => {
-                    assert_eq!(result.unwrap(), vec![block], "case `{label}` ({mime})");
+                    let out = result.unwrap_or_else(|e| panic!("case `{label}` ({mime}): {e:?}"));
+                    assert_eq!(out, vec![block], "case `{label}` ({mime})");
                 }
-                Expected::Converted(text) => assert_eq!(
-                    result.unwrap(),
-                    vec![ContentBlock::Text {
-                        text: (*text).into()
-                    }],
-                    "case `{label}` ({mime})"
-                ),
+                Expected::Converted(text) => {
+                    let out = result.unwrap_or_else(|e| panic!("case `{label}` ({mime}): {e:?}"));
+                    assert_eq!(
+                        out,
+                        vec![ContentBlock::Text {
+                            text: (*text).into()
+                        }],
+                        "case `{label}` ({mime})"
+                    );
+                }
                 Expected::Unsupported => assert!(
                     matches!(result, Err(AttachmentError::Unsupported { .. })),
                     "case `{label}` ({mime}): got {result:?}"
