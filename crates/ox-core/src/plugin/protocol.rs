@@ -8,12 +8,15 @@ pub use ox_protocol::plugin::{
     HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
     HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
     HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    HostSendMessageResult, InitializeParams, NegotiatedProtocol, OX_STATE_DB_ENV, PROTOCOL_VERSION,
+    HostSendMessageResult, InitializeParams, METHOD_TASK_CANCEL, METHOD_TASK_FINISHED,
+    METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol, OX_STATE_DB_ENV, PROTOCOL_VERSION,
     PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg, PluginCommandContext,
     PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint, PluginHookResult,
     PluginHookSubscription, PluginManifest, PromptSectionsParams, PromptSectionsResult,
     ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS,
-    SessionContextSnapshot, ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
+    ToolDefinition, negotiate_protocol,
 };
 use thiserror::Error;
 

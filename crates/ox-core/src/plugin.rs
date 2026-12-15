@@ -30,13 +30,16 @@ pub use self::protocol::{
     HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult, HostCapabilities,
     HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
     HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
-    HostSendMessageParams, HostSendMessageResult, InitializeParams, NegotiatedProtocol,
+    HostSendMessageParams, HostSendMessageResult, InitializeParams, METHOD_TASK_CANCEL,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
     OX_STATE_DB_ENV, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
     PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
     PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
     PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
     REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, SessionContextSnapshot,
-    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
+    TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams, TaskOutputParams,
+    TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult, ToolDefinition,
+    negotiate_protocol,
 };
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
@@ -55,6 +58,9 @@ pub trait HostCallback: Send + Sync {
 
     /// Handles a plugin-initiated JSON-RPC notification (a message with `method` and no `id`).
     async fn handle_notification(&self, _method: &str, _params: Value) {}
+
+    /// Called when the plugin transport closes (EOF, I/O error, or protocol failure).
+    async fn handle_disconnect(&self) {}
 }
 
 /// Default [`HostCallback`] that rejects every plugin-initiated request with `-32601`.
@@ -157,6 +163,54 @@ pub enum PluginLifecycleEvent {
         /// Last failure reason.
         reason: String,
     },
+}
+
+/// Lifecycle or output event emitted by a plugin background task, attributed to its owning plugin.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginTaskEvent {
+    /// A plugin background task started.
+    Started {
+        /// Host-attributed plugin name.
+        plugin_name: String,
+        /// Task startup metadata.
+        params: TaskStartedParams,
+    },
+    /// A plugin background task produced incremental output.
+    Output {
+        /// Host-attributed plugin name.
+        plugin_name: String,
+        /// Incremental output chunk.
+        params: TaskOutputParams,
+    },
+    /// A plugin background task reached a terminal state.
+    Finished {
+        /// Host-attributed plugin name.
+        plugin_name: String,
+        /// Terminal state and optional summary.
+        params: TaskFinishedParams,
+    },
+}
+
+impl PluginTaskEvent {
+    /// Returns the host-attributed plugin name for this event.
+    #[must_use]
+    pub fn plugin_name(&self) -> &str {
+        match self {
+            Self::Started { plugin_name, .. }
+            | Self::Output { plugin_name, .. }
+            | Self::Finished { plugin_name, .. } => plugin_name,
+        }
+    }
+
+    /// Returns the plugin-local task identifier for this event.
+    #[must_use]
+    pub fn task_id(&self) -> &str {
+        match self {
+            Self::Started { params, .. } => &params.task_id,
+            Self::Output { params, .. } => &params.task_id,
+            Self::Finished { params, .. } => &params.task_id,
+        }
+    }
 }
 
 struct PluginInitOptions<'a> {
@@ -524,6 +578,15 @@ impl PluginClient {
     ) -> Result<CompactionRpcResult, PluginError> {
         let raw_params = serde_json::to_value(params)?;
         let result = self.request("compaction/compact", raw_params).await?;
+        Ok(serde_json::from_value(result)?)
+    }
+
+    /// Requests cancellation of an active background task via `task/cancel`.
+    pub async fn cancel_task(&self, task_id: &str) -> Result<TaskCancelResult, PluginError> {
+        let params = serde_json::to_value(TaskCancelParams {
+            task_id: task_id.to_owned(),
+        })?;
+        let result = self.request(METHOD_TASK_CANCEL, params).await?;
         Ok(serde_json::from_value(result)?)
     }
 
@@ -1055,6 +1118,21 @@ impl PluginManager {
     /// Returns the first registered plugin advertising `compaction = true` in its manifest.
     pub fn find_compactor(&self) -> Option<&Arc<PluginClient>> {
         self.plugins.iter().find(|p| p.manifest().compaction)
+    }
+
+    /// Requests cancellation of `task_id` on the registered plugin named `plugin_name`.
+    ///
+    /// Returns `Ok(TaskCancelResult { cancelled: false })` if no plugin with `plugin_name` is
+    /// registered.
+    pub async fn cancel_task(
+        &self,
+        plugin_name: &str,
+        task_id: &str,
+    ) -> Result<TaskCancelResult, PluginError> {
+        let Some(client) = self.get(plugin_name) else {
+            return Ok(TaskCancelResult { cancelled: false });
+        };
+        client.cancel_task(task_id).await
     }
 
     /// Finds the best converter plugin for `media_type`.

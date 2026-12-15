@@ -2390,3 +2390,100 @@ impl HostCallback for ReentrantCallback {
         }
     }
 }
+
+struct DisconnectCallback {
+    disconnected: Arc<Notify>,
+}
+
+#[async_trait]
+impl HostCallback for DisconnectCallback {
+    async fn handle_request(&self, method: &str, _params: Value) -> Result<Value, RpcError> {
+        Err(RpcError::method_not_found(method))
+    }
+
+    async fn handle_disconnect(&self) {
+        self.disconnected.notify_one();
+    }
+}
+
+#[tokio::test]
+async fn cancel_task_round_trips_through_client_and_manager_and_notifies_disconnect() {
+    let mut manifest = test_manifest("tools");
+    manifest.capabilities.background_tasks = true;
+    let disconnected = Arc::new(Notify::new());
+    let callback = Arc::new(DisconnectCallback {
+        disconnected: Arc::clone(&disconnected),
+    });
+
+    let (client_io, peer_io) = tokio::io::duplex(4096);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (peer_read, mut peer_write) = tokio::io::split(peer_io);
+    let manifest_json = serde_json::to_value(&manifest).expect("serialize manifest");
+
+    let peer_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(peer_read);
+        let mut line = String::new();
+        for _ in 0..3 {
+            line.clear();
+            let n = reader.read_line(&mut line).await.expect("read request");
+            assert!(n > 0, "unexpected EOF from client");
+            let req: Value = serde_json::from_str(&line).expect("parse request");
+            let id = req["id"].clone();
+            let method = req["method"].as_str().unwrap_or("");
+            let result = match method {
+                "initialize" => manifest_json.clone(),
+                METHOD_TASK_CANCEL => {
+                    let task_id = req["params"]["task_id"].as_str().unwrap_or("");
+                    json!({ "cancelled": task_id == "task-1" })
+                }
+                other => panic!("unexpected RPC method: {other}"),
+            };
+            let reply = format!(
+                "{}\n",
+                json!({ "jsonrpc": "2.0", "id": id, "result": result })
+            );
+            peer_write
+                .write_all(reply.as_bytes())
+                .await
+                .expect("write reply");
+            peer_write.flush().await.expect("flush reply");
+        }
+    });
+
+    let client = Arc::new(
+        PluginClient::from_io(
+            client_read,
+            client_write,
+            Value::Null,
+            Duration::from_secs(2),
+            callback,
+        )
+        .await
+        .expect("connect client"),
+    );
+    let manager = PluginManager::from_clients(vec![Arc::clone(&client)]);
+
+    assert_eq!(
+        client.cancel_task("task-1").await.expect("cancel task-1"),
+        TaskCancelResult { cancelled: true }
+    );
+    assert_eq!(
+        manager
+            .cancel_task("tools", "unknown")
+            .await
+            .expect("cancel unknown"),
+        TaskCancelResult { cancelled: false }
+    );
+    assert_eq!(
+        manager
+            .cancel_task("missing-plugin", "task-1")
+            .await
+            .expect("cancel missing plugin"),
+        TaskCancelResult { cancelled: false }
+    );
+
+    peer_task.await.expect("peer task finished and closed pipe");
+    tokio::time::timeout(Duration::from_secs(2), disconnected.notified())
+        .await
+        .expect("handle_disconnect should fire on transport EOF");
+}
