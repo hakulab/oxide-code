@@ -869,18 +869,66 @@ async fn runner_without_plugin_excludes_named_plugin_only() {
 #[test]
 fn hook_input_builders_serialize_optional_context_fields() {
     let payload = HookInput::stop("/workspace")
+        .with_trusted(Some(false))
         .with_session_id(Some("session-42".into()))
         .with_last_assistant_message(Some("All done.".into()))
         .with_stop_block_count(2);
     let encoded = serde_json::to_value(&payload).expect("serialize HookInput");
+    assert_eq!(encoded["trusted"], false);
     assert_eq!(encoded["session_id"], "session-42");
     assert_eq!(encoded["last_assistant_message"], "All done.");
     assert_eq!(encoded["stop_block_count"], 2);
 
+    let trusted_true = serde_json::to_value(HookInput::stop("/workspace").with_trusted(Some(true)))
+        .expect("serialize trusted HookInput");
+    assert_eq!(trusted_true["trusted"], true);
+
     let bare = serde_json::to_value(HookInput::stop("/workspace")).expect("serialize bare");
+    assert!(bare.get("trusted").is_none());
     assert!(bare.get("session_id").is_none());
     assert!(bare.get("last_assistant_message").is_none());
     assert!(bare.get("stop_block_count").is_none());
+}
+
+#[tokio::test]
+async fn plugin_hook_invoke_forwards_and_omits_trusted() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen_ref = Arc::clone(&seen);
+    let mut manifest = test_manifest("trust-hook");
+    manifest.hooks.push(PluginHookSubscription {
+        event: HookEvent::SessionStart,
+        matchers: Vec::new(),
+        on_error: HookErrorPolicy::Allow,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("hook/invoke", move |params| {
+                seen_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({}))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+    let runner = HookRunner::new(Vec::new()).with_plugins(vec![client]);
+
+    for (trusted, expected) in [
+        (None, None),
+        (Some(false), Some(json!(false))),
+        (Some(true), Some(json!(true))),
+    ] {
+        let input = HookInput::session_start("/workspace").with_trusted(trusted);
+        assert!(matches!(
+            runner.run(&input).await,
+            HookOutcome::Allow { .. }
+        ));
+        let recorded = seen.lock().unwrap();
+        assert_eq!(
+            recorded.last().unwrap().get("trusted").cloned(),
+            expected,
+            "hook/invoke trusted={trusted:?}"
+        );
+    }
 }
 
 #[test]

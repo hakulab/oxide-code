@@ -28,7 +28,11 @@ pub(super) async fn run_session_start_hooks(
     } = ctx
         .runtime
         .hooks
-        .run(&HookInput::session_start(&ctx.runtime.tool_ctx.cwd).with_session_id(ctx.session_id()))
+        .run(
+            &HookInput::session_start(&ctx.runtime.tool_ctx.cwd)
+                .with_trusted(ctx.runtime.tool_ctx.trusted)
+                .with_session_id(ctx.session_id()),
+        )
         .await
     {
         append_system_context(&mut config.system, &msg);
@@ -41,6 +45,7 @@ pub(super) async fn run_session_start_hooks(
             .hooks
             .run(
                 &HookInput::user_prompt_submit(&ctx.runtime.tool_ctx.cwd, prompt)
+                    .with_trusted(ctx.runtime.tool_ctx.trusted)
                     .with_session_id(ctx.session_id()),
             )
             .await
@@ -86,6 +91,7 @@ pub(super) async fn run_turn_end_hook(ctx: &RunContext, turn: usize) {
             .hooks
             .run(
                 &HookInput::turn_end(&ctx.runtime.tool_ctx.cwd, turn)
+                    .with_trusted(ctx.runtime.tool_ctx.trusted)
                     .with_session_id(ctx.session_id()),
             )
             .await;
@@ -105,6 +111,7 @@ pub(super) async fn run_stop_hook(
     }
 
     let input = HookInput::stop(&ctx.runtime.tool_ctx.cwd)
+        .with_trusted(ctx.runtime.tool_ctx.trusted)
         .with_session_id(ctx.session_id())
         .with_last_assistant_message(last_role_text(messages, Role::Assistant))
         .with_stop_block_count(stop_block_count);
@@ -118,6 +125,7 @@ pub(super) async fn run_session_end_hook(ctx: &RunContext) {
             .hooks
             .run(
                 &HookInput::session_end(&ctx.runtime.tool_ctx.cwd)
+                    .with_trusted(ctx.runtime.tool_ctx.trusted)
                     .with_session_id(ctx.session_id()),
             )
             .await;

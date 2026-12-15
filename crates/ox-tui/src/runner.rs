@@ -835,24 +835,30 @@ impl PromptWaitTracker {
     fn sync<B: Backend, H: RunnerHost<B>>(&mut self, app: &App, host: &mut H) {
         let is_busy = app.is_busy();
         if self.was_busy && !is_busy {
-            host.on_prompt_wait(HookInput::prompt_wait(
-                prompt_wait_cwd(app),
-                app.session_id().map(str::to_owned),
-                PromptWaitKind::IdlePrompt,
-            ));
+            host.on_prompt_wait(
+                HookInput::prompt_wait(
+                    prompt_wait_cwd(app),
+                    app.session_id().map(str::to_owned),
+                    PromptWaitKind::IdlePrompt,
+                )
+                .with_trusted(app.workspace_trusted()),
+            );
         }
         self.was_busy = is_busy;
 
         if let Some((id, tool_name, arguments, reason)) = app.active_permission_prompt() {
             if self.last_permission_id != Some(id) {
                 self.last_permission_id = Some(id);
-                host.on_prompt_wait(HookInput::prompt_wait_permission(
-                    prompt_wait_cwd(app),
-                    app.session_id().map(str::to_owned),
-                    tool_name,
-                    arguments.clone(),
-                    reason.map(str::to_owned),
-                ));
+                host.on_prompt_wait(
+                    HookInput::prompt_wait_permission(
+                        prompt_wait_cwd(app),
+                        app.session_id().map(str::to_owned),
+                        tool_name,
+                        arguments.clone(),
+                        reason.map(str::to_owned),
+                    )
+                    .with_trusted(app.workspace_trusted()),
+                );
             }
         } else {
             self.last_permission_id = None;

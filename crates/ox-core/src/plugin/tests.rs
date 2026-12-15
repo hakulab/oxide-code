@@ -548,7 +548,7 @@ async fn list_commands_and_invoke_command_use_dynamic_rpc() {
         render: None,
     };
     let output = client
-        .invoke_command("srv:review", "42", &ctx)
+        .invoke_command("srv:review", "42", &ctx, None)
         .await
         .unwrap();
     assert_eq!(
@@ -603,8 +603,90 @@ async fn invoke_command_forwards_session_context_render_and_opaque_view() {
         render: Some(json!({ "width": 100, "height": 24 })),
         ..PluginCommandContext::default()
     };
-    let output = client.invoke_command("stats", "", &ctx).await.unwrap();
+    let output = client
+        .invoke_command("stats", "", &ctx, None)
+        .await
+        .unwrap();
     assert_eq!(output.view, Some(expected_view));
+}
+
+#[tokio::test]
+async fn tool_call_and_invoke_command_forward_and_omit_trusted() {
+    let seen_tool_calls = Arc::new(StdMutex::new(Vec::new()));
+    let seen_tool_calls_ref = Arc::clone(&seen_tool_calls);
+    let seen_commands = Arc::new(StdMutex::new(Vec::new()));
+    let seen_commands_ref = Arc::clone(&seen_commands);
+
+    let mut manifest = test_manifest("trust-plugin");
+    manifest.tools.push(ToolDefinition {
+        name: "probe".into(),
+        description: "Record tool/call trust".into(),
+        input_schema: json!({ "type": "object" }),
+        deferred: false,
+        read_only: false,
+        display_arg: None,
+    });
+    let client = Arc::new(
+        ScriptedPlugin::new(manifest)
+            .on_request("tool/call", move |params| {
+                seen_tool_calls_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({ "content": "ok" }))
+            })
+            .on_request("command/invoke", move |params| {
+                seen_commands_ref.lock().unwrap().push(params);
+                ScriptedReply::Result(json!({ "content": "ok", "mode": "markdown" }))
+            })
+            .connect()
+            .await
+            .unwrap(),
+    );
+
+    let mut registry = ToolRegistry::new();
+    register_plugin_tools(&mut registry, &client);
+
+    for (trusted, expected) in [
+        (None, None),
+        (Some(false), Some(json!(false))),
+        (Some(true), Some(json!(true))),
+    ] {
+        let mut tool_ctx = ToolContext::new("/workspace");
+        let mut options = ToolCallOptions::default().with_cwd(Path::new("/workspace"));
+        if let Some(value) = trusted {
+            tool_ctx = tool_ctx.with_trusted(value);
+            options = options.with_trusted(value);
+        }
+
+        _ = registry
+            .execute(&tool_ctx, "probe", json!({}))
+            .await
+            .unwrap();
+        _ = client.call_tool("probe", json!({}), options).await.unwrap();
+        _ = client
+            .invoke_command("status", "", &PluginCommandContext::default(), trusted)
+            .await
+            .unwrap();
+
+        let tool_calls = seen_tool_calls.lock().unwrap();
+        let last_two = &tool_calls[tool_calls.len() - 2..];
+        assert_eq!(
+            last_two[0].get("trusted").cloned(),
+            expected,
+            "PluginTool::execute trusted={trusted:?}"
+        );
+        assert_eq!(
+            last_two[1].get("trusted").cloned(),
+            expected,
+            "PluginClient::call_tool trusted={trusted:?}"
+        );
+
+        let commands = seen_commands.lock().unwrap();
+        let last_cmd = commands.last().unwrap();
+        assert_eq!(
+            last_cmd.get("trusted").cloned(),
+            expected,
+            "PluginClient::invoke_command trusted={trusted:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -1817,7 +1899,7 @@ async fn assert_unavailable_fast_fails(client: &Arc<PluginClient>, dir: &Path, c
     );
 
     let cmd_err = client
-        .invoke_command("ping", "", &PluginCommandContext::default())
+        .invoke_command("ping", "", &PluginCommandContext::default(), None)
         .await
         .expect_err("unavailable plugin command should fast-fail");
     assert!(matches!(cmd_err, PluginError::Unavailable { .. }));

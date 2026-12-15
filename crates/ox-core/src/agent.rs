@@ -275,12 +275,13 @@ impl Agent {
         if tool_ctx.agent_id.is_none() {
             tool_ctx.agent_id = Some(ROOT_AGENT_ID.to_owned());
         }
+        let trusted = tool_ctx.trusted.unwrap_or(false);
         Self {
             runtime: AgentRuntime {
                 wire,
                 tools,
                 tool_ctx,
-                trusted: false,
+                trusted,
                 hooks: HookRunner::default(),
                 skills: Arc::new(SkillRegistry::new()),
                 plugins: None,
@@ -320,6 +321,7 @@ impl Agent {
     #[must_use]
     pub fn with_workspace_trust(mut self, trusted: bool) -> Self {
         self.runtime.trusted = trusted;
+        self.runtime.tool_ctx.trusted = Some(trusted);
         self
     }
 

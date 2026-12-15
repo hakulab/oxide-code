@@ -439,6 +439,7 @@ async fn check_commands(client: &PluginClient) -> CheckResult {
             "__ox_conformance_nonexistent_command__",
             "",
             &ox_core::plugin::PluginCommandContext::default(),
+            None,
         )
         .await
     {

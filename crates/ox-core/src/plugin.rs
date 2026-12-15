@@ -73,6 +73,8 @@ impl HostCallback for NoopHostCallback {
 pub struct ToolCallOptions<'a> {
     /// Optional active working directory forwarded to the plugin.
     pub cwd: Option<&'a Path>,
+    /// Optional workspace trust state for `cwd` forwarded to the plugin.
+    pub trusted: Option<bool>,
     /// Optional cancellation token that sends `$/cancelRequest` if triggered before the plugin
     /// responds.
     pub cancel: Option<&'a CancellationToken>,
@@ -87,6 +89,13 @@ impl<'a> ToolCallOptions<'a> {
     #[must_use]
     pub const fn with_cwd(mut self, cwd: &'a Path) -> Self {
         self.cwd = Some(cwd);
+        self
+    }
+
+    /// Sets the workspace trust state forwarded in `tool/call`.
+    #[must_use]
+    pub const fn with_trusted(mut self, trusted: bool) -> Self {
+        self.trusted = Some(trusted);
         self
     }
 
@@ -411,6 +420,7 @@ impl PluginClient {
             name: name.to_owned(),
             arguments,
             cwd: options.cwd.map(Path::to_path_buf),
+            trusted: options.trusted,
             session_id: options.session_id.map(str::to_owned),
             agent_id: options.agent_id.map(str::to_owned),
         })?;
@@ -446,23 +456,22 @@ impl PluginClient {
         }
     }
 
-    /// Invokes a plugin slash command with raw arguments and runtime context via `command/invoke`.
+    /// Invokes a plugin slash command with raw arguments, runtime context, and optional workspace
+    /// trust state via `command/invoke`.
     pub async fn invoke_command(
         &self,
         name: &str,
         args: &str,
         context: &PluginCommandContext,
+        trusted: Option<bool>,
     ) -> Result<PluginCommandOutput, PluginError> {
-        let result = self
-            .request(
-                "command/invoke",
-                json!({
-                    "name": name,
-                    "args": args,
-                    "context": context,
-                }),
-            )
-            .await?;
+        let params = serde_json::to_value(CommandInvokeParams {
+            name: name.to_owned(),
+            args: args.to_owned(),
+            context: context.clone(),
+            trusted,
+        })?;
+        let result = self.request("command/invoke", params).await?;
         Ok(serde_json::from_value(result)?)
     }
 
@@ -959,6 +968,7 @@ impl Tool for PluginTool {
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
         let options = ToolCallOptions {
             cwd: Some(ctx.cwd.as_path()),
+            trusted: ctx.trusted,
             cancel: Some(&ctx.cancel),
             session_id: ctx.session_id.as_deref(),
             agent_id: ctx.agent_id.as_deref(),

@@ -90,6 +90,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
   "event": "PreToolUse",
   "cwd": "/workspace",
   // Optional (omitted when unset)
+  "trusted": true, // omitted or false means untrusted workspace
   "session_id": "session-1",
   // Event-specific (omitted when absent)
   "tool_name": "bash",
@@ -99,6 +100,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
 
 Event-specific optional fields are omitted when absent:
 
+- **`trusted`**: Whether the host trusts `cwd` to load project-local state or configuration (omitted or `false` means untrusted).
 - **`session_id`**: Active session identifier across lifecycle and tool hooks when a persistent session is attached.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
