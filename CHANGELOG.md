@@ -4,6 +4,39 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.4] - 2026-12-15
+
+### Highlights
+
+- Cross-process peer session discovery and Unix-socket IPC (`ox sessions live`, `/peers`, and `session:<id>` routing) let concurrent `ox` sessions discover and message one another, while a unified permission gate now spans `Agent` and plugin tool calls with post-`PreToolUse` display and a binary `[y] Allow` / `[n] Deny` prompt.
+- Plugin reliability and ergonomics advance with automatic crash recovery, `/plugin reload`, protocol capability negotiation, the offline `ox plugin test` conformance harness, and canonical `/<plugin>:<name>` slash commands with 6-tier completion ranking and `Enter`-to-execute.
+- Compaction gains configurable safety modes (`auto`, `confirm`, and `manual`), an auto-compaction loop guard, and `<subagent-outputs>` preservation, paired with CJK-aware token estimation and the `/context` breakdown overlay with prompt-cache hit ratios.
+- Operational diagnostics expand with the offline read-only `ox doctor` subcommand (`--json`), severity-tiered `tracing` hook logs in `ox.log`, and JSON `auth_command` provider credentials with TTL caching and HTTP 401 refresh.
+
+### Added
+
+- _(core)_ Add cross-process peer session discovery and same-UID Unix-socket IPC (`$XDG_RUNTIME_DIR/ox/peers` with `$XDG_STATE_HOME/ox/peers` fallback), `session:<id>` message routing across TUI and headless runs, the `/peers` TUI command, and `ox sessions live [--json]` ([#1539](https://github.com/hakulab/oxide-code/pull/1539))
+- _(core)_ Enforce a unified permission gate across `Agent`, subagents, and plugin `host/invoke_tool` / `host/ask_permission` callbacks, running `PreToolUse` hooks before display extraction and permission evaluation with a binary `[y] Allow` / `[n] Deny` TUI approval overlay ([#1533](https://github.com/hakulab/oxide-code/pull/1533), [#1543](https://github.com/hakulab/oxide-code/pull/1543))
+- _(plugins)_ Add automatic crash recovery with exponential backoff (`1s`, `2s`, `4s`, up to 3 attempts) to `PluginClient` and add the `/plugin reload` built-in TUI command for in-place workspace plugin reloading ([#1541](https://github.com/hakulab/oxide-code/pull/1541))
+- _(compaction)_ Add `[compaction].mode` (`auto`, `confirm`, `manual`) with an interactive TUI confirmation overlay, `[compaction].compact_prompt_append`, a 3-turn auto-compaction loop guard, and `<subagent-outputs>` preservation across compaction ([#1536](https://github.com/hakulab/oxide-code/pull/1536))
+- _(cli)_ Add the offline read-only `ox doctor` diagnostics subcommand (`--json`) covering environment, configuration, models, instructions, skills, prompts, plugins, hooks, SQLite storage, and TLS / proxy settings, alongside severity-tiered structured `tracing` hook logs in `ox.log` ([#1535](https://github.com/hakulab/oxide-code/pull/1535), [#1554](https://github.com/hakulab/oxide-code/pull/1554))
+- _(protocol)_ Add protocol version and capability negotiation to plugin initialization, a v1 golden JSON Schema diff gate in `ox-protocol`, and the offline `ox plugin test` conformance harness (`--json`) ([#1537](https://github.com/hakulab/oxide-code/pull/1537))
+- _(core)_ Add CJK, Hangul, Kana, and fullwidth-aware token estimation, the `/context` token breakdown overlay with auto-compaction headroom, and session prompt-cache hit ratios in `/context` and `/stats` ([#1532](https://github.com/hakulab/oxide-code/pull/1532))
+- _(client)_ Support JSON `auth_command` credentials (`token`, `headers`, and `expires_at`) with 60-second early-refresh TTL caching, single-flight deduplication, and single-retry HTTP 401 refresh across OpenAI, Anthropic, and Google wires ([#1531](https://github.com/hakulab/oxide-code/pull/1531))
+- _(protocol)_ Forward optional `session_id` and `agent_id` caller metadata in plugin `tool/call` requests across root agents, nested subagents, and persistent team peers ([#1530](https://github.com/hakulab/oxide-code/pull/1530))
+
+### Changed
+
+- _(tui)_ Register plugin slash commands canonically under `/<plugin>:<name>`, rank `/` completion and `/palette` matches across 6 tiers against both full names and command suffixes, execute highlighted `/` popup items on `Enter` (`Tab` inserts with a trailing space), and dispatch unique bare `/<name>` suffixes directly ([#1534](https://github.com/hakulab/oxide-code/pull/1534), [#1549](https://github.com/hakulab/oxide-code/pull/1549))
+- _(nix)_ Pin the `agent-memory` flake input to `v0.1.0-alpha.1` and drop `follows` overrides so Nix builds consume cached `agent-memory` binaries from `cache.hakula.xyz` ([#1556](https://github.com/hakulab/oxide-code/pull/1556))
+
+### Fixed
+
+- _(tui)_ Estimate pre-turn `/stats` `Context` tab shares cleanly, size `Overlay::Info` dynamically from viewport height with overflow scroll indicators, add `/resume` split-divider padding, order `KeyChord` modifiers consistently (`Ctrl+` → `Alt+` → `Cmd+` → `Shift+`), and remove redundant `"Side: Side chat"` headers ([#1538](https://github.com/hakulab/oxide-code/pull/1538))
+- _(core)_ Treat closed transports and broken pipes during plugin `shutdown` RPCs as success after reaping the child process ([#1542](https://github.com/hakulab/oxide-code/pull/1542))
+
+[0.2.0-alpha.4]: https://github.com/hakulab/oxide-code/compare/v0.2.0-alpha.3...v0.2.0-alpha.4
+
 ## [0.2.0-alpha.3] - 2026-12-14
 
 ### Highlights
