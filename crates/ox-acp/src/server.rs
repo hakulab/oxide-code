@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use anyhow::Result;
@@ -12,7 +13,8 @@ use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken, RunOptions}
 use ox_core::client::StopReason;
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
-use ox_core::message::{Message, Role};
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+use ox_core::session::SessionStore;
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
@@ -28,16 +30,17 @@ use crate::permissions::{
     PendingAcpPermission, classify_tool_kind, format_tool_title, permission_channel,
 };
 use crate::prompt::PromptInput;
-use crate::{AcpSession, AcpSessionRequest};
+use crate::{AcpServerConfig, AcpSession, AcpSessionRequest};
 
 const ACP_PROTOCOL_VERSION: u32 = 1;
 const CANCEL_REQUEST_UNDERSCORE_METHOD: &str = "$/cancel_request";
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
+const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
 
 pub(crate) async fn serve_stdio<R, W, F, Fut>(
     reader: R,
     writer: W,
-    attachment_max_bytes: usize,
+    config: AcpServerConfig,
     factory: F,
 ) -> Result<()>
 where
@@ -50,7 +53,8 @@ where
         reader: LineReader::new(reader),
         writer,
         output_closed: false,
-        attachment_max_bytes,
+        attachment_max_bytes: config.attachment_max_bytes,
+        session_store: config.session_store,
         factory,
         sessions: HashMap::new(),
         client_session_caps: ClientSessionCapabilities::default(),
@@ -82,6 +86,7 @@ struct Server<R, W, F> {
     writer: W,
     output_closed: bool,
     attachment_max_bytes: usize,
+    session_store: Option<Arc<Mutex<SessionStore>>>,
     factory: F,
     sessions: HashMap<String, SessionState>,
     client_session_caps: ClientSessionCapabilities,
@@ -124,6 +129,11 @@ where
 
             "session/new" => {
                 self.handle_session_new(req.id, req.params).await?;
+                Ok(self.output_closed)
+            }
+
+            "session/load" => {
+                self.handle_session_load(req.id, req.params).await?;
                 Ok(self.output_closed)
             }
 
@@ -176,7 +186,7 @@ where
                     "version": env!("CARGO_PKG_VERSION"),
                 },
                 "agentCapabilities": {
-                    "loadSession": false,
+                    "loadSession": self.session_store.is_some(),
                     "promptCapabilities": {
                         "embeddedContext": true,
                         "image": true,
@@ -222,7 +232,28 @@ where
             }
         };
 
-        session.agent_mut().set_session_id(&session_id);
+        if let Some(store) = self.session_store.clone() {
+            let model = session.agent().config().model.clone();
+            let workdir = session.agent().workdir().display().to_string();
+            let created = lock_unpoisoned(&store).create_session(
+                &session_id,
+                DEFAULT_ACP_SESSION_TITLE,
+                &model,
+                &workdir,
+            );
+            if let Err(err) = created {
+                _ = self
+                    .write_error(
+                        id,
+                        RpcError::internal_error(format!("failed to persist session: {err}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+            session.agent_mut().set_session(store, &session_id);
+        } else {
+            session.agent_mut().set_session_id(&session_id);
+        }
         self.sessions.insert(
             session_id.clone(),
             SessionState {
@@ -240,12 +271,115 @@ where
         Ok(())
     }
 
+    async fn handle_session_load(
+        &mut self,
+        id: Option<Value>,
+        params: Option<Value>,
+    ) -> Result<()> {
+        let Some(store) = self.session_store.clone() else {
+            _ = self
+                .write_error(id, RpcError::method_not_found("session/load"))
+                .await?;
+            return Ok(());
+        };
+
+        let Some(parsed) = self
+            .parse_params::<SessionLoadParams>(id.as_ref(), params)
+            .await?
+        else {
+            return Ok(());
+        };
+
+        let loaded = {
+            let guard = lock_unpoisoned(&store);
+            match guard.get_session(&parsed.session_id) {
+                Ok(Some(record)) => match guard.load_hydrated_active_messages(&parsed.session_id) {
+                    Ok(messages) => Ok((record, messages)),
+
+                    Err(err) => Err(RpcError::internal_error(format!(
+                        "failed to load messages for session `{}`: {err}",
+                        parsed.session_id
+                    ))),
+                },
+
+                Ok(None) => Err(RpcError::invalid_params(format!(
+                    "unknown session `{}`",
+                    parsed.session_id
+                ))),
+
+                Err(err) => Err(RpcError::internal_error(format!(
+                    "failed to load session `{}`: {err}",
+                    parsed.session_id
+                ))),
+            }
+        };
+        let (record, messages) = match loaded {
+            Ok(loaded) => loaded,
+
+            Err(err) => {
+                _ = self.write_error(id, err).await?;
+                return Ok(());
+            }
+        };
+
+        let cwd = parsed.cwd.or_else(|| {
+            let persisted = PathBuf::from(&record.working_dir);
+            persisted.is_dir().then_some(persisted)
+        });
+        let (permission_handler, permission_rx) = permission_channel();
+        let req = AcpSessionRequest {
+            session_id: parsed.session_id.clone(),
+            cwd,
+            permission_handler,
+        };
+        let mut session = match (self.factory)(req).await {
+            Ok(session) => session,
+
+            Err(err) => {
+                _ = self
+                    .write_error(
+                        id,
+                        RpcError::internal_error(format!("failed to create agent: {err}")),
+                    )
+                    .await?;
+                return Ok(());
+            }
+        };
+
+        session
+            .agent_mut()
+            .set_session(Arc::clone(&store), &parsed.session_id);
+        let tools = Arc::clone(session.agent().tools());
+        if self
+            .replay_session_history(&parsed.session_id, &tools, &messages)
+            .await?
+            == WriteStatus::Closed
+        {
+            return Ok(());
+        }
+
+        self.sessions.insert(
+            parsed.session_id,
+            SessionState {
+                session,
+                messages,
+                permission_rx: Some(permission_rx),
+            },
+        );
+
+        if let Some(id) = id {
+            _ = self.write_result(id, json!({})).await?;
+        }
+        Ok(())
+    }
+
     async fn handle_session_prompt(
         &mut self,
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<bool> {
-        let Some((session_id, messages)) = self.prepare_prompt_turn(id.as_ref(), params).await?
+        let Some((session_id, messages, persisted_len)) =
+            self.prepare_prompt_turn(id.as_ref(), params).await?
         else {
             return Ok(self.output_closed);
         };
@@ -297,39 +431,96 @@ where
             PromptOutcome::Done {
                 stop_reason,
                 final_messages,
+                compacted,
                 control,
             } => {
-                if let Some(updated) = final_messages
-                    && let Some(session) = self.sessions.get_mut(&session_id)
-                {
-                    session.messages = updated;
+                self.finish_prompt_turn(
+                    id,
+                    &session_id,
+                    persisted_len,
+                    stop_reason,
+                    final_messages,
+                    compacted,
+                    control,
+                )
+                .await
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "collects the completed prompt turn outcome and persistence context"
+    )]
+    async fn finish_prompt_turn(
+        &mut self,
+        id: Option<Value>,
+        session_id: &str,
+        persisted_len: usize,
+        stop_reason: &'static str,
+        final_messages: Option<Vec<Message>>,
+        compacted: bool,
+        control: LoopControl,
+    ) -> Result<bool> {
+        if let Some(updated) = final_messages {
+            let persist_err = self.session_store.as_ref().and_then(|store| {
+                lock_unpoisoned(store)
+                    .append_turn_messages(session_id, &updated, persisted_len, compacted)
+                    .err()
+            });
+            if let Some(err) = persist_err {
+                if stop_reason == "cancelled" || matches!(control, LoopControl::OutputClosed) {
+                    tracing::warn!(
+                        session_id = %session_id,
+                        error = %err,
+                        "failed to persist ACP turn messages"
+                    );
+                } else {
+                    _ = self
+                        .write_error(
+                            id,
+                            RpcError::internal_error(format!(
+                                "failed to persist turn messages: {err}"
+                            )),
+                        )
+                        .await?;
+                    return Ok(self.output_closed);
                 }
+            }
+            if let Some(session) = self.sessions.get_mut(session_id) {
+                session.messages = updated;
+            }
+        } else if compacted
+            && let Some(store) = &self.session_store
+            && let Ok(reloaded) = lock_unpoisoned(store).load_hydrated_active_messages(session_id)
+            && let Some(session) = self.sessions.get_mut(session_id)
+        {
+            session.messages = reloaded;
+        }
 
-                if matches!(control, LoopControl::OutputClosed) {
-                    return Ok(true);
+        if matches!(control, LoopControl::OutputClosed) {
+            return Ok(true);
+        }
+
+        if let Some(id) = id
+            && self
+                .write_result(id, json!({ "stopReason": stop_reason }))
+                .await?
+                == WriteStatus::Closed
+        {
+            return Ok(true);
+        }
+
+        match control {
+            LoopControl::Continue => Ok(self.output_closed),
+
+            LoopControl::Eof | LoopControl::OutputClosed => Ok(true),
+
+            LoopControl::Shutdown(shutdown_id) => {
+                if let Some(sid) = shutdown_id {
+                    _ = self.write_result(sid, json!({})).await?;
                 }
-
-                if let Some(id) = id
-                    && self
-                        .write_result(id, json!({ "stopReason": stop_reason }))
-                        .await?
-                        == WriteStatus::Closed
-                {
-                    return Ok(true);
-                }
-
-                match control {
-                    LoopControl::Continue => Ok(self.output_closed),
-
-                    LoopControl::Eof | LoopControl::OutputClosed => Ok(true),
-
-                    LoopControl::Shutdown(shutdown_id) => {
-                        if let Some(sid) = shutdown_id {
-                            _ = self.write_result(sid, json!({})).await?;
-                        }
-                        Ok(true)
-                    }
-                }
+                Ok(true)
             }
         }
     }
@@ -377,12 +568,12 @@ where
         &mut self,
         id: Option<&Value>,
         params: Option<Value>,
-    ) -> Result<Option<(String, Vec<Message>)>> {
+    ) -> Result<Option<(String, Vec<Message>, usize)>> {
         let Some(parsed) = self.parse_params::<SessionPromptParams>(id, params).await? else {
             return Ok(None);
         };
 
-        let Some(session) = self.sessions.get(&parsed.session_id) else {
+        if !self.sessions.contains_key(&parsed.session_id) {
             _ = self
                 .write_error(
                     id.cloned(),
@@ -390,7 +581,7 @@ where
                 )
                 .await?;
             return Ok(None);
-        };
+        }
 
         let content = match parsed.prompt.into_content_blocks(self.attachment_max_bytes) {
             Ok(content) => content,
@@ -403,13 +594,169 @@ where
             }
         };
 
-        let mut messages = session.messages.clone();
-        messages.push(Message {
+        let user_message = Message {
             role: Role::User,
             content,
+        };
+        let persist_err = self.session_store.as_ref().and_then(|store| {
+            lock_unpoisoned(store)
+                .append_message(&parsed.session_id, &user_message)
+                .err()
         });
+        if let Some(err) = persist_err {
+            _ = self
+                .write_error(
+                    id.cloned(),
+                    RpcError::internal_error(format!("failed to persist prompt message: {err}")),
+                )
+                .await?;
+            return Ok(None);
+        }
 
-        Ok(Some((parsed.session_id, messages)))
+        let session = self
+            .sessions
+            .get_mut(&parsed.session_id)
+            .expect("session verified above");
+        session.messages.push(user_message);
+        let persisted_len = session.messages.len();
+        let messages = session.messages.clone();
+
+        Ok(Some((parsed.session_id, messages, persisted_len)))
+    }
+
+    async fn replay_session_history(
+        &mut self,
+        session_id: &str,
+        tools: &ToolRegistry,
+        messages: &[Message],
+    ) -> Result<WriteStatus> {
+        let mut tool_titles: HashMap<String, String> = HashMap::new();
+        for message in messages {
+            for block in &message.content {
+                let status = match (message.role, block) {
+                    (Role::User, ContentBlock::Text { text }) => {
+                        self.write_text_chunk(session_id, "user_message_chunk", text)
+                            .await?
+                    }
+
+                    (
+                        Role::User,
+                        ContentBlock::Attachment {
+                            media_type,
+                            filename,
+                            source,
+                        },
+                    ) => {
+                        self.write_user_attachment_chunk(
+                            session_id,
+                            media_type,
+                            filename.as_deref(),
+                            source,
+                        )
+                        .await?
+                    }
+
+                    (
+                        Role::User,
+                        ContentBlock::ToolResult {
+                            call_id,
+                            content,
+                            is_error,
+                        },
+                    ) => {
+                        let title = tool_titles
+                            .remove(call_id)
+                            .unwrap_or_else(|| format_tool_title("tool", None));
+                        self.write_tool_call_result(session_id, call_id, &title, content, *is_error)
+                            .await?
+                    }
+
+                    (Role::Assistant, ContentBlock::Text { text }) => {
+                        self.write_text_chunk(session_id, "agent_message_chunk", text)
+                            .await?
+                    }
+
+                    (Role::Assistant, ContentBlock::Reasoning { text, .. }) => {
+                        self.write_text_chunk(session_id, "agent_thought_chunk", text)
+                            .await?
+                    }
+
+                    (
+                        Role::Assistant,
+                        ContentBlock::ToolCall {
+                            id: call_id,
+                            name,
+                            arguments,
+                            ..
+                        },
+                    ) => {
+                        let read_only = tools.is_read_only(name);
+                        let kind = classify_tool_kind(name, read_only);
+                        let summary = tools.display_summary(name, arguments);
+                        let title = format_tool_title(name, summary.as_deref());
+                        tool_titles.insert(call_id.clone(), title.clone());
+                        self.write_tool_call_start(
+                            session_id,
+                            call_id,
+                            name,
+                            kind,
+                            &title,
+                            arguments.clone(),
+                        )
+                        .await?
+                    }
+
+                    _ => WriteStatus::Written,
+                };
+                if status == WriteStatus::Closed {
+                    return Ok(WriteStatus::Closed);
+                }
+            }
+        }
+        Ok(WriteStatus::Written)
+    }
+
+    async fn write_user_attachment_chunk(
+        &mut self,
+        session_id: &str,
+        media_type: &str,
+        filename: Option<&str>,
+        source: &AttachmentSource,
+    ) -> Result<WriteStatus> {
+        let AttachmentSource::Base64 { data } = source else {
+            return Ok(WriteStatus::Written);
+        };
+        let content = if media_type.starts_with("image/") {
+            json!({
+                "type": "image",
+                "data": data,
+                "mimeType": media_type,
+            })
+        } else if media_type.starts_with("audio/") {
+            json!({
+                "type": "audio",
+                "data": data,
+                "mimeType": media_type,
+            })
+        } else {
+            let name = filename.unwrap_or("attachment");
+            json!({
+                "type": "resource",
+                "resource": {
+                    "uri": format!("file:///{name}"),
+                    "mimeType": media_type,
+                    "blob": data,
+                },
+            })
+        };
+        self.write_session_update(
+            session_id,
+            json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": content,
+            }),
+        )
+        .await
     }
 
     async fn drive_prompt_stream(
@@ -423,6 +770,7 @@ where
     ) -> Result<PromptOutcome> {
         let mut pending_permissions: HashMap<String, PendingAcpPermission> = HashMap::new();
         let mut tool_titles: HashMap<String, String> = HashMap::new();
+        let mut compacted = false;
 
         let cancel_control = loop {
             tokio::select! {
@@ -434,6 +782,7 @@ where
                         return Ok(PromptOutcome::Done {
                             stop_reason: "end_turn",
                             final_messages: None,
+                            compacted,
                             control: LoopControl::Continue,
                         });
                     };
@@ -444,6 +793,7 @@ where
                             return Ok(PromptOutcome::Done {
                                 stop_reason: map_stop_reason(&reason),
                                 final_messages: Some(messages),
+                                compacted,
                                 control: LoopControl::Continue,
                             });
                         }
@@ -454,6 +804,9 @@ where
                         }
 
                         other => {
+                            if matches!(other, AgentEvent::Compacted { .. }) {
+                                compacted = true;
+                            }
                             if self
                                 .write_agent_update(session_id, tools, &mut tool_titles, other)
                                 .await?
@@ -503,6 +856,7 @@ where
             &mut pending_permissions,
             &mut stream,
             perm_rx,
+            compacted,
             cancel_control,
         )
         .await)
@@ -1057,6 +1411,7 @@ enum PromptOutcome {
     Done {
         stop_reason: &'static str,
         final_messages: Option<Vec<Message>>,
+        compacted: bool,
         control: LoopControl,
     },
     Error(String),
@@ -1067,6 +1422,7 @@ async fn cancel_and_drain(
     pending_permissions: &mut HashMap<String, PendingAcpPermission>,
     stream: &mut ox_core::agent::AgentEventStream,
     perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
+    mut compacted: bool,
     control: LoopControl,
 ) -> PromptOutcome {
     deny_all_pending(pending_permissions);
@@ -1083,6 +1439,10 @@ async fn cancel_and_drain(
                         Some(AgentEvent::Done { messages, .. }) => {
                             final_messages = Some(messages);
                             break;
+                        }
+
+                        Some(AgentEvent::Compacted { .. }) => {
+                            compacted = true;
                         }
 
                         Some(AgentEvent::Error(_)) | None => break,
@@ -1106,8 +1466,15 @@ async fn cancel_and_drain(
     PromptOutcome::Done {
         stop_reason: "cancelled",
         final_messages,
+        compacted,
         control,
     }
+}
+
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn deny_all_pending(pending_permissions: &mut HashMap<String, PendingAcpPermission>) {
@@ -1181,6 +1548,13 @@ struct RawClientSessionCapabilities {
 #[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SessionNewParams {
+    cwd: Option<PathBuf>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionLoadParams {
+    session_id: String,
     cwd: Option<PathBuf>,
 }
 

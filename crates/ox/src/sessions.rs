@@ -63,8 +63,16 @@ pub(crate) fn open_optional_session_store(
     session_mode: Option<&SessionMode>,
     session_db: Option<PathBuf>,
 ) -> Result<Option<Arc<Mutex<SessionStore>>>> {
-    session_mode
-        .map(|_| open_session_store(session_db))
+    open_shared_session_store(session_mode.is_some(), session_db)
+}
+
+/// Opens a shared SQLite session store when `persist` is `true`.
+pub(crate) fn open_shared_session_store(
+    persist: bool,
+    session_db: Option<PathBuf>,
+) -> Result<Option<Arc<Mutex<SessionStore>>>> {
+    persist
+        .then(|| open_session_store(session_db))
         .transpose()
         .map(|store| store.map(|store| Arc::new(Mutex::new(store))))
 }
@@ -196,7 +204,8 @@ fn load_hydrated_active_messages(store: &SessionStore, session_id: &str) -> Resu
 }
 
 /// Appends newly produced messages (user prompt, assistant turns, and tool results) to `store`.
-pub(crate) fn persist_new_messages(
+#[cfg(test)]
+fn persist_new_messages(
     store: &SessionStore,
     session_id: &str,
     new_messages: &[Message],

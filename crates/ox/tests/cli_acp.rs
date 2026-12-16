@@ -65,6 +65,145 @@ async fn acp_initialize_new_prompt_shutdown() {
 }
 
 #[tokio::test]
+async fn acp_persists_session_across_reconnect_and_supports_session_load() {
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let db_path = tmp.path().join("custom-sessions.db");
+    let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), "");
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_clone = Arc::clone(&calls);
+    Mock::given(method("POST"))
+        .and(path("/v1/messages"))
+        .respond_with(move |_req: &Request| {
+            let turn = calls_clone.fetch_add(1, Ordering::SeqCst);
+            let reply = if turn == 0 {
+                "first persisted reply"
+            } else {
+                "second persisted reply"
+            };
+            sse_response(anthropic_text_sse(reply))
+        })
+        .mount(&server)
+        .await;
+
+    let extra_args = [
+        OsString::from("--session-db"),
+        db_path.as_os_str().to_os_string(),
+    ];
+
+    // Process 1: create session and run a prompt turn.
+    let mut child1 = spawn_acp_child_with_args(&config, tmp.path(), tmp.path(), false, &extra_args);
+    let mut stdin1 = child1.stdin.take().expect("child1 stdin");
+    let mut lines1 = BufReader::new(child1.stdout.take().expect("child1 stdout")).lines();
+    let session_id = init_acp_session(&mut stdin1, &mut lines1, tmp.path(), None).await;
+    send_acp_prompt(&mut stdin1, 3, &session_id, "first prompt").await;
+    loop {
+        let msg = read_json(&mut lines1).await;
+        if msg.get("id") == Some(&json!(3)) {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+    shutdown_acp_session(child1, &mut stdin1, &mut lines1).await;
+    assert!(db_path.exists(), "custom --session-db file should exist");
+
+    // Process 2: reconnect to the same database and call session/load.
+    let mut child2 = spawn_acp_child_with_args(&config, tmp.path(), tmp.path(), false, &extra_args);
+    let mut stdin2 = child2.stdin.take().expect("child2 stdin");
+    let mut lines2 = BufReader::new(child2.stdout.take().expect("child2 stdout")).lines();
+    send_json(
+        &mut stdin2,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 },
+        }),
+    )
+    .await;
+    let init2 = read_json(&mut lines2).await;
+    assert_eq!(init2["result"]["agentCapabilities"]["loadSession"], true);
+
+    send_json(
+        &mut stdin2,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/load",
+            "params": { "sessionId": session_id, "cwd": tmp.path() },
+        }),
+    )
+    .await;
+    let mut replayed_types = Vec::new();
+    loop {
+        let msg = read_json(&mut lines2).await;
+        if msg.get("id") == Some(&json!(2)) {
+            assert_eq!(msg["result"], json!({}));
+            break;
+        }
+        if let Some(kind) = msg["params"]["update"]["sessionUpdate"].as_str() {
+            replayed_types.push(kind.to_owned());
+        }
+    }
+    assert_eq!(
+        replayed_types,
+        vec!["user_message_chunk", "agent_message_chunk"]
+    );
+
+    send_acp_prompt(&mut stdin2, 3, &session_id, "second prompt").await;
+    loop {
+        let msg = read_json(&mut lines2).await;
+        if msg.get("id") == Some(&json!(3)) {
+            assert_eq!(msg["result"]["stopReason"], "end_turn");
+            break;
+        }
+    }
+    shutdown_acp_session(child2, &mut stdin2, &mut lines2).await;
+}
+
+#[tokio::test]
+async fn acp_no_session_disables_load_session() {
+    let server = MockServer::start().await;
+    let tmp = TempDir::new().expect("create temp dir");
+    let config = write_mock_config(tmp.path(), "anthropic", &server.uri(), "");
+
+    let extra_args = [OsString::from("--no-session")];
+    let mut child = spawn_acp_child_with_args(&config, tmp.path(), tmp.path(), false, &extra_args);
+    let mut stdin = child.stdin.take().expect("child stdin");
+    let mut lines = BufReader::new(child.stdout.take().expect("child stdout")).lines();
+
+    send_json(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": 1 },
+        }),
+    )
+    .await;
+    let init = read_json(&mut lines).await;
+    assert_eq!(init["result"]["agentCapabilities"]["loadSession"], false);
+
+    send_json(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "session/load",
+            "params": { "sessionId": "missing", "cwd": tmp.path() },
+        }),
+    )
+    .await;
+    let err = read_json(&mut lines).await;
+    assert_eq!(err["id"], 2);
+    assert_eq!(err["error"]["code"], -32601);
+
+    shutdown_acp_session(child, &mut stdin, &mut lines).await;
+}
+
+#[tokio::test]
 async fn acp_cancel_in_flight_prompt_via_session_cancel_and_lsp_cancel_request() {
     let server = MockServer::start().await;
     let tmp = TempDir::new().expect("create temp dir");
@@ -638,6 +777,16 @@ fn spawn_acp_child(
     sandbox_root: &Path,
     trust: bool,
 ) -> tokio::process::Child {
+    spawn_acp_child_with_args(config, cwd, sandbox_root, trust, &[])
+}
+
+fn spawn_acp_child_with_args(
+    config: &Path,
+    cwd: &Path,
+    sandbox_root: &Path,
+    trust: bool,
+    extra_args: &[OsString],
+) -> tokio::process::Child {
     let home = sandbox_root.join("home");
     let xdg_config = sandbox_root.join("xdg_config");
     let xdg_data = sandbox_root.join("xdg_data");
@@ -653,6 +802,7 @@ fn spawn_acp_child(
         .arg(config)
         .arg("-C")
         .arg(cwd)
+        .args(extra_args)
         .env("HOME", &home)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_DATA_HOME", &xdg_data)
@@ -695,7 +845,7 @@ async fn init_acp_session(
     assert_eq!(init_resp["result"]["agentInfo"]["name"], "ox");
     assert_eq!(
         init_resp["result"]["agentCapabilities"]["loadSession"],
-        false
+        true
     );
     assert_eq!(init_resp["result"]["authMethods"], json!([]));
 

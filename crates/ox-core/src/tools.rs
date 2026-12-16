@@ -177,6 +177,18 @@ impl ToolRegistry {
         self.tools.get(name).cloned()
     }
 
+    /// Returns a single-line summary for `name` and `arguments`, including built-in meta-tools.
+    pub fn display_summary(&self, name: &str, arguments: &Value) -> Option<String> {
+        let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
+            load_tool_schemas_spec().display_arg
+        } else if name == EXIT_PLAN_MODE_TOOL_NAME {
+            exit_plan_mode_spec().display_arg
+        } else {
+            self.get(name).and_then(|tool| tool.spec().display_arg)
+        };
+        ox_protocol::display::extract_display_summary(display_arg.as_deref(), arguments)
+    }
+
     /// Returns whether `name` is a read-only tool, including built-in meta-tools, or `None` if
     /// unknown.
     #[must_use]

@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
-use ox_protocol::display::extract_display_summary;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -17,7 +16,7 @@ use crate::permissions::{
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
     EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, ToolOutput,
-    execute_load_tool_schemas_filtered, exit_plan_mode_spec, load_tool_schemas_spec,
+    execute_load_tool_schemas_filtered,
 };
 use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
 
@@ -69,17 +68,7 @@ pub(super) async fn execute_tools(
             }
         };
 
-        let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
-            load_tool_schemas_spec().display_arg
-        } else if name == EXIT_PLAN_MODE_TOOL_NAME {
-            exit_plan_mode_spec().display_arg
-        } else {
-            ctx.runtime
-                .tools
-                .get(&name)
-                .and_then(|tool| tool.spec().display_arg)
-        };
-        let summary = extract_display_summary(display_arg.as_deref(), &arguments);
+        let summary = ctx.runtime.tools.display_summary(&name, &arguments);
 
         if ctx
             .tx

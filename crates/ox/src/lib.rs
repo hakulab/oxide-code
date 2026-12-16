@@ -96,6 +96,17 @@ pub(crate) struct PromptArgs {
     pub(crate) provider: ProviderArgs,
 }
 
+/// Shared session database and persistence toggle flags.
+#[derive(Debug, Default, Clone, Args)]
+pub(crate) struct SessionStorageArgs {
+    /// Run without reading or persisting session state.
+    #[arg(long)]
+    pub(crate) no_session: bool,
+    /// Override the SQLite session database path.
+    #[arg(long)]
+    pub(crate) session_db: Option<PathBuf>,
+}
+
 /// Shared session persistence flags for interactive and headless runs.
 #[derive(Debug, Default, Clone, Args)]
 pub(crate) struct SessionArgs {
@@ -108,17 +119,14 @@ pub(crate) struct SessionArgs {
     /// Fork the resumed or most recent session into a new session before running.
     #[arg(long, conflicts_with = "no_session")]
     pub(crate) fork: bool,
-    /// Run without reading or persisting session state.
-    #[arg(long, conflicts_with_all = ["session", "continue_session", "fork"])]
-    pub(crate) no_session: bool,
-    /// Override the SQLite session database path.
-    #[arg(long)]
-    pub(crate) session_db: Option<PathBuf>,
+    /// Session database and persistence toggle flags.
+    #[command(flatten)]
+    pub(crate) storage: SessionStorageArgs,
 }
 
 impl SessionArgs {
     pub(crate) fn to_mode(&self) -> Option<SessionMode> {
-        if self.no_session {
+        if self.storage.no_session {
             None
         } else if self.fork {
             Some(match &self.session {
@@ -153,6 +161,17 @@ pub(crate) struct WorkspaceArgs {
     pub(crate) trust: bool,
 }
 
+/// Agent Client Protocol (ACP) stdio server flags.
+#[derive(Debug, Args)]
+pub(crate) struct AcpArgs {
+    /// Workspace, provider, and model flags.
+    #[command(flatten)]
+    pub(crate) workspace: WorkspaceArgs,
+    /// Session storage flags.
+    #[command(flatten)]
+    pub(crate) session: SessionStorageArgs,
+}
+
 /// Interactive chat TUI flags.
 #[derive(Debug, Args)]
 pub(crate) struct ChatArgs {
@@ -184,7 +203,7 @@ pub(crate) struct RunArgs {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Serve Agent Client Protocol (ACP) clients over stdio.
-    Acp(WorkspaceArgs),
+    Acp(AcpArgs),
     /// Launch the interactive terminal UI.
     Chat(ChatArgs),
     /// Send a single prompt to a configured provider and stream the response.
@@ -390,8 +409,8 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        Cli, Command, McpCommand, PluginCommand, RunArgs, SessionArgs, SessionShowArgs,
-        SessionsCommand, run_sessions_command,
+        AcpArgs, Cli, Command, McpCommand, PluginCommand, RunArgs, SessionArgs, SessionShowArgs,
+        SessionStorageArgs, SessionsCommand, run_sessions_command,
     };
     use crate::sessions::SessionMode;
 
@@ -534,6 +553,40 @@ mod tests {
     }
 
     #[test]
+    fn cli_parses_acp_session_storage_flags() {
+        let default_cli = Cli::try_parse_from(["ox", "acp"]).expect("parse default ox acp");
+        assert!(matches!(
+            default_cli.command,
+            Some(Command::Acp(AcpArgs {
+                session: SessionStorageArgs {
+                    no_session: false,
+                    session_db: None,
+                },
+                ..
+            }))
+        ));
+
+        let custom_cli = Cli::try_parse_from([
+            "ox",
+            "acp",
+            "--no-session",
+            "--session-db",
+            "/tmp/acp-sessions.db",
+        ])
+        .expect("parse ox acp with session storage flags");
+        assert!(matches!(
+            custom_cli.command,
+            Some(Command::Acp(AcpArgs {
+                session: SessionStorageArgs {
+                    no_session: true,
+                    session_db: Some(ref path),
+                },
+                ..
+            })) if path == &PathBuf::from("/tmp/acp-sessions.db")
+        ));
+    }
+
+    #[test]
     fn cli_parses_run_subcommand_defaults_flags_and_attachments() {
         let default_cli =
             Cli::try_parse_from(["ox", "run", "-p", "hi"]).expect("parse default ox run");
@@ -550,8 +603,10 @@ mod tests {
                     session: None,
                     continue_session: false,
                     fork: false,
-                    no_session: false,
-                    session_db: None,
+                    storage: SessionStorageArgs {
+                        no_session: false,
+                        session_db: None,
+                    },
                 },
                 ..
             }))
@@ -597,7 +652,10 @@ mod tests {
         assert_eq!(run.workspace.cwd, Some(PathBuf::from("/tmp")));
         assert_eq!(run.workspace.max_turns, Some(5));
         assert_eq!(run.session.session.as_deref(), Some("session-123"));
-        assert_eq!(run.session.session_db, Some(PathBuf::from("/tmp/test.db")));
+        assert_eq!(
+            run.session.storage.session_db,
+            Some(PathBuf::from("/tmp/test.db"))
+        );
         assert_eq!(
             run.session.to_mode(),
             Some(SessionMode::Resume("session-123".into()))
@@ -736,7 +794,10 @@ mod tests {
             (
                 "no_session",
                 SessionArgs {
-                    no_session: true,
+                    storage: SessionStorageArgs {
+                        no_session: true,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 None,
