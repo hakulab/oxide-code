@@ -715,6 +715,72 @@ fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals(
 }
 
 #[test]
+fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_selection() {
+    let mut cfg = TuiConfig::default();
+    cfg.tasks.max_visible = 20;
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message("keep transcript visible".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    for idx in 1..=12 {
+        app.apply_team_event(spawn_subagent_event(
+            &format!("worker-{idx}"),
+            &format!("job {idx}"),
+            TeammateState::Running,
+        ));
+    }
+
+    assert!(app.focus_task_strip());
+    for _ in 0..8 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(app.selected_task_index(), Some(8));
+
+    let medium = render_to_string(&app, 80, 16);
+    assert!(medium.contains("keep transcript visible"), "{medium}");
+    assert!(medium.contains("› ⣾ worker-9 0s: job 9"), "{medium}");
+    assert!(medium.contains("  ↓ 3 more · "), "{medium}");
+
+    let short = render_to_string(&app, 80, 10);
+    assert!(short.contains("keep transcript visible"), "{short}");
+    assert!(short.contains("  ↑ 7 more"), "{short}");
+    assert!(short.contains("› ⣾ worker-9 0s: job 9"), "{short}");
+    assert!(short.contains("  ↓ 3 more · "), "{short}");
+
+    let two_row_budget = render_to_string(&app, 80, 8);
+    assert!(
+        two_row_budget.contains("keep transcript visible"),
+        "{two_row_budget}"
+    );
+    assert!(
+        two_row_budget.contains("› ⣾ worker-9 0s: job 9"),
+        "{two_row_budget}"
+    );
+    assert!(two_row_budget.contains("  ↓ 3 more · "), "{two_row_budget}");
+
+    let one_row_budget = render_to_string(&app, 80, 7);
+    assert!(
+        one_row_budget.contains("keep transcript visible"),
+        "{one_row_budget}"
+    );
+    assert!(
+        one_row_budget.contains("› ⣾ worker-9 0s: job 9"),
+        "{one_row_budget}"
+    );
+    assert!(!one_row_budget.contains("  ↓ "), "{one_row_budget}");
+
+    let zero_budget = render_to_string(&app, 80, 6);
+    assert!(
+        zero_budget.contains("keep transcript visible"),
+        "{zero_budget}"
+    );
+    assert!(!zero_budget.contains("worker-9"), "{zero_budget}");
+}
+
+#[test]
 fn render_pending_steering_strip_above_input() {
     let png = attachment_from_bytes(
         b"\x89PNG\r\n\x1a\nfake",

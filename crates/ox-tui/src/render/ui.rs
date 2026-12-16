@@ -238,6 +238,7 @@ const HINT_ITEMS: &[HintItem<'static>] = &[
 ];
 
 const MAX_HINT_ROWS: u16 = 2;
+const MIN_TRANSCRIPT_ROWS: u16 = 3;
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 const ACTIVITY_NOTICE_GAP: usize = 2;
 
@@ -362,21 +363,20 @@ fn render_main_layout(
         root_area.width,
     );
 
-    let task_strip_plan = plan_task_strip(app, config);
-    let task_strip_height = task_strip_plan.as_ref().map_or(0, TaskStripPlan::height);
-
-    let (slots, constraints) = build_layout_plan(&LayoutPlanInputs {
+    let mut layout_inputs = LayoutPlanInputs {
         config,
         overlay_height,
         completion,
-        task_strip_height,
+        task_strip_height: 0,
         has_active_hint: app.active_hint().is_some(),
         hint_height,
         activity_notice,
         pending_steering_rows,
         input_height,
         statusline_height,
-    });
+    };
+    let task_strip_plan = plan_task_strip_for_viewport(app, root_area.height, &mut layout_inputs);
+    let (slots, constraints) = build_layout_plan(&layout_inputs);
     let areas = Layout::vertical(constraints).split(root_area);
 
     for (slot, area) in slots.into_iter().zip(areas.iter().copied()) {
@@ -666,7 +666,9 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
     let constraints = slots
         .iter()
         .map(|slot| match slot {
-            ResolvedSlot::Configured(LayoutSlot::Transcript) => Constraint::Min(3),
+            ResolvedSlot::Configured(LayoutSlot::Transcript) => {
+                Constraint::Min(MIN_TRANSCRIPT_ROWS)
+            }
             ResolvedSlot::Configured(LayoutSlot::Input) => Constraint::Length(inputs.input_height),
             ResolvedSlot::Configured(LayoutSlot::Statusline) => {
                 Constraint::Length(inputs.statusline_height)
@@ -874,21 +876,81 @@ fn wrap_contextual_hint(text: &str, width: usize, style: Style, ascii: bool) -> 
     wrapped
 }
 
-fn plan_task_strip(app: &App, config: &TuiConfig) -> Option<TaskStripPlan> {
+fn plan_task_strip_for_viewport(
+    app: &App,
+    viewport_height: u16,
+    inputs: &mut LayoutPlanInputs<'_>,
+) -> Option<TaskStripPlan> {
+    let budget = viewport_height.saturating_sub(reserved_rows_without_task_strip(inputs));
+    let plan = plan_task_strip(app, inputs.config, budget);
+    inputs.task_strip_height = plan.as_ref().map_or(0, TaskStripPlan::height);
+    plan
+}
+
+fn reserved_rows_without_task_strip(inputs: &LayoutPlanInputs<'_>) -> u16 {
+    let mut rows = 0u16;
+    for &slot in &inputs.config.layout.slots {
+        let slot_h = match slot {
+            LayoutSlot::Header => 1,
+            LayoutSlot::Transcript => MIN_TRANSCRIPT_ROWS,
+            LayoutSlot::Input => inputs.input_height,
+            LayoutSlot::Statusline => inputs.statusline_height,
+            LayoutSlot::Hints => inputs.hint_height,
+        };
+        rows = rows.saturating_add(slot_h);
+    }
+    if inputs.has_active_hint && !inputs.config.layout.slots.contains(&LayoutSlot::Hints) {
+        rows = rows.saturating_add(inputs.hint_height);
+    }
+    if let Some(overlay_h) = inputs.overlay_height {
+        rows = rows.saturating_add(overlay_h);
+    }
+    if let Some(trigger) = inputs.completion {
+        let completion_h = u16::try_from(trigger.candidates.len().min(MAX_COMPLETION_ROWS) + 1)
+            .unwrap_or(u16::MAX);
+        rows = rows.saturating_add(completion_h);
+    }
+    let activity_notice_h = match inputs.activity_notice {
+        ActivityNoticeLayout::None => 0,
+        ActivityNoticeLayout::NoticeOnly
+        | ActivityNoticeLayout::ActivityOnly
+        | ActivityNoticeLayout::CoLocated => 1,
+        ActivityNoticeLayout::Stacked => 2,
+    };
+    rows.saturating_add(activity_notice_h)
+        .saturating_add(inputs.pending_steering_rows)
+}
+
+fn plan_task_strip(app: &App, config: &TuiConfig, max_height: u16) -> Option<TaskStripPlan> {
     let tasks = app.background_tasks();
-    if tasks.is_empty() {
+    let budget = usize::from(max_height);
+    if tasks.is_empty() || budget == 0 {
         return None;
     }
-    let max_visible = config.tasks.max_visible.max(1);
+    let max_visible = config.tasks.max_visible.max(1).min(tasks.len()).min(budget);
     let focused = app.is_task_strip_focused();
     let anchor = if focused {
         app.selected_task_index().unwrap_or(0)
     } else {
         0
     };
-    let range = visible_window(tasks.len(), anchor, max_visible);
-    let show_top_overflow = range.start > 0;
-    let show_bottom_row = focused || range.end < tasks.len();
+    for visible in (1..=max_visible).rev() {
+        let range = visible_window(tasks.len(), anchor, visible);
+        let show_top_overflow = range.start > 0;
+        let show_bottom_row = focused || range.end < tasks.len();
+        let total = range.len() + usize::from(show_top_overflow) + usize::from(show_bottom_row);
+        if total <= budget {
+            return Some(TaskStripPlan {
+                range,
+                show_top_overflow,
+                show_bottom_row,
+            });
+        }
+    }
+
+    let range = visible_window(tasks.len(), anchor, 1);
+    let show_bottom_row = budget >= 2 && (focused || range.end < tasks.len());
+    let show_top_overflow = budget >= 2 && !show_bottom_row && range.start > 0;
     Some(TaskStripPlan {
         range,
         show_top_overflow,
