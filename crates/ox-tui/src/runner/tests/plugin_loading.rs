@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
@@ -20,11 +20,14 @@ use ox_core::plugin::{
 use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL};
 use ox_protocol::plugin::{PROTOCOL_VERSION, PluginServiceState, PluginServiceStatus};
 use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
+use super::super::actions::apply_single_plugin_task_outcome;
 use super::super::{
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginReloadOutcome, run_loop,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginPayload,
+    SinglePluginReloadOutcome, SinglePluginTaskOutcome, run_loop,
 };
 use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
 use crate::app::App;
@@ -870,4 +873,28 @@ async fn service_restart_rpc_updates_inspector_in_place_and_falls_back_when_unsu
     assert!(app.overlay().is_none());
     assert_eq!(service_restart_applied.load(Ordering::SeqCst), 1);
     assert_eq!(reloader.prepare_one_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn prepared_single_plugin_error_retains_existing_client_handle_on_app() {
+    let client = mock_named_plugin("alpha").await;
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![Arc::clone(&client)]);
+    let mut host = TestHost::<TestBackend>::default();
+
+    apply_single_plugin_task_outcome(
+        SinglePluginTaskOutcome {
+            target: "alpha".to_owned(),
+            payload: SinglePluginPayload::Prepared(Err(anyhow!("prepare_one failed"))),
+        },
+        &mut app,
+        &mut host,
+    );
+
+    assert_eq!(app.plugins().len(), 1);
+    assert!(app.plugin_by_name("alpha").is_some());
+    assert!(app.unavailable_plugins().contains("alpha"));
+    assert_eq!(
+        app.unavailable_plugin_reason("alpha"),
+        Some("prepare_one failed")
+    );
 }

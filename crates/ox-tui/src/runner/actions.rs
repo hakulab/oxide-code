@@ -1461,7 +1461,7 @@ pub(super) fn apply_single_plugin_task_outcome<B, H>(
 
         SinglePluginPayload::Prepared(Err(err)) => {
             let msg = format!("{err:#}");
-            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg), false);
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg), true);
         }
 
         SinglePluginPayload::InPlace(Ok(client)) => {

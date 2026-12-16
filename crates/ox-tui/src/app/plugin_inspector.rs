@@ -10,35 +10,6 @@ use super::{ActiveOverlay, App, OverlayKind, PluginLoadKind, first_line_compact}
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::Overlay;
 
-fn restart_item_action() -> InspectorAction {
-    InspectorAction {
-        id: "restart",
-        key: KeyCode::Char('r'),
-        key_label: "r",
-        label: "restart",
-        requires_idle: true,
-    }
-}
-
-pub(super) fn plugin_inspector_global_actions() -> Vec<InspectorAction> {
-    vec![
-        InspectorAction {
-            id: "reload_all",
-            key: KeyCode::Char('R'),
-            key_label: "R",
-            label: "reload all",
-            requires_idle: true,
-        },
-        InspectorAction {
-            id: "copy",
-            key: KeyCode::Char('c'),
-            key_label: "c",
-            label: "copy",
-            requires_idle: false,
-        },
-    ]
-}
-
 impl App {
     pub(super) fn build_plugin_inspector_state(&self) -> InspectorState {
         let (items, banner) = self.build_plugin_inspector_items();
@@ -274,6 +245,35 @@ impl App {
             details: Vec::new(),
             actions: Vec::new(),
         }
+    }
+}
+
+fn plugin_inspector_global_actions() -> Vec<InspectorAction> {
+    vec![
+        InspectorAction {
+            id: "reload_all",
+            key: KeyCode::Char('R'),
+            key_label: "R",
+            label: "reload all",
+            requires_idle: true,
+        },
+        InspectorAction {
+            id: "copy",
+            key: KeyCode::Char('c'),
+            key_label: "c",
+            label: "copy",
+            requires_idle: false,
+        },
+    ]
+}
+
+fn restart_item_action() -> InspectorAction {
+    InspectorAction {
+        id: "restart",
+        key: KeyCode::Char('r'),
+        key_label: "r",
+        label: "restart",
+        requires_idle: true,
     }
 }
 

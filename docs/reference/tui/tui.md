@@ -182,7 +182,7 @@ A right-aligned notice bar renders above the input box whenever notices are acti
 
 - **Priority notices**: Urgent prompts (double-press quit confirmation) and in-flight spinner notices (plugin startup, reload, and automatic restarts) take display priority while active.
 - **Toast queue**: Other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially for a few seconds each, counting down the `(+N)` overflow badge before clearing.
-- **Click actions**: Clicking a plugin or MCP notice opens the `/plugin` status overlay. Clicking any other notice dismisses it and advances to the next queued toast.
+- **Click actions**: Clicking a plugin or MCP notice opens the `/plugin` inspector overlay. Clicking any other notice dismisses it and advances to the next queued toast.
 
 Interactive TUI sessions open immediately while configured plugins load in the background with a `Loading plugins...` spinner notice. Prompts submitted before startup finishes queue and dispatch once ready. Pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft to an empty composer.
 
@@ -192,7 +192,7 @@ Interactive confirmations, pickers, the command palette, and the `/plugin` inspe
 
 Running bare `/plugin` (or clicking a plugin notice pill) opens a live selectable inspector listing active, restarting, and unavailable plugins, indented child services, and `statusline` health:
 
-- `↑/↓` or `j` / `k`: move row selection
+- `↑` / `↓` or `j` / `k`: move row selection
 - `Enter` / `Space` or `→` / `←`: expand or collapse full multi-line diagnostics
 - `r`: restart the selected plugin or sub-service in place
 - `R`: reload all plugins
