@@ -21,8 +21,8 @@ Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol], whi
 
 ## Installing and Locating Binaries
 
-- **Nix (`oxWithPlugins`)**: Bundles all official plugins, including `ox-plugin-memory`, alongside `ox` (see [Nix]).
-- **Homebrew and release tarballs**: Bundle workspace plugins under `plugins/` alongside `ox` (see [Getting Started]). Install [`agent-memory`][ox-plugin-memory] separately to enable `ox-plugin-memory`.
+- **Nix (`packages.<system>.default`)**: Bundles all official plugins, including `ox-plugin-memory`, alongside `ox` (see [Nix]).
+- **Homebrew and release tarballs**: Bundle the workspace plugins alongside `ox` (see [Getting Started]). Install [`agent-memory`][ox-plugin-memory] separately to enable `ox-plugin-memory`.
 
 To build a workspace plugin from source into `target/release/<binary>`, run:
 

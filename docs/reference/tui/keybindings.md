@@ -129,21 +129,21 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 | `Enter`    | Submit the input       |
 | `Esc`      | Dismiss the text input |
 
-### Plugin Status
+### Inspector Overlay (`/plugin` and `/doctor`)
 
-| Key              | Description                                      |
-| ---------------- | ------------------------------------------------ |
-| `Up`, `k`        | Move selection up by 1 row                       |
-| `Down`, `j`      | Move selection down by 1 row                     |
-| `PageUp`         | Scroll up by one page                            |
-| `PageDown`       | Scroll down by one page                          |
-| `Enter`, `Space` | Toggle expand or collapse on the selected row    |
-| `Right`, `l`     | Expand the selected row                          |
-| `Left`, `h`      | Collapse the selected row, or jump to its parent |
-| `r`              | Restart the selected plugin or service when idle |
-| `R`              | Reload all configured plugins when idle          |
-| `c`              | Copy the inspector report to the clipboard       |
-| `Esc`, `q`       | Close the plugin status overlay                  |
+| Key              | Description                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------- |
+| `Up`, `k`        | Move selection up by 1 row                                                                     |
+| `Down`, `j`      | Move selection down by 1 row                                                                   |
+| `PageUp`         | Scroll up by one page                                                                          |
+| `PageDown`       | Scroll down by one page                                                                        |
+| `Enter`, `Space` | Toggle expand or collapse on the selected row                                                  |
+| `Right`, `l`     | Expand the selected row                                                                        |
+| `Left`, `h`      | Collapse the selected row, or jump to its parent                                               |
+| `r`              | Restart the selected plugin or service when idle (`/plugin`)                                   |
+| `R`              | Reload all configured plugins when idle (`/plugin`) or rerun all diagnostic checks (`/doctor`) |
+| `c`              | Copy the inspector report to the clipboard                                                     |
+| `Esc`, `q`       | Close the inspector overlay                                                                    |
 
 ## Background Task Strip
 
@@ -248,7 +248,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
 | Diff side pane        | Click file, scope badge, or wheel     | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff  |
 | Background task strip | Click task row                        | Open the fullscreen live preview for that background task                                             |
-| Notice bar            | Click notice pill                     | Open the inline `/plugin` status overlay                                                              |
+| Notice bar            | Click notice pill                     | Open the inline `/plugin` inspector for plugin or MCP notices, or dismiss other notices               |
 | Task preview          | Scroll wheel or click controls        | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |
 
 Hold `Shift` while clicking or dragging (or `Option` in macOS Terminal.app) to bypass mouse capture for native terminal text selection. Set `capture = false` under [`[tui.input.mouse]`][tui-input-mouse] in `config.toml` to disable mouse capture completely.

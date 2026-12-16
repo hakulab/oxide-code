@@ -19,7 +19,7 @@ theme = "catppuccin-mocha"
 # theme = "/path/to/custom-theme.toml"
 ```
 
-Inside an interactive session, run `/theme` to open a filterable live-preview picker covering built-in palettes and custom `~/.config/ox/themes/*.toml` files (or `/theme <name>` to switch directly). Highlighting an entry with `↑` / `↓` previews it live, `Esc` restores the previous theme, and `Enter` applies the choice for the current session without modifying `config.toml`.
+Inside an interactive session, run `/theme` to open a filterable live-preview picker covering built-in palettes and custom `$XDG_CONFIG_HOME/ox/themes/*.toml` files (or `/theme <name>` to switch directly). Highlighting an entry with `↑` / `↓` previews it live, `Esc` restores the previous theme, and `Enter` applies the choice for the current session without modifying `config.toml`.
 
 ## Built-in Palettes
 

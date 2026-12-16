@@ -15,9 +15,7 @@ Migrate a user's Codex CLI setup (`${CODEX_HOME:-~/.codex}/` and project-local `
 
 - Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
 
-- Read the Codex migration guide before scanning or translating:
-
-  - `docs/guides/migrating/from-codex.md`
+- Read the Codex migration guide before scanning or translating: `docs/guides/migrating/from-codex.md`.
 
 ## Source Paths to Scan
 

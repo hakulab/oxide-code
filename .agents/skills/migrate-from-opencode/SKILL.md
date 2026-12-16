@@ -14,9 +14,7 @@ Migrate a user's OpenCode (`${XDG_CONFIG_HOME:-~/.config}/opencode/`, `opencode.
 
 - Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
 
-- Read the OpenCode migration guide before scanning or translating:
-
-  - `docs/guides/migrating/from-opencode.md`
+- Read the OpenCode migration guide before scanning or translating: `docs/guides/migrating/from-opencode.md`.
 
 ## Source Paths to Scan
 
@@ -72,7 +70,6 @@ Check both user-global and project-local paths (in the user's target workspace, 
 Include unmapped OpenCode / OMO features with their tracking issues on `hakulab/oxide-code` in the migration plan, and note that the user can re-run `/migrate-from-opencode` after future `ox` releases:
 
 - Bun / Effect-TS plugins and compatibility bridges (`#1461`)
-- Unified multi-agent / teammate orchestration primitives (`#1474`)
 - `models.dev` catalog sync (`#1478`)
 - Remote MCP OAuth 2.1 (`#1494`)
 - Web search / fetch plugins (`#309`)

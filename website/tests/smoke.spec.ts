@@ -149,7 +149,7 @@ test.describe('oxide-code docs smoke tests', () => {
     expect(errors).toEqual([]);
   });
 
-  test('official plugins page links directly to all five plugin GitHub READMEs', async ({
+  test('official plugins page links directly to all six workspace plugin GitHub READMEs', async ({
     page,
   }) => {
     const errors = collectPageErrors(page);
@@ -158,7 +158,7 @@ test.describe('oxide-code docs smoke tests', () => {
     await expect(page.locator('h1')).toHaveCount(1);
     await expect(page.locator('h1')).toHaveText('Official Plugins');
 
-    for (const plugin of ['compaction', 'mcp', 'stats', 'statusline', 'tools'] as const) {
+    for (const plugin of ['compaction', 'guard', 'mcp', 'stats', 'statusline', 'tools'] as const) {
       await expect(
         page.locator(
           `a[href="https://github.com/hakulab/oxide-code/blob/main/plugins/ox-plugin-${plugin}/README.md"]`,

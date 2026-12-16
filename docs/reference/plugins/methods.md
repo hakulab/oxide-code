@@ -17,6 +17,7 @@ This page documents the host-to-plugin capability requests dispatched after `ini
 | [`attachment/convert`](#attachmentconvert) | Convert an unsupported attachment into wire-neutral `ContentBlock` items  |
 | [`compaction/compact`](#compactioncompact) | Summarize older messages during automatic or manual compaction            |
 | [`task/cancel`](#taskcancel)               | Request cancellation of an active plugin-managed background task          |
+| [`service/restart`](#servicerestart)       | Restart a single managed sub-service without reloading the owning plugin  |
 
 ## `tool/call`
 

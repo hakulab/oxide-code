@@ -20,6 +20,12 @@ When a workspace is untrusted, `ox` skips these project-local resources and uses
 - **Guard rules**: `.ox/guard.toml` discovered for `ox-plugin-guard` auto-enablement (see [Guard Plugin]).
 - **MCP server configs**: `.ox/mcp.toml` and `.ox/mcp.json` discovered for `ox-plugin-mcp` auto-enablement (see [MCP Plugin]).
 
+## Trusting and Revoking a Workspace
+
+- **First-launch interactive prompt**: When `ox chat` opens an untrusted repository on an interactive terminal, it prompts once (`[y/N]`) before loading project-local resources and saves an approved root to `$XDG_STATE_HOME/ox/trusted.toml`.
+- **Non-interactive fail-closed default**: Non-interactive commands (`ox run`, `ox acp`, `ox doctor`) and non-TTY sessions never prompt and treat untrusted workspaces as untrusted unless `--trust` is passed for that run or the root is already listed in `trusted.toml`.
+- **Revoking trust**: Remove the repository's path from `trusted_roots` in `$XDG_STATE_HOME/ox/trusted.toml`.
+
 ## Storage Location
 
 `TrustStore::load_default` reads and writes a TOML file at `$XDG_STATE_HOME/ox/trusted.toml`. Callers and tests can override the path with `TrustStore::load(path)`.

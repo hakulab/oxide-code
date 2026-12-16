@@ -14,9 +14,7 @@ Migrate a user's DeepSeek Harness (`DSH`) configuration, provider relays, skills
 
 - Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
 
-- Read the DSH migration guide before scanning or translating:
-
-  - `docs/guides/migrating/from-dsh.md`
+- Read the DSH migration guide before scanning or translating: `docs/guides/migrating/from-dsh.md`.
 
 ## Source Paths to Scan
 
