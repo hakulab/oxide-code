@@ -4,7 +4,7 @@ Follow devkit's [release guide] for the shared tag and publication rules. This p
 
 ## Workspace and Release Assets
 
-All workspace crates inherit `[workspace.package].version` from the root `Cargo.toml`. Each release archive (`oxide-code-<target>.tar.gz`) bundles `ox` and all official `plugins/ox-plugin-*` binaries (see [Official Plugins]) alongside `LICENSE` and `THIRD-PARTY-NOTICES`.
+All workspace crates inherit `[workspace.package].version` from the root `Cargo.toml`. Each release archive (`oxide-code-<target>.tar.gz`) bundles `ox` and all official `plugins/ox-plugin-*` binaries (see [Official Plugins]) alongside `LICENSE`, `THIRD-PARTY-NOTICES`, and the bundled `skills/` directory.
 
 The release workflow builds `x86_64-unknown-linux-gnu` and `aarch64-apple-darwin`, attaches a `.sha256` sidecar per archive, and signs each archive with a GitHub build provenance attestation.
 

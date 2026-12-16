@@ -15,6 +15,7 @@ on:
       - 'crates/*/Cargo.toml'
       - 'plugins/*/Cargo.toml'
       - 'rust-toolchain.toml'
+      - 'skills/**'
   workflow_dispatch:
     inputs:
       notes:

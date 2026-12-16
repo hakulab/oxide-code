@@ -32,7 +32,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/resume [id]`                           | Open fullscreen searchable session tree to browse, fold, preview sessions and epochs, resume, fork, rename, or delete, or switch directly to `id` |
 | `/rewind [--no-prefill]`                 | Open fullscreen transcript rewind mode to browse, rewind, or fork from a previous user turn (prefills composer unless `--no-prefill`)             |
 | `/side [topic \| list \| close]`         | Open or focus the concurrent read-only side-chat pane, fork a titled branch, reopen a child branch, or close the pane                             |
-| `/theme [name]`                          | Live-preview and switch built-in or `~/.config/ox/themes/*.toml` themes for the current session without modifying `config.toml`                   |
+| `/theme [name]`                          | Live-preview and switch built-in or `$XDG_CONFIG_HOME/ox/themes/*.toml` themes for the current session without modifying `config.toml`            |
 
 ### Plugin Commands
 

@@ -26,6 +26,21 @@ def resolve-render-path [repo_root: path]: nothing -> list<string> {
   }
 }
 
+def render-svg [
+  svg: path
+  png: path
+  font_dir: path
+  zoom: string
+]: nothing -> nothing {
+  (
+    ^resvg $svg $png
+      --skip-system-fonts
+      --use-fonts-dir $font_dir
+      --monospace-family "Maple Mono NF"
+      --zoom $zoom
+  )
+}
+
 def render-static-one [
   svg: path
   static_svg_dir: path
@@ -39,13 +54,7 @@ def render-static-one [
   mkdir ($png | path dirname)
   mkdir ($webp | path dirname)
 
-  (
-    ^resvg $svg $png
-      --skip-system-fonts
-      --use-fonts-dir $font_dir
-      --monospace-family "Maple Mono NF"
-      --zoom 2
-  )
+  render-svg $svg $png $font_dir "2"
 
   (
     ^cwebp $png
@@ -65,13 +74,7 @@ def render-animated-frame [
   let base = ($svg | path parse | get stem)
   let png = ($png_dir | path join $"($base).png")
 
-  (
-    ^resvg $svg $png
-      --skip-system-fonts
-      --use-fonts-dir $font_dir
-      --monospace-family "Maple Mono NF"
-      --zoom $zoom
-  )
+  render-svg $svg $png $font_dir $zoom
 }
 
 def render-animated-one [

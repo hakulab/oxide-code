@@ -47,7 +47,7 @@ Compiled binaries are written to `target/release/`.
 
 ## Minimal Configuration
 
-Create `$XDG_CONFIG_HOME/ox/config.toml` with a provider and a default model:
+Create `$XDG_CONFIG_HOME/ox/config.toml` (default: `~/.config/ox/config.toml`) with a provider and a default model:
 
 ```toml
 default_model = "gemini"
@@ -61,7 +61,7 @@ provider = "google"
 model = "gemini-4-hydrogen"
 ```
 
-For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table.
+For quick local testing without creating a key file, omit `api_key_file` and pass `--api-key <key>` on the command line, or set `auth_command` in the provider table. `ox` does not implicitly read provider API key environment variables (see [Credential Resolution Precedence]).
 
 See the [Configuration Reference] for all supported wires, credential sources, and provider options.
 
@@ -93,6 +93,7 @@ When no configuration file is found, `ox` requires `--model <id>` and defaults t
 [CLI Reference]: ../reference/core/cli.md
 [Commands]: ../reference/tui/commands.md
 [Configuration Reference]: ../reference/core/configuration.md
+[Credential Resolution Precedence]: ../reference/core/configuration.md#credential-resolution-precedence
 [GitHub Releases]: https://github.com/hakulab/oxide-code/releases
 [Keybindings]: ../reference/tui/keybindings.md
 [Nix]: nix.md

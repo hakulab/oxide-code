@@ -55,7 +55,7 @@ let
     ];
   };
 
-  workspacePlugins = pkgs.lib.filterAttrs (_: plugin: !(plugin.external or false)) plugins;
+  workspacePlugins = pkgs.lib.filterAttrs (_: plugin: !plugin.external) plugins;
 
   workspacePluginPackages = pkgs.lib.mapAttrs (
     pname: plugin:

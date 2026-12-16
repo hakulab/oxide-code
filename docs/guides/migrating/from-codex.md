@@ -11,11 +11,10 @@ This guide covers switching from [Codex CLI] to `oxide-code` (`ox`), focusing on
 
 ### Rewind, Branching & Steering
 
-`ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on SQLite and keeps mid-stream steering in normal history (see [Commands], [Sessions], with pre-edit snapshots planned[^snapshots]). This avoids:
+`ox` separates `/rewind`, `/fork`, `/side`, and `/btw` on SQLite and keeps mid-stream steering in normal history (see [Commands], [Sessions]). `/rewind` rewinds SQLite transcript history non-destructively today, while pre-edit workspace file rollback is planned[^snapshots]. This avoids:
 
 - [Un-rewindable][codex-60063] or [un-branchable][codex-38865] mid-turn `steer` messages, and [hidden steered messages in desktop replay / fork][codex-19975]
 - [Mid-run steering derailing the primary task][codex-11062]
-- Rewind [leaving workspace edits dirty][codex-11626] ([repeated reports][codex-27636])
 - [Accidental double-`Esc` rewinds][codex-26348] and [forced new forked threads][codex-42189]
 
 ### No Background Daemon or Self-Updater
@@ -80,12 +79,10 @@ Codex plugins are declarative bundles without a general out-of-process RPC proto
 [Codex CLI]: https://github.com/openai/codex
 [codex-7138]: https://github.com/openai/codex/issues/7138
 [codex-11062]: https://github.com/openai/codex/issues/11062
-[codex-11626]: https://github.com/openai/codex/issues/11626
 [codex-13386]: https://github.com/openai/codex/issues/13386
 [codex-14708]: https://github.com/openai/codex/issues/14708
 [codex-19975]: https://github.com/openai/codex/issues/19975
 [codex-26348]: https://github.com/openai/codex/issues/26348
-[codex-27636]: https://github.com/openai/codex/issues/27636
 [codex-36099]: https://github.com/openai/codex/issues/36099
 [codex-38865]: https://github.com/openai/codex/issues/38865
 [codex-42189]: https://github.com/openai/codex/issues/42189

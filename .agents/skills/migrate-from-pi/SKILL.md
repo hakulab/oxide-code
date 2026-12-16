@@ -15,9 +15,7 @@ Migrate a user's Pi (`~/.pi/agent/`) or Oh-My-Pi (`~/.omp/agent/`, `OMP`) setup 
 
 - Follow the shared workflow, canonical `ox` references, secret-safety rules, confirmation plan format, and idempotent session import procedure in [migration.md](../../references/migration.md).
 
-- Read the Pi / OMP migration guide before scanning or translating:
-
-  - `docs/guides/migrating/from-pi.md`
+- Read the Pi / OMP migration guide before scanning or translating: `docs/guides/migrating/from-pi.md`.
 
 ## Source Paths to Scan
 

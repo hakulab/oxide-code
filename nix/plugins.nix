@@ -11,7 +11,7 @@ let
   workspacePlugins = lib.mapAttrs' (
     dir: _:
     let
-      cargoToml = builtins.fromTOML (builtins.readFile ../plugins/${dir}/Cargo.toml);
+      cargoToml = builtins.fromTOML (builtins.readFile (lib.path.append ../plugins "${dir}/Cargo.toml"));
       inherit (cargoToml.package) name description;
     in
     lib.nameValuePair name {

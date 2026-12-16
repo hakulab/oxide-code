@@ -44,17 +44,17 @@ Model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS san
 
 Each OpenCode and OMO concept projects onto `ox`'s orthogonal primitives or out-of-process plugins (see [Architectural Principles]).
 
-| OpenCode                    | `oxide-code` (`ox`)                                                               | Notes                                                                                              |
-| --------------------------- | --------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models]) | Strictly read-only TOML with per-kind drop-in directories and planned catalog sync[^model-catalog] |
-| `AGENTS.md`                 | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])               | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                      |
-| Skills (`SKILL.md`)         | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])       | Deterministic `on-files` / `on-tools` matchers and `load_skill`                                    |
-| Custom commands             | `SKILL.md` with `user-invocable: true` ([Skills]) or plugin `command/invoke`      | Exposed as `/<name>` slash commands in the TUI                                                     |
-| Custom agents and Plan mode | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                         | Set `read_only = true` to restrict the tool registry to tools declaring `read_only: true`          |
-| Hooks                       | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                 | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                           |
-| MCP servers                 | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                 | Deferred tool schemas enabled by default (`defer_tools = true`)                                    |
-| Bun / Effect-TS plugins     | `[[plugins]]` over `ox-protocol` v1 ([Plugin Protocol], [Plugin UI])              | Out-of-process stdio NDJSON-RPC 2.0 in any language                                                |
-| `/undo` and sessions        | `/rewind`, `/fork`, `/side`, and `/btw` ([Commands], [Sessions])                  | Non-destructive SQLite history (file snapshots[^snapshots]) and side-chat workflows                |
+| OpenCode                    | `oxide-code` (`ox`)                                                                                     | Notes                                                                                                                                 |
+| --------------------------- | ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `opencode.json`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])                       | Strictly read-only TOML with per-kind drop-in directories and planned catalog sync[^model-catalog]                                    |
+| `AGENTS.md`                 | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                                     | Loaded from `package_roots`, `$XDG_CONFIG_HOME/ox/`, and trusted `<workdir>/`                                                         |
+| Skills (`SKILL.md`)         | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                             | Deterministic `on-files` / `on-tools` matchers and `load_skill`                                                                       |
+| Custom commands             | `SKILL.md` with `user-invocable: true` ([Skills]) or plugin `command/invoke`                            | Exposed as `/<name>` slash commands in the TUI                                                                                        |
+| Custom agents and Plan mode | `/mode plan` (`Shift+Tab`, [Permissions]) and `[profiles.<name>]` or `profiles/<name>.md` ([Subagents]) | Toggle read-only Plan mode per session, or set `read_only = true` on a profile to restrict tools to those declaring `read_only: true` |
+| Hooks                       | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                                       | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                                                              |
+| MCP servers                 | `.ox/mcp.toml` / `.ox/mcp.json` via [`ox-plugin-mcp`][MCP Plugin]                                       | Deferred tool schemas enabled by default (`defer_tools = true`)                                                                       |
+| Bun / Effect-TS plugins     | `[[plugins]]` over `ox-protocol` v1 ([Plugin Protocol], [Plugin UI])                                    | Out-of-process stdio NDJSON-RPC 2.0 in any language                                                                                   |
+| `/undo` and sessions        | `/rewind`, `/fork`, `/side`, and `/btw` ([Commands], [Sessions])                                        | Non-destructive SQLite history (file snapshots[^snapshots]) and side-chat workflows                                                   |
 
 ## Migrate with an Agent Skill
 
@@ -116,6 +116,7 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [opencode-48365]: https://github.com/anomalyco/opencode/issues/48365
 [opencode-66944]: https://github.com/anomalyco/opencode/issues/66944
 [Performance]: ../../reference/core/performance.md
+[Permissions]: ../../reference/core/permissions.md
 [Plugin Protocol]: ../../reference/plugins/protocol.md
 [Plugin UI]: ../../reference/plugins/ui.md
 [Project Trust]: ../../reference/core/trust.md

@@ -26,7 +26,7 @@ Minimal Rust core, radically customizable. Everything-as-a-plugin coding agent h
 - **Everything-as-a-Plugin**
 
   - Process-isolated stdio JSON-RPC 2.0 plugins in any language for tools, hooks, commands, compaction, prompt sections, hints, and attachment converters (see [Building Plugins]).
-  - Core filesystem and shell tools (`ox-plugin-tools`), MCP servers (`ox-plugin-mcp`), compaction (`ox-plugin-compaction`), and persistent memory (`ox-plugin-memory`) ship out of process, keeping `ox-core` minimal (see [Official Plugins]).
+  - Core filesystem and shell tools (`ox-plugin-tools`), MCP servers (`ox-plugin-mcp`), compaction (`ox-plugin-compaction`), and external persistent memory (`ox-plugin-memory` from [`hakulab/agent-memory`][agent-memory]) ship out of process, keeping `ox-core` minimal (see [Official Plugins]).
 
 - **Declarative, Reproducible Control**
 
@@ -73,6 +73,7 @@ Browse the online documentation at [ox.hakula.xyz], or read locally in the repos
 Copyright (c) 2026 [Hakula]. Licensed under the [MIT License][license].
 
 [ACP]: docs/reference/extensions/acp.md
+[agent-memory]: https://github.com/hakulab/agent-memory
 [agents]: AGENTS.md
 [Architecture]: docs/architecture/overview.md
 [Building Plugins]: docs/guides/building-plugins.md
