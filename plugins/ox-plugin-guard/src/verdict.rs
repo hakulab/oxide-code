@@ -7,7 +7,6 @@ use serde::de::DeserializeOwned;
 
 /// Three-way permission verdict returned by a `PermissionRequest` guard evaluator.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct PermissionVerdict {
     /// Permission decision (`allow`, `deny`, or `ask`).
     pub decision: PermissionDecision,

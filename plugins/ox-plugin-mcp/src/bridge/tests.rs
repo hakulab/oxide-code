@@ -920,6 +920,42 @@ fn parse_command_args_handles_named_quoted_and_positional_fallback() {
     );
 }
 
+#[test]
+fn parse_command_args_treats_undeclared_equals_as_positional_and_joins_trailing_tokens() {
+    let single_arg = vec![PluginCommandArg {
+        name: "task".to_owned(),
+        description: None,
+        required: true,
+    }];
+    assert_eq!(
+        parse_command_args("fix the bug", &single_arg),
+        BTreeMap::from([("task".to_owned(), "fix the bug".to_owned())])
+    );
+
+    let url_and_note = vec![
+        PluginCommandArg {
+            name: "url".to_owned(),
+            description: None,
+            required: true,
+        },
+        PluginCommandArg {
+            name: "note".to_owned(),
+            description: None,
+            required: false,
+        },
+    ];
+    assert_eq!(
+        parse_command_args(
+            "https://example.com?foo=bar check query params",
+            &url_and_note
+        ),
+        BTreeMap::from([
+            ("note".to_owned(), "check query params".to_owned()),
+            ("url".to_owned(), "https://example.com?foo=bar".to_owned()),
+        ])
+    );
+}
+
 #[tokio::test]
 async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails() {
     let server = MockServer::start().await;

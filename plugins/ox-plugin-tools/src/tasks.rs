@@ -24,7 +24,6 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bash::{
     DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, format_signal_summary,
-    truncate_utf8, truncate_utf8_tail,
 };
 use crate::display::clamped_text_block;
 use crate::{
@@ -1001,33 +1000,45 @@ fn format_bounded_task_content(
 
     let body_budget = max_bytes.saturating_sub(header.len() + truncation_footer.len());
     match (stdout_view.is_empty(), stderr_view.is_empty()) {
-        (false, false) => {
-            let content_budget = body_budget.saturating_sub(stdout_overhead + stderr_overhead);
+        (false, false) if body_budget >= stdout_overhead + stderr_overhead => {
+            let content_budget = body_budget - stdout_overhead - stderr_overhead;
             let stderr_cap =
                 (content_budget / 2).max(content_budget.saturating_sub(stdout_view.len()));
-            let stderr_part = truncate_utf8_tail(stderr_view, stderr_cap, stderr_truncated);
+            let stderr_part = slice_utf8_tail(stderr_view, stderr_cap);
             let stdout_cap = content_budget.saturating_sub(stderr_part.len());
-            let stdout_part = truncate_utf8(stdout_view, stdout_cap);
+            let stdout_part = slice_utf8_head(stdout_view, stdout_cap);
             _ = write!(
                 content,
                 "\n\nstdout:\n{stdout_part}\n\nstderr:\n{stderr_part}"
             );
         }
-        (false, true) => {
-            let stdout_cap = body_budget.saturating_sub(stdout_overhead);
-            let stdout_part = truncate_utf8(stdout_view, stdout_cap);
+        (false, true) if body_budget >= stdout_overhead => {
+            let stdout_part = slice_utf8_head(stdout_view, body_budget - stdout_overhead);
             _ = write!(content, "\n\nstdout:\n{stdout_part}");
         }
-        (true, false) => {
-            let stderr_cap = body_budget.saturating_sub(stderr_overhead);
-            let stderr_part = truncate_utf8_tail(stderr_view, stderr_cap, stderr_truncated);
+        (true, false) if body_budget >= stderr_overhead => {
+            let stderr_part = slice_utf8_tail(stderr_view, body_budget - stderr_overhead);
             _ = write!(content, "\n\nstderr:\n{stderr_part}");
         }
-        (true, true) => {}
+        _ => {}
     }
 
     content.push_str(truncation_footer);
     content
+}
+
+fn slice_utf8_head(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    &text[..text.floor_char_boundary(max_bytes)]
+}
+
+fn slice_utf8_tail(text: &str, max_bytes: usize) -> &str {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    &text[text.ceil_char_boundary(text.len().saturating_sub(max_bytes))..]
 }
 
 fn slice_tail_lines(text: &str, tail_lines: Option<usize>) -> (&str, bool) {
@@ -1249,7 +1260,10 @@ mod tests {
         };
 
         let out = format_task_output("bash-1", &snapshot, None);
+        assert!(out.content.len() <= MAX_OUTPUT_BYTES);
         assert!(out.content.contains("stderr:\nimportant error detail"));
+        assert!(!out.content.contains("... [output truncated]"));
+        assert!(!out.content.contains("... [stderr truncated]"));
         assert!(
             out.content
                 .ends_with("\n\n[output truncated. Full log at /tmp/ox-bg-test.log]")

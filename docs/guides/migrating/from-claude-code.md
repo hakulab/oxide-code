@@ -41,7 +41,7 @@ This guide covers switching from [Claude Code] to `oxide-code` (`ox`), including
 
 ### Clean XDG State & Predictable Permissions
 
-`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), enforcing declarative `[[hooks]]` and `guard.toml` rules via [`ox-plugin-guard`][Guard Plugin] (customizable auto-mode classifier planned[^auto-mode]). This avoids:
+`ox` separates read-only TOML config (`$XDG_CONFIG_HOME/ox/`) from trust state (`$XDG_STATE_HOME/ox/trusted.toml`) and SQLite sessions (`$XDG_DATA_HOME/ox/sessions.db`), enforcing declarative `[[hooks]]` and `guard.toml` rules (including the opt-in `[auto_classifier]` preset) via [`ox-plugin-guard`][Guard Plugin]. This avoids:
 
 - Mutable `~/.claude.json` [bloat][claude-code-5024], [parallel-write corruption][claude-code-29217], and [wiped `mcpServers`][claude-code-73590]
 - [Deleted symlinks][claude-code-88307] and [`EROFS` errors][claude-code-78162] on Nix / Home Manager, [hook bricking on invalid matchers][claude-code-75071], and [TUI flicker][claude-code-769]
@@ -87,8 +87,6 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 - **Process isolation and language freedom**: Ship extensions in any language without coupling to host internals. Host logs capture plugin stderr in `$XDG_STATE_HOME/ox/logs/ox.log` so diagnostics never corrupt the terminal, and a crashing plugin terminates only its own child process.
 - **Unified capability manifest**: Expose tools, slash commands, `hook/invoke` handlers, prompt sections, and ANSI SGR fullscreen views from a single executable over one JSON-RPC protocol (see [Building Plugins]).
 - **Declarative distribution**: Bundle plugins, skills, profiles, hooks, and `AGENTS.md` into a directory and include it in `package_roots` without a centralized marketplace manifest (see [Configuration]). An official Claude Code compatibility bridge plugin[^claude-bridge] is also planned for teams migrating existing hooks and plugins incrementally.
-
-[^auto-mode]: Planned auto-mode small-model permission classifier, tracked in [#999][Issue 999].
 
 [^claude-bridge]: Planned official Claude Code compatibility bridge plugin for hooks and plugins, tracked in [#1459][Issue 1459].
 
@@ -147,7 +145,6 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [Issue 133]: https://github.com/hakulab/oxide-code/issues/133
 [Issue 292]: https://github.com/hakulab/oxide-code/issues/292
 [Issue 309]: https://github.com/hakulab/oxide-code/issues/309
-[Issue 999]: https://github.com/hakulab/oxide-code/issues/999
 [Issue 1459]: https://github.com/hakulab/oxide-code/issues/1459
 [Issue 1494]: https://github.com/hakulab/oxide-code/issues/1494
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md

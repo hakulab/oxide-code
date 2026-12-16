@@ -10,7 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Unified `SessionMode` switching (`Auto`, `Plan`, `Manual`, and `YOLO`) arrives via `/mode` and `Shift+Tab`, paired with a safe `Manual` default when no permission classifier is active and an opt-in `[auto_classifier]` preset in `ox-plugin-guard`.
 - Interactive TUI workflows expand with runtime session-only `/model`, `/effort`, and live-preview `/theme` switchers, a right-hand `/diff` Git sidebar (`Ctrl+X Ctrl+D`), an in-TUI `/doctor` overlay, and single-plugin or single-MCP-server restart in `/plugin`.
-- `NoticeBar` moves above the composer with `ActivityIndicator` co-location and sequential toast playback, while `BackgroundTaskStrip` switches to a vertical one-task-per-row layout backed by `StatusLineInput.active_tasks`.
+- `NoticeBar` moves above the composer with `ActivityIndicator` co-location and sequential toast playback, `BackgroundTaskStrip` switches to a vertical one-task-per-row layout, and `StatusLineInput.active_subagents` is renamed to `active_tasks`.
 - `ox acp` now persists sessions in the shared SQLite `SessionStore` and implements `session/load` with history replay, interoperating directly with `ox chat` (`/resume`), `ox sessions`, and `ox run`.
 
 ### Breaking changes

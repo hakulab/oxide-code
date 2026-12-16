@@ -52,7 +52,7 @@ Check both user-global and project-local paths (in the user's target workspace, 
   - Keep `AGENTS.md` layers intact.
   - Translate `AGENTS.override.md` into `.ox/prompts/instructions.md` or `$XDG_CONFIG_HOME/ox/prompts/instructions.md` when override semantics are needed.
   - Map Codex custom prompts to `SKILL.md` with `user-invocable: true`.
-  - Map hooks to `[[hooks]]` with explicit `timeout_ms` and `on_error`.
+  - Map hooks to `[[hooks]]` with explicit `timeout_ms` and `on_error` (and configure `[auto_classifier]` in `guard.toml` for Auto-mode permission classification).
   - Map `[mcp_servers.*]` to `mcp.toml`.
 
 - **Sessions**:
@@ -66,6 +66,5 @@ Include unmapped Codex features with their tracking issues on `hakulab/oxide-cod
 
 - OS-level Seatbelt / Landlock sandboxing (`#133`)
 - Pre-edit file snapshots (`#292`)
-- Auto-mode permission classifier (`#999`)
 - Config migrator and compatibility plugins (`#1461`)
 - Remote MCP OAuth 2.1 (`#1494`)

@@ -150,8 +150,8 @@ Return values and error handling:
 
 ![Background task strip below the composer showing active and finished subagents](../../assets/tui/task-strip.webp)
 
-- **Agent chip strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name.
-- **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any chip to open its fullscreen live preview.
+- **Background task strip**: Active and recently finished background agents appear below the composer alongside their resolved model display name.
+- **Opening live preview**: Press `Down` from the last line of the composer to focus the strip, or click any row to open its fullscreen live preview.
 - **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
 
 [Configuration]: ../core/configuration.md#modelsname

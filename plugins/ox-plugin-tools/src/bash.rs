@@ -775,7 +775,7 @@ fn append_footer_line(body: &mut String, line: Option<&str>) {
     }
 }
 
-pub(crate) fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     if input.len() <= max_bytes {
         return input.to_owned();
     }
@@ -786,7 +786,7 @@ pub(crate) fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     truncated
 }
 
-pub(crate) fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) -> String {
+fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) -> String {
     if !already_truncated && input.len() <= max_bytes {
         return input.to_owned();
     }
