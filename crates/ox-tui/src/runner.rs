@@ -24,6 +24,7 @@ use ox_core::agent::{
     Agent, AgentEvent, AgentEventStream, CancellationToken, RunOptions, SteeringReceiver,
     SteeringSender,
 };
+use ox_core::client::ReasoningEffort;
 use ox_core::compaction::{
     CompactionError, CompactionOutcome, CompactionTrigger, estimate_text_tokens,
     estimate_tool_spec_tokens,
@@ -37,8 +38,8 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::ForkPoint;
 use ox_core::subagent::{
-    AgentSpawner, ForkedSession, SpawnContext, SpawnLifecycle, SpawnPersistence, SpawnRun,
-    SpawnSpec, TeamEvent,
+    AgentSpawner, ConfigModelResolver, ForkedSession, ResolvedModelTarget, SpawnContext,
+    SpawnLifecycle, SpawnPersistence, SpawnRun, SpawnSpec, TeamEvent,
 };
 use ratatui::Terminal;
 use ratatui::backend::{Backend, CrosstermBackend};
@@ -55,8 +56,8 @@ use self::actions::{
 };
 use self::actions::{
     apply_clipboard_paste_outcome, apply_plugin_command_outcome, apply_plugin_load_outcome,
-    handle_app_action, rewind_agent_session, spawn_plugin_load, start_mailbox_turn,
-    switch_agent_session,
+    handle_app_action, rewind_agent_session, set_agent_reasoning_effort, spawn_plugin_load,
+    start_mailbox_turn, switch_agent_model, switch_agent_session,
 };
 use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
@@ -160,6 +161,12 @@ pub trait PluginReloader: Send + Sync {
 type CompactResult = std::result::Result<(Vec<Message>, CompactionOutcome), CompactionError>;
 type CompactFuture<'a> = Pin<Box<dyn Future<Output = CompactResult> + 'a>>;
 
+pub(super) struct ModelSwitchOutcome {
+    pub(super) target: ResolvedModelTarget,
+    pub(super) active_model_key: Option<String>,
+    pub(super) requested_effort: Option<ReasoningEffort>,
+}
+
 /// Host callbacks decoupling the async TUI event loop from [`Agent`] and terminal hooks.
 trait RunnerHost<B: Backend> {
     fn start_turn(
@@ -207,6 +214,18 @@ trait RunnerHost<B: Backend> {
 
     fn on_compact(&mut self, focus: Option<String>, messages: Vec<Message>) -> CompactFuture<'_>;
 
+    fn switch_model(
+        &mut self,
+        _target: &str,
+        _current_effort: Option<ReasoningEffort>,
+    ) -> std::result::Result<ModelSwitchOutcome, String> {
+        Err("model switching is unavailable".to_owned())
+    }
+
+    fn set_reasoning_effort(&mut self, requested: ReasoningEffort) -> Option<ReasoningEffort> {
+        Some(requested)
+    }
+
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
         None
     }
@@ -228,6 +247,7 @@ trait RunnerHost<B: Backend> {
 
 struct AgentHost {
     agent: Agent,
+    model_resolver: Option<Arc<ConfigModelResolver>>,
     plugin_reloader: Option<Arc<dyn PluginReloader>>,
     cwd: PathBuf,
     mouse_capture: bool,
@@ -342,6 +362,23 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         })
     }
 
+    fn switch_model(
+        &mut self,
+        target: &str,
+        current_effort: Option<ReasoningEffort>,
+    ) -> std::result::Result<ModelSwitchOutcome, String> {
+        switch_agent_model(
+            &mut self.agent,
+            self.model_resolver.as_deref(),
+            target,
+            current_effort,
+        )
+    }
+
+    fn set_reasoning_effort(&mut self, requested: ReasoningEffort) -> Option<ReasoningEffort> {
+        set_agent_reasoning_effort(&mut self.agent, self.model_resolver.as_deref(), requested)
+    }
+
     fn plugin_reloader(&self) -> Option<Arc<dyn PluginReloader>> {
         self.plugin_reloader.clone()
     }
@@ -418,9 +455,11 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let keyboard_enhancement = guard.keyboard_enhancement();
     let mut events = EventStream::new();
     let mut signals = unix_signal_stream()?;
+    let model_resolver = app.model_resolver();
     let plugin_reloader = app.take_plugin_reloader();
     let host = AgentHost {
         agent,
+        model_resolver,
         plugin_reloader,
         cwd: prompt_wait_cwd(&app),
         mouse_capture,

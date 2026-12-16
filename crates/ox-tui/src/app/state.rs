@@ -105,6 +105,7 @@ impl ScrollState {
 #[derive(Debug)]
 pub(super) struct SessionMeta {
     pub(super) model: String,
+    pub(super) active_model_key: Option<String>,
     pub(super) model_display_name: Option<String>,
     pub(super) provider: Option<String>,
     pub(super) reasoning_effort: Option<ReasoningEffort>,
@@ -121,6 +122,7 @@ impl SessionMeta {
     pub(super) fn new(model: String) -> Self {
         Self {
             model,
+            active_model_key: None,
             model_display_name: None,
             provider: None,
             reasoning_effort: None,

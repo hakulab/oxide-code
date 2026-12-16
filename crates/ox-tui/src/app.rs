@@ -16,11 +16,11 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::mem;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use ox_core::agent::{SteeringMessage, SteeringSender};
-use ox_core::catalog::ModelPricing;
+use ox_core::catalog::{ModelCatalog, ModelPricing};
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::compaction::{estimate_message_tokens, estimate_text_tokens, extract_prior_summary};
 use ox_core::hooks::PermissionDecision;
@@ -33,7 +33,7 @@ use ox_core::plugin::{
 use ox_core::prompt::PromptTokenBreakdown;
 use ox_core::session::{SessionStore, SessionSummary, is_user_turn};
 use ox_core::skills::SkillRegistry;
-use ox_core::subagent::{TeamEvent, TeamHandle};
+use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget, TeamEvent, TeamHandle};
 use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
 use ox_protocol::plugin::PluginServiceState;
 use ratatui::text::Line;
@@ -82,6 +82,23 @@ pub(crate) const PLUGINS_LOADING_NOTICE_KEY: &str = "plugins.loading";
 const PLUGIN_UNAVAILABLE_NOTICE_KEY: &str = "plugin.unavailable";
 const PLUGIN_RESTARTING_NOTICE_PREFIX: &str = "plugin.restarting.";
 const PLUGIN_SERVICE_NOTICE_PREFIX: &str = "plugin.service.";
+pub(crate) const MODEL_SWITCH_NOTICE_KEY: &str = "session.model";
+pub(crate) const EFFORT_SWITCH_NOTICE_KEY: &str = "session.effort";
+pub(crate) const MODEL_NOTICE_TTL: Duration = Duration::from_secs(4);
+
+static BUILTIN_CATALOG: LazyLock<ModelCatalog> = LazyLock::new(ModelCatalog::builtin);
+
+pub(crate) fn builtin_catalog() -> &'static ModelCatalog {
+    &BUILTIN_CATALOG
+}
+
+struct DebugModelResolver(Arc<ConfigModelResolver>);
+
+impl fmt::Debug for DebugModelResolver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ConfigModelResolver")
+    }
+}
 
 struct DebugPluginReloader(Arc<dyn PluginReloader>);
 
@@ -130,6 +147,7 @@ pub struct App {
     restarting_plugins: Vec<PluginRestartStatus>,
     unavailable_plugins: BTreeSet<String>,
     unavailable_plugin_reasons: HashMap<String, String>,
+    model_resolver: Option<DebugModelResolver>,
     plugin_reloader: Option<DebugPluginReloader>,
     startup_plugin_load: bool,
     plugin_load_kind: Option<PluginLoadKind>,
@@ -181,6 +199,7 @@ impl App {
             restarting_plugins: Vec::new(),
             unavailable_plugins: BTreeSet::new(),
             unavailable_plugin_reasons: HashMap::new(),
+            model_resolver: None,
             plugin_reloader: None,
             startup_plugin_load: false,
             plugin_load_kind: None,
@@ -203,6 +222,20 @@ impl App {
     #[must_use]
     pub fn with_model_display_name(mut self, name: impl Into<String>) -> Self {
         self.session.model_display_name = Some(name.into());
+        self
+    }
+
+    /// Sets the configured `[models.<key>]` alias currently active in this session.
+    #[must_use]
+    pub fn with_active_model_key(mut self, key: impl Into<String>) -> Self {
+        self.session.active_model_key = Some(key.into());
+        self
+    }
+
+    /// Attaches a [`ConfigModelResolver`] for runtime `/model` and `/effort` switching.
+    #[must_use]
+    pub fn with_model_resolver(mut self, resolver: Arc<ConfigModelResolver>) -> Self {
+        self.model_resolver = Some(DebugModelResolver(resolver));
         self
     }
 
@@ -683,6 +716,50 @@ impl App {
     /// Returns the active reasoning effort level, if configured.
     pub const fn reasoning_effort(&self) -> Option<ReasoningEffort> {
         self.session.reasoning_effort
+    }
+
+    /// Returns the active configured `[models.<key>]` alias, if known.
+    #[must_use]
+    pub fn active_model_key(&self) -> Option<&str> {
+        self.session.active_model_key.as_deref()
+    }
+
+    /// Returns the attached [`ConfigModelResolver`], if any.
+    #[must_use]
+    pub fn model_resolver(&self) -> Option<Arc<ConfigModelResolver>> {
+        self.model_resolver.as_ref().map(|slot| Arc::clone(&slot.0))
+    }
+
+    /// Returns the active [`ModelCatalog`] from the attached resolver, falling back to the
+    /// built-in catalog.
+    #[must_use]
+    pub fn model_catalog(&self) -> &ModelCatalog {
+        self.model_resolver
+            .as_ref()
+            .map_or(&*BUILTIN_CATALOG, |slot| slot.0.catalog())
+    }
+
+    /// Updates in-memory session model metadata, context window, pricing, and reasoning effort
+    /// after a runtime model switch.
+    pub fn apply_model_switch(
+        &mut self,
+        target: &ResolvedModelTarget,
+        active_model_key: Option<String>,
+    ) {
+        self.session.model.clone_from(&target.model);
+        self.session.active_model_key = active_model_key;
+        self.session
+            .model_display_name
+            .clone_from(&target.display_name);
+        self.session.provider.clone_from(&target.provider);
+        self.session.reasoning_effort = target.reasoning_effort;
+        self.usage.context_window = target.context_window;
+        self.usage.model_pricing = target.pricing;
+    }
+
+    /// Updates the in-memory active reasoning effort level.
+    pub const fn set_reasoning_effort(&mut self, effort: Option<ReasoningEffort>) {
+        self.session.reasoning_effort = effort;
     }
 
     /// Returns the active session identifier, if any.

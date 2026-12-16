@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use ox_core::client::ReasoningEffort;
 use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
@@ -117,6 +118,10 @@ pub enum CommandEffect {
     Compact(Option<String>),
     /// Open the read-only context window token breakdown overlay (`/context`).
     OpenContext,
+    /// Switch active model directly (`Some(name)`) or open the model picker (`None`).
+    Model(Option<String>),
+    /// Set reasoning effort directly (`Some(level)`) or open the effort picker (`None`).
+    Effort(Option<ReasoningEffort>),
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
     /// Open the interactive code-block picker overlay for the given extracted snippets.

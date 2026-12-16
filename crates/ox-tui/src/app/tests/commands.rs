@@ -551,3 +551,230 @@ async fn enter_in_slash_popup_prefers_exact_builtin_alias_and_exact_plugin_suffi
     assert!(app.active_trigger().is_some());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
 }
+
+fn test_model_resolver() -> Arc<ox_core::subagent::ConfigModelResolver> {
+    use std::collections::BTreeMap;
+
+    use ox_core::catalog::ModelCatalog;
+    use ox_core::client::Wire;
+    use ox_core::config::{ModelConfig, ProviderConfig, ProviderWire};
+    use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+    use ox_core::test_support::{ScriptedWire, TEST_MODEL_ALT};
+
+    let catalog = ModelCatalog::from_toml(indoc::indoc! {r#"
+        [[models]]
+        id = "test-model"
+        name = "Test Model"
+        provider_wire = "openai"
+        context_window = 128000
+        max_output_tokens = 16384
+        supports_reasoning = true
+        supported_efforts = ["low", "medium", "high"]
+
+        [[models]]
+        id = "test-model-alt"
+        name = "Test Model Alt"
+        provider_wire = "anthropic"
+        context_window = 200000
+        max_output_tokens = 32768
+        supports_reasoning = false
+    "#})
+    .expect("parse test catalog");
+
+    let mut providers = BTreeMap::new();
+    providers.insert(
+        "openai".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+    providers.insert(
+        "anthropic".to_owned(),
+        ProviderConfig {
+            wire: ProviderWire::Anthropic,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("test-key".to_owned()),
+            api_key_file: None,
+            auth_command: None,
+            extra_headers: BTreeMap::new(),
+            extra_ca_certs: Vec::new(),
+            no_proxy: false,
+            timeout_ms: None,
+            max_retries: None,
+            retry_base_delay_ms: None,
+        },
+    );
+
+    let mut models = BTreeMap::new();
+    models.insert(
+        "fast".to_owned(),
+        ModelConfig {
+            provider: "openai".to_owned(),
+            model: TEST_MODEL.to_owned(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+    );
+    models.insert(
+        "plain".to_owned(),
+        ModelConfig {
+            provider: "anthropic".to_owned(),
+            model: TEST_MODEL_ALT.to_owned(),
+            max_output_tokens: None,
+            reasoning_effort: None,
+        },
+    );
+
+    let parent_wire: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+    let default_target = ResolvedModelTarget {
+        wire: Arc::clone(&parent_wire),
+        model: TEST_MODEL.to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: Some("Test Model".to_owned()),
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+    };
+
+    Arc::new(ConfigModelResolver::new(
+        parent_wire,
+        Some("openai".to_owned()),
+        default_target,
+        providers,
+        models,
+        BTreeMap::new(),
+        catalog,
+    ))
+}
+
+#[test]
+fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
+    use crate::test_support::alt;
+
+    let mut app = test_app()
+        .with_model_resolver(test_model_resolver())
+        .with_active_model_key("fast");
+
+    app.set_input("/model plain".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SwitchModel("plain".into()))
+    );
+    assert!(app.overlay().is_none());
+
+    assert_eq!(app.handle_key(alt(KeyCode::Char('m'))), None);
+    match app.overlay() {
+        Some(Overlay::Select { title, list }) => {
+            assert_eq!(title, "Switch model");
+            assert_eq!(list.items.len(), 2);
+            assert_eq!(list.selected, 0);
+            assert!(list.items[0].contains("fast"));
+            assert!(list.items[0].contains("(active)"));
+            assert!(list.items[1].contains("plain"));
+        }
+        other => panic!("expected Overlay::Select for model picker, got {other:?}"),
+    }
+
+    type_text(&mut app, "plain");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SwitchModel("plain".into()))
+    );
+    assert!(app.overlay().is_none());
+
+    let mut bare_app = test_app();
+    bare_app.set_input("/model".into());
+    assert_eq!(bare_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(bare_app.overlay().is_none());
+    let bare_notice = bare_app
+        .notices()
+        .primary()
+        .expect("missing resolver should surface NoticeBar warning");
+    assert_eq!(bare_notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert_eq!(
+        bare_notice.message,
+        "Model switching is unavailable in this session"
+    );
+}
+
+#[test]
+fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning() {
+    use ox_core::client::ReasoningEffort;
+    use ox_core::test_support::TEST_MODEL_ALT;
+
+    use crate::app::App;
+    use crate::test_support::alt;
+
+    let resolver = test_model_resolver();
+    let mut app = test_app()
+        .with_model_resolver(Arc::clone(&resolver))
+        .with_reasoning_effort(ReasoningEffort::Low);
+
+    app.set_input("/effort high".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetReasoningEffort(ReasoningEffort::High))
+    );
+
+    app.set_input("/effort".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    match app.overlay() {
+        Some(Overlay::Select { title, list }) => {
+            assert_eq!(title, "Reasoning effort");
+            assert_eq!(list.items, vec!["low (active)", "medium", "high"]);
+            assert_eq!(list.selected, 0);
+        }
+        other => panic!("expected Overlay::Select for effort picker, got {other:?}"),
+    }
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetReasoningEffort(ReasoningEffort::Medium))
+    );
+
+    app.set_reasoning_effort(Some(ReasoningEffort::Low));
+    assert_eq!(
+        app.handle_key(alt(KeyCode::Char('t'))),
+        Some(AppAction::SetReasoningEffort(ReasoningEffort::Medium))
+    );
+    app.set_reasoning_effort(Some(ReasoningEffort::Medium));
+    assert_eq!(
+        app.handle_key(alt(KeyCode::Char('t'))),
+        Some(AppAction::SetReasoningEffort(ReasoningEffort::High))
+    );
+    app.set_reasoning_effort(Some(ReasoningEffort::High));
+    assert_eq!(
+        app.handle_key(alt(KeyCode::Char('t'))),
+        Some(AppAction::SetReasoningEffort(ReasoningEffort::Low))
+    );
+
+    let mut plain_app = App::new(TEST_MODEL_ALT).with_model_resolver(resolver);
+    plain_app.set_input("/effort".into());
+    assert_eq!(plain_app.handle_key(key(KeyCode::Enter)), None);
+    assert!(plain_app.overlay().is_none());
+    let notice = plain_app
+        .notices()
+        .primary()
+        .expect("non-reasoning /effort should surface NoticeBar warning");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert!(notice.message.contains("does not support reasoning effort"));
+
+    assert_eq!(plain_app.handle_key(alt(KeyCode::Char('t'))), None);
+    let notice = plain_app
+        .notices()
+        .primary()
+        .expect("non-reasoning Alt+T should surface NoticeBar warning");
+    assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
+    assert!(notice.message.contains("does not support reasoning effort"));
+}

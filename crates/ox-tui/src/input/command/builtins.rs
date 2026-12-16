@@ -1,6 +1,9 @@
 //! Built-in slash command registrations and handlers.
 
 use std::path::PathBuf;
+use std::str::FromStr as _;
+
+use ox_core::client::ReasoningEffort;
 
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PluginCmd,
@@ -14,6 +17,11 @@ use crate::transcript::{
 
 /// Registers all built-in slash commands and default aliases on `registry`.
 pub(super) fn register_builtins(registry: &mut CommandRegistry) {
+    register_transcript_builtins(registry);
+    register_session_builtins(registry);
+}
+
+fn register_transcript_builtins(registry: &mut CommandRegistry) {
     register_spec(
         registry,
         "btw",
@@ -53,6 +61,23 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
         Some("[path]"),
         handle_export_command,
     );
+    register_spec(
+        registry,
+        "help",
+        "Show available slash commands and keybindings",
+        None,
+        |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
+    );
+}
+
+fn register_session_builtins(registry: &mut CommandRegistry) {
+    register_spec(
+        registry,
+        "effort",
+        "Select or set reasoning effort level",
+        Some("[level]"),
+        handle_effort_command,
+    );
     registry.register(
         "fork",
         "Fork the active session (optionally up to a user turn index)",
@@ -60,10 +85,10 @@ pub(super) fn register_builtins(registry: &mut CommandRegistry) {
     );
     register_spec(
         registry,
-        "help",
-        "Show available slash commands and keybindings",
-        None,
-        |_, ctx| CommandEffect::MarkdownMessage(ctx.registry.format_help_markdown(ctx.keymap)),
+        "model",
+        "Switch active model (or open model picker)",
+        Some("[name]"),
+        handle_model_command,
     );
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
@@ -192,6 +217,16 @@ fn resolve_copy_code_block(entries: &[TranscriptEntry], index: Option<usize>) ->
     CommandEffect::OpenCodeBlockPicker(blocks)
 }
 
+fn handle_effort_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    if args.is_empty() {
+        return CommandEffect::Effort(None);
+    }
+    match ReasoningEffort::from_str(args) {
+        Ok(level) => CommandEffect::Effort(Some(level)),
+        Err(err) => CommandEffect::SystemMessage(err),
+    }
+}
+
 fn handle_export_command(args: &str, ctx: &CommandContext<'_>) -> CommandEffect {
     let meta = ExportMetadata {
         model: ctx.model,
@@ -226,6 +261,11 @@ fn handle_fork_command(args: &str) -> CommandEffect {
     } else {
         CommandEffect::SystemMessage(format!("invalid turn index for /fork: {args}"))
     }
+}
+
+fn handle_model_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let target = (!args.is_empty()).then(|| args.to_owned());
+    CommandEffect::Model(target)
 }
 
 fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {

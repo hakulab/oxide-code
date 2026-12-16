@@ -242,6 +242,24 @@ impl CatalogModel {
             .or_else(|| self.supported_efforts.iter().copied().min())
     }
 
+    /// Returns the reasoning effort levels supported by this model in ascending order.
+    ///
+    /// Returns an empty list when `supports_reasoning` is `false`, and all [`ReasoningEffort::ALL`]
+    /// levels when `supports_reasoning` is `true` and `supported_efforts` is unconstrained.
+    #[must_use]
+    pub fn effective_supported_efforts(&self) -> Vec<ReasoningEffort> {
+        if !self.supports_reasoning {
+            return Vec::new();
+        }
+        if self.supported_efforts.is_empty() {
+            return ReasoningEffort::ALL.to_vec();
+        }
+        let mut levels = self.supported_efforts.clone();
+        levels.sort_unstable();
+        levels.dedup();
+        levels
+    }
+
     /// Estimates the cost in micro-dollars for `usage` using [`Self::pricing`], returning `None`
     /// when pricing is unset or invalid.
     #[must_use]
@@ -325,6 +343,17 @@ impl ModelCatalog {
         match self.get(model_id) {
             Some(model) => model.clamp_reasoning_effort(requested),
             None => Some(requested),
+        }
+    }
+
+    /// Returns the supported [`ReasoningEffort`] levels for `model_id` in ascending order.
+    ///
+    /// Unknown models return all [`ReasoningEffort::ALL`] levels.
+    #[must_use]
+    pub fn supported_efforts(&self, model_id: &str) -> Vec<ReasoningEffort> {
+        match self.get(model_id) {
+            Some(model) => model.effective_supported_efforts(),
+            None => ReasoningEffort::ALL.to_vec(),
         }
     }
 
@@ -648,6 +677,55 @@ mod tests {
         assert_eq!(
             catalog.clamp_reasoning_effort("unknown-model", Some(ReasoningEffort::Xhigh)),
             Some(ReasoningEffort::Xhigh)
+        );
+    }
+
+    #[test]
+    fn supported_efforts_handles_non_reasoning_unconstrained_bounded_and_unknown() {
+        let catalog = ModelCatalog::from_toml(indoc! {r#"
+            [[models]]
+            id = "plain-model"
+            provider_wire = "openai"
+            context_window = 32768
+            max_output_tokens = 4096
+            supports_reasoning = false
+
+            [[models]]
+            id = "open-reasoning"
+            provider_wire = "openai"
+            context_window = 128000
+            max_output_tokens = 16384
+            supports_reasoning = true
+
+            [[models]]
+            id = "bounded-reasoning"
+            provider_wire = "anthropic"
+            context_window = 200000
+            max_output_tokens = 32768
+            supports_reasoning = true
+            supported_efforts = ["high", "low", "high", "medium"]
+        "#})
+        .unwrap();
+
+        assert_eq!(
+            catalog.supported_efforts("plain-model"),
+            Vec::<ReasoningEffort>::new()
+        );
+        assert_eq!(
+            catalog.supported_efforts("open-reasoning"),
+            ReasoningEffort::ALL
+        );
+        assert_eq!(
+            catalog.supported_efforts("bounded-reasoning"),
+            vec![
+                ReasoningEffort::Low,
+                ReasoningEffort::Medium,
+                ReasoningEffort::High,
+            ]
+        );
+        assert_eq!(
+            catalog.supported_efforts("unknown-model"),
+            ReasoningEffort::ALL
         );
     }
 

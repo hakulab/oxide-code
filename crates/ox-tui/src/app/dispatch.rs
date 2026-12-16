@@ -9,8 +9,8 @@ use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;
 
 use super::{
-    App, AppAction, FocusTarget, FullscreenMode, NormalFocus, OverlayKind, PendingChord,
-    QuitConfirmKey,
+    App, AppAction, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode, MODEL_NOTICE_TTL,
+    MODEL_SWITCH_NOTICE_KEY, NormalFocus, OverlayKind, PendingChord, QuitConfirmKey,
 };
 use crate::clipboard::is_remote_session;
 use crate::input::command::{CommandContext, CommandEffect, PluginCmd, SideChatCmd};
@@ -25,6 +25,7 @@ use crate::input::trigger::{
     TriggerContext, TriggerRouter, collect_workspace_files, current_token_range,
     expand_inline_skills,
 };
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::markdown::CodeBlockSnippet;
 use crate::render::wrapping::truncate_to_width;
 
@@ -404,6 +405,15 @@ impl App {
                         session_id: Some(session_id),
                     })
             }
+            (OverlayKind::ModelPicker { model_keys }, OverlayOutcome::Selected { index, .. }) => {
+                model_keys.get(*index).cloned().map(AppAction::SwitchModel)
+            }
+            (OverlayKind::EffortPicker { levels }, OverlayOutcome::Selected { index, .. }) => {
+                levels
+                    .get(*index)
+                    .copied()
+                    .map(AppAction::SetReasoningEffort)
+            }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
                 self.resolve_active_permission(allowed);
@@ -647,6 +657,11 @@ impl App {
                 None
             }
             CommandId::ToggleSideChat => self.toggle_side_chat(),
+            CommandId::SelectModel => {
+                self.open_model_picker();
+                None
+            }
+            CommandId::CycleEffort => self.cycle_reasoning_effort(),
             other => {
                 self.execute_input_command(other);
                 None
@@ -924,6 +939,20 @@ impl App {
                 None
             }
 
+            CommandEffect::Model(None) => {
+                self.open_model_picker();
+                None
+            }
+
+            CommandEffect::Model(Some(target)) => Some(AppAction::SwitchModel(target)),
+
+            CommandEffect::Effort(None) => {
+                self.open_effort_picker();
+                None
+            }
+
+            CommandEffect::Effort(Some(level)) => Some(AppAction::SetReasoningEffort(level)),
+
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
             CommandEffect::OpenCodeBlockPicker(blocks) => {
@@ -976,6 +1005,119 @@ impl App {
             &self.session_context_snapshot(),
         );
         self.open_overlay(Overlay::info("Context Breakdown", body, false));
+    }
+
+    fn open_model_picker(&mut self) {
+        let Some(resolver) = self.model_resolver() else {
+            self.notices.upsert(
+                Notice::new(
+                    MODEL_SWITCH_NOTICE_KEY,
+                    NoticeSeverity::Warn,
+                    "Model switching is unavailable in this session",
+                )
+                .queued_for(MODEL_NOTICE_TTL),
+            );
+            return;
+        };
+
+        let models = resolver.models();
+        if models.is_empty() {
+            self.notices.upsert(
+                Notice::new(
+                    MODEL_SWITCH_NOTICE_KEY,
+                    NoticeSeverity::Warn,
+                    "No configured models in config.toml (use /model <name>)",
+                )
+                .queued_for(MODEL_NOTICE_TTL),
+            );
+            return;
+        }
+
+        let active_key = self.session.active_model_key.as_deref();
+        let active_wire_model = self.session.model.as_str();
+        let mut items = Vec::with_capacity(models.len());
+        let mut model_keys = Vec::with_capacity(models.len());
+        let mut selected = 0;
+
+        for (idx, (key, cfg)) in models.iter().enumerate() {
+            let is_active = match active_key {
+                Some(active) => active == key,
+                None => cfg.model == active_wire_model,
+            };
+            if is_active {
+                selected = idx;
+            }
+            let suffix = if is_active { " (active)" } else { "" };
+            let provider = &cfg.provider;
+            let model = &cfg.model;
+            let label = if key == model {
+                format!("{key} ({provider}){suffix}")
+            } else {
+                format!("{key} - {model} ({provider}){suffix}")
+            };
+            items.push(label);
+            model_keys.push(key.clone());
+        }
+
+        self.open_overlay_with_kind(
+            Overlay::select_with_selected("Switch model", items, selected),
+            OverlayKind::ModelPicker { model_keys },
+        );
+    }
+
+    fn open_effort_picker(&mut self) {
+        let Some(levels) = self.supported_efforts_or_warn() else {
+            return;
+        };
+
+        let current = self.session.reasoning_effort;
+        let selected = current
+            .and_then(|effort| levels.iter().position(|&item| item == effort))
+            .unwrap_or(0);
+        let items: Vec<String> = levels
+            .iter()
+            .map(|&level| {
+                if current == Some(level) {
+                    format!("{level} (active)")
+                } else {
+                    level.to_string()
+                }
+            })
+            .collect();
+
+        self.open_overlay_with_kind(
+            Overlay::select_with_selected("Reasoning effort", items, selected),
+            OverlayKind::EffortPicker { levels },
+        );
+    }
+
+    fn cycle_reasoning_effort(&mut self) -> Option<AppAction> {
+        let levels = self.supported_efforts_or_warn()?;
+        let next = match self.session.reasoning_effort {
+            Some(current) => match levels.iter().position(|&level| level == current) {
+                Some(idx) => levels[(idx + 1) % levels.len()],
+                None => levels[0],
+            },
+            None => levels[0],
+        };
+        Some(AppAction::SetReasoningEffort(next))
+    }
+
+    fn supported_efforts_or_warn(&mut self) -> Option<Vec<ox_core::client::ReasoningEffort>> {
+        let levels = self.model_catalog().supported_efforts(&self.session.model);
+        if levels.is_empty() {
+            let model = self.model_display_name().to_owned();
+            self.notices.upsert(
+                Notice::new(
+                    EFFORT_SWITCH_NOTICE_KEY,
+                    NoticeSeverity::Warn,
+                    format!("Model {model} does not support reasoning effort"),
+                )
+                .queued_for(MODEL_NOTICE_TTL),
+            );
+            return None;
+        }
+        Some(levels)
     }
 
     fn clear_transcript(&mut self) {

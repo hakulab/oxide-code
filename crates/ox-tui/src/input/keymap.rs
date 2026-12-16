@@ -402,6 +402,10 @@ pub enum CommandId {
     ToggleExpand,
     /// Toggle or switch focus to the concurrent side-chat pane.
     ToggleSideChat,
+    /// Open the interactive model selector overlay.
+    SelectModel,
+    /// Cycle through the active model's supported reasoning effort levels.
+    CycleEffort,
     /// Dismiss an active overlay.
     DismissOverlay,
     /// Suspend the TUI to the background (`SIGTSTP`).
@@ -451,6 +455,8 @@ impl CommandId {
         Self::ClearScreen,
         Self::ToggleExpand,
         Self::ToggleSideChat,
+        Self::SelectModel,
+        Self::CycleEffort,
         Self::DismissOverlay,
         Self::Suspend,
         Self::Interrupt,
@@ -496,6 +502,8 @@ impl CommandId {
             Self::ClearScreen => "clear-screen",
             Self::ToggleExpand => "toggle-expand",
             Self::ToggleSideChat => "toggle-side-chat",
+            Self::SelectModel => "select-model",
+            Self::CycleEffort => "cycle-effort",
             Self::DismissOverlay => "dismiss-overlay",
             Self::Suspend => "suspend",
             Self::Interrupt => "interrupt",
@@ -548,6 +556,8 @@ impl CommandId {
             Self::ClearScreen => "Clear screen (keep recent turns)",
             Self::ToggleExpand => "Toggle expanded thinking and tool output",
             Self::ToggleSideChat => "Toggle or switch focus to the side-chat pane",
+            Self::SelectModel => "Switch active model",
+            Self::CycleEffort => "Cycle reasoning effort level",
             Self::DismissOverlay => "Dismiss overlay",
             Self::Suspend => "Suspend TUI to background",
             Self::Interrupt => {
@@ -615,6 +625,8 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::ClearScreen, &["ctrl+l"]),
     (CommandId::ToggleExpand, &["ctrl+o"]),
     (CommandId::ToggleSideChat, &["alt+s"]),
+    (CommandId::SelectModel, &["alt+m"]),
+    (CommandId::CycleEffort, &["alt+t"]),
     (CommandId::DismissOverlay, &["esc"]),
     (CommandId::Suspend, &["ctrl+z"]),
     (CommandId::Interrupt, &["ctrl+c"]),
