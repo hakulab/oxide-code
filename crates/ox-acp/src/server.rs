@@ -450,7 +450,6 @@ where
                     .await?;
                 Ok(self.output_closed)
             }
-
             PromptOutcome::Done(done) => {
                 self.finish_prompt_turn(id, &session_id, pre_turn_len, user_message, done)
                     .await
@@ -531,9 +530,7 @@ where
     async fn finish_loop_control(&mut self, control: LoopControl) -> Result<bool> {
         match control {
             LoopControl::Continue => Ok(self.output_closed),
-
             LoopControl::Eof | LoopControl::OutputClosed => Ok(true),
-
             LoopControl::Shutdown(shutdown_id) => {
                 if let Some(sid) = shutdown_id {
                     _ = self.write_result(sid, json!({})).await?;
@@ -597,7 +594,6 @@ where
                 }
                 return;
             }
-
             Some(Err(err)) => {
                 tracing::warn!(
                     session_id = %session_id,
@@ -605,7 +601,6 @@ where
                     "failed to reload ACP session messages after compaction"
                 );
             }
-
             None => {}
         }
         if let Some(session) = self.sessions.get_mut(session_id) {
@@ -1118,7 +1113,6 @@ where
     ) -> Result<InFlightAction> {
         let value: Value = match serde_json::from_str(line) {
             Ok(value) => value,
-
             Err(err) => {
                 let err_resp = RpcResponse::err(
                     Value::Null,
@@ -1148,7 +1142,6 @@ where
                         tracing::debug!(id = %resp.id, "ignoring unmatched JSON-RPC response");
                     }
                 }
-
                 Err(err) => {
                     tracing::debug!(error = %err, "ignoring malformed JSON-RPC response frame");
                 }
@@ -1929,7 +1922,9 @@ mod tests {
             "s-ephemeral",
             vec![Message::user("earlier")],
         );
+
         ephemeral.reload_session_messages("s-ephemeral", Message::user("prompt after compaction"));
+
         let session = ephemeral.sessions.get("s-ephemeral").expect("session");
         assert_eq!(
             session.messages,
@@ -1965,7 +1960,9 @@ mod tests {
         }
         let mut backed = test_server(Some(store), false);
         insert_test_session(&mut backed, dir.path(), "s-corrupt", Vec::new());
+
         backed.reload_session_messages("s-corrupt", Message::user("preserved on error"));
+
         let corrupt = backed.sessions.get("s-corrupt").expect("session");
         assert_eq!(corrupt.messages, vec![Message::user("preserved on error")]);
     }
@@ -2091,6 +2088,7 @@ mod tests {
     async fn handle_in_flight_line_rejects_malformed_request_missing_method() {
         let mut server = test_server(None, false);
         let mut pending = HashMap::new();
+
         let action = server
             .handle_in_flight_line(
                 r#"{"jsonrpc":"2.0","id":42}"#,
@@ -2100,8 +2098,8 @@ mod tests {
             )
             .await
             .expect("handle in-flight line");
-        assert!(matches!(action, InFlightAction::Continue));
 
+        assert!(matches!(action, InFlightAction::Continue));
         let lines = parse_output_lines(&server.writer);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["id"], json!(42));
@@ -2157,8 +2155,10 @@ mod tests {
             (Some(""), "file:///attachment"),
             (Some("///"), "file:///attachment"),
         ];
+
         for (filename, expected_uri) in cases {
             let mut server = test_server(None, false);
+
             let status = server
                 .write_user_attachment_chunk(
                     "s-1",
