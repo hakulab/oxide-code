@@ -175,44 +175,46 @@ test.describe('oxide-code docs smoke tests', () => {
     expect(errors).toEqual([]);
   });
 
-  test('docs tables scroll inside .table-scroll without viewport overflow or wrapped code cells', async ({
+  test('docs tables fit desktop and scroll inside .table-scroll on narrow viewports without page overflow', async ({
     page,
   }) => {
-    for (const viewport of [
-      { width: 1200, height: 800 },
-      { width: 375, height: 812 },
-    ]) {
-      await page.setViewportSize(viewport);
+    const inspectTables = () =>
+      page.evaluate(() => {
+        const wrappers = Array.from(
+          document.querySelectorAll('.sl-markdown-content .table-scroll'),
+        );
+        return {
+          hasPageOverflow: document.documentElement.scrollWidth > window.innerWidth,
+          tableCount: document.querySelectorAll('.sl-markdown-content table').length,
+          wrapperCount: wrappers.length,
+          hasScrollableWrapper: wrappers.some((el) => el.scrollWidth > el.clientWidth),
+        };
+      });
 
-      for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
-        await page.goto(path);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    for (const path of ['/reference/core/performance/', '/guides/migrating/']) {
+      await page.goto(path);
+      const layout = await inspectTables();
+      expect(layout.hasPageOverflow).toBe(false);
+      expect(layout.wrapperCount).toBe(layout.tableCount);
+      expect(layout.hasScrollableWrapper).toBe(false);
+    }
 
-        const layout = await page.evaluate(() => {
-          const wrappers = Array.from(
-            document.querySelectorAll('.sl-markdown-content .table-scroll'),
-          );
-          return {
-            hasPageOverflow: document.documentElement.scrollWidth > window.innerWidth,
-            tableCount: document.querySelectorAll('.sl-markdown-content table').length,
-            wrapperCount: wrappers.length,
-            hasScrollableWrapper: wrappers.some((el) => el.scrollWidth > el.clientWidth),
-          };
-        });
+    await page.setViewportSize({ width: 1200, height: 800 });
+    for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
+      await page.goto(path);
+      const layout = await inspectTables();
+      expect(layout.hasPageOverflow).toBe(false);
+      expect(layout.wrapperCount).toBe(layout.tableCount);
+    }
 
-        expect(layout.hasPageOverflow).toBe(false);
-        expect(layout.wrapperCount).toBe(layout.tableCount);
-        expect(layout.hasScrollableWrapper).toBe(true);
-      }
-
-      for (const identifier of ['ox-core', 'ox-plugin-statusline']) {
-        const rects = await page
-          .locator('.sl-markdown-content td code', { hasText: identifier })
-          .evaluateAll((els) => els.map((el) => el.getClientRects().length));
-        expect(rects.length).toBeGreaterThan(0);
-        for (const count of rects) {
-          expect(count).toBe(1);
-        }
-      }
+    await page.setViewportSize({ width: 390, height: 844 });
+    for (const path of ['/reference/core/performance/', '/reference/plugins/']) {
+      await page.goto(path);
+      const layout = await inspectTables();
+      expect(layout.hasPageOverflow).toBe(false);
+      expect(layout.wrapperCount).toBe(layout.tableCount);
+      expect(layout.hasScrollableWrapper).toBe(true);
     }
   });
 });

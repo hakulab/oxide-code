@@ -9,13 +9,14 @@ sidebar:
 
 ## At a Glance
 
-| Dimension              | `oxide-code` (`ox`)                                                                 | [Claude Code]                                            | [Codex CLI]                              | [Pi] / [OMP]                      | [OpenCode]                                   | [DSH]                                   |
-| ---------------------- | ----------------------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------- | --------------------------------- | -------------------------------------------- | --------------------------------------- |
-| Runtime                | Native Rust                                                                         | Bundled Bun (closed-source)                              | Native monolith + background daemon      | Bun / TypeScript                  | Bun / TypeScript                             | Electron / V8 (4 GB heap ceiling)       |
-| ACP & Headless         | Native `ox acp` + `ox run`                                                          | Headless `-p`, no native ACP                             | `codex exec` with `--output-schema`      | Headless CLI                      | Server + Web UI + CLI                        | Desktop GUI, no official TUI            |
-| Config Hygiene         | Read-only layered TOML, XDG-clean, follows symlinks                                 | Mutable `~/.claude.json` + `settings.json`, `EROFS`      | Mutates `config.toml` with trust state   | Mutable JS / JSON config          | JSON config + `node_modules` in `~/.config`  | Mutable YAML / GUI write-back           |
-| Extension Boundary     | Out-of-process `ox-protocol` v1 stdio NDJSON-RPC 2.0                                | Hooks + in-process JS mods + MCP                         | Declarative plugin bundles + hooks + MCP | In-process TS / `jiti` extensions | In-process Bun / Effect-TS plugins           | In-process Cordis plugins               |
-| Skill / Prompt Control | Layered `AGENTS.md`, deterministic `on-files` / `on-tools` `SKILL.md`, deferred MCP | `CLAUDE.md`, heuristic skill triggers, eager MCP schemas | `AGENTS.md`, skills, 32 KiB truncation   | Lean Pi prompt vs ~40K OMP prompt | `AGENTS.md`, heavy [OMO] orchestration layer | 1-level skill scan, 110 KB catalog copy |
+| Harness             | Runtime                       | Surfaces                 | Config                               | Extensions                         | Prompts & Skills                                         |
+| ------------------- | ----------------------------- | ------------------------ | ------------------------------------ | ---------------------------------- | -------------------------------------------------------- |
+| `oxide-code` (`ox`) | Native Rust                   | TUI, `ox run`, `ox acp`  | Read-only TOML, XDG, symlinks        | Out-of-process stdio JSON-RPC 2.0  | Layered `AGENTS.md`, matcher `SKILL.md`, deferred MCP    |
+| [Claude Code]       | Bundled Bun (closed-source)   | TUI, `-p`, no native ACP | Mutable `~/.claude.json`, `EROFS`    | Hooks, in-process JS mods, MCP     | `CLAUDE.md`, heuristic skill triggers, eager MCP schemas |
+| [Codex CLI]         | Native monolith + daemon      | TUI, `codex exec`        | Mutates `config.toml` with trust     | Plugin bundles, hooks, MCP         | `AGENTS.md`, skills, 32 KiB truncation                   |
+| [Pi] / [OMP]        | Bun / TypeScript              | TUI, headless CLI        | Mutable JS / JSON                    | In-process TS / `jiti` extensions  | Lean Pi prompt vs ~40K OMP prompt                        |
+| [OpenCode]          | Bun / TypeScript              | Server, Web UI, CLI      | JSON + `node_modules` in `~/.config` | In-process Bun / Effect-TS plugins | `AGENTS.md`, heavy [OMO] orchestration layer             |
+| [DSH]               | Electron / V8 (4 GB heap cap) | Desktop GUI, no TUI      | Mutable YAML / GUI write-back        | In-process Cordis plugins          | 1-level skill scan, 110 KB catalog copy                  |
 
 ## End-User Perspective
 

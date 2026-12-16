@@ -18,6 +18,24 @@ ox acp --no-session
 
 `ox acp` accepts the [Provider] and [Workspace] flags, plus `--no-session` and `--session-db <path>` from the [Session] flags. By default, `ox acp` opens the shared SQLite `SessionStore` (`sessions.db`), advertises `"loadSession": true`, and persists sessions so they survive reconnects and interoperate with `ox` TUI (`/resume`, `ox --session <id>`, `/export`), `ox sessions`, and `ox run`. Pass `--no-session` to run ephemerally in memory with `"loadSession": false`.
 
+## Editor Configuration
+
+Configure your ACP-compatible editor to spawn `ox acp` over stdio. For example, in Zed's `settings.json`:
+
+```json
+{
+  "agent_servers": {
+    "oxide-code": {
+      "type": "custom",
+      "command": "ox",
+      "args": ["acp"]
+    }
+  }
+}
+```
+
+Pass `--config <path>` or `--model <id>` inside `"args"` when you need to override the default configuration file or model.
+
 ## Supported Methods
 
 | Method                                 | Direction       | Description                                                                                                                     |

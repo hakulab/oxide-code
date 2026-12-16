@@ -10,13 +10,20 @@ Conversation compaction shrinks older turns into a structured `<compaction-summa
 Each compaction pass runs through these steps:
 
 ```mermaid
-flowchart TD
+---
+config:
+  flowchart:
+    nodeSpacing: 24
+    rankSpacing: 32
+    padding: 8
+---
+flowchart LR
   Prep["1–4. Trigger, PreCompact,<br/>cut point & rebuild"] --> Plugin["5. Dispatch<br/>compaction/compact"]
   Plugin -->|Success| Wrap["6. Wrap, persist &<br/>refresh prompt"]
-  Plugin -->|"Transient error (auto)"| Retry("Retries left?")
-  Retry -->|"Yes (backoff)"| Plugin
+  Plugin -->|"Transient error<br/>(auto)"| Retry("Retries left?")
+  Retry -->|"Yes<br/>(backoff)"| Plugin
   Retry -->|No| Breaker["Trip high-water breaker<br/>(pause auto)"]
-  Wrap --> NextTurn("Next turn at threshold?")
+  Wrap --> NextTurn("Next turn at<br/>threshold?")
   NextTurn -->|No| Ready(["Resume turns"])
   NextTurn -->|"Yes (auto)"| Breaker
 ```
