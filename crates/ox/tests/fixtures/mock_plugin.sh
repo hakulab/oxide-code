@@ -75,11 +75,12 @@ run_ext_hook_log() {
 run_chat_prompt_shutdown() {
   prompt_path=$1
   shutdown_path=$2
+  plugin_name=${3:-chat-plugin}
   while IFS= read -r line; do
     id=$(extract_id "$line")
     case "$line" in
       *'"method":"initialize"'*)
-        reply "$id" '{"name":"chat-plugin","version":"0.1.0"}'
+        reply "$id" "{\"name\":\"$plugin_name\",\"version\":\"0.1.0\",\"capabilities\":{\"dynamic_prompt_sections\":true}}"
         ;;
       *'"method":"prompt/sections"'*)
         touch "$prompt_path"
@@ -116,7 +117,7 @@ run_dynamic_prompt() {
 case "$mode" in
   echo_shutdown) run_echo_shutdown "$2" ;;
   ext_hook_log) run_ext_hook_log "$2" "$3" ;;
-  chat_prompt_shutdown) run_chat_prompt_shutdown "$2" "$3" ;;
+  chat_prompt_shutdown) run_chat_prompt_shutdown "$2" "$3" "${4:-chat-plugin}" ;;
   dynamic_prompt) run_dynamic_prompt ;;
   *)
     printf 'unknown mock_plugin mode: %s\n' "$mode" >&2

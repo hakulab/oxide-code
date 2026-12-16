@@ -329,6 +329,12 @@ impl AttachmentResolver {
         self
     }
 
+    /// Returns the [`CatalogModel`] currently targeted by this resolver.
+    #[must_use]
+    pub const fn model(&self) -> &CatalogModel {
+        &self.model
+    }
+
     /// Returns a clone of this resolver targeting `model`, preserving attachment config and plugins.
     #[must_use]
     pub fn with_model(&self, model: CatalogModel) -> Self {

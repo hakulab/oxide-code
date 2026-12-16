@@ -486,15 +486,19 @@ where
                         "failed to persist ACP turn messages"
                     );
                 } else {
-                    _ = self
+                    if self
                         .write_error(
                             id,
                             RpcError::internal_error(format!(
                                 "failed to persist turn messages: {err}"
                             )),
                         )
-                        .await?;
-                    return Ok(self.output_closed);
+                        .await?
+                        == WriteStatus::Closed
+                    {
+                        return Ok(true);
+                    }
+                    return self.finish_loop_control(control).await;
                 }
             }
             self.maybe_update_session_title(session_id, &user_message);
@@ -520,6 +524,10 @@ where
             return Ok(true);
         }
 
+        self.finish_loop_control(control).await
+    }
+
+    async fn finish_loop_control(&mut self, control: LoopControl) -> Result<bool> {
         match control {
             LoopControl::Continue => Ok(self.output_closed),
 
@@ -1774,6 +1782,67 @@ mod tests {
             server.sessions["s-missing"].messages.last(),
             Some(&Message::user("fallback user"))
         );
+    }
+
+    #[tokio::test]
+    async fn finish_prompt_turn_handles_shutdown_and_eof_after_persist_error() {
+        let dir = TempDir::new().expect("tempdir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open store"),
+        ));
+        let mut server = test_server(Some(store), false);
+        insert_test_session(&mut server, dir.path(), "s-missing", Vec::new());
+
+        let closed = server
+            .finish_prompt_turn(
+                Some(json!(3)),
+                "s-missing",
+                0,
+                Message::user("hello before shutdown"),
+                CompletedPromptTurn {
+                    stop_reason: "end_turn",
+                    final_messages: Some(vec![
+                        Message::user("hello before shutdown"),
+                        Message::assistant("hi"),
+                    ]),
+                    compacted: false,
+                    control: LoopControl::Shutdown(Some(json!(99))),
+                },
+            )
+            .await
+            .expect("finish_prompt_turn should reply to shutdown after persist error");
+        assert!(closed);
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["id"], json!(3));
+        assert_eq!(lines[0]["error"]["code"], json!(-32603));
+        assert_eq!(lines[1]["id"], json!(99));
+        assert_eq!(lines[1]["result"], json!({}));
+
+        server.writer.clear();
+        let closed = server
+            .finish_prompt_turn(
+                Some(json!(4)),
+                "s-missing",
+                0,
+                Message::user("hello before eof"),
+                CompletedPromptTurn {
+                    stop_reason: "end_turn",
+                    final_messages: Some(vec![
+                        Message::user("hello before eof"),
+                        Message::assistant("hi"),
+                    ]),
+                    compacted: false,
+                    control: LoopControl::Eof,
+                },
+            )
+            .await
+            .expect("finish_prompt_turn should exit on eof after persist error");
+        assert!(closed);
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(4));
+        assert_eq!(lines[0]["error"]["code"], json!(-32603));
     }
 
     #[test]

@@ -277,6 +277,7 @@ pub(super) struct AgentRuntime {
     pub(super) system_refresher: Option<SystemPromptRefresher>,
     pub(super) permission_handler: Option<Arc<dyn PermissionHandler>>,
     pub(super) attachment_resolver: Option<Arc<AttachmentResolver>>,
+    pub(super) attachment_resolver_template: Option<Arc<AttachmentResolver>>,
     pub(super) session: Option<(Arc<Mutex<SessionStore>>, String)>,
     pub(super) persist_steering_messages: bool,
     pub(super) shared_session_id: Option<Arc<RwLock<Option<String>>>>,
@@ -314,6 +315,7 @@ impl Agent {
                 system_refresher: None,
                 permission_handler: None,
                 attachment_resolver: None,
+                attachment_resolver_template: None,
                 session: None,
                 persist_steering_messages: true,
                 shared_session_id: None,
@@ -389,6 +391,7 @@ impl Agent {
     /// the provider wire.
     #[must_use]
     pub fn with_attachment_resolver(mut self, resolver: Arc<AttachmentResolver>) -> Self {
+        self.runtime.attachment_resolver_template = Some(Arc::clone(&resolver));
         self.runtime.attachment_resolver = Some(resolver);
         self
     }
@@ -416,6 +419,10 @@ impl Agent {
     }
 
     /// Returns the active [`AgentConfig`] for this agent.
+    ///
+    /// [`AgentConfig::session_mode`] records the initial or last explicitly set posture; call
+    /// [`Agent::session_mode`] for the live mode after in-turn transitions such as
+    /// `exit_plan_mode`.
     pub const fn config(&self) -> &AgentConfig {
         &self.config
     }
@@ -447,7 +454,8 @@ impl Agent {
         &self.runtime.tool_ctx
     }
 
-    pub(crate) const fn wire(&self) -> &Arc<dyn Wire> {
+    /// Returns the active [`Wire`] attached to this agent.
+    pub const fn wire(&self) -> &Arc<dyn Wire> {
         &self.runtime.wire
     }
 
@@ -464,7 +472,8 @@ impl Agent {
         self.runtime.plugins.as_ref()
     }
 
-    pub(crate) fn attachment_resolver(&self) -> Option<&Arc<AttachmentResolver>> {
+    /// Returns the active [`AttachmentResolver`] attached to this agent, if any.
+    pub fn attachment_resolver(&self) -> Option<&Arc<AttachmentResolver>> {
         self.runtime.attachment_resolver.as_ref()
     }
 
@@ -507,6 +516,9 @@ impl Agent {
 
     /// Replaces the optional [`AttachmentResolver`] attached to this agent.
     pub fn set_attachment_resolver(&mut self, resolver: Option<Arc<AttachmentResolver>>) {
+        if let Some(ref template) = resolver {
+            self.runtime.attachment_resolver_template = Some(Arc::clone(template));
+        }
         self.runtime.attachment_resolver = resolver;
     }
 
@@ -524,10 +536,16 @@ impl Agent {
         self.config.context_window = target.context_window;
         self.config.max_output_tokens = target.max_output_tokens;
         self.config.reasoning_effort = target.reasoning_effort;
-        if let Some(existing) = &self.runtime.attachment_resolver {
-            self.runtime.attachment_resolver =
-                catalog_model.map(|model| Arc::new(existing.with_model(model.clone())));
-        }
+        self.runtime.attachment_resolver = catalog_model.and_then(|model| {
+            let updated = self
+                .runtime
+                .attachment_resolver
+                .as_ref()
+                .or(self.runtime.attachment_resolver_template.as_ref())
+                .map(|existing| Arc::new(existing.with_model(model.clone())))?;
+            self.runtime.attachment_resolver_template = Some(Arc::clone(&updated));
+            Some(updated)
+        });
     }
 
     /// Updates the active reasoning effort level used on subsequent turns.
@@ -576,7 +594,8 @@ impl Agent {
             runtime: self.runtime.clone(),
             tx,
         };
-        let config = self.config.clone();
+        let mut config = self.config.clone();
+        config.session_mode = self.session_mode();
 
         let loaded_skills = preloaded_skills(&self.runtime.skills);
 

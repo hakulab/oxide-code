@@ -122,6 +122,42 @@ impl ResolvedRuntime {
         self.build_config_model_resolver(parent_wire, default_reasoning_effort)
     }
 
+    pub(crate) fn build_model_resolver_for_agent(
+        &self,
+        agent: &ox_core::agent::Agent,
+    ) -> Arc<dyn ModelResolver> {
+        let live_wire = Arc::clone(agent.wire());
+        let cfg = agent.config();
+        let display_name = agent
+            .attachment_resolver()
+            .map(|resolver| resolver.model().display_name().to_owned())
+            .or_else(|| {
+                self.subagent
+                    .catalog
+                    .get(&cfg.model)
+                    .map(|entry| entry.display_name().to_owned())
+            });
+        let default_target = ResolvedModelTarget {
+            wire: Arc::clone(&live_wire),
+            model: cfg.model.clone(),
+            provider: cfg.provider.clone(),
+            pricing: cfg.pricing,
+            display_name,
+            context_window: cfg.context_window,
+            max_output_tokens: cfg.max_output_tokens,
+            reasoning_effort: cfg.reasoning_effort,
+        };
+        Arc::new(ConfigModelResolver::new(
+            live_wire,
+            self.subagent.active_provider.clone(),
+            default_target,
+            self.subagent.providers.clone(),
+            self.subagent.models.clone(),
+            self.subagent.profiles.clone(),
+            self.subagent.catalog.clone(),
+        ))
+    }
+
     pub(crate) fn build_config_model_resolver(
         &self,
         parent_wire: Arc<dyn Wire>,

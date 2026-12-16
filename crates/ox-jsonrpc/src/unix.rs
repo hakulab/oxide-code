@@ -28,16 +28,10 @@ pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over U
 #[derive(Debug)]
 struct LockGuard(File);
 
-impl LockGuard {
-    fn unlock(&self) {
-        // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
-        _ = self.0.unlock();
-    }
-}
-
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        self.unlock();
+        // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
+        _ = self.0.unlock();
     }
 }
 
@@ -45,7 +39,7 @@ impl Drop for LockGuard {
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
-    lock_file: LockGuard,
+    _lock_file: LockGuard,
 }
 
 impl SocketGuard {
@@ -58,7 +52,6 @@ impl SocketGuard {
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.socket_path);
-        self.lock_file.unlock();
     }
 }
 
@@ -135,7 +128,7 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let listener = UnixListener::bind(path)?;
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
-        lock_file,
+        _lock_file: lock_file,
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
@@ -349,7 +342,11 @@ mod tests {
 
         let (listener, guard) =
             bind_private_unix_listener(&sock_path).expect("bind initial listener");
-        let cloned_lock_fd = guard.lock_file.0.try_clone().expect("clone lock fd");
+        #[expect(
+            clippy::used_underscore_binding,
+            reason = "test clones the private lock guard fd to simulate a concurrent posix_spawn"
+        )]
+        let cloned_lock_fd = guard._lock_file.0.try_clone().expect("clone lock fd");
 
         drop(listener);
         drop(guard);

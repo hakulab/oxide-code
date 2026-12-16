@@ -668,7 +668,7 @@ async fn apply_model_target_and_set_reasoning_effort_update_subsequent_turns() {
 }
 
 #[tokio::test]
-async fn apply_model_target_refreshes_and_clears_attachment_resolver() {
+async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() {
     let dir = tempdir().expect("create tempdir");
     let wire_a = Arc::new(ScriptedWire::from_turns([]));
     let wire_b = Arc::new(ScriptedWire::from_turns([
@@ -696,7 +696,7 @@ async fn apply_model_target_refreshes_and_clears_attachment_resolver() {
 
     let resolver = Arc::new(AttachmentResolver::new(
         AttachmentsConfig::default(),
-        text_only,
+        text_only.clone(),
     ));
     let mut agent = AgentTestBuilder::new(dir.path())
         .wire(wire_a)
@@ -745,14 +745,35 @@ async fn apply_model_target_refreshes_and_clears_attachment_resolver() {
 
     let uncataloged_target = crate::subagent::ResolvedModelTarget {
         model: "custom-uncataloged".to_owned(),
-        ..vision_target
+        ..vision_target.clone()
     };
     agent.apply_model_target(&uncataloged_target, None);
     assert!(agent.attachment_resolver().is_none());
 
     let passthrough: Vec<AgentEvent> = agent
-        .run(vec![image_msg], RunOptions::default())
+        .run(vec![image_msg.clone()], RunOptions::default())
         .collect()
         .await;
     assert!(passthrough.contains(&AgentEvent::TextDelta("uncataloged-ok".into())));
+
+    let restored_target = crate::subagent::ResolvedModelTarget {
+        model: TEST_MODEL.to_owned(),
+        ..vision_target
+    };
+    agent.apply_model_target(&restored_target, Some(&text_only));
+    assert_eq!(
+        agent.attachment_resolver().map(|r| r.model().id.as_str()),
+        Some(TEST_MODEL)
+    );
+
+    let reblocked: Vec<AgentEvent> = agent
+        .run(vec![image_msg], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        reblocked
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Error(msg) if msg.contains("image/png"))),
+        "switching back to a catalog text-only model should restore attachment resolution: {reblocked:?}"
+    );
 }
