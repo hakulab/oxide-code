@@ -137,7 +137,7 @@ pub(crate) enum PluginLoadKind {
     Reload,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ModePolicySummary {
     pub hooks: Vec<String>,
     pub guard_rules: Vec<String>,
@@ -325,7 +325,7 @@ pub enum SidePane {
     Diff,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NormalFocus {
     #[default]
     Composer,

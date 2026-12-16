@@ -175,7 +175,7 @@ pub struct HintSpec {
     pub trigger: HintTrigger,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HintRecord {
     pub shown_count: u32,
     /// Unix epoch milliseconds.
@@ -183,7 +183,7 @@ pub struct HintRecord {
     pub dismissed: bool,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HintContext {
     pub turn_count: usize,
     pub has_tool_error: bool,

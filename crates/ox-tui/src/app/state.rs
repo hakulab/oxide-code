@@ -30,7 +30,7 @@ pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 
 /// Bottom-anchored vertical scroll state (`0` = bottom) with interior mutability for render-time
 /// clamping.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScrollState {
     scroll: Cell<u16>,
     viewport_height: Cell<u16>,

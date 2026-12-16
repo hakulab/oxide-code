@@ -49,14 +49,19 @@ impl StaticPreviews {
     pub fn sha256_manifest(&self) -> String {
         let mut out = String::new();
         for (rel_path, svg) in &self.previews {
-            let digest = Sha256::digest(svg.as_bytes());
-            for byte in digest {
-                write!(out, "{byte:02x}").expect("hex formatting into String cannot fail");
-            }
-            writeln!(out, "  {rel_path}").expect("manifest line write cannot fail");
+            let hex = sha256_hex(&Sha256::digest(svg.as_bytes()));
+            writeln!(out, "{hex}  {rel_path}").expect("manifest line write cannot fail");
         }
         out
     }
+}
+
+pub(crate) fn sha256_hex(digest: &[u8]) -> String {
+    let mut hex = String::with_capacity(digest.len() * 2);
+    for byte in digest {
+        write!(hex, "{byte:02x}").expect("hex formatting into String cannot fail");
+    }
+    hex
 }
 
 #[must_use]
@@ -70,6 +75,7 @@ pub fn render_static_previews() -> StaticPreviews {
         let svg = render_app_svg(
             &mut app,
             &mut statusline,
+            PREVIEW_COLS,
             THEME_ROWS,
             &format!("ox - {name}"),
             canvas_for_theme(name),
@@ -200,15 +206,16 @@ fn build_theme_preview_app(theme: Theme) -> App {
     app
 }
 
-fn render_app_svg(
+pub(crate) fn render_app_svg(
     app: &mut App,
     statusline: &mut StatuslineHelper,
+    cols: u16,
     rows: u16,
     title: &str,
     canvas: CanvasPalette,
 ) -> String {
-    statusline.populate(app, PREVIEW_COLS);
-    let backend = CursorTrackingBackend::new(PREVIEW_COLS, rows);
+    statusline.populate(app, cols);
+    let backend = CursorTrackingBackend::new(cols, rows);
     let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
     _ = terminal
         .draw(|frame| render(app, frame))
@@ -273,6 +280,7 @@ fn build_command_palette_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         22,
         "ox - command palette",
         mocha_canvas(),
@@ -318,6 +326,7 @@ fn build_composer_chrome_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         18,
         "ox - composer chrome",
         mocha_canvas(),
@@ -356,6 +365,7 @@ fn build_permission_confirm_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         20,
         "ox - permission confirm",
         mocha_canvas(),
@@ -416,6 +426,7 @@ fn build_resume_picker_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         24,
         "ox - resume picker",
         mocha_canvas(),
@@ -515,6 +526,7 @@ fn build_rewind_picker_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         22,
         "ox - rewind picker",
         mocha_canvas(),
@@ -525,7 +537,14 @@ fn build_stats_command_svg(statusline: &mut StatuslineHelper) -> String {
     let mut app = base_app(mocha_theme(), false);
     open_preview_stats(&mut app, (PREVIEW_COLS, 25));
 
-    render_app_svg(&mut app, statusline, 25, "ox - /stats", mocha_canvas())
+    render_app_svg(
+        &mut app,
+        statusline,
+        PREVIEW_COLS,
+        25,
+        "ox - /stats",
+        mocha_canvas(),
+    )
 }
 
 fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
@@ -536,6 +555,7 @@ fn build_stats_context_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         22,
         "ox - /stats (context)",
         mocha_canvas(),
@@ -817,6 +837,7 @@ fn build_trigger_completion_svg(statusline: &mut StatuslineHelper) -> String {
     render_app_svg(
         &mut app,
         statusline,
+        PREVIEW_COLS,
         20,
         "ox - trigger completion",
         mocha_canvas(),

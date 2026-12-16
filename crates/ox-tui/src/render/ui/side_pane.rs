@@ -1,13 +1,19 @@
 //! Unified right-hand [`SidePane`] split and narrow-terminal fallback layout.
 
+use std::borrow::Cow;
+
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::style::Style;
+use ratatui::text::Span;
+use ratatui::widgets::Borders;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::diff_pane::{DiffPaneRenderCtx, render_diff_pane};
 use super::side_chat::{SideChatRenderCtx, render_side_chat};
-use super::{WIDE_SPLIT_MIN_WIDTH, render_main_layout};
+use super::{WIDE_SPLIT_MIN_WIDTH, bordered_block, render_main_layout};
 use crate::app::{App, FocusTarget, NormalFocus, SidePane};
-use crate::render::hit_map::HitMap;
+use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::statusline::{render_statusline, statusline_height};
 use crate::style::config::{LayoutSlot, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -17,6 +23,100 @@ const CHAT_PANE_WIDTH_PERCENT: u16 = 42;
 const DIFF_PANE_WIDTH_PERCENT: u16 = 33;
 const DIFF_PANE_MIN_WIDTH: u16 = 34;
 const DIFF_PANE_MAX_WIDTH: u16 = 64;
+
+#[derive(Clone, Copy)]
+pub(super) struct SidePaneFrame<'a> {
+    pub(super) inner: Rect,
+    pub(super) ctx: RenderCtx<'a>,
+    pub(super) focused: bool,
+    pub(super) border_style: Style,
+    pub(super) ascii: bool,
+}
+
+pub(super) fn render_side_pane_frame<'a>(
+    pane: SidePane,
+    app: &App,
+    render: RenderCtx<'a>,
+    config: &TuiConfig,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) -> Option<SidePaneFrame<'a>> {
+    if area.width == 0 || area.height == 0 {
+        return None;
+    }
+
+    let (focus, target) = match pane {
+        SidePane::Chat => (NormalFocus::SideChat, HitTarget::SideChatPane),
+        SidePane::Diff => (NormalFocus::DiffPane, HitTarget::DiffPane),
+    };
+    let ctx = RenderCtx {
+        width: area.width,
+        ..render
+    };
+    hits.push(area, target);
+
+    let ascii = config.glyphs.is_ascii();
+    let focused = app.focus_target() == FocusTarget::Normal(focus);
+    let border_style = if focused {
+        ctx.theme.chrome.border_focused
+    } else {
+        ctx.theme.chrome.border
+    };
+    let block = bordered_block(Borders::ALL, true, border_style, ascii, 1);
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    if inner.width == 0 || inner.height == 0 {
+        return None;
+    }
+
+    Some(SidePaneFrame {
+        inner,
+        ctx,
+        focused,
+        border_style,
+        ascii,
+    })
+}
+
+pub(super) fn begin_side_pane_header(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    focused: bool,
+    busy: bool,
+) -> (Vec<Span<'static>>, usize, Style) {
+    let title_style = if focused {
+        ctx.theme.overlay.title
+    } else {
+        ctx.theme.chrome.muted
+    };
+    let mut spans = Vec::new();
+    let prefix_w = if busy {
+        let prefix = format!("{} ", config.glyphs.spinner_frame(app.spinner_tick()));
+        let w = prefix.width();
+        spans.push(Span::styled(prefix, ctx.theme.tool.running));
+        w
+    } else {
+        0
+    };
+    (spans, prefix_w, title_style)
+}
+
+pub(super) fn push_right_aligned_span(
+    spans: &mut Vec<Span<'static>>,
+    remaining: usize,
+    left_w: usize,
+    text: impl Into<Cow<'static, str>>,
+    style: Style,
+) -> usize {
+    let text = text.into();
+    let gap = remaining.saturating_sub(left_w + text.width());
+    spans.push(Span::raw(" ".repeat(gap)));
+    spans.push(Span::styled(text, style));
+    left_w + gap
+}
 
 #[must_use]
 pub(super) fn split_wide(pane: SidePane, area: Rect) -> [Rect; 2] {

@@ -555,6 +555,7 @@ pub(crate) fn handle_text_cursor_key(
     cursor: &mut usize,
     key: KeyEvent,
 ) -> bool {
+    *cursor = value.floor_char_boundary((*cursor).min(value.len()));
     let before_len = value.len();
     let mut editor = TextCursor::new(value, cursor);
     match (key.code, key.modifiers) {

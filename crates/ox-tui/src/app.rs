@@ -46,6 +46,7 @@ pub use self::diff_pane::DiffPaneState;
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 pub use self::resume::ResumeRow;
+pub(crate) use self::resume::with_session_store;
 pub use self::side_chat::SideChatState;
 pub use self::state::ScrollState;
 use self::state::{

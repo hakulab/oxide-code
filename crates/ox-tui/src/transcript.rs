@@ -404,8 +404,8 @@ mod tests {
                 indoc! {"
                     ```rust
                     fn main() {}
-                    ```"
-                },
+                    ```
+                "},
                 "````",
             ),
             (
@@ -418,8 +418,8 @@ mod tests {
                 indoc! {"
                     ~~~
                     tilde fence
-                    ~~~"
-                },
+                    ~~~
+                "},
                 "```",
             ),
         ];

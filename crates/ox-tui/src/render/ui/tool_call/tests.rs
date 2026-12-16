@@ -735,8 +735,8 @@ fn diff_block_parses_hunks_highlights_per_hunk_and_separates_multiple_hunks() {
         @@ -40,2 +40,3 @@
          fn second() {
         +    let b = 3;
-         }"
-    };
+         }
+    "};
     let display = ToolDisplay::default()
         .with_summary("src/lib.rs")
         .with_preview("+2 -1")
@@ -830,8 +830,8 @@ fn diff_block_ansi_theme_never_sets_background_colors() {
                 @@ -1,2 +1,2 @@
                 -let old = 1;
                 +let new = 2;
-                 unchanged"
-            }
+                 unchanged
+            "}
             .into(),
             truncated: false,
             omitted_lines: None,
@@ -876,8 +876,8 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
         content: indoc! {"
             -old
             +new
-            context"
-        }
+            context
+        "}
         .into(),
         truncated: false,
         omitted_lines: None,
@@ -920,8 +920,8 @@ fn diff_block_falls_back_gracefully_without_hunk_headers_and_on_narrow_widths() 
         content: indoc! {"
             @@ -100,2 +100,2 @@
             -fn old_name() {}
-            +fn new_name() {}"
-        }
+            +fn new_name() {}
+        "}
         .into(),
         truncated: false,
         omitted_lines: None,
@@ -1064,8 +1064,8 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
         indoc! {"
             stderr:
             fatal: not a git repo
-            [exit status: 128]"
-        }
+            [exit status: 128]
+        "}
         .into(),
     );
     let bash_display = ToolDisplay::default()
@@ -1486,8 +1486,8 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
                     \ No newline at end of file
                     @@ -10,1 +10,1 @@
                     -old
-                    +new"
-                }
+                    +new
+                "}
                 .into(),
                 additions: Some(2),
                 deletions: Some(1),
@@ -1502,8 +1502,8 @@ fn diff_markdown_and_ansi_sanitization_cover_meta_lines_truncation_and_escapes()
                     +++ b.rs
                     @@ invalid
                     +plus
-                    -minus"
-                }
+                    -minus
+                "}
                 .into(),
                 additions: None,
                 deletions: None,

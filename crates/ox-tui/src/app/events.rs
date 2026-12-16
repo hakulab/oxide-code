@@ -69,11 +69,7 @@ impl App {
             Err(AgentEvent::CompactionWarning(warning)) => {
                 self.transcript.push_system_message(warning);
             }
-            Err(AgentEvent::SessionModeChanged(mode)) => {
-                self.set_session_mode(mode);
-                self.transcript
-                    .push_system_message(format!("Session mode: {}", mode.display_name()));
-            }
+            Err(AgentEvent::SessionModeChanged(mode)) => self.apply_session_mode(mode),
             Err(AgentEvent::Done {
                 reason,
                 turns,

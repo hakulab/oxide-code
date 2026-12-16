@@ -32,6 +32,18 @@ use crate::render::wrapping::truncate_to_width;
 
 const CODE_PREVIEW_MAX_WIDTH: usize = 50;
 
+pub(super) enum ChordStep {
+    Exact(CommandId),
+    ExactAndPrefix {
+        command: CommandId,
+        chords: Vec<KeyChord>,
+    },
+    Prefix,
+    None {
+        had_pending: bool,
+    },
+}
+
 enum ChordDispatch {
     Handled(Option<AppAction>),
     Unmatched,
@@ -569,6 +581,53 @@ impl App {
     }
 
     fn dispatch_chord_or_prefix(&mut self, key: KeyEvent, now: Instant) -> ChordDispatch {
+        match self.resolve_chord_step(key, now) {
+            ChordStep::Exact(command) => {
+                if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
+                    self.clear_pending_quit();
+                }
+                let action = self.execute_command_id(command, now);
+                self.refresh_trigger();
+                ChordDispatch::Handled(action)
+            }
+            ChordStep::ExactAndPrefix {
+                command: CommandId::DismissOverlay,
+                chords,
+            } => {
+                self.clear_pending_quit();
+                if self.cancel_pending_submit() {
+                    return ChordDispatch::Handled(None);
+                }
+                if !self.is_busy() && self.active_hint().is_some() {
+                    self.dismiss_active_hint();
+                }
+                self.pending_chord = Some(PendingChord {
+                    chords,
+                    started_at: now,
+                });
+                ChordDispatch::Handled(None)
+            }
+            ChordStep::ExactAndPrefix { chords, .. } => {
+                self.clear_pending_quit();
+                self.pending_chord = Some(PendingChord {
+                    chords,
+                    started_at: now,
+                });
+                ChordDispatch::Handled(None)
+            }
+            ChordStep::Prefix => {
+                self.clear_pending_quit();
+                ChordDispatch::Handled(None)
+            }
+            ChordStep::None { had_pending: true } => {
+                self.clear_pending_quit();
+                ChordDispatch::Handled(self.handle_key_at(key, now))
+            }
+            ChordStep::None { had_pending: false } => ChordDispatch::Unmatched,
+        }
+    }
+
+    pub(super) fn resolve_chord_step(&mut self, key: KeyEvent, now: Instant) -> ChordStep {
         let chord = KeyChord::from(&key);
         let had_pending = self.pending_chord.is_some();
         let mut candidate = self
@@ -578,41 +637,19 @@ impl App {
         candidate.push(chord);
 
         match self.keymap.resolve_sequence(&candidate) {
-            KeyMatch::Exact(command) => {
-                if !matches!(command, CommandId::Interrupt | CommandId::DeleteOrEof) {
-                    self.clear_pending_quit();
-                }
-                let action = self.execute_command_id(command, now);
-                self.refresh_trigger();
-                ChordDispatch::Handled(action)
-            }
-            KeyMatch::ExactAndPrefix(CommandId::DismissOverlay) => {
-                self.clear_pending_quit();
-                if self.cancel_pending_submit() {
-                    return ChordDispatch::Handled(None);
-                }
-                if !self.is_busy() && self.active_hint().is_some() {
-                    self.dismiss_active_hint();
-                }
+            KeyMatch::Exact(command) => ChordStep::Exact(command),
+            KeyMatch::ExactAndPrefix(command) => ChordStep::ExactAndPrefix {
+                command,
+                chords: candidate,
+            },
+            KeyMatch::Prefix => {
                 self.pending_chord = Some(PendingChord {
                     chords: candidate,
                     started_at: now,
                 });
-                ChordDispatch::Handled(None)
+                ChordStep::Prefix
             }
-            KeyMatch::Prefix | KeyMatch::ExactAndPrefix(_) => {
-                self.clear_pending_quit();
-                self.pending_chord = Some(PendingChord {
-                    chords: candidate,
-                    started_at: now,
-                });
-                ChordDispatch::Handled(None)
-            }
-            KeyMatch::None if had_pending => {
-                self.clear_pending_quit();
-                ChordDispatch::Handled(self.handle_key_at(key, now))
-            }
-            KeyMatch::None => ChordDispatch::Unmatched,
+            KeyMatch::None => ChordStep::None { had_pending },
         }
     }
 
@@ -989,33 +1026,6 @@ impl App {
         }
     }
 
-    fn apply_model_command(&mut self, target: Option<String>) -> Option<AppAction> {
-        if let Some(target) = target {
-            Some(AppAction::SwitchModel(target))
-        } else {
-            self.open_model_picker();
-            None
-        }
-    }
-
-    fn apply_effort_command(
-        &mut self,
-        level: Option<ox_core::client::ReasoningEffort>,
-    ) -> Option<AppAction> {
-        if let Some(level) = level {
-            Some(AppAction::SetReasoningEffort(level))
-        } else {
-            self.open_effort_picker();
-            None
-        }
-    }
-
-    fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
-        self.set_session_mode(mode);
-        self.push_system_message(format!("Session mode: {}", mode.display_name()));
-        AppAction::SetSessionMode(mode)
-    }
-
     fn apply_side_chat_command(&mut self, cmd: SideChatCmd) -> Option<AppAction> {
         match cmd {
             SideChatCmd::Open(None) => {
@@ -1057,6 +1067,37 @@ impl App {
         }
     }
 
+    fn apply_model_command(&mut self, target: Option<String>) -> Option<AppAction> {
+        if let Some(target) = target {
+            Some(AppAction::SwitchModel(target))
+        } else {
+            self.open_model_picker();
+            None
+        }
+    }
+
+    fn apply_effort_command(
+        &mut self,
+        level: Option<ox_core::client::ReasoningEffort>,
+    ) -> Option<AppAction> {
+        if let Some(level) = level {
+            Some(AppAction::SetReasoningEffort(level))
+        } else {
+            self.open_effort_picker();
+            None
+        }
+    }
+
+    fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
+        self.apply_session_mode(mode);
+        AppAction::SetSessionMode(mode)
+    }
+
+    pub(super) fn apply_session_mode(&mut self, mode: SessionMode) {
+        self.set_session_mode(mode);
+        self.push_system_message(format!("Session mode: {}", mode.display_name()));
+    }
+
     fn open_context_overlay(&mut self) {
         let body = crate::render::context::format_context_breakdown_markdown(
             &self.session_context_snapshot(),
@@ -1066,26 +1107,18 @@ impl App {
 
     fn open_model_picker(&mut self) {
         let Some(resolver) = self.model_resolver() else {
-            self.notices.upsert(
-                Notice::new(
-                    MODEL_SWITCH_NOTICE_KEY,
-                    NoticeSeverity::Warn,
-                    "Model switching is unavailable in this session",
-                )
-                .queued_for(MODEL_NOTICE_TTL),
+            self.queue_model_warning(
+                MODEL_SWITCH_NOTICE_KEY,
+                "Model switching is unavailable in this session",
             );
             return;
         };
 
         let models = resolver.models();
         if models.is_empty() {
-            self.notices.upsert(
-                Notice::new(
-                    MODEL_SWITCH_NOTICE_KEY,
-                    NoticeSeverity::Warn,
-                    "No configured models in config.toml (use /model <name>)",
-                )
-                .queued_for(MODEL_NOTICE_TTL),
+            self.queue_model_warning(
+                MODEL_SWITCH_NOTICE_KEY,
+                "No configured models in config.toml (use /model <name>)",
             );
             return;
         }
@@ -1164,17 +1197,18 @@ impl App {
         let levels = self.model_catalog().supported_efforts(&self.session.model);
         if levels.is_empty() {
             let model = self.model_display_name().to_owned();
-            self.notices.upsert(
-                Notice::new(
-                    EFFORT_SWITCH_NOTICE_KEY,
-                    NoticeSeverity::Warn,
-                    format!("Model {model} does not support reasoning effort"),
-                )
-                .queued_for(MODEL_NOTICE_TTL),
+            self.queue_model_warning(
+                EFFORT_SWITCH_NOTICE_KEY,
+                format!("Model {model} does not support reasoning effort"),
             );
             return None;
         }
         Some(levels)
+    }
+
+    fn queue_model_warning(&mut self, key: &str, message: impl Into<String>) {
+        self.notices
+            .upsert(Notice::new(key, NoticeSeverity::Warn, message).queued_for(MODEL_NOTICE_TTL));
     }
 
     fn clear_transcript(&mut self) {

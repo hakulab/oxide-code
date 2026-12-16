@@ -5,9 +5,10 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, AppAction, FocusTarget, NormalFocus, PendingChord};
+use super::dispatch::ChordStep;
+use super::{App, AppAction, FocusTarget, NormalFocus};
 use crate::diff::{DiffFile, DiffScope, DiffSnapshot};
-use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
+use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 
 const DIFF_PANE_NOTICE_KEY: &str = "diff.pane";
@@ -291,29 +292,16 @@ impl App {
         key: KeyEvent,
         now: Instant,
     ) -> Option<AppAction> {
-        let chord = KeyChord::from(&key);
-        let mut candidate = self
-            .pending_chord
-            .take()
-            .map_or_else(Vec::new, |pending| pending.chords);
-        candidate.push(chord);
-
-        match self.keymap.resolve_sequence(&candidate) {
-            KeyMatch::Exact(CommandId::ToggleDiffPane) => {
+        match self.resolve_chord_step(key, now) {
+            ChordStep::Exact(CommandId::ToggleDiffPane) => {
                 self.close_diff_pane();
                 return None;
             }
-            KeyMatch::Exact(CommandId::ToggleSideChat) => {
+            ChordStep::Exact(CommandId::ToggleSideChat) => {
                 return self.toggle_side_chat();
             }
-            KeyMatch::Prefix => {
-                self.pending_chord = Some(PendingChord {
-                    chords: candidate,
-                    started_at: now,
-                });
-                return None;
-            }
-            KeyMatch::Exact(_) | KeyMatch::ExactAndPrefix(_) | KeyMatch::None => {}
+            ChordStep::Prefix => return None,
+            ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
         }
 
         self.handle_diff_pane_single_key(key)

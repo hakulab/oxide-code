@@ -4,7 +4,7 @@ use ratatui::Frame;
 use ratatui::layout::{Alignment, Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::UnicodeWidthStr;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::{inset_x, render_divider, split_fullscreen_content};
@@ -90,7 +90,7 @@ fn render_header(
 
     let (tab_entries, right_pills, scope_text) = build_header_entries(state);
     let right_width = if right_pills.is_empty() {
-        scope_text.map_or(0, UnicodeWidthStr::width)
+        scope_text.map_or(0, str::width)
     } else {
         pill_strip_width(&right_pills, 1)
     };
@@ -438,7 +438,7 @@ fn render_footer(
 
     let scroll_text =
         scroll_summary.map(|s| format!("{}-{} / {}", s.first_row, s.last_row, s.total_rows));
-    let scroll_w = scroll_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let scroll_w = scroll_text.as_deref().map_or(0, str::width);
 
     let (hint_area, scroll_area) = if let Some(ref text) = scroll_text
         && usize::from(inner.width) > scroll_w + 12

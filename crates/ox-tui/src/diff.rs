@@ -506,16 +506,16 @@ mod tests {
 
     #[test]
     fn parse_unified_diff_extracts_modified_added_deleted_and_renamed_files() {
-        let raw = indoc! {"
+        let raw = indoc! {r#"
             diff --git a/src/lib.rs b/src/lib.rs
             index 1111111..2222222 100644
             --- a/src/lib.rs
             +++ b/src/lib.rs
             @@ -1,3 +1,4 @@
              pub fn hello() {
-            -    println!(\"old\");
-            +    println!(\"new\");
-            +    println!(\"extra\");
+            -    println!("old");
+            +    println!("new");
+            +    println!("extra");
              }
             diff --git a/src/new.rs b/src/new.rs
             new file mode 100644
@@ -535,7 +535,7 @@ mod tests {
             similarity index 100%
             rename from src/old_name.rs
             rename to src/new_name.rs
-        "};
+        "#};
 
         let files = parse_unified_diff(raw);
         assert_eq!(files.len(), 4);

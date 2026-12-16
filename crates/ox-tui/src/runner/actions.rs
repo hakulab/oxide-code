@@ -29,7 +29,7 @@ use super::{
 };
 use crate::app::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
-    PluginLoadKind, TaskId,
+    PluginLoadKind, TaskId, with_session_store,
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
 use crate::diff::{DiffScope, load_diff_snapshot};
@@ -78,7 +78,14 @@ where
         }
         AppAction::OpenEditor => handle_open_editor(ctx)?,
         AppAction::ClearScreen => ctx.terminal.clear()?,
-        AppAction::Fork(turn) => handle_fork_current(ctx.app, turn, ctx.host),
+        AppAction::Fork(turn) => fork_and_switch_session(
+            ctx.app,
+            None,
+            turn.map_or(ForkPoint::Head, ForkPoint::UserTurn),
+            None,
+            turn.is_some(),
+            ctx.host,
+        ),
         AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
             ctx.app,
             topic.as_deref(),
@@ -181,162 +188,233 @@ fn handle_submit_action<B, H>(
     }
 }
 
-fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
-where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    _ = spawn_plugin_load(
-        ctx.app,
-        ctx.host,
-        &ctx.background_tx.plugin_load,
-        ctx.active_plugin_load,
-        PluginLoadKind::Reload,
-    );
+fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    messages: Vec<Message>,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let (tx, rx) = steering_channel();
+    if let Some(mailbox) = app.mailbox() {
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
+    }
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
 }
 
-fn handle_switch_model<B, H>(ctx: &mut LoopContext<'_, B, H>, target: &str)
-where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    let current_effort = ctx.app.reasoning_effort();
-    match ctx.host.switch_model(target, current_effort) {
-        Ok(outcome) => {
-            let display = outcome.target.display_model().to_owned();
-            let resolved_effort = outcome.target.reasoning_effort;
-            ctx.app
-                .apply_model_switch(&outcome.target, outcome.active_model_key);
-            ctx.host.sync_context_metadata(ctx.app);
-            let (severity, message) =
-                format_model_switch_notice(&display, outcome.requested_effort, resolved_effort);
-            ctx.app.notices_mut().upsert(
-                Notice::new(MODEL_SWITCH_NOTICE_KEY, severity, message)
-                    .queued_for(MODEL_NOTICE_TTL),
-            );
+pub(super) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    pending: &[PeerMessage],
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let (tx, rx) = steering_channel();
+    if let Some(mailbox) = app.mailbox() {
+        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
+    }
+    let prompt = PeerMessage::format_messages_for_agent(pending);
+    let messages = app.submit_user_message(prompt, Vec::new());
+    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
+}
+
+fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    messages: Vec<Message>,
+    tx: SteeringSender,
+    rx: SteeringReceiver,
+    active_turn: &mut ActiveTurn,
+    host: &mut H,
+) {
+    let cancel = CancellationToken::new();
+    app.set_active_steering(Some(tx.clone()));
+    active_turn.steering = Some(tx);
+    active_turn.cancel = Some(cancel.clone());
+    active_turn.peer_steering_injected = 0;
+    active_turn.active_tool_calls.clear();
+    active_turn.reset_model_turn();
+    active_turn.stream = Some(host.start_turn(messages, rx, cancel));
+}
+
+fn start_btw_question<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    question: &str,
+    active_btw: &mut ActiveBtw,
+    host: &mut H,
+) {
+    active_btw.cancel_and_clear();
+    let cancel = CancellationToken::new();
+    let history = app.messages().to_vec();
+    match host.start_ephemeral_fork(history, question.to_owned(), cancel.clone()) {
+        Ok(stream) => {
+            app.open_side_question(question);
+            active_btw.cancel = Some(cancel);
+            active_btw.stream = Some(stream);
         }
+
         Err(err) => {
-            ctx.app.notices_mut().upsert(
-                Notice::new(
-                    MODEL_SWITCH_NOTICE_KEY,
-                    NoticeSeverity::Error,
-                    format!("Failed to switch model: {err}"),
-                )
-                .queued_for(MODEL_NOTICE_TTL),
-            );
+            app.push_system_message(format!("side question failed: {err}"));
         }
     }
 }
 
-fn handle_set_reasoning_effort<B, H>(ctx: &mut LoopContext<'_, B, H>, requested: ReasoningEffort)
-where
-    B: Backend,
-    H: RunnerHost<B>,
-{
-    let clamped = ctx.host.set_reasoning_effort(requested);
-    ctx.app.set_reasoning_effort(clamped);
-    let display = ctx.app.model_display_name().to_owned();
-    let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
-    ctx.app.notices_mut().upsert(
-        Notice::new(EFFORT_SWITCH_NOTICE_KEY, severity, message).queued_for(MODEL_NOTICE_TTL),
-    );
-}
-
-fn format_model_switch_notice(
-    model_display: &str,
-    requested_effort: Option<ReasoningEffort>,
-    resolved_effort: Option<ReasoningEffort>,
-) -> (NoticeSeverity, String) {
-    match (requested_effort, resolved_effort) {
-        (Some(req), Some(actual)) if actual != req => (
-            NoticeSeverity::Warn,
-            format!("Model: {model_display} (effort clamped {req} -> {actual})"),
-        ),
-        (Some(req), None) => (
-            NoticeSeverity::Warn,
-            format!("Model: {model_display} (effort {req} unsupported; cleared)"),
-        ),
-        (_, Some(actual)) => (
-            NoticeSeverity::Info,
-            format!("Model: {model_display} (effort: {actual})"),
-        ),
-        (None, None) => (NoticeSeverity::Info, format!("Model: {model_display}")),
-    }
-}
-
-fn format_effort_switch_notice(
-    model_display: &str,
-    requested: ReasoningEffort,
-    clamped: Option<ReasoningEffort>,
-) -> (NoticeSeverity, String) {
-    match clamped {
-        Some(actual) if actual == requested => (NoticeSeverity::Info, format!("Effort: {actual}")),
-        Some(actual) => (
-            NoticeSeverity::Warn,
-            format!("Effort: {actual} (clamped from {requested} for {model_display})"),
-        ),
-        None => (
-            NoticeSeverity::Warn,
-            format!("Effort: unsupported by {model_display} (clamped from {requested})"),
-        ),
-    }
-}
-
-pub(super) fn switch_agent_model(
-    agent: &mut Agent,
-    resolver: Option<&ConfigModelResolver>,
-    target: &str,
-    current_effort: Option<ReasoningEffort>,
-) -> std::result::Result<ModelSwitchOutcome, String> {
-    let Some(resolver) = resolver else {
-        return Err("model switching is unavailable without a model resolver".to_owned());
+pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
+    let Some((store, session_id)) = agent.session() else {
+        return Ok(());
     };
-    let requested_effort = current_effort.or_else(|| resolver.configured_reasoning_effort(target));
-    let switched = resolver
-        .resolve(None, Some(target), current_effort)
-        .map_err(|err| err.to_string())?;
-    let active_model_key = resolver
-        .models()
-        .contains_key(target)
-        .then(|| target.to_owned());
-    let catalog_model = resolver.catalog().get(&switched.model);
-    agent.apply_model_target(&switched, catalog_model);
-    Ok(ModelSwitchOutcome {
-        target: switched,
-        active_model_key,
-        requested_effort,
-    })
+    store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .rewind(session_id, RewindTarget::BeforeUserTurn(turn_index))
+        .map(|_| ())
+        .map_err(|err| err.to_string())
 }
 
-pub(super) fn set_agent_reasoning_effort(
-    agent: &mut Agent,
-    resolver: Option<&ConfigModelResolver>,
-    requested: ReasoningEffort,
-) -> Option<ReasoningEffort> {
-    let catalog = match resolver {
-        Some(resolver) => resolver.catalog(),
-        None => crate::app::builtin_catalog(),
-    };
-    let clamped = catalog.clamp_reasoning_effort(&agent.config().model, Some(requested));
-    agent.set_reasoning_effort(clamped);
-    clamped
-}
-
-async fn handle_compact<B, H>(ctx: &mut LoopContext<'_, B, H>, focus: Option<String>)
-where
-    B: Backend,
-    B::Error: Send + Sync + 'static,
-    H: RunnerHost<B>,
-{
-    let result = ctx
+fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
+    match ctx
         .host
-        .on_compact(focus, ctx.app.messages().to_vec())
-        .await;
-    let compacted = result.is_ok();
-    apply_compact_result(ctx.app, result);
-    if compacted {
-        ctx.host.sync_context_metadata(ctx.app);
+        .open_editor(ctx.terminal, &ctx.app.expanded_input())?
+    {
+        EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
+        EditorOutcome::Failed(err) => {
+            ctx.app.push_system_message(format!("editor failed: {err}"));
+        }
     }
+    Ok(())
+}
+
+fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    topic: Option<&str>,
+    session_id: Option<&str>,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) {
+    active_side.cancel_and_clear();
+
+    if let Some(target_id) = session_id {
+        open_persisted_side_chat(app, target_id);
+        return;
+    }
+
+    let title = topic.unwrap_or("Side chat").to_owned();
+    let fork_result = app
+        .session_id()
+        .map(ToOwned::to_owned)
+        .map(|current_id| host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)));
+
+    match fork_result {
+        Some(Ok(Some(forked))) => {
+            let prefix_len = forked.messages.len();
+            app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
+        }
+
+        None | Some(Ok(None)) => {
+            let messages = app.messages().to_vec();
+            let prefix_len = messages.len();
+            app.open_side_chat(None, title, messages, prefix_len);
+        }
+
+        Some(Err(err)) => {
+            app.push_system_message(format!("failed to open side chat: {err}"));
+        }
+    }
+}
+
+fn open_persisted_side_chat(app: &mut App, session_id: &str) {
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot load side chat.");
+        return;
+    };
+    let loaded = with_session_store(&store, |guard| {
+        let Some(record) = guard
+            .get_session(session_id)
+            .map_err(|err| err.to_string())?
+        else {
+            return Err(format!("session not found: {session_id}"));
+        };
+        let messages = guard
+            .load_hydrated_active_messages(session_id)
+            .map_err(|err| err.to_string())?;
+        let prefix_len = match record.forked_from_seq {
+            Some(fork_seq) => {
+                let stored = guard
+                    .load_messages(session_id)
+                    .map_err(|err| err.to_string())?;
+                let side_count = stored.iter().filter(|m| m.seq > fork_seq).count();
+                messages.len().saturating_sub(side_count)
+            }
+            None => 0,
+        };
+        Ok((record.title, messages, prefix_len))
+    });
+
+    match loaded {
+        Ok((raw_title, messages, prefix_len)) => {
+            let title = if raw_title.trim().is_empty() {
+                "Side chat".to_owned()
+            } else {
+                raw_title
+            };
+            app.open_side_chat(Some(session_id.to_owned()), title, messages, prefix_len);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to load side chat {session_id}: {err}"));
+        }
+    }
+}
+
+fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    prompt: String,
+    active_side: &mut ActiveSideTurn,
+    host: &mut H,
+) {
+    active_side.cancel_and_clear();
+    let Some((history, session_id)) = app
+        .side_chat()
+        .map(|side| (side.messages.clone(), side.session_id.clone()))
+    else {
+        return;
+    };
+    let prefix_len = history.len();
+    let cancel = CancellationToken::new();
+    match host.start_side_turn(history, prompt, session_id, cancel.clone()) {
+        Ok(run) => {
+            active_side.stream = Some(run.stream);
+            active_side.cancel = Some(cancel);
+            active_side.session_id = run.session_id;
+            active_side.prefix_len = prefix_len;
+        }
+
+        Err(err) => {
+            app.apply_side_chat_event(AgentEvent::Error(err));
+        }
+    }
+}
+
+pub(super) fn spawn_diff_refresh(
+    app: &App,
+    scope: DiffScope,
+    generation: u64,
+    manual: bool,
+    tx: &mpsc::UnboundedSender<DiffRefreshOutcome>,
+) {
+    let cwd = app
+        .cwd()
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = match cwd {
+            Some(dir) => load_diff_snapshot(&dir, scope).await,
+            None => Err("working directory is unavailable".to_owned()),
+        };
+        _ = tx.send(DiffRefreshOutcome {
+            generation,
+            manual,
+            result,
+        });
+    });
 }
 
 fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::UnboundedSender<String>) {
@@ -395,56 +473,29 @@ fn handle_send_subagent_message(app: &mut App, to: &str, body: &str) {
     }
 }
 
-fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
-    prune_injected_peer_mail(app, active_turn);
-    active_turn.cancel_and_clear();
-    app.clear_restarting_plugins();
-}
+fn handle_side_list(app: &mut App) {
+    let Some(store) = app.session_store().cloned() else {
+        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        return;
+    };
+    let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
+        app.push_system_message("Session persistence is disabled, cannot list side chats.");
+        return;
+    };
+    let children = with_session_store(&store, |guard| guard.list_child_sessions(&current_id));
+    match children {
+        Ok(list) if list.is_empty() => {
+            app.push_system_message("No side chats for this session.");
+        }
 
-fn start_agent_turn<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    messages: Vec<Message>,
-    active_turn: &mut ActiveTurn,
-    host: &mut H,
-) {
-    let (tx, rx) = steering_channel();
-    if let Some(mailbox) = app.mailbox() {
-        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
+        Ok(list) => {
+            app.open_side_chat_list(&list);
+        }
+
+        Err(err) => {
+            app.push_system_message(format!("failed to list side chats: {err}"));
+        }
     }
-    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
-}
-
-pub(super) fn start_mailbox_turn<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    pending: &[PeerMessage],
-    active_turn: &mut ActiveTurn,
-    host: &mut H,
-) {
-    let (tx, rx) = steering_channel();
-    if let Some(mailbox) = app.mailbox() {
-        mailbox.rebind_and_replay(ROOT_PEER_ID, tx.clone());
-    }
-    let prompt = PeerMessage::format_messages_for_agent(pending);
-    let messages = app.submit_user_message(prompt, Vec::new());
-    start_agent_turn_with_channel(app, messages, tx, rx, active_turn, host);
-}
-
-fn start_agent_turn_with_channel<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    messages: Vec<Message>,
-    tx: SteeringSender,
-    rx: SteeringReceiver,
-    active_turn: &mut ActiveTurn,
-    host: &mut H,
-) {
-    let cancel = CancellationToken::new();
-    app.set_active_steering(Some(tx.clone()));
-    active_turn.steering = Some(tx);
-    active_turn.cancel = Some(cancel.clone());
-    active_turn.peer_steering_injected = 0;
-    active_turn.active_tool_calls.clear();
-    active_turn.reset_model_turn();
-    active_turn.stream = Some(host.start_turn(messages, rx, cancel));
 }
 
 async fn handle_list_peers(app: &mut App) {
@@ -490,51 +541,21 @@ async fn handle_list_peers(app: &mut App) {
     app.push_markdown_message(lines.join("\n"));
 }
 
-fn start_btw_question<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    question: &str,
-    active_btw: &mut ActiveBtw,
-    host: &mut H,
-) {
-    active_btw.cancel_and_clear();
-    let cancel = CancellationToken::new();
-    let history = app.messages().to_vec();
-    match host.start_ephemeral_fork(history, question.to_owned(), cancel.clone()) {
-        Ok(stream) => {
-            app.open_side_question(question);
-            active_btw.cancel = Some(cancel);
-            active_btw.stream = Some(stream);
+pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
+where
+    W: FnMut(&str) -> Result<Vec<Message>>,
+{
+    match switch_session(session_id) {
+        Ok(messages) => {
+            app.set_session_id(session_id.to_owned());
+            app.replace_messages(messages);
+            sync_peer_session_metadata(app, session_id, None);
+            app.push_system_message(format!("Resumed session {session_id}"));
         }
-
         Err(err) => {
-            app.push_system_message(format!("side question failed: {err}"));
+            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
         }
     }
-}
-
-fn handle_open_editor<B: Backend, H: RunnerHost<B>>(ctx: &mut LoopContext<'_, B, H>) -> Result<()> {
-    match ctx
-        .host
-        .open_editor(ctx.terminal, &ctx.app.expanded_input())?
-    {
-        EditorOutcome::Updated(edited) => ctx.app.set_input(edited),
-        EditorOutcome::Failed(err) => {
-            ctx.app.push_system_message(format!("editor failed: {err}"));
-        }
-    }
-    Ok(())
-}
-
-pub(super) fn rewind_agent_session(agent: &Agent, turn_index: usize) -> Result<(), String> {
-    let Some((store, session_id)) = agent.session() else {
-        return Ok(());
-    };
-    store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .rewind(session_id, RewindTarget::BeforeUserTurn(turn_index))
-        .map(|_| ())
-        .map_err(|err| err.to_string())
 }
 
 pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Result<Vec<Message>> {
@@ -560,207 +581,6 @@ pub(super) fn switch_agent_session(agent: &mut Agent, session_id: &str) -> Resul
     Ok(active_messages)
 }
 
-fn handle_fork_current<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    turn: Option<usize>,
-    host: &mut H,
-) {
-    let at = turn.map_or(ForkPoint::Head, ForkPoint::UserTurn);
-    match host.fork_session(None, at, None) {
-        Ok(Some(forked)) => {
-            let new_id = forked.record.id;
-            let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
-            match host.switch_session(&new_id) {
-                Ok(messages) => {
-                    if turn.is_some() {
-                        app.replace_messages(messages);
-                    }
-                    app.set_session_id(&new_id);
-                    sync_peer_session_metadata(app, &new_id, new_title);
-                    app.push_system_message(format!("Forked session -> {new_id}"));
-                }
-
-                Err(err) => {
-                    app.push_system_message(format!(
-                        "forked session {new_id}, but failed to switch: {err}"
-                    ));
-                }
-            }
-        }
-
-        Ok(None) => {
-            app.push_system_message("Session persistence is disabled, cannot fork.");
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("fork failed: {err}"));
-        }
-    }
-}
-
-fn handle_open_side_chat<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    topic: Option<&str>,
-    session_id: Option<&str>,
-    active_side: &mut ActiveSideTurn,
-    host: &mut H,
-) {
-    active_side.cancel_and_clear();
-
-    if let Some(target_id) = session_id {
-        open_persisted_side_chat(app, target_id);
-        return;
-    }
-
-    let title = topic.unwrap_or("Side chat").to_owned();
-    let fork_result = app
-        .session_id()
-        .map(ToOwned::to_owned)
-        .map(|current_id| host.fork_session(Some(&current_id), ForkPoint::Head, Some(&title)));
-
-    match fork_result {
-        Some(Ok(Some(forked))) => {
-            let prefix_len = forked.messages.len();
-            app.open_side_chat(Some(forked.record.id), title, forked.messages, prefix_len);
-        }
-
-        None | Some(Ok(None)) => {
-            let messages = app.messages().to_vec();
-            let prefix_len = messages.len();
-            app.open_side_chat(None, title, messages, prefix_len);
-        }
-
-        Some(Err(err)) => {
-            app.push_system_message(format!("failed to open side chat: {err}"));
-        }
-    }
-}
-
-fn open_persisted_side_chat(app: &mut App, session_id: &str) {
-    let Some(store) = app.session_store().cloned() else {
-        app.push_system_message("Session persistence is disabled, cannot load side chat.");
-        return;
-    };
-    let loaded = store
-        .lock()
-        .map_err(|_| "session store lock poisoned".to_owned())
-        .and_then(|guard| {
-            let Some(record) = guard
-                .get_session(session_id)
-                .map_err(|err| err.to_string())?
-            else {
-                return Err(format!("session not found: {session_id}"));
-            };
-            let messages = guard
-                .load_hydrated_active_messages(session_id)
-                .map_err(|err| err.to_string())?;
-            let prefix_len = match record.forked_from_seq {
-                Some(fork_seq) => {
-                    let stored = guard
-                        .load_messages(session_id)
-                        .map_err(|err| err.to_string())?;
-                    let side_count = stored.iter().filter(|m| m.seq > fork_seq).count();
-                    messages.len().saturating_sub(side_count)
-                }
-                None => 0,
-            };
-            Ok((record.title, messages, prefix_len))
-        });
-
-    match loaded {
-        Ok((raw_title, messages, prefix_len)) => {
-            let title = if raw_title.trim().is_empty() {
-                "Side chat".to_owned()
-            } else {
-                raw_title
-            };
-            app.open_side_chat(Some(session_id.to_owned()), title, messages, prefix_len);
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("failed to load side chat {session_id}: {err}"));
-        }
-    }
-}
-
-fn start_side_chat_turn<B: Backend, H: RunnerHost<B>>(
-    app: &mut App,
-    prompt: String,
-    active_side: &mut ActiveSideTurn,
-    host: &mut H,
-) {
-    active_side.cancel_and_clear();
-    let Some((history, session_id)) = app
-        .side_chat()
-        .map(|side| (side.messages.clone(), side.session_id.clone()))
-    else {
-        return;
-    };
-    let prefix_len = history.len();
-    let cancel = CancellationToken::new();
-    match host.start_side_turn(history, prompt, session_id, cancel.clone()) {
-        Ok(run) => {
-            active_side.stream = Some(run.stream);
-            active_side.cancel = Some(cancel);
-            active_side.session_id = run.session_id;
-            active_side.prefix_len = prefix_len;
-        }
-
-        Err(err) => {
-            app.apply_side_chat_event(AgentEvent::Error(err));
-        }
-    }
-}
-
-fn handle_side_list(app: &mut App) {
-    let Some(store) = app.session_store().cloned() else {
-        app.push_system_message("Session persistence is disabled, cannot list side chats.");
-        return;
-    };
-    let Some(current_id) = app.session_id().map(ToOwned::to_owned) else {
-        app.push_system_message("Session persistence is disabled, cannot list side chats.");
-        return;
-    };
-    let children = store
-        .lock()
-        .map_err(|_| "session store lock poisoned".to_owned())
-        .and_then(|guard| {
-            guard
-                .list_child_sessions(&current_id)
-                .map_err(|err| err.to_string())
-        });
-    match children {
-        Ok(list) if list.is_empty() => {
-            app.push_system_message("No side chats for this session.");
-        }
-
-        Ok(list) => {
-            app.open_side_chat_list(&list);
-        }
-
-        Err(err) => {
-            app.push_system_message(format!("failed to list side chats: {err}"));
-        }
-    }
-}
-
-pub(super) fn handle_switch_session<W>(app: &mut App, session_id: &str, switch_session: &mut W)
-where
-    W: FnMut(&str) -> Result<Vec<Message>>,
-{
-    match switch_session(session_id) {
-        Ok(messages) => {
-            app.set_session_id(session_id.to_owned());
-            app.replace_messages(messages);
-            sync_peer_session_metadata(app, session_id, None);
-            app.push_system_message(format!("Resumed session {session_id}"));
-        }
-        Err(err) => {
-            app.push_system_message(format!("failed to resume session {session_id}: {err}"));
-        }
-    }
-}
-
 pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     app: &mut App,
     source_id: &str,
@@ -768,20 +588,36 @@ pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
     title: Option<&str>,
     host: &mut H,
 ) {
-    match host.fork_session(Some(source_id), at, title) {
+    fork_and_switch_session(app, Some(source_id), at, title, true, host);
+}
+
+fn fork_and_switch_session<B: Backend, H: RunnerHost<B>>(
+    app: &mut App,
+    source_id: Option<&str>,
+    at: ForkPoint,
+    title: Option<&str>,
+    replace_messages: bool,
+    host: &mut H,
+) {
+    match host.fork_session(source_id, at, title) {
         Ok(Some(forked)) => {
             let new_id = forked.record.id;
             let new_title = (!forked.record.title.trim().is_empty()).then_some(forked.record.title);
             match host.switch_session(&new_id) {
                 Ok(messages) => {
-                    app.set_session_id(new_id.clone());
-                    app.replace_messages(messages);
+                    app.set_session_id(&new_id);
+                    if replace_messages {
+                        app.replace_messages(messages);
+                    }
                     sync_peer_session_metadata(app, &new_id, new_title);
-                    let notice = match title {
-                        Some(fork_title) if matches!(at, ForkPoint::BeforeCompaction(_)) => {
+                    let notice = match (source_id, title, at) {
+                        (Some(_), Some(fork_title), ForkPoint::BeforeCompaction(_)) => {
                             format!("Forked '{fork_title}' -> {new_id}")
                         }
-                        _ => format!("Forked session {source_id} -> {new_id}"),
+                        (Some(source_id), _, _) => {
+                            format!("Forked session {source_id} -> {new_id}")
+                        }
+                        (None, _, _) => format!("Forked session -> {new_id}"),
                     };
                     app.push_system_message(notice);
                 }
@@ -795,13 +631,21 @@ pub(super) fn handle_fork_session<B: Backend, H: RunnerHost<B>>(
         }
 
         Ok(None) => {
-            app.push_system_message(format!(
-                "failed to fork session {source_id}: session persistence is disabled"
-            ));
+            let notice = match source_id {
+                Some(source_id) => {
+                    format!("failed to fork session {source_id}: session persistence is disabled")
+                }
+                None => "Session persistence is disabled, cannot fork.".to_owned(),
+            };
+            app.push_system_message(notice);
         }
 
         Err(err) => {
-            app.push_system_message(format!("failed to fork session {source_id}: {err}"));
+            let notice = match source_id {
+                Some(source_id) => format!("failed to fork session {source_id}: {err}"),
+                None => format!("fork failed: {err}"),
+            };
+            app.push_system_message(notice);
         }
     }
 }
@@ -827,6 +671,23 @@ fn sync_peer_session_metadata(app: &mut App, session_id: &str, title: Option<Str
             error = %err,
             "failed to sync peer session metadata"
         );
+    }
+}
+
+async fn handle_compact<B, H>(ctx: &mut LoopContext<'_, B, H>, focus: Option<String>)
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    let result = ctx
+        .host
+        .on_compact(focus, ctx.app.messages().to_vec())
+        .await;
+    let compacted = result.is_ok();
+    apply_compact_result(ctx.app, result);
+    if compacted {
+        ctx.host.sync_context_metadata(ctx.app);
     }
 }
 
@@ -1186,6 +1047,20 @@ pub(super) fn apply_plugin_command_outcome<B: Backend, H: RunnerHost<B>>(
     }
 }
 
+fn handle_reload_plugins<B, H>(ctx: &mut LoopContext<'_, B, H>)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    _ = spawn_plugin_load(
+        ctx.app,
+        ctx.host,
+        &ctx.background_tx.plugin_load,
+        ctx.active_plugin_load,
+        PluginLoadKind::Reload,
+    );
+}
+
 pub(super) fn spawn_plugin_load<B, H>(
     app: &mut App,
     host: &H,
@@ -1333,27 +1208,138 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
     }
 }
 
-pub(super) fn spawn_diff_refresh(
-    app: &App,
-    scope: DiffScope,
-    generation: u64,
-    manual: bool,
-    tx: &mpsc::UnboundedSender<DiffRefreshOutcome>,
+fn handle_switch_model<B, H>(ctx: &mut LoopContext<'_, B, H>, target: &str)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let current_effort = ctx.app.reasoning_effort();
+    match ctx.host.switch_model(target, current_effort) {
+        Ok(outcome) => {
+            let display = outcome.target.display_model().to_owned();
+            let resolved_effort = outcome.target.reasoning_effort;
+            ctx.app
+                .apply_model_switch(&outcome.target, outcome.active_model_key);
+            ctx.host.sync_context_metadata(ctx.app);
+            let (severity, message) =
+                format_model_switch_notice(&display, outcome.requested_effort, resolved_effort);
+            upsert_model_notice(ctx.app, MODEL_SWITCH_NOTICE_KEY, severity, message);
+        }
+        Err(err) => {
+            upsert_model_notice(
+                ctx.app,
+                MODEL_SWITCH_NOTICE_KEY,
+                NoticeSeverity::Error,
+                format!("Failed to switch model: {err}"),
+            );
+        }
+    }
+}
+
+fn format_model_switch_notice(
+    model_display: &str,
+    requested_effort: Option<ReasoningEffort>,
+    resolved_effort: Option<ReasoningEffort>,
+) -> (NoticeSeverity, String) {
+    match (requested_effort, resolved_effort) {
+        (Some(req), Some(actual)) if actual != req => (
+            NoticeSeverity::Warn,
+            format!("Model: {model_display} (effort clamped {req} -> {actual})"),
+        ),
+        (Some(req), None) => (
+            NoticeSeverity::Warn,
+            format!("Model: {model_display} (effort {req} unsupported, cleared)"),
+        ),
+        (_, Some(actual)) => (
+            NoticeSeverity::Info,
+            format!("Model: {model_display} (effort: {actual})"),
+        ),
+        (None, None) => (NoticeSeverity::Info, format!("Model: {model_display}")),
+    }
+}
+
+pub(super) fn switch_agent_model(
+    agent: &mut Agent,
+    resolver: Option<&ConfigModelResolver>,
+    target: &str,
+    current_effort: Option<ReasoningEffort>,
+) -> std::result::Result<ModelSwitchOutcome, String> {
+    let Some(resolver) = resolver else {
+        return Err("model switching is unavailable without a model resolver".to_owned());
+    };
+    let requested_effort = current_effort.or_else(|| resolver.configured_reasoning_effort(target));
+    let switched = resolver
+        .resolve(None, Some(target), current_effort)
+        .map_err(|err| err.to_string())?;
+    let active_model_key = resolver
+        .models()
+        .contains_key(target)
+        .then(|| target.to_owned());
+    let catalog_model = resolver.catalog().get(&switched.model);
+    agent.apply_model_target(&switched, catalog_model);
+    Ok(ModelSwitchOutcome {
+        target: switched,
+        active_model_key,
+        requested_effort,
+    })
+}
+
+fn handle_set_reasoning_effort<B, H>(ctx: &mut LoopContext<'_, B, H>, requested: ReasoningEffort)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let clamped = ctx.host.set_reasoning_effort(requested);
+    ctx.app.set_reasoning_effort(clamped);
+    let display = ctx.app.model_display_name().to_owned();
+    let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
+    upsert_model_notice(ctx.app, EFFORT_SWITCH_NOTICE_KEY, severity, message);
+}
+
+fn format_effort_switch_notice(
+    model_display: &str,
+    requested: ReasoningEffort,
+    clamped: Option<ReasoningEffort>,
+) -> (NoticeSeverity, String) {
+    match clamped {
+        Some(actual) if actual == requested => (NoticeSeverity::Info, format!("Effort: {actual}")),
+        Some(actual) => (
+            NoticeSeverity::Warn,
+            format!("Effort: {actual} (clamped from {requested} for {model_display})"),
+        ),
+        None => (
+            NoticeSeverity::Warn,
+            format!("Effort: unsupported by {model_display} (clamped from {requested})"),
+        ),
+    }
+}
+
+fn upsert_model_notice(
+    app: &mut App,
+    key: &'static str,
+    severity: NoticeSeverity,
+    message: String,
 ) {
-    let cwd = app
-        .cwd()
-        .map(std::path::PathBuf::from)
-        .or_else(|| std::env::current_dir().ok());
-    let tx = tx.clone();
-    tokio::spawn(async move {
-        let result = match cwd {
-            Some(dir) => load_diff_snapshot(&dir, scope).await,
-            None => Err("working directory is unavailable".to_owned()),
-        };
-        _ = tx.send(DiffRefreshOutcome {
-            generation,
-            manual,
-            result,
-        });
-    });
+    app.notices_mut()
+        .upsert(Notice::new(key, severity, message).queued_for(MODEL_NOTICE_TTL));
+}
+
+pub(super) fn set_agent_reasoning_effort(
+    agent: &mut Agent,
+    resolver: Option<&ConfigModelResolver>,
+    requested: ReasoningEffort,
+) -> Option<ReasoningEffort> {
+    let catalog = match resolver {
+        Some(resolver) => resolver.catalog(),
+        None => crate::app::builtin_catalog(),
+    };
+    let clamped = catalog.clamp_reasoning_effort(&agent.config().model, Some(requested));
+    agent.set_reasoning_effort(clamped);
+    clamped
+}
+
+fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
+    prune_injected_peer_mail(app, active_turn);
+    active_turn.cancel_and_clear();
+    app.clear_restarting_plugins();
 }

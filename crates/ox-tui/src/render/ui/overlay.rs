@@ -9,7 +9,7 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
@@ -482,7 +482,7 @@ fn fit_palette_row(
     }
 
     let shortcut_text = entry.shortcut.as_ref().map(|s| format!("  [{s}]"));
-    let shortcut_w = shortcut_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let shortcut_w = shortcut_text.as_deref().map_or(0, str::width);
     let pad = " ".repeat(name_col_width.saturating_sub(entry.name.width()));
 
     if let Some(desc_budget) = inner_width.checked_sub(prefix_w + name_col_width + 2)

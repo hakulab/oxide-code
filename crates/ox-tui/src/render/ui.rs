@@ -24,7 +24,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, Padding, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use unicode_width::UnicodeWidthStr as _;
 
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
@@ -37,8 +37,8 @@ use crate::notices::NoticeSeverity;
 use crate::render::hit_map::{HitMap, HitTarget, RewindFooterAction};
 use crate::render::statusline::{render_statusline, statusline_height};
 use crate::render::wrapping::{
-    WrapOptions, clamp_wrapped_lines, ellipsis_for_width, truncate_styled_spans, truncate_to_width,
-    wrap_line, wrap_raw_line_ranges,
+    WrapOptions, clamp_wrapped_lines, ellipsis_for_width, tail_to_width, truncate_styled_spans,
+    truncate_to_width, wrap_line, wrap_raw_line_ranges,
 };
 use crate::style::config::{LayoutSlot, TaskStripSegment, TuiConfig};
 use crate::style::theme::RenderCtx;
@@ -142,6 +142,71 @@ pub(super) fn render_divider(
     };
 
     frame.render_widget(Paragraph::new(Line::from(Span::styled(text, style))), area);
+}
+
+pub(super) fn fg_only(style: Style) -> Style {
+    style
+        .fg
+        .map_or_else(Style::default, |fg| Style::default().fg(fg))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DraftOverflow {
+    Tail,
+    Truncate,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct InlineDraftFooter<'a> {
+    pub(super) prefix: &'a str,
+    pub(super) draft: &'a str,
+    pub(super) cursor: usize,
+    pub(super) submit_verb: &'a str,
+    pub(super) overflow: DraftOverflow,
+}
+
+pub(super) fn render_inline_draft_footer(
+    footer: InlineDraftFooter<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
+    let width = usize::from(area.width);
+    let cursor = footer
+        .draft
+        .floor_char_boundary(footer.cursor.min(footer.draft.len()));
+    let before = &footer.draft[..cursor];
+    let after = &footer.draft[cursor..];
+    let draft_text = format!("{before}_{after}");
+    let sep = hint_bar::hint_separator(ascii);
+    let submit_verb = footer.submit_verb;
+    let suffix = format!("  (Enter {submit_verb}{sep}Esc cancel)");
+    let prefix_w = footer.prefix.width();
+    let full_w = prefix_w + draft_text.width() + suffix.width();
+    let line = if full_w <= width {
+        Line::from(vec![
+            Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
+            Span::styled(draft_text, ctx.theme.overlay.selected),
+            Span::styled(suffix, ctx.theme.chrome.muted),
+        ])
+    } else if prefix_w < width {
+        let rem = width - prefix_w;
+        let fitted_draft = match footer.overflow {
+            DraftOverflow::Tail => tail_to_width(&draft_text, rem),
+            DraftOverflow::Truncate => truncate_to_width(&draft_text, rem, ascii),
+        };
+        Line::from(vec![
+            Span::styled(footer.prefix.to_owned(), ctx.theme.overlay.title),
+            Span::styled(fitted_draft, ctx.theme.overlay.selected),
+        ])
+    } else {
+        Line::from(Span::styled(
+            truncate_to_width(footer.prefix, width, ascii),
+            ctx.theme.overlay.title,
+        ))
+    };
+    frame.render_widget(Paragraph::new(line), area);
 }
 
 pub(super) fn bordered_block<'a>(
@@ -675,7 +740,7 @@ fn render_header(
         .flatten();
     let mode_badge = format_session_mode_badge(app.session_mode(), ctx, ascii);
     let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
-    let side_badge_w = side_badge.as_deref().map_or(0, UnicodeWidthStr::width);
+    let side_badge_w = side_badge.as_deref().map_or(0, str::width);
 
     if ox_w + sep.width() >= width {
         let fitted = truncate_to_width("ox", width, ascii);
@@ -1092,7 +1157,7 @@ impl ActivityParts<'_> {
     fn natural_width(&self) -> usize {
         self.spinner_prefix.width()
             + self.label.width()
-            + self.elapsed.as_deref().map_or(0, UnicodeWidthStr::width)
+            + self.elapsed.as_deref().map_or(0, str::width)
     }
 }
 
@@ -1275,8 +1340,8 @@ impl NoticeBarParts<'_> {
     fn natural_width(&self) -> usize {
         self.prefix.width()
             + self.message.width()
-            + self.hint_text.as_deref().map_or(0, UnicodeWidthStr::width)
-            + self.extra_text.as_deref().map_or(0, UnicodeWidthStr::width)
+            + self.hint_text.as_deref().map_or(0, str::width)
+            + self.extra_text.as_deref().map_or(0, str::width)
     }
 }
 
@@ -1321,11 +1386,8 @@ fn render_notice_bar(
 
     let prefix_w = parts.prefix.width();
     let msg_w = parts.message.width();
-    let hint_w = parts.hint_text.as_deref().map_or(0, UnicodeWidthStr::width);
-    let extra_w = parts
-        .extra_text
-        .as_deref()
-        .map_or(0, UnicodeWidthStr::width);
+    let hint_w = parts.hint_text.as_deref().map_or(0, str::width);
+    let extra_w = parts.extra_text.as_deref().map_or(0, str::width);
 
     let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
         let mut spans = vec![

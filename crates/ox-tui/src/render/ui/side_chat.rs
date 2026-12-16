@@ -3,15 +3,16 @@
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Borders, Paragraph};
-use unicode_width::UnicodeWidthStr;
+use ratatui::widgets::Paragraph;
+use unicode_width::UnicodeWidthStr as _;
 
 use super::input::{
     CursorLayout, build_prompted_input_lines, count_prompted_visual_lines, place_input_cursor,
 };
+use super::render_divider;
+use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
 use super::transcript::{EntriesView, render_entries};
-use super::{bordered_block, render_divider};
-use crate::app::{App, FocusTarget, NormalFocus, SideChatState};
+use crate::app::{App, SideChatState, SidePane};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
 use crate::style::config::TuiConfig;
@@ -36,34 +37,26 @@ pub(super) fn render_side_chat(
     area: Rect,
     hits: &mut HitMap,
 ) {
-    if area.width == 0 || area.height == 0 {
+    let Some(pane) = render_side_pane_frame(
+        SidePane::Chat,
+        view.app,
+        view.render,
+        view.config,
+        frame,
+        area,
+        hits,
+    ) else {
         return;
-    }
+    };
 
     let app = view.app;
     let side = view.side;
     let config = view.config;
-    let ctx = RenderCtx {
-        width: area.width,
-        ..view.render
-    };
-
-    hits.push(area, HitTarget::SideChatPane);
-
-    let ascii = config.glyphs.is_ascii();
-    let focused = app.focus_target() == FocusTarget::Normal(NormalFocus::SideChat);
-    let border_style = if focused {
-        ctx.theme.chrome.border_focused
-    } else {
-        ctx.theme.chrome.border
-    };
-    let block = bordered_block(Borders::ALL, true, border_style, ascii, 1);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width == 0 || inner.height == 0 {
-        return;
-    }
+    let ctx = pane.ctx;
+    let inner = pane.inner;
+    let ascii = pane.ascii;
+    let focused = pane.focused;
+    let border_style = pane.border_style;
 
     let composer_h = compute_side_composer_height(
         side.input(),
@@ -149,16 +142,8 @@ fn render_side_header(
         SIDE_HEADER_HINT_NARROW
     };
     let ascii = config.glyphs.is_ascii();
-    let title_style = if focused {
-        ctx.theme.overlay.title
-    } else {
-        ctx.theme.chrome.muted
-    };
-    let spinner_prefix = side.streaming.then(|| {
-        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-        format!("{spinner} ")
-    });
-    let prefix_w = spinner_prefix.as_deref().map_or(0, UnicodeWidthStr::width);
+    let (mut spans, prefix_w, title_style) =
+        begin_side_pane_header(app, ctx, config, focused, side.streaming);
     let trimmed = side.title.trim();
     let title_text = if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("side chat") {
         "Side chat".to_owned()
@@ -172,19 +157,13 @@ fn render_side_header(
     };
     let hint_w = hint.width();
 
-    let mut spans = Vec::new();
-    if let Some(prefix) = spinner_prefix {
-        spans.push(Span::styled(prefix, ctx.theme.tool.running));
-    }
-
     let remaining = width.saturating_sub(prefix_w);
     if remaining > hint_w + 6 {
         let title_budget = remaining - hint_w - 2;
         let fitted_title = truncate_to_width(&title_text, title_budget, ascii);
-        let gap = remaining.saturating_sub(fitted_title.width() + hint_w);
+        let left_w = fitted_title.width();
         spans.push(Span::styled(fitted_title, title_style));
-        spans.push(Span::raw(" ".repeat(gap)));
-        spans.push(Span::styled(hint, ctx.theme.chrome.muted));
+        _ = push_right_aligned_span(&mut spans, remaining, left_w, hint, ctx.theme.chrome.muted);
     } else {
         let fitted_title = truncate_to_width(&title_text, remaining, ascii);
         spans.push(Span::styled(fitted_title, title_style));

@@ -4,11 +4,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Borders, Paragraph};
+use ratatui::widgets::Paragraph;
 use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
-use super::{bordered_block, render_divider};
-use crate::app::{App, DiffPaneState, FocusTarget, NormalFocus};
+use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
+use super::{fg_only, render_divider};
+use crate::app::{App, DiffPaneState, SidePane};
 use crate::diff::{DiffFile, DiffScope};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{truncate_to_width, wrap_lines};
@@ -44,38 +45,29 @@ pub(super) fn render_diff_pane(
         return;
     }
 
-    let app = view.app;
     let diff = view.diff;
-    let config = view.config;
     diff.record_layout_wide(view.wide);
-    let ctx = RenderCtx {
-        width: area.width,
-        ..view.render
-    };
 
-    hits.push(area, HitTarget::DiffPane);
-
-    let ascii = config.glyphs.is_ascii();
-    let focused = app.focus_target() == FocusTarget::Normal(NormalFocus::DiffPane);
-    let border_style = if focused {
-        ctx.theme.chrome.border_focused
-    } else {
-        ctx.theme.chrome.border
-    };
-    let block = bordered_block(Borders::ALL, true, border_style, ascii, 1);
-    let inner = block.inner(area);
-    frame.render_widget(block, area);
-
-    if inner.width == 0 || inner.height == 0 {
+    let Some(pane) = render_side_pane_frame(
+        SidePane::Diff,
+        view.app,
+        view.render,
+        view.config,
+        frame,
+        area,
+        hits,
+    ) else {
         return;
-    }
+    };
 
+    let ctx = pane.ctx;
+    let inner = pane.inner;
     let file_count = diff.file_count();
     let show_footer = inner.height >= 7;
     let chrome = DiffPaneChrome {
-        focused,
-        border_style,
-        ascii,
+        focused: pane.focused,
+        border_style: pane.border_style,
+        ascii: pane.ascii,
         show_footer,
     };
     let reserved_for_chrome = 2 + u16::from(show_footer) * 2;
@@ -89,7 +81,7 @@ pub(super) fn render_diff_pane(
     };
 
     if inner.height == 1 {
-        render_diff_header(view, ctx, focused, frame, inner, hits);
+        render_diff_header(view, ctx, pane.focused, frame, inner, hits);
         diff.record_viewport(0, 0);
         return;
     }
@@ -202,17 +194,8 @@ fn render_diff_header(
     let diff = view.diff;
     let config = view.config;
     let ascii = config.glyphs.is_ascii();
-    let title_style = if focused {
-        ctx.theme.overlay.title
-    } else {
-        ctx.theme.chrome.muted
-    };
-
-    let spinner_prefix = diff.loading.then(|| {
-        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-        format!("{spinner} ")
-    });
-    let prefix_w = spinner_prefix.as_deref().map_or(0, str::width);
+    let (mut spans, prefix_w, title_style) =
+        begin_side_pane_header(app, ctx, config, focused, diff.loading);
 
     let (branch, additions, deletions, is_empty_snapshot, has_snapshot, base_branch) =
         match diff.snapshot.as_ref() {
@@ -245,11 +228,6 @@ fn render_diff_header(
         }
     }
 
-    let mut spans = Vec::new();
-    if let Some(prefix) = spinner_prefix {
-        spans.push(Span::styled(prefix, ctx.theme.tool.running));
-    }
-
     let remaining = width.saturating_sub(prefix_w);
     let show_badge = remaining >= badge_w + stat_w + 4;
     let show_stats = stat_w > 0 && remaining >= stat_w + 3;
@@ -258,12 +236,16 @@ fn render_diff_header(
         let branch_budget = remaining.saturating_sub(badge_w + stat_w + 1);
         let fitted_branch = truncate_to_width(branch, branch_budget, ascii);
         let left_w = fitted_branch.width() + stat_w;
-        let gap = remaining.saturating_sub(left_w + badge_w);
         spans.push(Span::styled(fitted_branch, title_style));
         spans.extend(stat_spans);
-        spans.push(Span::raw(" ".repeat(gap)));
-        let badge_col = prefix_w + left_w + gap;
-        spans.push(Span::styled(scope_badge, ctx.theme.chrome.muted));
+        let badge_col = prefix_w
+            + push_right_aligned_span(
+                &mut spans,
+                remaining,
+                left_w,
+                scope_badge,
+                ctx.theme.chrome.muted,
+            );
         hits.push_row_span(area, 0, badge_col, badge_w, HitTarget::DiffScopeToggle);
     } else if show_stats {
         let branch_budget = remaining.saturating_sub(stat_w);
@@ -458,13 +440,6 @@ fn style_diff_line(line: &str, theme: &Theme) -> Line<'static> {
         theme.tool.body
     };
     Line::from(Span::styled(line.to_owned(), style))
-}
-
-fn fg_only(style: Style) -> Style {
-    match style.fg {
-        Some(fg) => Style::default().fg(fg),
-        None => Style::default(),
-    }
 }
 
 fn window_start(selected: usize, total: usize, visible: usize) -> usize {

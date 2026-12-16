@@ -27,7 +27,7 @@ pub struct CachedViewTab {
     pub lines: Vec<Line<'static>>,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CachedPluginView {
     pub title: String,
     pub subtitle: Option<String>,

@@ -375,8 +375,8 @@ fn read_powershell_clipboard_with(
             $ms = New-Object System.IO.MemoryStream
             $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
             [Convert]::ToBase64String($ms.ToArray())
-        }"
-    };
+        }
+    "};
     if let Ok((true, stdout)) = run(
         "powershell.exe",
         &["-NoProfile", "-NonInteractive", "-Command", img_script],

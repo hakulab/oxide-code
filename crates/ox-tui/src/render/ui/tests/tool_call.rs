@@ -20,8 +20,8 @@ const ALL_BLOCKS_DIFF: &str = indoc! {"
      fn add(a: i32) -> i32 {
     -    a + 1
     +    a + 2
-     }"
-};
+     }
+"};
 
 #[test]
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
@@ -205,8 +205,8 @@ fn render_tool_display_narrow_and_tiny_widths() {
                     content: indoc! {"
                         @@ -1,2 +1,2 @@
                         -old line that wraps cleanly inside gutter
-                        +new line that wraps cleanly inside gutter"
-                    }
+                        +new line that wraps cleanly inside gutter
+                    "}
                     .into(),
                     truncated: true,
                     omitted_lines: None,
@@ -314,8 +314,8 @@ fn render_tool_display_applies_semantic_cell_colors() {
                         @@ -1,3 +1,3 @@
                          context_line
                         -removed_line
-                        +added_line"
-                    }
+                        +added_line
+                    "}
                     .into(),
                     truncated: false,
                     omitted_lines: None,
@@ -374,8 +374,8 @@ fn render_shell_entry_supports_collapsed_preview_and_expanded_output() {
             line 2
             line 3
             line 4
-            line 5"
-        }
+            line 5
+        "}
         .into(),
         Some(0),
         true,

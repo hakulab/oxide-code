@@ -13,6 +13,7 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
+use super::fg_only;
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;
@@ -43,7 +44,7 @@ pub(super) struct ToolCallCtx<'a> {
     pub(super) ascii: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DiffStats {
     pub(super) additions: Option<usize>,
     pub(super) deletions: Option<usize>,
@@ -78,7 +79,7 @@ impl DiffStats {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HeaderBadge<'a> {
     Diff(DiffStats),
     Text(Cow<'a, str>, Style),
@@ -452,12 +453,6 @@ fn collect_diff_stats(display: Option<&ToolDisplay>) -> Option<DiffStats> {
         additions,
         deletions,
     })
-}
-
-fn fg_only(style: Style) -> Style {
-    style
-        .fg
-        .map_or_else(Style::default, |fg| Style::default().fg(fg))
 }
 
 fn effective_duration(call: ToolCallView<'_>) -> Option<String> {

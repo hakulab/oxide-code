@@ -182,8 +182,8 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 
             | A | B |
             | - | - |
-            | 1 | 2 |"
-        }
+            | 1 | 2 |
+        "}
         .into(),
     ));
     app.apply_agent_event(AgentEvent::ToolCallStart {

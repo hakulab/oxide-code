@@ -459,9 +459,6 @@ impl ResumeState {
             }
 
             _ => {
-                self.query_cursor = self
-                    .query
-                    .floor_char_boundary(self.query_cursor.min(self.query.len()));
                 if handle_text_cursor_key(&mut self.query, &mut self.query_cursor, key) {
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
@@ -684,15 +681,11 @@ impl ResumeState {
         let Some(id) = self.confirm_delete.take() else {
             return;
         };
-        if let Some(store) = store {
-            let result = store
-                .lock()
-                .map_err(|_| "session store lock poisoned".to_owned())
-                .and_then(|guard| guard.delete_session(&id).map_err(|err| err.to_string()));
-            if let Err(err) = result {
-                self.notice = Some(format!("Delete failed: {err}"));
-                return;
-            }
+        if let Some(store) = store
+            && let Err(err) = with_session_store(store, |s| s.delete_session(&id))
+        {
+            self.notice = Some(format!("Delete failed: {err}"));
+            return;
         }
         self.sessions.retain(|s| s.id != id);
         for session in &mut self.sessions {
@@ -848,19 +841,11 @@ impl ResumeState {
                 if title.is_empty() {
                     return;
                 }
-                if let Some(store) = store {
-                    let result = store
-                        .lock()
-                        .map_err(|_| "session store lock poisoned".to_owned())
-                        .and_then(|guard| {
-                            guard
-                                .update_title(&id, &title)
-                                .map_err(|err| err.to_string())
-                        });
-                    if let Err(err) = result {
-                        self.notice = Some(format!("Rename failed: {err}"));
-                        return;
-                    }
+                if let Some(store) = store
+                    && let Err(err) = with_session_store(store, |s| s.update_title(&id, &title))
+                {
+                    self.notice = Some(format!("Rename failed: {err}"));
+                    return;
                 }
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
                     session.title = title;
@@ -870,8 +855,6 @@ impl ResumeState {
 
             _ => {
                 if let Some((_, draft)) = self.renaming.as_mut() {
-                    self.rename_cursor =
-                        draft.floor_char_boundary(self.rename_cursor.min(draft.len()));
                     _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
                 }
             }
@@ -1010,6 +993,16 @@ fn session_match_tier(session: &SessionSummary, tokens: &[String]) -> Option<u8>
     }
 }
 
+pub(crate) fn with_session_store<T, E: std::fmt::Display>(
+    store: &Mutex<SessionStore>,
+    op: impl FnOnce(&SessionStore) -> Result<T, E>,
+) -> Result<T, String> {
+    let guard = store
+        .lock()
+        .map_err(|_| "session store lock poisoned".to_owned())?;
+    op(&guard).map_err(|err| err.to_string())
+}
+
 impl App {
     pub fn open_resume_picker(&mut self, sessions: Vec<SessionSummary>) {
         if self.is_busy() {
@@ -1040,15 +1033,7 @@ impl App {
             );
             return;
         };
-        let result = store
-            .lock()
-            .map_err(|_| "session store lock poisoned".to_owned())
-            .and_then(|guard| {
-                guard
-                    .list_session_summaries()
-                    .map_err(|err| err.to_string())
-            });
-        match result {
+        match with_session_store(store, SessionStore::list_session_summaries) {
             Ok(sessions) => self.open_resume_picker(sessions),
             Err(err) => self.push_system_message(format!("failed to load sessions: {err}")),
         }

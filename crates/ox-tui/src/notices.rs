@@ -12,7 +12,7 @@ pub enum NoticeSeverity {
     Error,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum NoticeAction {
     #[default]
     Dismiss,
@@ -142,7 +142,7 @@ struct ActiveToast {
     expires_at: Instant,
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NoticeCenter {
     entries: Vec<Notice>,
     active_toast: Option<ActiveToast>,

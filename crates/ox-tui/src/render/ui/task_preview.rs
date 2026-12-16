@@ -10,12 +10,15 @@ use unicode_width::UnicodeWidthStr as _;
 
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::{EntriesView, render_entries};
-use super::{render_divider, split_fullscreen_content};
+use super::{
+    DraftOverflow, InlineDraftFooter, render_divider, render_inline_draft_footer,
+    split_fullscreen_content,
+};
 use crate::app::{
     App, BackgroundTaskRecord, TaskKind, TaskPreviewState, TaskState, format_elapsed_compact,
 };
 use crate::render::hit_map::{HitMap, HitTarget, TaskPreviewFooterAction};
-use crate::render::wrapping::{tail_to_width, truncate_to_width};
+use crate::render::wrapping::truncate_to_width;
 use crate::style::config::TuiConfig;
 use crate::style::theme::RenderCtx;
 
@@ -245,11 +248,16 @@ fn render_footer(
 
     if let Some(draft) = &view.state.message_draft {
         let recipient = record.map_or("agent", |r| r.name.as_str());
-        render_message_draft_footer(
-            view,
-            recipient,
-            draft,
-            view.state.message_cursor,
+        let prefix = format!("Message {recipient}: ");
+        render_inline_draft_footer(
+            InlineDraftFooter {
+                prefix: &prefix,
+                draft,
+                cursor: view.state.message_cursor,
+                submit_verb: "send",
+                overflow: DraftOverflow::Tail,
+            },
+            view.render,
             ascii,
             frame,
             area,
@@ -330,46 +338,6 @@ fn render_footer(
         area,
         hits,
     );
-}
-
-fn render_message_draft_footer(
-    view: TaskPreviewRenderCtx<'_>,
-    recipient: &str,
-    draft: &str,
-    cursor: usize,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
-    let width = usize::from(area.width);
-    let prefix = format!("Message {recipient}: ");
-    let cursor = draft.floor_char_boundary(cursor.min(draft.len()));
-    let draft_text = format!("{}_{}", &draft[..cursor], &draft[cursor..]);
-    let sep = hint_separator(ascii);
-    let suffix = format!("  (Enter send{sep}Esc cancel)");
-    let full_w = prefix.width() + draft_text.width() + suffix.width();
-    let line = if full_w <= width {
-        Line::from(vec![
-            Span::styled(prefix, view.render.theme.overlay.title),
-            Span::styled(draft_text, view.render.theme.overlay.selected),
-            Span::styled(suffix, view.render.theme.chrome.muted),
-        ])
-    } else if prefix.width() < width {
-        let rem = width - prefix.width();
-        Line::from(vec![
-            Span::styled(prefix, view.render.theme.overlay.title),
-            Span::styled(
-                tail_to_width(&draft_text, rem),
-                view.render.theme.overlay.selected,
-            ),
-        ])
-    } else {
-        Line::from(Span::styled(
-            truncate_to_width(&prefix, width, ascii),
-            view.render.theme.overlay.title,
-        ))
-    };
-    frame.render_widget(Paragraph::new(line), area);
 }
 
 fn format_state_label(state: &TaskState, config: &TuiConfig) -> String {

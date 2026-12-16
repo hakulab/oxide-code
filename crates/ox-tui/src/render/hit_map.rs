@@ -74,7 +74,7 @@ pub(crate) struct HitRegion {
 }
 
 /// Painter's-order hit regions (later entries win hit-testing).
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct HitMap {
     regions: Vec<HitRegion>,
 }

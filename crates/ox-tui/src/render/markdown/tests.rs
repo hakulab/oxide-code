@@ -18,8 +18,8 @@ fn render_markdown_styles_headings_bullets_inline_and_fenced_code() {
         - Run `cargo test` with **bold**
         ```rust
         fn main() {}
-        ```"
-    };
+        ```
+    "};
 
     let opts = MarkdownOptions::new(&theme).first_prefix("ox> ", theme.message.user_prefix);
     let lines = render_markdown(md, &opts);
@@ -63,8 +63,8 @@ fn render_markdown_styles_blockquotes_and_thematic_breaks() {
 
         ---
         ***
-        ___"
-    };
+        ___
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     assert_eq!(lines.len(), 6);
@@ -113,8 +113,8 @@ fn render_markdown_styles_ordered_nested_and_task_lists() {
         2. Second
            - Nested bullet
         - [x] Done
-        - [ ] Pending"
-    };
+        - [ ] Pending
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
 
@@ -262,8 +262,8 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
     let first = indoc! {"
         ---
 
-        Two"
-    };
+        Two
+    "};
     let default_opts = MarkdownOptions::new(&default_theme);
     let lines = render_markdown_incremental(&mut cache, first, &default_opts);
     assert_eq!(lines, render_markdown(first, &default_opts));
@@ -295,8 +295,8 @@ fn render_markdown_incremental_resets_cache_on_theme_or_prefix_or_divergence() {
     let diverged = indoc! {"
         # Different
 
-        Body"
-    };
+        Body
+    "};
     let diverged_lines = render_markdown_incremental(&mut cache, diverged, &latte_opts);
     assert_eq!(diverged_lines, render_markdown(diverged, &latte_opts));
 }
@@ -384,8 +384,8 @@ fn render_markdown_formats_code_blocks_with_fence_chrome() {
             indoc! {"
                 ```rust
                 fn main() {}
-                ```"
-            },
+                ```
+            "},
             false,
         ),
         (
@@ -393,8 +393,8 @@ fn render_markdown_formats_code_blocks_with_fence_chrome() {
             indoc! {"
                 ```
                 plain
-                ```"
-            },
+                ```
+            "},
             false,
         ),
         (
@@ -402,8 +402,8 @@ fn render_markdown_formats_code_blocks_with_fence_chrome() {
             indoc! {"
                 ```rust
                 fn main() {}
-                ```"
-            },
+                ```
+            "},
             true,
         ),
         (
@@ -411,24 +411,24 @@ fn render_markdown_formats_code_blocks_with_fence_chrome() {
             indoc! {"
                 ```
                 plain
-                ```"
-            },
+                ```
+            "},
             true,
         ),
         (
             "empty labeled unicode",
             indoc! {"
                 ```rust
-                ```"
-            },
+                ```
+            "},
             false,
         ),
         (
             "empty unlabeled ascii",
             indoc! {"
                 ```
-                ```"
-            },
+                ```
+            "},
             true,
         ),
     ];
@@ -480,8 +480,8 @@ fn render_markdown_renders_gfm_table_borders_alignment_and_inline_styles() {
     let md = indoc! {"
         | Left | Center | Right |
         | :--- | :---: | ---: |
-        | `ox` | **hi** | 7 |"
-    };
+        | `ox` | **hi** | 7 |
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
 
@@ -524,8 +524,8 @@ fn render_markdown_aligns_cjk_and_emoji_table_cells_by_display_width() {
         | Lang | Tag |
         | :--- | ---: |
         | 日本語 | 🦀 |
-        | Rust | ok |"
-    };
+        | Rust | ok |
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
@@ -562,8 +562,8 @@ fn render_markdown_truncates_narrow_table_with_multibyte_utf8_without_panicking(
     let md = indoc! {"
         | Column | Description |
         | --- | --- |
-        | 日本語テスト | 🦀 very long description |"
-    };
+        | 日本語テスト | 🦀 very long description |
+    "};
 
     let opts = MarkdownOptions::new(&theme).width(Some(20));
     let lines = render_markdown(md, &opts);
@@ -592,8 +592,8 @@ fn render_markdown_handles_uneven_table_row_column_counts() {
         | A | B | C |
         | --- | --- | --- |
         | only |
-        | x | y | z | extra |"
-    };
+        | x | y | z | extra |
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
@@ -614,8 +614,8 @@ fn render_markdown_renders_inline_links_without_escape_bytes_and_extracts_links(
         Skip `https://ignored.example.com` and code blocks:
         ```
         https://also-ignored.example.com
-        ```"
-    };
+        ```
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     let first_line = &lines[0];
@@ -668,8 +668,8 @@ fn render_markdown_underlines_links_inside_gfm_tables() {
         | Item | Link |
         | --- | --- |
         | Guide | [docs](https://example.com) |
-        | Plain | text |"
-    };
+        | Plain | text |
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     assert_eq!(lines.len(), 6);
@@ -713,8 +713,8 @@ fn render_markdown_renders_nested_blockquotes_and_indented_code_blocks() {
         > outer
         > > inner
 
-            let x = 1;"
-    };
+            let x = 1;
+    "};
 
     let lines = render_markdown(md, &MarkdownOptions::new(&theme));
     insta::assert_snapshot!(rendered_text(&lines), @"
@@ -813,8 +813,8 @@ fn render_markdown_ascii_renders_tables_blockquotes_bullets_and_rules() {
 
         | Key | Val |
         | :--- | ---: |
-        | alpha | 1 |"
-    };
+        | alpha | 1 |
+    "};
 
     let opts = MarkdownOptions::new(&theme).width(Some(30)).ascii(true);
     let rendered = rendered_text(&render_markdown(md, &opts));

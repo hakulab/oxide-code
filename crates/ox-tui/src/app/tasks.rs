@@ -1010,8 +1010,6 @@ impl App {
             }
             _ => {
                 if let Some(draft) = state.message_draft.as_mut() {
-                    state.message_cursor =
-                        draft.floor_char_boundary(state.message_cursor.min(draft.len()));
                     _ = handle_text_cursor_key(draft, &mut state.message_cursor, key);
                 }
                 None

@@ -58,7 +58,7 @@ struct ActiveSyntax {
 }
 
 /// Cross-line parser state carried across lines of a single fenced code block.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Clone, Default)]
 pub(crate) struct HighlightState {
     active: Option<ActiveSyntax>,
     line_buf: String,

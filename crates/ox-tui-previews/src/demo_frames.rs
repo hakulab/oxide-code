@@ -7,14 +7,13 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
-use ox_tui::{ActiveTrigger, App, TriggerCandidate, render};
-use ox_tui_svg::{SvgOptions, render_buffer_to_svg};
-use ratatui::Terminal;
+use ox_tui::{ActiveTrigger, App, TriggerCandidate};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-use crate::cursor_backend::CursorTrackingBackend;
-use crate::preview_scenes::{base_app, mocha_canvas, mocha_theme, open_preview_stats};
+use crate::preview_scenes::{
+    base_app, mocha_canvas, mocha_theme, open_preview_stats, render_app_svg, sha256_hex,
+};
 use crate::statusline_helper::StatuslineHelper;
 
 const COLS: u16 = 104;
@@ -42,11 +41,7 @@ impl DemoFrames {
             hasher.update(svg.as_bytes());
             hasher.update(b"\0");
         }
-        let digest = hasher.finalize();
-        let mut hex = String::with_capacity(digest.len() * 2 + 1);
-        for byte in digest {
-            write!(hex, "{byte:02x}").expect("hex formatting into String cannot fail");
-        }
+        let mut hex = sha256_hex(&hasher.finalize());
         hex.push('\n');
         hex
     }
@@ -83,21 +78,16 @@ impl FrameRecorder {
     }
 
     fn capture(&mut self, app: &mut App, duration_ms: u32) {
-        self.statusline.populate(app, COLS);
         let index = self.frames.len() + 1;
         let filename = format!("frame_{index:03}.svg");
-        let backend = CursorTrackingBackend::new(COLS, ROWS);
-        let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
-        _ = terminal
-            .draw(|frame| render(app, frame))
-            .expect("demo frame must render");
-
-        let options = SvgOptions {
-            title: "ox - oxide-code".to_owned(),
-            canvas: mocha_canvas(),
-            cursor: terminal.backend().visible_cursor(),
-        };
-        let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
+        let svg = render_app_svg(
+            app,
+            &mut self.statusline,
+            COLS,
+            ROWS,
+            "ox - oxide-code",
+            mocha_canvas(),
+        );
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
         self.frames.push((filename, svg));
     }

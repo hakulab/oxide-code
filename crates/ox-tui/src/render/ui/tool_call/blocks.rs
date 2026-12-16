@@ -40,7 +40,7 @@ struct DiffBlock<'a> {
     omitted_lines: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DiffLineKind {
     Added,
     Removed,
