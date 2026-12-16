@@ -10,12 +10,15 @@ use async_trait::async_trait;
 use futures_util::stream;
 use insta::assert_json_snapshot;
 use ox_acp::{AcpSession, AcpSessionRequest, serve_stdio};
-use ox_core::agent::Agent;
-use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Wire};
-use ox_core::config::AttachmentsConfig;
+use ox_core::agent::{Agent, AgentConfig};
+use ox_core::client::{ClientError, EventStream, Request, ResponseEvent, StopReason, Usage, Wire};
+use ox_core::config::{AttachmentsConfig, CompactionConfig};
+use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use ox_core::message::{AttachmentSource, ContentBlock, Role};
+use ox_core::plugin::{PluginManager, PluginManifest};
 use ox_core::test_support::{
-    AgentTestBuilder, ScriptedWire, error_turn, events_turn, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn,
+    events_turn, text_turn, tool_call_turn,
 };
 use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_jsonrpc::{INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, PARSE_ERROR};
@@ -1071,8 +1074,6 @@ async fn cancel_request_notifications_work_idle_and_in_flight() -> Result<()> {
 
 #[tokio::test]
 async fn cancel_drains_session_end_hook_and_closed_stdout_exits_cleanly() -> Result<()> {
-    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
-
     let dir = TempDir::new()?;
     let marker = dir.path().join("session_end.marker");
     let marker_for_hook = marker.clone();
@@ -1230,11 +1231,6 @@ async fn compaction_updates_adapt_to_client_capabilities() -> Result<()> {
 }
 
 async fn run_compaction_case(advertise_caps: bool) -> Result<Vec<Value>> {
-    use ox_core::agent::AgentConfig;
-    use ox_core::config::CompactionConfig;
-    use ox_core::plugin::{PluginManager, PluginManifest};
-    use ox_core::test_support::{ScriptedPlugin, ScriptedReply, TEST_MODEL};
-
     let dir = TempDir::new()?;
     std::fs::write(dir.path().join("note.txt"), "data\n")?;
     let default_cwd = dir.path().to_path_buf();
@@ -1312,8 +1308,6 @@ async fn run_compaction_case(advertise_caps: bool) -> Result<Vec<Value>> {
 }
 
 fn compaction_wire() -> Arc<dyn Wire> {
-    use ox_core::client::Usage;
-
     Arc::new(ScriptedWire::from_turns([
         text_turn("history reply"),
         events_turn([

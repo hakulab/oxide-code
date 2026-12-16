@@ -877,6 +877,7 @@ mod tests {
         AgentMailbox, PeerRegistry, PeerSessionHandle, PeerSessionRecord, ROOT_PEER_ID,
     };
     use ox_core::message::{Message, ToolSpec};
+    use ox_core::permissions::SessionMode;
     use ox_core::plugin::{
         CompactionRpcParams, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
         HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
@@ -2538,8 +2539,6 @@ mod tests {
 
     #[tokio::test]
     async fn host_invoke_tool_enforces_plan_manual_and_yolo_session_modes() {
-        use ox_core::permissions::SessionMode;
-
         let dir = tempfile::TempDir::new().expect("create temp dir");
         let cb = test_callback(dir.path());
 

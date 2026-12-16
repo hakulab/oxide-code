@@ -1660,7 +1660,7 @@
       },
       "protocol_version": {
         "default": 1,
-        "description": "Preferred plugin protocol version proposed by the host (defaults to `1`).",
+        "description": "Preferred plugin protocol version proposed by the host. Defaults to [`PROTOCOL_VERSION`].",
         "format": "uint32",
         "minimum": 0,
         "type": "integer"
@@ -2638,7 +2638,7 @@
         ]
       },
       "PluginServiceStatus": {
-        "description": "Status entry for a single sub-service managed by a plugin (for example an MCP server).",
+        "description": "Status entry for a single sub-service managed by a plugin.",
         "properties": {
           "error": {
             "description": "Optional failure or degradation detail.",
@@ -2653,7 +2653,7 @@
             "description": "Current health state of the service."
           },
           "summary": {
-            "description": "Optional concise summary (for example `\"5 tools\"`).",
+            "description": "Optional concise summary.",
             "type": ["string", "null"]
           }
         },
@@ -2764,7 +2764,7 @@
         "type": ["integer", "null"]
       },
       "services": {
-        "description": "Status of sub-services managed by this plugin (for example upstream MCP servers).",
+        "description": "Status of sub-services managed by this plugin.",
         "items": {
           "$ref": "#/$defs/PluginServiceStatus"
         },
@@ -2842,7 +2842,7 @@
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
-    "description": "Status entry for a single sub-service managed by a plugin (for example an MCP server).",
+    "description": "Status entry for a single sub-service managed by a plugin.",
     "properties": {
       "error": {
         "description": "Optional failure or degradation detail.",
@@ -2857,7 +2857,7 @@
         "description": "Current health state of the service."
       },
       "summary": {
-        "description": "Optional concise summary (for example `\"5 tools\"`).",
+        "description": "Optional concise summary.",
         "type": ["string", "null"]
       }
     },

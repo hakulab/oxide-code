@@ -286,8 +286,7 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
     execute_load_tool_schemas_filtered(args, tools, false)
 }
 
-/// Executes [`LOAD_TOOL_SCHEMAS_NAME`], optionally restricting activated schemas to `read_only`
-/// tools (used in [`SessionMode::Plan`](crate::permissions::SessionMode::Plan)).
+/// Executes [`LOAD_TOOL_SCHEMAS_NAME`], optionally limiting schemas to `read_only` tools.
 pub fn execute_load_tool_schemas_filtered(
     args: &Value,
     tools: &ToolRegistry,

@@ -94,7 +94,7 @@ pub struct AgentConfig {
     pub max_stop_blocks: usize,
     /// Conversation compaction settings.
     pub compaction: CompactionConfig,
-    /// Initial execution and approval posture for the session (defaults to [`SessionMode::Auto`]).
+    /// Initial execution and approval posture for the session.
     pub session_mode: SessionMode,
 }
 
@@ -194,10 +194,9 @@ pub enum AgentEvent {
         /// Total attempts made before pausing automatic compaction.
         attempts: u32,
     },
-    /// Non-fatal warning related to automatic compaction (for example when post-compaction usage
-    /// remains at or above the threshold).
+    /// Non-fatal warning emitted during automatic compaction.
     CompactionWarning(String),
-    /// Active [`SessionMode`] changed after user confirmation (for example `exit_plan_mode`).
+    /// Active [`SessionMode`] changed after user confirmation.
     SessionModeChanged(SessionMode),
     /// Agent loop finished cleanly.
     Done {
@@ -480,7 +479,7 @@ impl Agent {
             .unwrap_or_else(PoisonError::into_inner) = mode;
     }
 
-    /// Returns a shared read/write handle tracking the live [`SessionMode`] for host callbacks.
+    /// Returns a shared read / write handle tracking the live [`SessionMode`] for host callbacks.
     #[must_use]
     pub fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
         Arc::clone(&self.runtime.session_mode)

@@ -151,7 +151,8 @@ pub struct AttachmentsConfig {
     /// Resolution policy for attachments.
     #[serde(default)]
     pub policy: AttachmentPolicy,
-    /// Maximum payload size in bytes for native pass-through (defaults to 20 MiB).
+    /// Maximum payload size in bytes for native pass-through. Defaults to
+    /// [`DEFAULT_MAX_ATTACHMENT_BYTES`].
     #[serde(default = "default_max_attachment_bytes")]
     pub max_bytes: usize,
     /// Optional media-type or wildcard pattern (`video/*`) to plugin name overrides.

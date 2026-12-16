@@ -46,7 +46,7 @@ pub struct TeammateSnapshot {
     pub profile: Option<String>,
     /// Resolved human-friendly model display name (falling back to wire model identifier).
     pub model: String,
-    /// Lifecycle policy (`OneShot` or `Persistent`).
+    /// Whether the teammate exits after one task or stays alive for follow-up messages.
     pub lifecycle: SpawnLifecycle,
     /// Current lifecycle state of the agent.
     pub state: TeammateState,
@@ -160,7 +160,7 @@ impl TeamHandle {
         self
     }
 
-    /// Replaces the default [`AgentSpawner`] for future spawns (for example, after plugin reload).
+    /// Replaces the default [`AgentSpawner`] for future spawns.
     pub fn set_spawner(&self, spawner: AgentSpawner) {
         *self.spawner.write().unwrap_or_else(PoisonError::into_inner) = spawner;
     }

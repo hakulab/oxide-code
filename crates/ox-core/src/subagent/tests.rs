@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::RwLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use indoc::indoc;
@@ -7,16 +8,19 @@ use tempfile::tempdir;
 use super::*;
 use crate::agent::{ROOT_AGENT_ID, steering_channel};
 use crate::catalog::ModelCatalog;
-use crate::client::{ClientError, StopReason};
+use crate::client::{ClientError, ResponseEvent, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
 use crate::mailbox::AgentMailbox;
-use crate::plugin::{ToolDefinition, register_plugin_tools};
+use crate::permissions::SessionMode;
+use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
 use crate::test_support::{
     ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, StubTool, TEST_MODEL, TEST_MODEL_ALT,
-    error_turn, test_manifest, test_provider_config, text_turn_with_usage, tool_call_turn,
+    error_turn, events_turn, test_manifest, test_provider_config, text_turn, text_turn_with_usage,
+    tool_call_turn,
 };
+use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
 
 #[tokio::test]
 async fn spawn_fresh_oneshot_collects_text_and_usage() {
@@ -649,10 +653,6 @@ fn persistent_spawn_preserves_parent_compaction_while_oneshot_disables_it() {
 
 #[tokio::test]
 async fn persistent_spawn_auto_compaction_persists_boundary_and_post_compaction_messages() {
-    use crate::client::ResponseEvent;
-    use crate::plugin::{PluginManager, PluginManifest};
-    use crate::test_support::{ScriptedPlugin, ScriptedReply, events_turn, test_manifest};
-
     let dir = tempdir().unwrap();
     let prior_history = vec![
         Message::user("prior u0"),
@@ -2056,12 +2056,6 @@ impl PermissionHandler for CountingSubagentPermissionHandler {
 
 #[tokio::test]
 async fn spawned_subagent_inherits_live_session_mode_and_cannot_exit_plan_mode() {
-    use std::sync::RwLock;
-
-    use crate::permissions::SessionMode;
-    use crate::test_support::text_turn;
-    use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
-
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let mode_handle = Arc::new(RwLock::new(SessionMode::Plan));
 

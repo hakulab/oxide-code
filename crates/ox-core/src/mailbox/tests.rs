@@ -1,7 +1,10 @@
+use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
+use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::net::{UnixListener, UnixStream};
 
 use super::*;
 use crate::agent::steering_channel;
@@ -266,8 +269,6 @@ fn detect_repo_root_handles_git_dir_worktree_file_and_non_git() {
 }
 
 fn assert_unix_mode(path: &std::path::Path, expected: u32) {
-    use std::os::unix::fs::PermissionsExt as _;
-
     let mode = std::fs::metadata(path)
         .expect("path metadata")
         .permissions()
@@ -729,9 +730,6 @@ async fn peer_registry_prune_stale_cleans_orphaned_locks_without_touching_live_l
 
 #[tokio::test]
 async fn peer_ipc_wire_handles_bad_json_oversized_invalid_utf8_crlf_and_eof() {
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-    use tokio::net::UnixStream;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let registry = PeerRegistry::new(dir.path().join("peers"));
     let mailbox = Arc::new(AgentMailbox::new());
@@ -814,9 +812,6 @@ async fn peer_ipc_wire_handles_bad_json_oversized_invalid_utf8_crlf_and_eof() {
 
 #[tokio::test]
 async fn peer_registry_discover_handles_corrupt_missing_socket_and_unresponsive_peers() {
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-    use tokio::net::UnixListener;
-
     let dir = tempfile::tempdir().expect("tempdir");
     let registry = PeerRegistry::new(dir.path().join("peers"));
     std::fs::create_dir_all(registry.dir()).expect("create registry dir");

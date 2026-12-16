@@ -115,11 +115,11 @@ pub enum SpawnPersistence {
 pub struct SpawnSpec {
     /// User prompt that starts the spawned agent's run.
     pub prompt: String,
-    /// Conversation history policy (`Fresh` or `Fork`).
+    /// Whether the subagent starts with an empty history or forks the parent conversation.
     pub context: SpawnContext,
-    /// Lifecycle policy (`OneShot` or `Persistent`).
+    /// Whether the subagent exits after one task or stays alive for follow-up messages.
     pub lifecycle: SpawnLifecycle,
-    /// Persistence policy (`Ephemeral`, `PersistNew`, or `AttachSession`).
+    /// Whether and how the subagent's conversation is saved to a session store.
     pub persistence: SpawnPersistence,
     /// Working directory for tool execution.
     pub cwd: PathBuf,
