@@ -569,7 +569,7 @@ pub(crate) async fn collect_plugin_prompt_sections(
 mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::PermissionsExt as _;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use async_trait::async_trait;
@@ -1423,7 +1423,7 @@ mod tests {
         }
     }
 
-    fn write_executable(dir: &Path, name: &str) -> std::path::PathBuf {
+    fn write_executable(dir: &Path, name: &str) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(
             &path,

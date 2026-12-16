@@ -1743,6 +1743,143 @@ async fn session_cancel_persists_completed_turns_and_submitted_prompt_dropping_p
     harness.finish().await
 }
 
+#[tokio::test]
+async fn session_title_updates_from_first_prompt_and_preserves_on_follow_up() -> Result<()> {
+    let dir = TempDir::new()?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        text_turn("first reply"),
+        text_turn("second reply"),
+        text_turn("long reply"),
+    ]));
+    let mut harness = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        dir.path().to_path_buf(),
+    );
+
+    let session_id = harness.new_session(1).await?;
+    harness
+        .send_prompt(2, &session_id, json!("  fix   failing\n tests  "))
+        .await?;
+    _ = harness.read().await?;
+    let done1 = harness.read().await?;
+    assert_eq!(done1["result"]["stopReason"], "end_turn");
+
+    let record = store
+        .lock()
+        .expect("lock store")
+        .get_session(&session_id)?
+        .expect("session should exist");
+    assert_eq!(record.title, "fix failing tests");
+
+    harness
+        .send_prompt(3, &session_id, json!("follow up question"))
+        .await?;
+    _ = harness.read().await?;
+    let done2 = harness.read().await?;
+    assert_eq!(done2["result"]["stopReason"], "end_turn");
+
+    let record_after = store
+        .lock()
+        .expect("lock store")
+        .get_session(&session_id)?
+        .expect("session should exist");
+    assert_eq!(record_after.title, "fix failing tests");
+
+    // Verify 60-character truncation with `...` matches CLI/TUI title derivation.
+    let long_session_id = harness.new_session(4).await?;
+    let long_prompt = "a".repeat(80);
+    harness
+        .send_prompt(5, &long_session_id, json!(long_prompt))
+        .await?;
+    _ = harness.read().await?;
+    let done3 = harness.read().await?;
+    assert_eq!(done3["result"]["stopReason"], "end_turn");
+
+    let long_record = store
+        .lock()
+        .expect("lock store")
+        .get_session(&long_session_id)?
+        .expect("long session should exist");
+    assert_eq!(long_record.title, format!("{}...", "a".repeat(60)));
+
+    harness.finish().await
+}
+
+#[tokio::test]
+async fn prompt_error_before_assistant_output_does_not_leave_dangling_user_message() -> Result<()> {
+    let dir = TempDir::new()?;
+    let store = Arc::new(Mutex::new(SessionStore::open_in_memory()?));
+    let wire = Arc::new(ScriptedWire::from_turns([
+        error_turn(ClientError::StreamParse("transient failure".to_owned())),
+        text_turn("recovered reply"),
+    ]));
+    let mut harness = TestHarness::spawn_with_store(
+        Arc::clone(&store),
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        dir.path().to_path_buf(),
+    );
+
+    let session_id = harness.new_session(1).await?;
+
+    harness
+        .send_prompt(2, &session_id, json!("retry me"))
+        .await?;
+    let err_resp = harness.read().await?;
+    assert_eq!(err_resp["id"], 2);
+    assert_eq!(err_resp["error"]["code"], INTERNAL_ERROR);
+
+    {
+        let guard = store.lock().expect("lock store");
+        assert!(
+            guard.load_hydrated_active_messages(&session_id)?.is_empty(),
+            "failed turn before assistant output must not persist dangling user message"
+        );
+        let record = guard
+            .get_session(&session_id)?
+            .expect("session should exist");
+        assert_eq!(record.title, "ACP session");
+    }
+
+    harness
+        .send_prompt(3, &session_id, json!("retry me"))
+        .await?;
+    let chunk = harness.read().await?;
+    assert_eq!(
+        chunk["params"]["update"]["content"]["text"],
+        "recovered reply"
+    );
+    let done = harness.read().await?;
+    assert_eq!(done["id"], 3);
+    assert_eq!(done["result"]["stopReason"], "end_turn");
+
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(
+        recorded[1].messages,
+        vec![Message::user("retry me")],
+        "retried prompt must not send duplicate consecutive user messages"
+    );
+
+    {
+        let guard = store.lock().expect("lock store");
+        assert_eq!(
+            guard.load_hydrated_active_messages(&session_id)?,
+            vec![
+                Message::user("retry me"),
+                Message::assistant("recovered reply")
+            ]
+        );
+        let record = guard
+            .get_session(&session_id)?
+            .expect("session should exist");
+        assert_eq!(record.title, "retry me");
+    }
+
+    harness.finish().await
+}
+
 struct TestHarness {
     client_tx: Option<DuplexStream>,
     client_rx: BufReader<DuplexStream>,

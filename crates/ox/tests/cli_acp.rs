@@ -1,5 +1,9 @@
 //! Offline end-to-end integration tests for `ox acp` over child process stdio.
 
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
 mod common;
 
 use std::ffi::OsString;
@@ -19,7 +23,8 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
 use crate::common::{
-    anthropic_text_sse, build_sibling_plugin, ox_bin, sse_events, sse_response, write_mock_config,
+    anthropic_text_sse, anthropic_tool_call_sse_with_tokens as anthropic_tool_call_sse,
+    build_sibling_plugin, ensure_tools_plugin_built, ox_bin, sse_response, write_mock_config,
 };
 
 #[tokio::test]
@@ -647,55 +652,6 @@ fn tools_sequence_sse(turn: usize) -> String {
     }
 }
 
-fn anthropic_tool_call_sse(call_id: &str, name: &str, input: &Value, input_tokens: u64) -> String {
-    sse_events(&[
-        (
-            "message_start",
-            json!({
-                "type": "message_start",
-                "message": { "usage": { "input_tokens": input_tokens } },
-            }),
-        ),
-        (
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": call_id,
-                    "name": name,
-                    "input": {},
-                },
-            }),
-        ),
-        (
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": input.to_string(),
-                },
-            }),
-        ),
-        (
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 0 }),
-        ),
-        (
-            "message_delta",
-            json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": "tool_use" },
-                "usage": { "output_tokens": 10 },
-            }),
-        ),
-        ("message_stop", json!({ "type": "message_stop" })),
-    ])
-}
-
 async fn send_acp_prompt(
     stdin: &mut tokio::process::ChildStdin,
     id: u64,
@@ -890,11 +846,6 @@ async fn shutdown_acp_session(
         .expect("timed out waiting for ox acp exit")
         .expect("wait ox acp");
     assert!(status.success(), "ox acp exited with {status}");
-}
-
-fn ensure_tools_plugin_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| build_sibling_plugin("ox-plugin-tools"));
 }
 
 fn ensure_compaction_plugin_built() {

@@ -258,16 +258,9 @@ fn check_config(
     };
 
     let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
-    let display_path = match &source {
-        ConfigSource::File(path) | ConfigSource::Dir(path) => path.clone(),
-    };
+    let display_path = source.path().to_path_buf();
 
-    let loaded = match source {
-        ConfigSource::File(file) => Config::load_from_file(&file),
-        ConfigSource::Dir(dir) => Config::load_from_dir(&dir),
-    };
-
-    let loaded = match loaded {
+    let loaded = match source.load() {
         Ok(loaded) => loaded,
         Err(err) => {
             return (

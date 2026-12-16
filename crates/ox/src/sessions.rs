@@ -10,7 +10,9 @@ use jiff::Timestamp;
 use jiff::tz::Offset;
 use ox_core::mailbox::PeerRegistry;
 use ox_core::message::{ContentBlock, Message, Role};
-use ox_core::session::{ForkPoint, SessionStore, build_session_tree, generate_session_id};
+use ox_core::session::{
+    ForkPoint, SessionRecord, SessionStore, build_session_tree, generate_session_id,
+};
 
 use crate::SessionShowArgs;
 
@@ -168,10 +170,7 @@ fn resume_session(
     })
 }
 
-fn latest_session(
-    store: &SessionStore,
-    empty_error: &str,
-) -> Result<ox_core::session::SessionRecord> {
+fn latest_session(store: &SessionStore, empty_error: &str) -> Result<SessionRecord> {
     store
         .list_sessions()
         .context("failed to list sessions")?
@@ -507,7 +506,7 @@ mod tests {
     use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
     use ox_core::session::SessionStore;
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
-    use serde_json::Value;
+    use serde_json::{Value, json};
     use tempfile::TempDir;
 
     use super::{
@@ -1044,7 +1043,7 @@ mod tests {
                         ContentBlock::ToolCall {
                             id: "call-1".into(),
                             name: "read".into(),
-                            arguments: serde_json::json!({ "path": "src/main.rs" }),
+                            arguments: json!({ "path": "src/main.rs" }),
                             thought_signature: None,
                         },
                     ],

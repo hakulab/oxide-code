@@ -3,6 +3,7 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Once;
 
 use indoc::formatdoc;
 use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
@@ -77,6 +78,66 @@ pub fn anthropic_text_sse(text: &str) -> String {
     ])
 }
 
+/// Builds a canned Anthropic SSE response streaming a single tool call with default token counts.
+pub fn anthropic_tool_call_sse(call_id: &str, name: &str, input: &Value) -> String {
+    anthropic_tool_call_sse_with_tokens(call_id, name, input, 10)
+}
+
+/// Builds a canned Anthropic SSE response streaming a single tool call with `input_tokens`.
+pub fn anthropic_tool_call_sse_with_tokens(
+    call_id: &str,
+    name: &str,
+    input: &Value,
+    input_tokens: u64,
+) -> String {
+    sse_events(&[
+        (
+            "message_start",
+            json!({
+                "type": "message_start",
+                "message": { "usage": { "input_tokens": input_tokens } },
+            }),
+        ),
+        (
+            "content_block_start",
+            json!({
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {
+                    "type": "tool_use",
+                    "id": call_id,
+                    "name": name,
+                    "input": {},
+                },
+            }),
+        ),
+        (
+            "content_block_delta",
+            json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {
+                    "type": "input_json_delta",
+                    "partial_json": input.to_string(),
+                },
+            }),
+        ),
+        (
+            "content_block_stop",
+            json!({ "type": "content_block_stop", "index": 0 }),
+        ),
+        (
+            "message_delta",
+            json!({
+                "type": "message_delta",
+                "delta": { "stop_reason": "tool_use" },
+                "usage": { "output_tokens": 10 },
+            }),
+        ),
+        ("message_stop", json!({ "type": "message_stop" })),
+    ])
+}
+
 /// Formats a sequence of `(event, data)` pairs as an SSE body.
 pub fn sse_events(events: &[(&str, Value)]) -> String {
     let mut body = String::new();
@@ -128,4 +189,10 @@ pub fn build_sibling_plugin(name: &str) {
         "expected {name} binary at {}",
         plugin_bin.display()
     );
+}
+
+/// Ensures `ox-plugin-tools` is built beside `ox` once per test binary.
+pub fn ensure_tools_plugin_built() {
+    static BUILD: Once = Once::new();
+    BUILD.call_once(|| build_sibling_plugin("ox-plugin-tools"));
 }

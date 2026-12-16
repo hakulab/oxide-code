@@ -9,8 +9,8 @@ use ox_core::agent::{AgentConfig, DEFAULT_MAX_STOP_BLOCKS, DEFAULT_MAX_TURNS};
 use ox_core::catalog::{CatalogModel, ModelCatalog};
 use ox_core::client::{ReasoningEffort, Wire};
 use ox_core::config::{
-    AgentProfile, AttachmentsConfig, CompactionConfig, Config, LoadedConfig, ModelConfig,
-    ProviderConfig, ProviderWire, discover_profiles_in_dir,
+    AgentProfile, AttachmentsConfig, CompactionConfig, Config, ConfigError, LoadedConfig,
+    ModelConfig, ProviderConfig, ProviderWire, discover_profiles_in_dir,
 };
 use ox_core::hooks::HookConfig;
 use ox_core::permissions::SessionMode;
@@ -234,16 +234,11 @@ pub(crate) async fn resolve_provider(mut lookup: ProviderLookup<'_>) -> Result<R
         resolve_config_source(lookup.config_path.take(), lookup.default_config_path.take())
     {
         let is_dir_fallback = matches!(source, ConfigSource::Dir(_));
-        let path = match &source {
-            ConfigSource::File(path) | ConfigSource::Dir(path) => path.clone(),
-        };
-        let loaded = tokio::task::spawn_blocking(move || match source {
-            ConfigSource::File(file) => Config::load_from_file(&file),
-            ConfigSource::Dir(dir) => Config::load_from_dir(&dir),
-        })
-        .await
-        .context("config loader task panicked")?
-        .with_context(|| format!("failed to read config {}", path.display()))?;
+        let path = source.path().to_path_buf();
+        let loaded = tokio::task::spawn_blocking(move || source.load())
+            .await
+            .context("config loader task panicked")?
+            .with_context(|| format!("failed to read config {}", path.display()))?;
 
         if !is_empty_dir_fallback(is_dir_fallback, &loaded) {
             return resolve_runtime_from_config(loaded, &path, lookup, &catalog);
@@ -514,6 +509,21 @@ pub(crate) fn is_empty_dir_fallback(is_dir_fallback: bool, loaded: &LoadedConfig
 pub(crate) enum ConfigSource {
     File(PathBuf),
     Dir(PathBuf),
+}
+
+impl ConfigSource {
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::File(path) | Self::Dir(path) => path,
+        }
+    }
+
+    pub(crate) fn load(&self) -> Result<LoadedConfig, ConfigError> {
+        match self {
+            Self::File(file) => Config::load_from_file(file),
+            Self::Dir(dir) => Config::load_from_dir(dir),
+        }
+    }
 }
 
 pub(crate) fn resolve_config_source(

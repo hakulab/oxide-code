@@ -4,8 +4,8 @@ mod common;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Once};
 
 use indoc::{formatdoc, indoc};
 use ox_core::test_support::TEST_PROVIDER;
@@ -14,7 +14,10 @@ use tempfile::TempDir;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request};
 
-use crate::common::{anthropic_text_sse, ox_bin, sse_events, sse_response, write_mock_config};
+use crate::common::{
+    anthropic_text_sse, anthropic_tool_call_sse, ensure_tools_plugin_built, ox_bin, sse_response,
+    write_mock_config,
+};
 
 #[tokio::test]
 async fn run_text_and_tool_roundtrip() {
@@ -32,18 +35,15 @@ async fn run_text_and_tool_roundtrip() {
                 let body = anthropic_tool_call_sse(
                     "call_write",
                     "write",
-                    &serde_json::json!({
+                    &json!({
                         "path": "hello.txt",
                         "content": "hello from tool\n"
                     }),
                 );
                 sse_response(body)
             } else if turn == 1 {
-                let body = anthropic_tool_call_sse(
-                    "call_read",
-                    "read",
-                    &serde_json::json!({ "path": "hello.txt" }),
-                );
+                let body =
+                    anthropic_tool_call_sse("call_read", "read", &json!({ "path": "hello.txt" }));
                 sse_response(body)
             } else {
                 let req_json: Value = serde_json::from_slice(&req.body).expect("parse request");
@@ -218,7 +218,7 @@ async fn run_with_hooks() {
                 let body = anthropic_tool_call_sse(
                     "call_blocked",
                     "write",
-                    &serde_json::json!({
+                    &json!({
                         "path": "forbidden.txt",
                         "content": "should not be written"
                     }),
@@ -315,55 +315,6 @@ const TINY_PNG: &[u8] = &[
     0x42, 0x60, 0x82,
 ];
 
-fn anthropic_tool_call_sse(id: &str, name: &str, input: &Value) -> String {
-    sse_events(&[
-        (
-            "message_start",
-            json!({
-                "type": "message_start",
-                "message": { "usage": { "input_tokens": 10 } },
-            }),
-        ),
-        (
-            "content_block_start",
-            json!({
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": id,
-                    "name": name,
-                    "input": {},
-                },
-            }),
-        ),
-        (
-            "content_block_delta",
-            json!({
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": input.to_string(),
-                },
-            }),
-        ),
-        (
-            "content_block_stop",
-            json!({ "type": "content_block_stop", "index": 0 }),
-        ),
-        (
-            "message_delta",
-            json!({
-                "type": "message_delta",
-                "delta": { "stop_reason": "tool_use" },
-                "usage": { "output_tokens": 8 },
-            }),
-        ),
-        ("message_stop", json!({ "type": "message_stop" })),
-    ])
-}
-
 struct CliHarness {
     server: MockServer,
     tmp: TempDir,
@@ -448,11 +399,4 @@ impl CliHarness {
             .map(str::to_owned)
             .collect()
     }
-}
-
-/// Ensures `ox-plugin-tools` is built beside `ox` so auto-enablement works even when running
-/// `cargo test -p ox` standalone.
-fn ensure_tools_plugin_built() {
-    static BUILD: Once = Once::new();
-    BUILD.call_once(|| crate::common::build_sibling_plugin("ox-plugin-tools"));
 }

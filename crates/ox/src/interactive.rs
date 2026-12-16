@@ -24,6 +24,7 @@ use ox_tui::{
     SinglePluginReloadOutcome, StatusLineConfig, Theme, TuiConfig, default_themes_dir,
     load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
 };
+use tokio::sync::mpsc;
 
 use crate::doctor::{CheckStatus, DoctorArgs, collect_report};
 use crate::runtime::{
@@ -36,15 +37,22 @@ use crate::sessions::{
 };
 use crate::workspace::{
     AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels, PreparedSinglePlugin,
-    PreparedWorkspacePlugins, SubagentWiring, WorkspaceHostCallback, WorkspacePlugins,
-    WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections, discover_skills,
-    resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
+    PreparedWorkspacePlugins, ResolveWorkspaceOptions, SubagentWiring, WorkspaceHostCallback,
+    WorkspacePlugins, WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections,
+    discover_skills, resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
 };
 use crate::{AcpArgs, ChatArgs};
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
-    let ws = WorkspaceRuntime::resolve(&acp.workspace, resolve_default_config_path(), false, true)
-        .await?;
+    let ws = WorkspaceRuntime::resolve(
+        &acp.workspace,
+        resolve_default_config_path(),
+        ResolveWorkspaceOptions {
+            interactive: false,
+            clear_reasoning_effort: true,
+        },
+    )
+    .await?;
     let session_store = open_shared_session_store(!acp.session.no_session, acp.session.session_db)?;
     let plugins = ws.start_plugins(PluginChannels::default()).await?;
     let attachment_max_bytes = ws.runtime.extensions.attachments.max_bytes;
@@ -184,12 +192,7 @@ pub(crate) async fn run_chat(chat: ChatArgs) -> Result<()> {
         Box::pin(build_chat_agent(chat, resolve_default_config_path(), true)).await?;
     let team = app.team().cloned();
     let result = Box::pin(ox_tui::run_tui(agent, app)).await;
-    let latest_plugins = {
-        let mut guard = active_plugins
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut *guard)
-    };
+    let latest_plugins = std::mem::take(&mut *lock_unpoisoned(&active_plugins));
     shutdown_team_and_plugins(team.as_ref(), &latest_plugins).await;
     result
 }
@@ -206,14 +209,22 @@ async fn build_chat_agent(
     default_config_path: Option<PathBuf>,
     interactive: bool,
 ) -> Result<(Agent, App, ActivePlugins)> {
-    let mut ws =
-        WorkspaceRuntime::resolve(&chat.workspace, default_config_path, interactive, false).await?;
+    let mut ws = WorkspaceRuntime::resolve(
+        &chat.workspace,
+        default_config_path,
+        ResolveWorkspaceOptions {
+            interactive,
+            clear_reasoning_effort: false,
+        },
+    )
+    .await?;
     let skills = discover_skills(
         &ws.workdir,
         ws.trust,
         ws.runtime.extensions.user_skills_dir.as_deref(),
         &ws.runtime.extensions.package_skill_dirs,
     );
+    let doctor_args = build_chat_doctor_args(&chat, &ws);
     let hint_store = HintStore::open_default();
     let (permission_handler, permission_rx) = ox_tui::permission_channel();
     let permission_handler: Arc<dyn PermissionHandler> = permission_handler;
@@ -221,30 +232,15 @@ async fn build_chat_agent(
     let agent_cfg = ws
         .runtime
         .agent_config(explicit_system.clone(), chat.workspace.max_turns);
-    let doctor_args = DoctorArgs {
-        config: chat.workspace.provider.config.clone(),
-        cwd: Some(ws.workdir.clone()),
-        trust: ws.trust == TrustDecision::Allowed,
-        session_db: chat.session.storage.session_db.clone(),
-        stats_db: None,
-        json: false,
-    };
     let session_mode = chat.session.to_mode();
     let session_store =
         open_optional_session_store(session_mode.as_ref(), chat.session.storage.session_db)?;
-    let (hint_tx, hint_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (lifecycle_tx, lifecycle_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (task_event_tx, task_event_rx) = tokio::sync::mpsc::unbounded_channel();
-    let (team_event_tx, team_event_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (plugin_channels, lifecycle_tx, team_event_tx, mut receivers) = init_chat_channels();
     let (mailbox, mailbox_notify) = init_root_mailbox();
     let assembled = ws.assemble_agent_without_plugins(AssembleAgentInputs {
         agent_cfg,
         skills: Arc::clone(&skills),
-        channels: PluginChannels {
-            hint: Some(hint_tx),
-            lifecycle: None,
-            task_event: Some(task_event_tx),
-        },
+        channels: plugin_channels,
         permission_handler: Some(Arc::clone(&permission_handler)),
         mailbox: Some(Arc::clone(&mailbox)),
         session_store: session_store.clone(),
@@ -252,12 +248,9 @@ async fn build_chat_agent(
     });
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
     let has_plugins = has_enabled_plugins(&ws);
-    let receivers = ChatReceivers {
-        hint: hint_rx,
-        lifecycle: lifecycle_rx,
-        task_event: task_event_rx,
-        team_event: assembled.team.as_ref().map(|_| team_event_rx),
-    };
+    if assembled.team.is_none() {
+        receivers.team_event = None;
+    }
     let setup = build_chat_app(
         &mut ws,
         assembled.plugins.clone(),
@@ -290,20 +283,60 @@ async fn build_chat_agent(
     };
     let app = finalize_chat_app(app, &mailbox, &ws, session_title)
         .with_doctor_runner(Arc::new(WorkspaceDoctorRunner::new(doctor_args)))
-        .with_plugin_reloader(Arc::new(WorkspacePluginReloader::new(
-            Arc::new(ws),
-            assembled.host_callback,
+        .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
+            ws: Arc::new(ws),
+            host_callback: assembled.host_callback,
             skills,
             explicit_system,
-            Some(permission_handler),
-            Some(mailbox),
+            permission_handler: Some(permission_handler),
+            mailbox: Some(mailbox),
             session_store,
-            assembled.team,
-            Some(lifecycle_tx),
-            Arc::clone(&active_plugins),
-        )))
+            team: assembled.team,
+            lifecycle_tx: Some(lifecycle_tx),
+            active_plugins: Arc::clone(&active_plugins),
+            manifest_to_config: Mutex::default(),
+            plugin_prompt_sections: Mutex::default(),
+        }))
         .with_startup_plugin_load(has_plugins);
     Ok((agent, app, active_plugins))
+}
+
+fn init_chat_channels() -> (
+    PluginChannels,
+    mpsc::UnboundedSender<PluginLifecycleEvent>,
+    mpsc::UnboundedSender<TeamEvent>,
+    ChatReceivers,
+) {
+    let (hint_tx, hint_rx) = mpsc::unbounded_channel();
+    let (lifecycle_tx, lifecycle_rx) = mpsc::unbounded_channel();
+    let (task_event_tx, task_event_rx) = mpsc::unbounded_channel();
+    let (team_event_tx, team_event_rx) = mpsc::unbounded_channel();
+    (
+        PluginChannels {
+            hint: Some(hint_tx),
+            lifecycle: None,
+            task_event: Some(task_event_tx),
+        },
+        lifecycle_tx,
+        team_event_tx,
+        ChatReceivers {
+            hint: hint_rx,
+            lifecycle: lifecycle_rx,
+            task_event: task_event_rx,
+            team_event: Some(team_event_rx),
+        },
+    )
+}
+
+fn build_chat_doctor_args(chat: &ChatArgs, ws: &WorkspaceRuntime) -> DoctorArgs {
+    DoctorArgs {
+        config: chat.workspace.provider.config.clone(),
+        cwd: Some(ws.workdir.clone()),
+        trust: ws.trust == TrustDecision::Allowed,
+        session_db: chat.session.storage.session_db.clone(),
+        stats_db: None,
+        json: false,
+    }
 }
 
 fn has_enabled_plugins(ws: &WorkspaceRuntime) -> bool {
@@ -353,12 +386,12 @@ fn is_guard_plugin(plugin: &PluginConfig) -> bool {
     plugin
         .command
         .first()
-        .and_then(|bin| std::path::Path::new(bin).file_name())
+        .and_then(|bin| Path::new(bin).file_name())
         .and_then(std::ffi::OsStr::to_str)
         .is_some_and(|name| name == "ox-plugin-guard")
 }
 
-fn extract_guard_config_path(command: &[String], workdir: &std::path::Path) -> Option<PathBuf> {
+fn extract_guard_config_path(command: &[String], workdir: &Path) -> Option<PathBuf> {
     let args = command.get(1..)?;
     let mut iter = args.iter();
     let mut raw_path = None;
@@ -405,7 +438,7 @@ fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String
 fn attach_peer_session_handle(
     app: App,
     mailbox: &Arc<AgentMailbox>,
-    workdir: &std::path::Path,
+    workdir: &Path,
     session_title: Option<String>,
 ) -> App {
     let peer_session_id = app
@@ -431,10 +464,10 @@ fn init_root_mailbox() -> (Arc<AgentMailbox>, Arc<tokio::sync::Notify>) {
 }
 
 struct ChatReceivers {
-    hint: tokio::sync::mpsc::UnboundedReceiver<(String, PluginHint)>,
-    lifecycle: tokio::sync::mpsc::UnboundedReceiver<PluginLifecycleEvent>,
-    task_event: tokio::sync::mpsc::UnboundedReceiver<PluginTaskEvent>,
-    team_event: Option<tokio::sync::mpsc::UnboundedReceiver<TeamEvent>>,
+    hint: mpsc::UnboundedReceiver<(String, PluginHint)>,
+    lifecycle: mpsc::UnboundedReceiver<PluginLifecycleEvent>,
+    task_event: mpsc::UnboundedReceiver<PluginTaskEvent>,
+    team_event: Option<mpsc::UnboundedReceiver<TeamEvent>>,
 }
 
 fn build_chat_app(
@@ -647,7 +680,7 @@ fn attach_chat_session(
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_mode: Option<&SessionMode>,
     wire_model: &str,
-    workdir: &std::path::Path,
+    workdir: &Path,
 ) -> Result<(App, Agent, Option<String>)> {
     let (Some(store), Some(session_mode)) = (session_store, session_mode) else {
         return Ok((app, agent, None));
@@ -658,9 +691,7 @@ fn attach_chat_session(
         prompt: "Interactive session",
     };
     let active = {
-        let guard = store
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let guard = lock_unpoisoned(&store);
         prepare_session(&guard, session_mode, &session_ctx, std::io::sink())?
     };
     if !active.prior_messages.is_empty() {
@@ -686,45 +717,13 @@ struct WorkspacePluginReloader {
     mailbox: Option<Arc<AgentMailbox>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     team: Option<Arc<TeamHandle>>,
-    lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
+    lifecycle_tx: Option<mpsc::UnboundedSender<PluginLifecycleEvent>>,
     active_plugins: ActivePlugins,
     manifest_to_config: Mutex<BTreeMap<String, String>>,
     plugin_prompt_sections: Mutex<BTreeMap<String, Vec<PromptSection>>>,
 }
 
 impl WorkspacePluginReloader {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "collects all workspace handles needed to rebuild agent runtime on plugin reload"
-    )]
-    fn new(
-        ws: Arc<WorkspaceRuntime>,
-        host_callback: Arc<WorkspaceHostCallback>,
-        skills: Arc<SkillRegistry>,
-        explicit_system: Option<String>,
-        permission_handler: Option<Arc<dyn PermissionHandler>>,
-        mailbox: Option<Arc<AgentMailbox>>,
-        session_store: Option<Arc<Mutex<SessionStore>>>,
-        team: Option<Arc<TeamHandle>>,
-        lifecycle_tx: Option<tokio::sync::mpsc::UnboundedSender<PluginLifecycleEvent>>,
-        active_plugins: ActivePlugins,
-    ) -> Self {
-        Self {
-            ws,
-            host_callback,
-            skills,
-            explicit_system,
-            permission_handler,
-            mailbox,
-            session_store,
-            team,
-            lifecycle_tx,
-            active_plugins,
-            manifest_to_config: Mutex::new(BTreeMap::new()),
-            plugin_prompt_sections: Mutex::new(BTreeMap::new()),
-        }
-    }
-
     fn apply_inputs(&self) -> PluginApplyInputs<'_> {
         PluginApplyInputs {
             host_callback: &self.host_callback,
@@ -829,7 +828,7 @@ impl PluginReloader for WorkspacePluginReloader {
         self.host_callback
             .fail_plugin_tasks(name, "plugin reloaded");
 
-        match prepared.client {
+        let (old_client, clients, outcome) = match prepared.client {
             Ok(new_client) => {
                 let new_name = new_client.manifest().name.clone();
                 if new_name != name {
@@ -847,7 +846,8 @@ impl PluginReloader for WorkspacePluginReloader {
                     let mut guard = lock_unpoisoned(&self.active_plugins);
                     let mut replaced = None;
                     if let Some(slot) = guard.iter_mut().find(|existing| {
-                        let existing_name = existing.manifest().name.clone();
+                        let manifest = existing.manifest();
+                        let existing_name = manifest.name.as_str();
                         existing_name == name || existing_name == new_name
                     }) {
                         replaced = Some(std::mem::replace(slot, Arc::clone(&new_client)));
@@ -856,22 +856,14 @@ impl PluginReloader for WorkspacePluginReloader {
                     }
                     (replaced, guard.clone())
                 };
-                if let Some(old) = old_client {
-                    tokio::spawn(async move {
-                        _ = old.shutdown().await;
-                    });
-                }
-                let prompt_sections = self.collect_cached_prompt_sections(&clients);
-                self.ws.rebuild_agent_plugins(
-                    agent,
-                    &clients,
-                    prompt_sections,
-                    self.apply_inputs(),
-                );
-                SinglePluginReloadOutcome::Single {
-                    client: Some(new_client),
-                    error: None,
-                }
+                (
+                    old_client,
+                    clients,
+                    SinglePluginReloadOutcome::Single {
+                        client: Some(new_client),
+                        error: None,
+                    },
+                )
             }
 
             Err(err) => {
@@ -884,24 +876,26 @@ impl PluginReloader for WorkspacePluginReloader {
                         .map(|idx| guard.remove(idx));
                     (removed, guard.clone())
                 };
-                if let Some(old) = removed {
-                    tokio::spawn(async move {
-                        _ = old.shutdown().await;
-                    });
-                }
-                let prompt_sections = self.collect_cached_prompt_sections(&clients);
-                self.ws.rebuild_agent_plugins(
-                    agent,
-                    &clients,
-                    prompt_sections,
-                    self.apply_inputs(),
-                );
-                SinglePluginReloadOutcome::Single {
-                    client: None,
-                    error: Some(err),
-                }
+                (
+                    removed,
+                    clients,
+                    SinglePluginReloadOutcome::Single {
+                        client: None,
+                        error: Some(err),
+                    },
+                )
             }
+        };
+
+        if let Some(old) = old_client {
+            tokio::spawn(async move {
+                _ = old.shutdown().await;
+            });
         }
+        let prompt_sections = self.collect_cached_prompt_sections(&clients);
+        self.ws
+            .rebuild_agent_plugins(agent, &clients, prompt_sections, self.apply_inputs());
+        outcome
     }
 
     fn apply_service_restart(&self, agent: &mut Agent, plugin_name: &str) {

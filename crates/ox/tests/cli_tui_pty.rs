@@ -1,5 +1,11 @@
 //! Offline real-PTY smoke test for the interactive `ox chat` TUI.
 
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
+mod common;
+
 use std::fs;
 use std::io::{Read as _, Write};
 use std::path::{Path, PathBuf};
@@ -7,12 +13,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use indoc::formatdoc;
-use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
 use portable_pty::{Child, CommandBuilder, ExitStatus, MasterPty, PtySize, native_pty_system};
 use tempfile::TempDir;
 
-const OX_BIN: &str = env!("CARGO_BIN_EXE_ox");
+use crate::common::{ox_bin, write_mock_config};
+
 const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PTY_COLS: u16 = 120;
 const PTY_ROWS: u16 = 100;
@@ -28,9 +33,9 @@ fn chat_tui_real_pty_smoke() {
     let xdg_data = create_dir(tmp.path(), "xdg-data");
     let xdg_state = create_dir(tmp.path(), "xdg-state");
     let xdg_cache = create_dir(tmp.path(), "xdg-cache");
-    let config_path = write_offline_config(tmp.path());
+    let config_path = write_mock_config(tmp.path(), "anthropic", "http://127.0.0.1:1", "");
 
-    let mut cmd = CommandBuilder::new(OX_BIN);
+    let mut cmd = CommandBuilder::new(ox_bin());
     cmd.args(["chat", "--trust", "--no-session"]);
     cmd.arg("--config");
     cmd.arg(&config_path);
@@ -99,25 +104,6 @@ fn create_dir(parent: &Path, name: &str) -> PathBuf {
     let path = parent.join(name);
     fs::create_dir_all(&path).expect("create isolated test directory");
     path
-}
-
-fn write_offline_config(dir: &Path) -> PathBuf {
-    let config_path = dir.join("config.toml");
-    let contents = formatdoc! {r#"
-        default_model = "test"
-
-        [providers.{TEST_PROVIDER}]
-        wire = "anthropic"
-        base_url = "http://127.0.0.1:1"
-        api_key = "test-key"
-        no_proxy = true
-
-        [models.test]
-        provider = "{TEST_PROVIDER}"
-        model = "{TEST_MODEL}"
-    "#};
-    fs::write(&config_path, contents).expect("write offline test config");
-    config_path
 }
 
 #[derive(Default)]

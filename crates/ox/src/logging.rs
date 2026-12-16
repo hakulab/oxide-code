@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::fs::OpenOptions;
 use std::io::{self, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex};
 
 use file_rotate::compression::Compression;
@@ -185,7 +185,7 @@ impl Drop for ScrubbingLineWriter {
 
 /// Opens a size-based rotating log file with private (`0o700` dir / `0o600` file) permissions.
 fn open_rotating_log(
-    path: &std::path::Path,
+    path: &Path,
     max_bytes: usize,
     max_backups: usize,
 ) -> io::Result<FileRotate<AppendCount>> {
