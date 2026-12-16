@@ -373,10 +373,12 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
+                let mut selection_moved = false;
                 if let Some(active) = self.overlay.as_mut() {
                     match active.overlay {
                         Overlay::Select { .. } | Overlay::Palette { .. } => {
                             active.overlay.move_selection(if up { -1 } else { 1 });
+                            selection_moved = true;
                         }
                         Overlay::Info { .. } | Overlay::Inspector(_) => {
                             let step = self.tui_config.input.mouse.scroll_lines;
@@ -384,6 +386,9 @@ impl App {
                         }
                         Overlay::Confirm { .. } | Overlay::Input { .. } => {}
                     }
+                }
+                if selection_moved {
+                    self.sync_theme_preview();
                 }
                 None
             }

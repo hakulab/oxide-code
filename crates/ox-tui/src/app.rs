@@ -2,6 +2,7 @@
 
 mod diff_pane;
 mod dispatch;
+mod doctor_inspector;
 mod events;
 mod mouse;
 mod plugin_inspector;
@@ -11,6 +12,7 @@ mod rewind;
 mod side_chat;
 mod state;
 mod tasks;
+mod theme_picker;
 mod types;
 
 use std::cell::RefCell;
@@ -44,6 +46,7 @@ use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
 pub use self::diff_pane::DiffPaneState;
+use self::doctor_inspector::DoctorInspectorState;
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 pub use self::resume::ResumeRow;
@@ -58,9 +61,10 @@ pub use self::tasks::{
     BackgroundTaskRecord, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
     TaskKind, format_elapsed_compact,
 };
+use self::theme_picker::TuiOverrideLayers;
 pub(crate) use self::types::PluginLoadKind;
 use self::types::{
-    ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey,
+    ActiveOverlay, LastClick, OverlayKind, PendingChord, PendingQuit, QuitConfirmKey, ThemeRestore,
 };
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, ModePolicySummary,
@@ -68,6 +72,7 @@ pub use self::types::{
     QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane, TaskId,
     TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
+use crate::doctor::DoctorRunner;
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
 use crate::input::inspector::InspectorStatus;
@@ -116,6 +121,14 @@ impl fmt::Debug for DebugPluginReloader {
     }
 }
 
+struct DebugDoctorRunner(Arc<dyn DoctorRunner>);
+
+impl fmt::Debug for DebugDoctorRunner {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("DoctorRunner")
+    }
+}
+
 struct DebugTeamHandle(Arc<TeamHandle>);
 
 impl fmt::Debug for DebugTeamHandle {
@@ -133,7 +146,11 @@ pub struct App {
     usage: UsageState,
     activity: ActivityState,
     theme: Theme,
+    active_theme_name: String,
+    themes_dir: Option<PathBuf>,
+    themes_dir_is_config_local: bool,
     tui_config: TuiConfig,
+    tui_layers: Option<TuiOverrideLayers>,
     keymap: Keymap,
     pending_chord: Option<PendingChord>,
     pending_quit: Option<PendingQuit>,
@@ -159,6 +176,8 @@ pub struct App {
     unavailable_plugin_reasons: HashMap<String, String>,
     model_resolver: Option<DebugModelResolver>,
     plugin_reloader: Option<DebugPluginReloader>,
+    doctor_runner: Option<DebugDoctorRunner>,
+    doctor: DoctorInspectorState,
     startup_plugin_load: bool,
     plugin_load_kind: Option<PluginLoadKind>,
     pending_submit: Option<PendingSubmit>,
@@ -187,7 +206,11 @@ impl App {
             usage: UsageState::default(),
             activity: ActivityState::default(),
             theme: Theme::default(),
+            active_theme_name: Theme::builtin_names()[0].to_owned(),
+            themes_dir: None,
+            themes_dir_is_config_local: true,
             tui_config,
+            tui_layers: None,
             keymap: Keymap::default(),
             pending_chord: None,
             pending_quit: None,
@@ -213,6 +236,8 @@ impl App {
             unavailable_plugin_reasons: HashMap::new(),
             model_resolver: None,
             plugin_reloader: None,
+            doctor_runner: None,
+            doctor: DoctorInspectorState::default(),
             startup_plugin_load: false,
             plugin_load_kind: None,
             pending_submit: None,
@@ -356,6 +381,12 @@ impl App {
     }
 
     #[must_use]
+    pub fn with_doctor_runner(mut self, runner: Arc<dyn DoctorRunner>) -> Self {
+        self.doctor_runner = Some(DebugDoctorRunner(runner));
+        self
+    }
+
+    #[must_use]
     pub const fn with_startup_plugin_load(mut self, enabled: bool) -> Self {
         self.startup_plugin_load = enabled;
         self
@@ -374,6 +405,10 @@ impl App {
 
     pub fn take_plugin_reloader(&mut self) -> Option<Arc<dyn PluginReloader>> {
         self.plugin_reloader.take().map(|slot| slot.0)
+    }
+
+    pub fn take_doctor_runner(&mut self) -> Option<Arc<dyn DoctorRunner>> {
+        self.doctor_runner.take().map(|slot| slot.0)
     }
 
     #[must_use]
@@ -630,9 +665,33 @@ impl App {
     }
 
     #[must_use]
+    pub fn with_theme_name(mut self, name: impl Into<String>) -> Self {
+        self.active_theme_name = name.into();
+        self
+    }
+
+    #[must_use]
+    pub fn with_themes_dir(mut self, dir: Option<PathBuf>) -> Self {
+        self.themes_dir = dir;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_themes_dir_config_local(mut self, is_config_local: bool) -> Self {
+        self.themes_dir_is_config_local = is_config_local;
+        self
+    }
+
+    #[must_use]
     pub fn with_tui_config(mut self, tui_config: TuiConfig) -> Self {
         self.hint_engine.set_config(tui_config.hints);
         self.tui_config = tui_config;
+        self
+    }
+
+    #[must_use]
+    pub fn with_tui_layers(mut self, preset: Option<toml::Table>, user_tui: toml::Table) -> Self {
+        self.tui_layers = Some(TuiOverrideLayers { preset, user_tui });
         self
     }
 
@@ -1535,6 +1594,11 @@ impl App {
         &self.theme
     }
 
+    #[must_use]
+    pub fn active_theme_name(&self) -> &str {
+        &self.active_theme_name
+    }
+
     pub const fn tui_config(&self) -> &TuiConfig {
         &self.tui_config
     }
@@ -1684,7 +1748,21 @@ impl App {
     fn open_overlay_with_kind(&mut self, overlay: Overlay, kind: OverlayKind) {
         self.last_click = None;
         self.unfocus_task_strip();
-        self.overlay = Some(ActiveOverlay { overlay, kind });
+        self.replace_overlay(Some(ActiveOverlay { overlay, kind }));
+    }
+
+    pub(super) fn clear_overlay(&mut self) {
+        self.replace_overlay(None);
+    }
+
+    fn replace_overlay(&mut self, next: Option<ActiveOverlay>) {
+        if let Some(ActiveOverlay {
+            kind: OverlayKind::ThemePicker { previous, .. },
+            ..
+        }) = mem::replace(&mut self.overlay, next)
+        {
+            self.restore_theme(*previous);
+        }
     }
 
     pub fn open_palette(&mut self) {

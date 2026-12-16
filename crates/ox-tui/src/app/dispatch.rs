@@ -373,7 +373,10 @@ impl App {
     }
 
     fn handle_overlay_key(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
-        let outcome = self.overlay.as_mut()?.overlay.handle_key(key)?;
+        let Some(outcome) = self.overlay.as_mut()?.overlay.handle_key(key) else {
+            self.sync_theme_preview();
+            return None;
+        };
         if let OverlayOutcome::Copied(text) = outcome {
             self.last_overlay_outcome = Some(OverlayOutcome::Copied(text.clone()));
             return Some(AppAction::CopyToClipboard(text));
@@ -437,6 +440,8 @@ impl App {
 
             "reload_all" => Some(AppAction::ReloadPlugins),
 
+            "rerun" => self.rerun_doctor_overlay(),
+
             "restart" => {
                 let id = item_id?;
                 if let Some(plugin) = id.strip_prefix("plugin:") {
@@ -496,6 +501,19 @@ impl App {
                     .get(*index)
                     .copied()
                     .map(AppAction::SetReasoningEffort)
+            }
+            (
+                OverlayKind::ThemePicker {
+                    entries, previous, ..
+                },
+                OverlayOutcome::Selected { index, .. },
+            ) => {
+                self.commit_theme_selection(&entries, *index, *previous);
+                None
+            }
+            (OverlayKind::ThemePicker { previous, .. }, _) => {
+                self.restore_theme(*previous);
+                None
             }
             (OverlayKind::SessionModeSelect, OverlayOutcome::Selected { index, .. }) => {
                 SessionMode::ALL
@@ -1041,15 +1059,9 @@ impl App {
 
             CommandEffect::DiffPane(cmd) => self.apply_diff_pane_command(cmd),
 
-            CommandEffect::Plugin(PluginCmd::Status) => {
-                self.open_plugin_status_overlay();
-                None
-            }
+            CommandEffect::OpenDoctor => Some(self.open_doctor_overlay()),
 
-            CommandEffect::Plugin(PluginCmd::Reload) => self.guard_idle(
-                "Cannot reload plugins while the agent is busy.",
-                AppAction::ReloadPlugins,
-            ),
+            CommandEffect::Plugin(cmd) => self.apply_plugin_command(cmd),
 
             CommandEffect::Compact(focus) => self.guard_idle(
                 "Cannot compact while the agent is busy.",
@@ -1062,6 +1074,8 @@ impl App {
             }
 
             CommandEffect::Model(target) => self.apply_model_command(target),
+
+            CommandEffect::Theme(target) => self.apply_theme_command(target),
 
             CommandEffect::Effort(level) => self.apply_effort_command(level),
 
@@ -1133,6 +1147,19 @@ impl App {
                     Some(self.open_diff_pane(true))
                 }
             }
+        }
+    }
+
+    fn apply_plugin_command(&mut self, cmd: PluginCmd) -> Option<AppAction> {
+        match cmd {
+            PluginCmd::Status => {
+                self.open_plugin_status_overlay();
+                None
+            }
+            PluginCmd::Reload => self.guard_idle(
+                "Cannot reload plugins while the agent is busy.",
+                AppAction::ReloadPlugins,
+            ),
         }
     }
 

@@ -3,6 +3,7 @@
 mod app;
 mod clipboard;
 mod diff;
+mod doctor;
 mod hints;
 mod input;
 mod notices;
@@ -29,6 +30,7 @@ pub use clipboard::{
 pub use diff::{
     DiffFile, DiffFileStatus, DiffScope, DiffSnapshot, load_diff_snapshot, parse_unified_diff,
 };
+pub use doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport, DoctorRunner};
 pub use hints::{
     ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintStore, HintTrigger,
     PLUGIN_HINT_MAX_CHARS, PLUGIN_HINT_MAX_PRIORITY, TUI_HINTS_FILENAME, default_hint_store_path,
@@ -85,7 +87,8 @@ pub use style::config::{
 };
 pub use style::theme::{
     ChromeTheme, CodeTheme, DiffTheme, MarkdownTheme, MessageTheme, OverlayTheme, RenderCtx,
-    StatusLineTheme, StyleSpec, Theme, ToolTheme,
+    StatusLineTheme, StyleSpec, Theme, ThemeEntry, ThemeSource, ToolTheme, default_themes_dir,
+    discover_themes,
 };
 
 #[must_use]

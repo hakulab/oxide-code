@@ -20,9 +20,9 @@ expression: "render_snapshot(&app, 90, 24)"
 
 
 
-
 ──────────────────────────────────────────────────────────────────────────────────────────
-> /help  Show available slash commands and keybindings
+> /help   Show available slash commands and keybindings
+  /theme  Preview and switch TUI theme for this session
 ──────────────────────────────────────────────────────────────────────────────────────────
 ❯ /he
 ──────────────────────────────────────────────────────────────────────────────────────────

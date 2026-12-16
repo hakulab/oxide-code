@@ -65,6 +65,7 @@ use self::statusline::StatuslineRefresher;
 use self::terminal::{TerminalGuard, resume_terminal, suspend_and_edit, suspend_and_resume};
 use crate::app::{App, AppAction, FullscreenMode, PluginLoadKind};
 use crate::diff::DiffSnapshot;
+use crate::doctor::{DoctorReport, DoctorRunner};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::render::ui::{WIDE_SPLIT_MIN_WIDTH, render};
 
@@ -256,6 +257,10 @@ trait RunnerHost<B: Backend> {
         None
     }
 
+    fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
+        None
+    }
+
     fn apply_prepared_plugins(&mut self, _prepared: PreparedPlugins) -> PluginReloadOutcome {
         PluginReloadOutcome::default()
     }
@@ -287,6 +292,7 @@ struct AgentHost {
     agent: Agent,
     model_resolver: Option<Arc<ConfigModelResolver>>,
     plugin_reloader: Option<Arc<dyn PluginReloader>>,
+    doctor_runner: Option<Arc<dyn DoctorRunner>>,
     cwd: PathBuf,
     mouse_capture: bool,
     keyboard_enhancement: bool,
@@ -421,6 +427,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         self.plugin_reloader.clone()
     }
 
+    fn doctor_runner(&self) -> Option<Arc<dyn DoctorRunner>> {
+        self.doctor_runner.clone()
+    }
+
     fn apply_prepared_plugins(&mut self, prepared: PreparedPlugins) -> PluginReloadOutcome {
         if let Some(reloader) = &self.plugin_reloader {
             return reloader.apply(&mut self.agent, prepared);
@@ -516,10 +526,12 @@ pub async fn run_tui(agent: Agent, mut app: App) -> Result<()> {
     let mut signals = unix_signal_stream()?;
     let model_resolver = app.model_resolver();
     let plugin_reloader = app.take_plugin_reloader();
+    let doctor_runner = app.take_doctor_runner();
     let host = AgentHost {
         agent,
         model_resolver,
         plugin_reloader,
+        doctor_runner,
         cwd: prompt_wait_cwd(&app),
         mouse_capture,
         keyboard_enhancement,
@@ -753,6 +765,11 @@ struct DiffRefreshOutcome {
     result: std::result::Result<DiffSnapshot, String>,
 }
 
+struct DoctorRunOutcome {
+    generation: u64,
+    result: std::result::Result<DoctorReport, String>,
+}
+
 struct BackgroundSenders {
     plugin_cmd: mpsc::UnboundedSender<PluginCommandOutcome>,
     plugin_load: mpsc::UnboundedSender<PluginLoadOutcome>,
@@ -762,6 +779,7 @@ struct BackgroundSenders {
     clipboard_paste: mpsc::UnboundedSender<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedSender<String>,
     diff_refresh: mpsc::UnboundedSender<DiffRefreshOutcome>,
+    doctor: mpsc::UnboundedSender<DoctorRunOutcome>,
 }
 
 struct BackgroundReceivers {
@@ -773,6 +791,7 @@ struct BackgroundReceivers {
     clipboard_paste: mpsc::UnboundedReceiver<ClipboardPasteOutcome>,
     task_cancel_notice: mpsc::UnboundedReceiver<String>,
     diff_refresh: mpsc::UnboundedReceiver<DiffRefreshOutcome>,
+    doctor: mpsc::UnboundedReceiver<DoctorRunOutcome>,
 }
 
 impl BackgroundSenders {
@@ -785,6 +804,7 @@ impl BackgroundSenders {
         let (clipboard_paste_tx, clipboard_paste_rx) = mpsc::unbounded_channel();
         let (task_cancel_notice_tx, task_cancel_notice_rx) = mpsc::unbounded_channel();
         let (diff_refresh_tx, diff_refresh_rx) = mpsc::unbounded_channel();
+        let (doctor_tx, doctor_rx) = mpsc::unbounded_channel();
         (
             Self {
                 plugin_cmd: plugin_cmd_tx,
@@ -795,6 +815,7 @@ impl BackgroundSenders {
                 clipboard_paste: clipboard_paste_tx,
                 task_cancel_notice: task_cancel_notice_tx,
                 diff_refresh: diff_refresh_tx,
+                doctor: doctor_tx,
             },
             BackgroundReceivers {
                 plugin_cmd: plugin_cmd_rx,
@@ -805,6 +826,7 @@ impl BackgroundSenders {
                 clipboard_paste: clipboard_paste_rx,
                 task_cancel_notice: task_cancel_notice_rx,
                 diff_refresh: diff_refresh_rx,
+                doctor: doctor_rx,
             },
         )
     }
@@ -1053,6 +1075,11 @@ where
 
             Some(outcome) = background_rx.diff_refresh.recv() => {
                 app.apply_diff_refresh_result(outcome.generation, outcome.manual, outcome.result);
+                redraw.needs_redraw = true;
+            }
+
+            Some(outcome) = background_rx.doctor.recv() => {
+                app.apply_doctor_result(outcome.generation, outcome.result);
                 redraw.needs_redraw = true;
             }
 

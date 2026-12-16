@@ -90,12 +90,15 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     SideChat(SideChatCmd),
     DiffPane(DiffPaneCmd),
+    OpenDoctor,
     Plugin(PluginCmd),
     /// Optional focus instruction for compaction.
     Compact(Option<String>),
     OpenContext,
     /// `Some(name)` switches directly, and `None` opens the model picker.
     Model(Option<String>),
+    /// `Some(name)` switches directly, and `None` opens the live-preview theme picker.
+    Theme(Option<String>),
     /// `Some(level)` sets directly, and `None` opens the effort picker.
     Effort(Option<ReasoningEffort>),
     SetSessionMode(SessionMode),

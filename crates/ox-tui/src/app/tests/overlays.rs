@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason, PermissionHandler};
 use ox_core::client::StopReason;
@@ -15,10 +15,16 @@ use tempfile::TempDir;
 
 use super::super::{AppAction, TranscriptEntry};
 use super::{ctrl, key, shift, test_app, type_text};
+use crate::doctor::{DoctorCheck, DoctorCheckStatus, DoctorReport};
 use crate::input::command::CommandEffect;
+use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::notices::NoticeSeverity;
 use crate::permissions::permission_channel;
+use crate::style::config::{InputBorderStyle, TuiConfig};
+use crate::style::theme::Theme;
+use crate::test_support::buffer_text;
 
 #[test]
 fn handle_key_routes_slash_commands_and_overlays() {
@@ -282,6 +288,377 @@ fn bare_plugin_command_opens_status_overlay_reloads_and_closes() {
         app.entries().last(),
         Some(TranscriptEntry::System(msg)) if msg.contains("Cannot reload plugins while the agent is busy.")
     ));
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+}
+
+#[test]
+fn theme_picker_live_previews_reverts_on_esc_and_applies_session_only_on_enter() {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(
+        dir.path().join("ocean.toml"),
+        indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [message.user_prefix]
+            fg = "#00aaff"
+
+            [tui.input]
+            border = "rounded"
+        "##},
+    )
+    .expect("write custom theme");
+
+    let mut app = test_app()
+        .with_themes_dir(Some(dir.path().to_path_buf()))
+        .with_tui_layers(None, toml::Table::new());
+    let initial_theme = app.theme().clone();
+    let initial_border = app.tui_config().input.border;
+    assert_eq!(app.active_theme_name(), "catppuccin-mocha");
+
+    type_text(&mut app, "/theme");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let Some(Overlay::Select { title, list, .. }) = app.overlay() else {
+        panic!("expected theme select overlay");
+    };
+    assert_eq!(title, "Theme");
+    assert_eq!(list.items[0], "catppuccin-mocha (active)");
+    assert!(list.items.iter().any(|item| item == "ocean (custom)"));
+
+    // Navigate down to catppuccin-latte -> live preview updates immediately.
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.theme(), &Theme::by_name("catppuccin-latte").unwrap());
+    assert_eq!(
+        app.active_theme_name(),
+        "catppuccin-mocha",
+        "preview must not overwrite committed active_theme_name"
+    );
+
+    // Esc reverts back to the previous theme without queueing a notice.
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.theme(), &initial_theme);
+    assert_eq!(app.active_theme_name(), "catppuccin-mocha");
+    assert!(app.notices().primary().is_none());
+
+    // Reopen, filter to custom `ocean` theme -> live previews color and `[tui]` override.
+    type_text(&mut app, "/theme");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut app, "ocean");
+    assert_eq!(app.tui_config().input.border, InputBorderStyle::Rounded);
+    assert_eq!(
+        app.theme().message.user_prefix.fg,
+        Some(ratatui::style::Color::Rgb(0x00, 0xaa, 0xff))
+    );
+
+    // Enter commits session-only selection and displays persistence hint in NoticeBar.
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.active_theme_name(), "ocean");
+    assert_eq!(app.tui_config().input.border, InputBorderStyle::Rounded);
+    let notice = app.notices().primary().expect("persistence hint notice");
+    assert_eq!(notice.severity, NoticeSeverity::Info);
+    assert!(notice.message.contains("ocean"), "{}", notice.message);
+    assert!(
+        notice.message.contains("theme = \"ocean\"") && notice.message.contains("config.toml"),
+        "{}",
+        notice.message
+    );
+
+    // Switching back to a built-in theme clears the custom theme's `[tui]` override.
+    type_text(&mut app, "/theme ansi");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.active_theme_name(), "ansi");
+    assert_eq!(app.theme(), &Theme::by_name("ansi").unwrap());
+    assert_eq!(app.tui_config().input.border, initial_border);
+
+    // Unknown theme name warns and leaves active theme untouched.
+    type_text(&mut app, "/theme nonexistent");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.active_theme_name(), "ansi");
+    assert_eq!(app.theme(), &Theme::by_name("ansi").unwrap());
+    let warn = app
+        .notices()
+        .iter()
+        .find(|n| n.severity == NoticeSeverity::Warn)
+        .expect("warning notice for unknown theme");
+    assert!(warn.message.contains("unknown theme `nonexistent`"));
+}
+
+#[test]
+fn theme_picker_previews_on_mouse_scroll_and_reverts_on_ctrl_c_outside_click_or_replace() {
+    let mut app = test_app();
+    let initial_theme = app.theme().clone();
+    let latte = Theme::by_name("catppuccin-latte").expect("catppuccin-latte");
+
+    // Mouse scroll previews live and Ctrl+C reverts.
+    type_text(&mut app, "/theme");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::ScrollDown,
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert_eq!(app.theme(), &latte);
+    assert_eq!(app.handle_key(ctrl('c')), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.theme(), &initial_theme);
+
+    // Outside click dismisses and reverts.
+    type_text(&mut app, "/theme");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.theme(), &latte);
+    assert_eq!(
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }),
+        None
+    );
+    assert!(app.overlay().is_none());
+    assert_eq!(app.theme(), &initial_theme);
+
+    // Replacing an active ThemePicker with another overlay reverts the live preview.
+    type_text(&mut app, "/theme");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(app.theme(), &latte);
+    app.open_overlay(Overlay::info("Notice", "replaced", false));
+    assert_eq!(app.theme(), &initial_theme);
+}
+
+#[test]
+fn theme_picker_surfaces_tui_override_errors_and_round_trip_custom_paths() {
+    let dir = TempDir::new().expect("tempdir");
+    let shadow_path = dir.path().join("ansi.toml");
+    std::fs::write(
+        &shadow_path,
+        indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [message.user_prefix]
+            fg = "#44cc88"
+
+            [tui.input]
+            border = "rounded"
+        "##},
+    )
+    .expect("write shadowed custom theme");
+    let solar_path = dir.path().join("solar.toml");
+    std::fs::write(
+        &solar_path,
+        indoc! {r##"
+            inherits = "catppuccin-mocha"
+
+            [message.user_prefix]
+            fg = "#ffaa00"
+        "##},
+    )
+    .expect("write solar theme");
+
+    // A user `[tui]` override with an unknown key triggers `resolve_tui_config` error when
+    // re-resolving on theme switch; the palette still applies and surfaces a warning notice.
+    let invalid_user_tui: toml::Table = toml::from_str("unknown_section = 1").expect("parse table");
+    let mut app = test_app()
+        .with_themes_dir(Some(dir.path().to_path_buf()))
+        .with_themes_dir_config_local(false)
+        .with_tui_layers(None, invalid_user_tui);
+
+    type_text(&mut app, "/theme solar");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert_eq!(
+        app.theme().message.user_prefix.fg,
+        Some(ratatui::style::Color::Rgb(0xff, 0xaa, 0x00))
+    );
+    let notice = app.notices().primary().expect("warning notice");
+    assert_eq!(notice.severity, NoticeSeverity::Warn);
+    assert!(
+        notice.message.contains("[tui] overrides skipped"),
+        "{}",
+        notice.message
+    );
+    assert!(
+        notice.message.contains(&solar_path.display().to_string()),
+        "fallback custom theme must emit full path in persistence hint: {}",
+        notice.message
+    );
+
+    // Selecting a custom theme whose stem shadows a built-in emits its file path even when local.
+    let mut local_app = test_app()
+        .with_themes_dir(Some(dir.path().to_path_buf()))
+        .with_themes_dir_config_local(true);
+    type_text(&mut local_app, "/theme");
+    assert_eq!(local_app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut local_app, "ansi (custom)");
+    assert_eq!(local_app.handle_key(key(KeyCode::Enter)), None);
+    let notice = local_app.notices().primary().expect("shadow notice");
+    assert_eq!(notice.severity, NoticeSeverity::Info);
+    assert!(
+        notice.message.contains(&shadow_path.display().to_string()),
+        "shadowed custom theme must emit full path in persistence hint: {}",
+        notice.message
+    );
+}
+
+#[test]
+fn theme_picker_reverts_when_selected_custom_theme_is_invalid() {
+    let dir = TempDir::new().expect("tempdir");
+    std::fs::write(dir.path().join("broken.toml"), "not = [valid toml").expect("write broken");
+
+    let mut app = test_app()
+        .with_themes_dir(Some(dir.path().to_path_buf()))
+        .with_tui_config(TuiConfig::default());
+    let initial_theme = app.theme().clone();
+
+    type_text(&mut app, "/theme");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    type_text(&mut app, "broken");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(app.overlay().is_none());
+    assert_eq!(app.theme(), &initial_theme);
+    assert_eq!(app.active_theme_name(), "catppuccin-mocha");
+    assert!(
+        app.notices()
+            .iter()
+            .any(|n| n.severity == NoticeSeverity::Warn && n.message.contains("failed to load"))
+    );
+}
+
+fn sample_doctor_report() -> DoctorReport {
+    DoctorReport {
+        checks: vec![
+            DoctorCheck {
+                name: "environment".into(),
+                status: DoctorCheckStatus::Pass,
+                summary: "ox 0.2.0".into(),
+                details: vec!["cwd: /workspace".into()],
+            },
+            DoctorCheck {
+                name: "config".into(),
+                status: DoctorCheckStatus::Warn,
+                summary: "no config file found".into(),
+                details: vec!["searched: ~/.config/ox/config.toml".into()],
+            },
+            DoctorCheck {
+                name: "plugins".into(),
+                status: DoctorCheckStatus::Fail,
+                summary: "1 plugin failed".into(),
+                details: vec!["ox-plugin-mcp: spawn failed".into()],
+            },
+        ],
+    }
+}
+
+#[test]
+fn doctor_overlay_renders_report_expands_details_and_copies() {
+    let mut app = test_app();
+
+    type_text(&mut app, "/doctor extra");
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg == "usage: /doctor"
+    ));
+
+    type_text(&mut app, "/doctor");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::RunDoctor { generation: 1 })
+    );
+    let Some(Overlay::Inspector(state)) = app.overlay() else {
+        panic!("expected doctor inspector overlay");
+    };
+    assert_eq!(state.title, "Doctor");
+    assert_eq!(
+        state.banner,
+        Some((InspectorStatus::Pending, "Running diagnostics...".into()))
+    );
+    assert!(app.needs_spinner());
+
+    app.apply_doctor_result(1, Ok(sample_doctor_report()));
+    let Some(Overlay::Inspector(state)) = app.overlay() else {
+        panic!("expected doctor inspector overlay");
+    };
+    assert_eq!(
+        state.banner,
+        Some((
+            InspectorStatus::Error,
+            "1 passed, 1 warning, 1 failed".into()
+        ))
+    );
+    assert_eq!(state.items.len(), 3);
+    assert_eq!(state.selected_id.as_deref(), Some("doctor:config"));
+
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    let backend = ratatui::backend::TestBackend::new(90, 24);
+    let mut terminal = ratatui::Terminal::new(backend).expect("terminal");
+    terminal
+        .draw(|frame| crate::render::ui::render(&app, frame))
+        .expect("render doctor overlay");
+    let screen = buffer_text(terminal.backend().buffer());
+    assert!(screen.contains("Doctor"), "{screen}");
+    assert!(screen.contains("1 passed, 1 warning, 1 failed"), "{screen}");
+    assert!(
+        screen.contains("searched: ~/.config/ox/config.toml"),
+        "{screen}"
+    );
+    assert!(screen.contains("rerun"), "{screen}");
+
+    assert_eq!(
+        app.handle_key(key('c')),
+        Some(AppAction::CopyToClipboard(
+            "config: no config file found\nsearched: ~/.config/ox/config.toml".into()
+        ))
+    );
+    assert_eq!(app.handle_key(key('q')), None);
+    assert!(app.overlay().is_none());
+}
+
+#[test]
+fn doctor_overlay_reruns_in_place_ignores_stale_results_and_surfaces_errors() {
+    let mut app = test_app();
+    type_text(&mut app, "/doctor");
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::RunDoctor { generation: 1 })
+    );
+    assert_eq!(app.handle_key(key('R')), None);
+
+    app.apply_doctor_result(1, Ok(sample_doctor_report()));
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+
+    assert_eq!(
+        app.handle_key(key('R')),
+        Some(AppAction::RunDoctor { generation: 2 })
+    );
+    app.apply_doctor_result(1, Err("stale error".into()));
+    let Some(Overlay::Inspector(state)) = app.overlay() else {
+        panic!("expected doctor inspector overlay");
+    };
+    assert_eq!(
+        state.banner,
+        Some((InspectorStatus::Pending, "Running diagnostics...".into()))
+    );
+    assert!(state.is_expanded("doctor:config"));
+
+    app.apply_doctor_result(2, Err("disk unreadable".into()));
+    let Some(Overlay::Inspector(state)) = app.overlay() else {
+        panic!("expected doctor inspector overlay");
+    };
+    assert_eq!(
+        state.banner,
+        Some((
+            InspectorStatus::Error,
+            "Diagnostics failed: disk unreadable".into()
+        ))
+    );
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.overlay().is_none());
 }
