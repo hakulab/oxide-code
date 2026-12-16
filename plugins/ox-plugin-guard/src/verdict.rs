@@ -176,7 +176,8 @@ mod tests {
                     ```json
                     {"ok": false, "reason": "Blocked by policy"}
                     ```
-                "#},
+                "#
+                },
                 GuardVerdict {
                     ok: false,
                     reason: Some("Blocked by policy".to_owned()),

@@ -849,7 +849,8 @@ async fn serve_with_socket_rejects_initialize_on_socket() {
         .write_all(
             indoc! {r#"
                 {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
-            "#}
+            "#
+            }
             .as_bytes(),
         )
         .await
@@ -865,7 +866,8 @@ async fn serve_with_socket_rejects_initialize_on_socket() {
         .write_all(
             indoc! {r#"
                 {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
-            "#}
+            "#
+            }
             .as_bytes(),
         )
         .await

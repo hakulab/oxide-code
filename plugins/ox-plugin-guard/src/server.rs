@@ -661,7 +661,8 @@ mod tests {
             name = "existing"
             event = "Stop"
             prompt = "Check."
-        "#})
+        "#
+        })
         .expect("valid initial config");
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);

@@ -408,7 +408,8 @@ mod tests {
                     kind = "prompt"
                     allowed_tools = ["read"]
                     prompt = "Check."
-                "#},
+                "#
+                },
                 "cannot set `allowed_tools` on a `prompt` rule",
             ),
             (
@@ -420,7 +421,8 @@ mod tests {
                     kind = "prompt"
                     max_turns = 2
                     prompt = "Check."
-                "#},
+                "#
+                },
                 "cannot set `max_turns` on a `prompt` rule",
             ),
             (
@@ -432,7 +434,8 @@ mod tests {
                     kind = "agent"
                     max_tokens = 256
                     prompt = "Check."
-                "#},
+                "#
+                },
                 "cannot set `max_tokens` on an `agent` rule",
             ),
             (
@@ -447,7 +450,8 @@ mod tests {
                     event = "Stop"
                     prompt = "Check."
                     unknown_field = 1
-                "#},
+                "#
+                },
                 "invalid TOML guard configuration",
             ),
         ];

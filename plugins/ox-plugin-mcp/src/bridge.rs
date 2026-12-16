@@ -42,6 +42,7 @@ struct InlineMcpConfig {
 
 /// Stateful bridge holding connected MCP servers for a plugin session.
 struct McpBridge {
+    lifecycle: Arc<Mutex<()>>,
     config: McpConfig,
     clients: BTreeMap<String, Arc<McpClient>>,
     failed_servers: BTreeMap<String, String>,
@@ -56,6 +57,7 @@ struct McpBridge {
 impl McpBridge {
     fn new(config: McpConfig) -> Self {
         Self {
+            lifecycle: Arc::new(Mutex::new(())),
             config,
             clients: BTreeMap::new(),
             failed_servers: BTreeMap::new(),
@@ -116,6 +118,8 @@ impl McpBridge {
 
     /// Shuts down all connected MCP servers cleanly without holding the lock across transport I/O.
     async fn shutdown_shared(bridge: &Mutex<Self>) {
+        let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
+        let _lifecycle_guard = lifecycle.lock().await;
         let clients = {
             let mut guard = bridge.lock().await;
             guard.drain_for_shutdown()
@@ -126,13 +130,15 @@ impl McpBridge {
     }
 
     async fn handle_initialize(bridge: &Mutex<Self>, id: Value, params: Value) -> RpcResponse {
+        let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
+        let _lifecycle_guard = lifecycle.lock().await;
         {
             let mut guard = bridge.lock().await;
             if let Err(err) = guard.merge_initialize_config(params) {
                 return RpcResponse::err(id, err);
             }
         }
-        let manifest = Self::initialize_shared(bridge).await;
+        let manifest = Self::initialize_locked_lifecycle(bridge).await;
         RpcResponse::ok_serialize(id, &manifest)
     }
 
@@ -318,7 +324,11 @@ impl McpBridge {
             }
         };
 
-        Self::ensure_initialized(bridge).await;
+        let lifecycle = Arc::clone(&bridge.lock().await.lifecycle);
+        let _lifecycle_guard = lifecycle.lock().await;
+        if !bridge.lock().await.initialized {
+            _ = Self::initialize_locked_lifecycle(bridge).await;
+        }
         let (server_config, deferred, old_client) = {
             let mut guard = bridge.lock().await;
             let Some(server_config) = guard.config.servers.get(&params.name).cloned() else {
@@ -393,13 +403,20 @@ impl McpBridge {
     }
 
     async fn ensure_initialized(bridge: &Mutex<Self>) {
-        let initialized = bridge.lock().await.initialized;
-        if !initialized {
-            _ = Self::initialize_shared(bridge).await;
+        let lifecycle = {
+            let guard = bridge.lock().await;
+            if guard.initialized {
+                return;
+            }
+            Arc::clone(&guard.lifecycle)
+        };
+        let _lifecycle_guard = lifecycle.lock().await;
+        if !bridge.lock().await.initialized {
+            _ = Self::initialize_locked_lifecycle(bridge).await;
         }
     }
 
-    async fn initialize_shared(bridge: &Mutex<Self>) -> PluginManifest {
+    async fn initialize_locked_lifecycle(bridge: &Mutex<Self>) -> PluginManifest {
         let (old_clients, server_entries) = {
             let mut guard = bridge.lock().await;
             let old_clients = guard.drain_for_shutdown();
