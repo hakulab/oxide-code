@@ -522,7 +522,7 @@ impl App {
                 None
             }
             (OverlayKind::SessionModeSelect, OverlayOutcome::Selected { index, .. }) => {
-                SessionMode::ALL
+                SessionMode::available(self.session.has_permission_classifier)
                     .get(*index)
                     .copied()
                     .map(|mode| self.select_session_mode(mode))
@@ -805,7 +805,11 @@ impl App {
             }
             CommandId::CycleEffort => self.cycle_reasoning_effort(),
             CommandId::CycleSessionMode => {
-                let next = self.session.session_mode.next();
+                let next = self
+                    .session
+                    .session_mode
+                    .next_for_classifier(self.session.has_permission_classifier);
+                self.mark_user_selected_session_mode();
                 self.set_session_mode(next);
                 Some(AppAction::SetSessionMode(next))
             }
@@ -1088,7 +1092,7 @@ impl App {
 
             CommandEffect::Effort(level) => self.apply_effort_command(level),
 
-            CommandEffect::SetSessionMode(mode) => Some(self.select_session_mode(mode)),
+            CommandEffect::SetSessionMode(mode) => self.request_session_mode(mode),
 
             CommandEffect::OpenModePicker => {
                 self.open_mode_picker();
@@ -1193,7 +1197,16 @@ impl App {
         }
     }
 
+    fn request_session_mode(&mut self, mode: SessionMode) -> Option<AppAction> {
+        if mode == SessionMode::Auto && !self.session.has_permission_classifier {
+            self.notify_auto_mode_requires_classifier();
+            return None;
+        }
+        Some(self.select_session_mode(mode))
+    }
+
     fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
+        self.mark_user_selected_session_mode();
         self.apply_session_mode(mode);
         AppAction::SetSessionMode(mode)
     }

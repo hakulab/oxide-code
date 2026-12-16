@@ -9,5 +9,8 @@ pub mod render;
 pub mod server;
 pub mod verdict;
 
-pub use self::config::{DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardKind, GuardRule};
+pub use self::config::{
+    AutoClassifierConfig, DEFAULT_AGENT_MAX_TURNS, DEFAULT_AUTO_CLASSIFIER_MAX_TOKENS,
+    DEFAULT_AUTO_CLASSIFIER_TIMEOUT_MS, GuardConfig, GuardErrorPolicy, GuardKind, GuardRule,
+};
 pub use self::server::serve;

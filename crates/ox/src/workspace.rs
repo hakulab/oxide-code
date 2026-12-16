@@ -228,9 +228,19 @@ impl WorkspaceRuntime {
 
     fn assemble_agent_with_plugins(
         &self,
-        inputs: AssembleAgentInputs,
+        mut inputs: AssembleAgentInputs,
         plugins: WorkspacePlugins,
     ) -> AssembledAgent {
+        let default_mode = ox_core::permissions::SessionMode::default_for_classifier(
+            plugins.hook_runner.has_permission_classifier(),
+        );
+        inputs.agent_cfg.session_mode = default_mode;
+        *plugins
+            .host_callback
+            .session_mode_handle()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = default_mode;
+
         if let Some(handler) = &inputs.permission_handler {
             plugins
                 .host_callback

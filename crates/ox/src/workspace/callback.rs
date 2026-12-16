@@ -952,7 +952,10 @@ mod tests {
         let unset_res: HostAskPermissionResult =
             serde_json::from_value(unset_val).expect("deserialize ask result");
         assert_eq!(unset_res.decision, PermissionDecision::Ask);
-        assert_eq!(unset_res.reason, None);
+        assert_eq!(
+            unset_res.reason.as_deref(),
+            Some("Manual mode requires approval")
+        );
     }
 
     #[tokio::test]
@@ -1004,7 +1007,7 @@ mod tests {
                 "unmatched defaults to ask",
                 json!({ "tool_name": "other_tool", "arguments": {} }),
                 PermissionDecision::Ask,
-                None,
+                Some("Manual mode requires approval"),
             ),
         ];
 
@@ -1065,6 +1068,7 @@ mod tests {
     async fn workspace_host_callback_set_tools_replaces_earlier_registry() {
         let dir = TempDir::new().expect("create temp workspace");
         let callback = test_callback(dir.path());
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
 
         let mut first = ToolRegistry::new();
         first.register(Arc::new(StubTool {
@@ -1112,6 +1116,7 @@ mod tests {
     async fn workspace_host_callback_invoke_tool_errors_when_registry_uninitialized() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = test_callback(dir.path());
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
 
         let uninit_err = callback
             .handle_request(
@@ -1127,6 +1132,7 @@ mod tests {
     async fn workspace_host_callback_invoke_tool_rejects_missing_tool_and_bad_params() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = test_callback(dir.path());
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
         callback.set_tools(Arc::new(ToolRegistry::new()));
 
         let missing_err = callback
@@ -1340,6 +1346,7 @@ mod tests {
             None,
             None,
         ));
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
         callback.set_hooks(hooks.clone());
         let spawner = AgentSpawner::new(
             Arc::clone(&wire) as Arc<dyn Wire>,
@@ -1639,6 +1646,7 @@ mod tests {
             None,
             None,
         ));
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
         callback.set_base_spawner(AgentSpawner::new(
             Arc::clone(&wire) as Arc<dyn Wire>,
             Arc::new(ToolRegistry::new()),
@@ -2099,6 +2107,7 @@ mod tests {
     async fn workspace_host_callback_invoke_tool_spawns_background_subagent_on_shared_team() {
         let dir = TempDir::new().expect("create temp dir");
         let callback = test_callback(dir.path());
+        *callback.session_mode_handle().write().unwrap() = SessionMode::Yolo;
         let wire: Arc<dyn Wire> =
             Arc::new(ScriptedWire::from_turns([text_turn("background complete")]));
         let mailbox = Arc::new(AgentMailbox::new());
@@ -2466,7 +2475,7 @@ mod tests {
                 description: "stub tool".into(),
                 input_schema: json!({ "type": "object" }),
                 deferred: false,
-                read_only: false,
+                read_only: true,
                 display_arg: None,
             }
         }

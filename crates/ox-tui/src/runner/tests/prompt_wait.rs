@@ -505,12 +505,17 @@ async fn unmatched_tool_runs_without_prompt_when_matcher_scoped_permission_hook_
         Some("bash"),
         r#"printf '{"hookSpecificOutput":{"permissionDecision":"ask"}}\n'"#,
     )]);
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(
+        ox_core::test_support::StubTool::new("echo_tool").read_only(),
+    ));
     let agent = AgentTestBuilder::new(".")
         .turns([
             tool_call_turn("c1", "echo_tool", json!({ "msg": "unmatched" })),
             text_turn("done unmatched"),
         ])
-        .tools(echo_tool_registry("echo_tool"))
+        .tools(tools)
+        .session_mode(ox_core::permissions::SessionMode::Auto)
         .build()
         .with_hooks(hooks)
         .with_permission_handler(handler);

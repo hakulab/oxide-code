@@ -123,6 +123,7 @@ impl AcpSessionFactory {
             .runtime
             .agent_config(self.explicit_system.clone(), self.max_turns);
         agent_cfg.reasoning_effort = reasoning_effort;
+        agent_cfg.session_mode = self.sync_default_session_mode();
         let prompt_sections =
             collect_plugin_prompt_sections(&self.plugins.clients, &workdir, trust_decision).await;
         let permission_handler = req.permission_handler;
@@ -182,6 +183,19 @@ impl AcpSessionFactory {
             host_callback.set_permission_handler(Arc::clone(&permission_handler));
             host_callback.set_session_id(Some(session_id.clone()));
         }))
+    }
+
+    fn sync_default_session_mode(&self) -> ox_core::permissions::SessionMode {
+        let mode = ox_core::permissions::SessionMode::default_for_classifier(
+            self.plugins.hook_runner.has_permission_classifier(),
+        );
+        *self
+            .plugins
+            .host_callback
+            .session_mode_handle()
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
+        mode
     }
 }
 
@@ -259,7 +273,11 @@ async fn build_chat_agent(
         hint_store,
     )
     .and_then(|app| {
+        let has_classifier = assembled.agent.hooks().has_permission_classifier();
+        let initial_mode = assembled.agent.session_mode();
         let mut app = app
+            .with_permission_classifier(has_classifier)
+            .with_session_mode(initial_mode)
             .with_permission_receiver(permission_rx)
             .with_mailbox(Arc::clone(&mailbox), mailbox_notify);
         if let Some(team) = &assembled.team {
@@ -414,24 +432,31 @@ fn extract_guard_config_path(command: &[String], workdir: &Path) -> Option<PathB
 }
 
 fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String>) {
-    let Some(entries) = value.get("rules").and_then(serde_json::Value::as_array) else {
-        return;
-    };
-    for (idx, entry) in entries.iter().enumerate() {
-        let Some(rule) = entry.as_object() else {
-            continue;
-        };
-        let label = rule
-            .get("name")
-            .and_then(serde_json::Value::as_str)
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .map_or_else(|| format!("#{}", idx + 1), str::to_owned);
-        let event = rule
-            .get("event")
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("hook");
-        out.push(format!("{label} ({event})"));
+    if let Some(entries) = value.get("rules").and_then(serde_json::Value::as_array) {
+        for (idx, entry) in entries.iter().enumerate() {
+            let Some(rule) = entry.as_object() else {
+                continue;
+            };
+            let label = rule
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+                .map_or_else(|| format!("#{}", idx + 1), str::to_owned);
+            let event = rule
+                .get("event")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("hook");
+            out.push(format!("{label} ({event})"));
+        }
+    }
+    if value
+        .get("auto_classifier")
+        .and_then(|section| section.get("enabled"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        out.push("auto-classifier (PermissionRequest)".to_owned());
     }
 }
 

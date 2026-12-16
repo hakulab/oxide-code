@@ -1297,6 +1297,7 @@ async fn agent_run_with_cancel_sends_cancel_request_and_emits_interrupted_tool_r
     let agent = AgentTestBuilder::new(dir.path())
         .turns([tool_call_turn("call_1", "slow_plugin_tool", json!({}))])
         .tools(registry)
+        .session_mode(crate::permissions::SessionMode::Yolo)
         .build();
 
     let cancel = CancellationToken::new();
@@ -1400,6 +1401,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
         dynamic_prompt_sections: false,
         background_tasks: false,
         service_restart: false,
+        permission_classifier: false,
     };
     let reply_manifest = manifest.clone();
 
@@ -1430,6 +1432,7 @@ async fn initialize_negotiates_capabilities_and_rejects_incompatible_version() {
                 dynamic_prompt_sections: false,
                 background_tasks: false,
                 service_restart: false,
+                permission_classifier: false,
             },
         }
     );

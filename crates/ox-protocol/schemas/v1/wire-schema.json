@@ -1019,6 +1019,31 @@
             "type": "string"
           }
         ]
+      },
+      "SessionMode": {
+        "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`]\ndirectly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user\nconfirmation.",
+        "oneOf": [
+          {
+            "const": "auto",
+            "description": "Classifier-driven posture: delegates mutating tool approvals to active permission\nclassifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no\ndecisive decision is returned.",
+            "type": "string"
+          },
+          {
+            "const": "plan",
+            "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects\nplanning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
+            "type": "string"
+          },
+          {
+            "const": "manual",
+            "description": "Safe default when no permission classifier is active: allows read-only tools and prompts\nfor confirmation before executing mutating tools unless a `PermissionRequest` hook\nexplicitly allows or denies them.",
+            "type": "string"
+          },
+          {
+            "const": "yolo",
+            "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running\n`PreToolUse` safety hooks.",
+            "type": "string"
+          }
+        ]
       }
     },
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1070,6 +1095,17 @@
         "description": "Active session identifier, when available.",
         "type": ["string", "null"]
       },
+      "session_mode": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/SessionMode"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "Active session execution and approval posture, when available."
+      },
       "stop_block_count": {
         "description": "Number of times a [`HookEvent::Stop`] hook has already blocked completion in this run.",
         "format": "uint",
@@ -1090,6 +1126,10 @@
       "tool_output": {
         "description": "Tool output content, when firing [`HookEvent::PostToolUse`].",
         "type": ["string", "null"]
+      },
+      "tool_read_only": {
+        "description": "Whether the invoked tool is declared read-only, when the event is tool-related.",
+        "type": ["boolean", "null"]
       },
       "trigger": {
         "description": "Compaction trigger (`\"manual\"` or `\"auto\"`), when firing [`HookEvent::PreCompact`].",
@@ -1802,6 +1842,10 @@
       },
       "dynamic_prompt_sections": {
         "description": "Whether the plugin implements dynamic `prompt/sections` queries.",
+        "type": "boolean"
+      },
+      "permission_classifier": {
+        "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
         "type": "boolean"
       },
       "service_restart": {
@@ -2527,6 +2571,10 @@
           },
           "dynamic_prompt_sections": {
             "description": "Whether the plugin implements dynamic `prompt/sections` queries.",
+            "type": "boolean"
+          },
+          "permission_classifier": {
+            "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
             "type": "boolean"
           },
           "service_restart": {
@@ -3579,6 +3627,10 @@
             "description": "Whether the plugin implements dynamic `prompt/sections` queries.",
             "type": "boolean"
           },
+          "permission_classifier": {
+            "description": "Whether the plugin acts as a permission classifier (unlocking [`SessionMode::Auto`]).",
+            "type": "boolean"
+          },
           "service_restart": {
             "description": "Whether the plugin implements `service/restart` for individual managed sub-services.",
             "type": "boolean"
@@ -4071,6 +4123,33 @@
     "required": ["model"],
     "title": "SessionContextSnapshot",
     "type": "object"
+  },
+  "SessionMode": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "description": "Execution and approval posture for an agent session.\n\nTransitions are restricted to direct human input: the model cannot mutate [`SessionMode`]\ndirectly and may only request leaving [`SessionMode::Plan`] via `exit_plan_mode` for user\nconfirmation.",
+    "oneOf": [
+      {
+        "const": "auto",
+        "description": "Classifier-driven posture: delegates mutating tool approvals to active permission\nclassifiers and `PermissionRequest` hooks, safely degrading to user confirmation when no\ndecisive decision is returned.",
+        "type": "string"
+      },
+      {
+        "const": "plan",
+        "description": "Read-only planning posture: restricts available tools to `read_only` specs, injects\nplanning guidance, and exposes `exit_plan_mode` for user-confirmed handoff.",
+        "type": "string"
+      },
+      {
+        "const": "manual",
+        "description": "Safe default when no permission classifier is active: allows read-only tools and prompts\nfor confirmation before executing mutating tools unless a `PermissionRequest` hook\nexplicitly allows or denies them.",
+        "type": "string"
+      },
+      {
+        "const": "yolo",
+        "description": "Unattended bypass posture: bypasses `PermissionRequest` checks while still running\n`PreToolUse` safety hooks.",
+        "type": "string"
+      }
+    ],
+    "title": "SessionMode"
   },
   "StatusLineInput": {
     "$defs": {

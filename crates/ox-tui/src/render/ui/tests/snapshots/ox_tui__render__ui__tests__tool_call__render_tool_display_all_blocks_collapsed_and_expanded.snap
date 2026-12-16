@@ -14,7 +14,7 @@ expression: "render_snapshot_matrix([(\"collapsed\", collapsed), (\"expanded\", 
 
 
 Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
-────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────
 
@@ -54,6 +54,6 @@ Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
 
 
 Tip: Press Ctrl+O to expand or collapse tool output  (Esc to dismiss)
-────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────

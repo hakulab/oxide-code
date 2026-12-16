@@ -413,16 +413,18 @@ fn build_diff_pane_svg(statusline: &mut StatuslineHelper) -> String {
 }
 
 fn build_mode_picker_svg(statusline: &mut StatuslineHelper) -> String {
-    let mut app = base_app(mocha_theme(), false).with_mode_policy(ModePolicySummary {
-        hooks: vec![
-            "PermissionRequest [bash]".to_owned(),
-            "PreToolUse [write, edit]".to_owned(),
-        ],
-        guard_rules: vec![
-            "block-rm-rf (PreToolUse)".to_owned(),
-            "confirm-git-push (PreToolUse)".to_owned(),
-        ],
-    });
+    let mut app = base_app(mocha_theme(), false)
+        .with_permission_classifier(true)
+        .with_mode_policy(ModePolicySummary {
+            hooks: vec![
+                "PermissionRequest [bash]".to_owned(),
+                "PreToolUse [write, edit]".to_owned(),
+            ],
+            guard_rules: vec![
+                "block-rm-rf (PreToolUse)".to_owned(),
+                "confirm-git-push (PreToolUse)".to_owned(),
+            ],
+        });
     app.set_session_mode(SessionMode::Auto);
     apply_completed_turn(
         &mut app,

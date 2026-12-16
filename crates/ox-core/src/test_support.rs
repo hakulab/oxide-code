@@ -221,6 +221,13 @@ impl AgentTestBuilder {
         self
     }
 
+    /// Overrides the [`SessionMode`](crate::permissions::SessionMode) on the agent configuration.
+    #[must_use]
+    pub fn session_mode(mut self, mode: crate::permissions::SessionMode) -> Self {
+        self.config.session_mode = mode;
+        self
+    }
+
     /// Builds the configured [`Agent`].
     pub fn build(self) -> Agent {
         Agent::new(

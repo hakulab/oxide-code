@@ -107,6 +107,7 @@ async fn multi_turn_tool_call_roundtrip() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(stub_file_tools_registry())
+        .session_mode(super::super::SessionMode::Yolo)
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -317,6 +318,7 @@ async fn agent_defers_tool_schemas_until_loaded_and_executes_tool() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(Arc::clone(&wire) as Arc<dyn Wire>)
         .tools(registry)
+        .session_mode(super::super::SessionMode::Yolo)
         .build();
 
     let events: Vec<AgentEvent> = agent
@@ -356,6 +358,7 @@ async fn tool_error_is_returned_to_model_without_crashing() {
     let agent = AgentTestBuilder::new(dir.path())
         .wire(wire)
         .tools(stub_file_tools_registry())
+        .session_mode(super::super::SessionMode::Yolo)
         .build();
 
     let events: Vec<AgentEvent> = agent

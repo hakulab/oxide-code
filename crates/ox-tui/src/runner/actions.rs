@@ -14,6 +14,7 @@ use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionError;
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::Message;
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{PluginCommandOutputMode, PluginError, RPC_METHOD_NOT_FOUND};
 use ox_core::session::{ForkPoint, RewindTarget, SessionError};
 use ox_core::subagent::{ConfigModelResolver, ModelResolver as _};
@@ -1175,6 +1176,7 @@ pub(super) fn apply_plugin_load_outcome<B, H>(
             let reload_outcome = host.apply_prepared_plugins(prepared);
             apply_plugin_load_result(app, reload_outcome, outcome.kind);
             host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
         }
 
         PreparedPluginPayload::Prepared(Err(err)) => {
@@ -1188,6 +1190,7 @@ pub(super) fn apply_plugin_load_outcome<B, H>(
         PreparedPluginPayload::InPlace(reload_outcome) => {
             apply_plugin_load_result(app, reload_outcome, outcome.kind);
             host.sync_context_metadata(app);
+            reconcile_session_mode_after_plugin_load(app, host, outcome.kind);
         }
     }
 
@@ -1196,6 +1199,25 @@ pub(super) fn apply_plugin_load_outcome<B, H>(
     {
         let messages = app.submit_user_message(pending.text, pending.attachments);
         start_agent_turn(app, messages, active_turn, host);
+    }
+}
+
+fn reconcile_session_mode_after_plugin_load<B, H>(app: &mut App, host: &mut H, kind: PluginLoadKind)
+where
+    B: Backend,
+    H: RunnerHost<B>,
+{
+    let has_classifier = app.has_permission_classifier();
+    if kind == PluginLoadKind::Startup
+        && !app.user_selected_session_mode()
+        && has_classifier
+        && app.session_mode() == SessionMode::Manual
+    {
+        host.set_session_mode(SessionMode::Auto);
+        app.set_session_mode_silent(SessionMode::Auto);
+    } else if !has_classifier && app.session_mode() == SessionMode::Auto {
+        host.set_session_mode(SessionMode::Manual);
+        app.set_session_mode_silent(SessionMode::Manual);
     }
 }
 

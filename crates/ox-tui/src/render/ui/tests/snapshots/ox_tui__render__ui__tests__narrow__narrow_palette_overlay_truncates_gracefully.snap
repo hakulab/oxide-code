@@ -20,7 +20,7 @@ commands).
 │    /context      │
 │    /copy         │
 ╰──────────────────╯
-────────────────────
+────────────[MANUAL]
 ❯ Ask anything...
 ────────────────────
 
@@ -42,7 +42,7 @@ begin (/help for commands).
 │    /context       Show current cont… │
 │    /copy          Copy last assista… │
 ╰──────────────────────────────────────╯
-────────────────────────────────────────
+────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────
 
@@ -64,7 +64,7 @@ Type a prompt below and press Enter to begin
 │    /context       Show current context window… │
 │    /copy          Copy last assistant message… │
 ╰────────────────────────────────────────────────╯
-──────────────────────────────────────────────────
+──────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ──────────────────────────────────────────────────
 
@@ -86,7 +86,7 @@ commands).
 │    /context       Show current context window token bre… │
 │    /copy          Copy last assistant message or a code… │
 ╰──────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────
 
@@ -108,7 +108,7 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /context       Show current context window token breakdown                │
 │    /copy          Copy last assistant message or a code block to clipboard   │
 ╰──────────────────────────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────
 
@@ -130,6 +130,6 @@ Type a prompt below and press Enter to begin (/help for commands).
 │    /context       Show current context window token breakdown                                    │
 │    /copy          Copy last assistant message or a code block to clipboard                       │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────[MANUAL]
 ❯ Ask anything... (/help)
 ────────────────────────────────────────────────────────────────────────────────────────────────────
