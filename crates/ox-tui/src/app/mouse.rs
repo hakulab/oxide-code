@@ -36,7 +36,7 @@ impl App {
         ) {
             return None;
         }
-        self.clear_pending_quit();
+        let cleared_pending_quit = self.clear_pending_quit_at(now);
         if matches!(
             mouse.kind,
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
@@ -51,9 +51,9 @@ impl App {
             return self.handle_overlay_mouse(mouse, now);
         }
         if self.composer.active_trigger.is_some() {
-            return self.handle_trigger_mouse(mouse);
+            return self.handle_trigger_mouse(mouse, now, cleared_pending_quit);
         }
-        self.handle_main_mouse(mouse)
+        self.handle_main_mouse(mouse, now, cleared_pending_quit)
     }
 
     fn handle_fullscreen_mouse(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
@@ -425,7 +425,12 @@ impl App {
         }
     }
 
-    fn handle_trigger_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+    fn handle_trigger_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        now: Instant,
+        cleared_pending_quit: bool,
+    ) -> Option<AppAction> {
         let (hit, inside_popup) = {
             let hits = self.hit_map().borrow();
             (
@@ -449,7 +454,7 @@ impl App {
                     }
                     return None;
                 }
-                self.handle_main_mouse(mouse)
+                self.handle_main_mouse(mouse, now, cleared_pending_quit)
             }
 
             MouseEventKind::Down(MouseButton::Left) => {
@@ -468,7 +473,12 @@ impl App {
         }
     }
 
-    fn handle_main_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
+    fn handle_main_mouse(
+        &mut self,
+        mouse: MouseEvent,
+        now: Instant,
+        cleared_pending_quit: bool,
+    ) -> Option<AppAction> {
         let step = self.tui_config.input.mouse.scroll_lines;
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
@@ -520,8 +530,8 @@ impl App {
                     Some(HitTarget::TaskChip(idx)) => {
                         _ = self.open_task_preview(idx);
                     }
-                    Some(HitTarget::NoticeBar) => {
-                        self.handle_notice_bar_click();
+                    Some(HitTarget::NoticeBar) if !cleared_pending_quit => {
+                        self.handle_notice_bar_click(now);
                     }
                     Some(HitTarget::TranscriptToggleExpand) => {
                         self.transcript.expanded = !self.transcript.expanded;

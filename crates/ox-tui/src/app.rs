@@ -1244,12 +1244,13 @@ impl App {
 
     /// Clears any armed quit-confirmation state immediately.
     pub fn clear_pending_quit(&mut self) {
-        self.clear_pending_quit_at(Instant::now());
+        _ = self.clear_pending_quit_at(Instant::now());
     }
 
-    fn clear_pending_quit_at(&mut self, now: Instant) {
-        self.pending_quit = None;
-        self.notices.remove_at(QUIT_PENDING_NOTICE_KEY, now);
+    pub(super) fn clear_pending_quit_at(&mut self, now: Instant) -> bool {
+        let had_quit = self.pending_quit.take().is_some();
+        let removed_notice = self.notices.remove_at(QUIT_PENDING_NOTICE_KEY, now);
+        had_quit || removed_notice
     }
 
     fn arm_pending_quit(&mut self, key: QuitConfirmKey, now: Instant) {
@@ -1283,7 +1284,7 @@ impl App {
         self.notices.prune_expired(now)
     }
 
-    pub(super) fn handle_notice_bar_click(&mut self) {
+    pub(super) fn handle_notice_bar_click(&mut self, now: Instant) {
         let Some(action) = self.notices.primary().map(|notice| notice.action) else {
             return;
         };
@@ -1292,11 +1293,7 @@ impl App {
                 self.open_plugin_status_overlay();
             }
             NoticeAction::Dismiss => {
-                if let Some(dismissed) = self.notices.dismiss_primary()
-                    && dismissed.key == QUIT_PENDING_NOTICE_KEY
-                {
-                    self.pending_quit = None;
-                }
+                _ = self.notices.dismiss_primary_at(now);
             }
         }
     }

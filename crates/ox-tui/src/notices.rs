@@ -628,4 +628,32 @@ mod tests {
         center.upsert(Notice::new("restarting", NoticeSeverity::Warn, "done"));
         assert!(!center.has_spinner());
     }
+
+    #[test]
+    fn preemptive_queued_notices_normalize_to_fixed_deadline_transient() {
+        let base = Instant::now();
+        let mut center = NoticeCenter::new();
+
+        center.upsert_at(
+            Notice::new("urgent.queued", NoticeSeverity::Warn, "urgent")
+                .with_urgent(true)
+                .queued_for(Duration::from_secs(2)),
+            base,
+        );
+        center.upsert_at(
+            Notice::new("spinner.queued", NoticeSeverity::Info, "spinning")
+                .with_spinner(true)
+                .queued_for(Duration::from_secs(4)),
+            base,
+        );
+
+        assert_eq!(center.next_expiry(), Some(base + Duration::from_secs(2)));
+        assert!(center.prune_expired(base + Duration::from_secs(2)));
+        assert_eq!(center.get("urgent.queued"), None);
+        assert_eq!(center.next_expiry(), Some(base + Duration::from_secs(4)));
+
+        assert!(center.prune_expired(base + Duration::from_secs(4)));
+        assert!(center.is_empty());
+        assert_eq!(center.next_expiry(), None);
+    }
 }

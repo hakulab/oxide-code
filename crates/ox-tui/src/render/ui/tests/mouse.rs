@@ -1255,3 +1255,26 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
     assert_eq!(app.handle_mouse(left_click(col2, row2)), None);
     assert!(app.notices().is_empty());
 }
+
+#[test]
+fn clicking_quit_pending_notice_dismisses_only_quit_without_triggering_underlying_toast() {
+    use crate::test_support::ctrl;
+
+    let mut app = test_app();
+    app.mark_plugin_unavailable("broken");
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let buf = render_buffer(&app, 90, 20);
+    let (col, row) = find_text(&buf, "Press Ctrl+C again to exit");
+
+    assert_eq!(app.handle_mouse(left_click(col, row)), None);
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(
+        app.overlay().is_none(),
+        "clicking quit.pending pill must not fall through to underlying plugin notice"
+    );
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("plugin.unavailable")
+    );
+}
