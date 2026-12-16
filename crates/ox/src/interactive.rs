@@ -1975,13 +1975,14 @@ mod tests {
         );
 
         reloader.apply_service_restart(&mut agent, "plugin-a");
+        let system = agent.config().system.as_deref().unwrap_or("");
         assert!(
-            agent
-                .config()
-                .system
-                .as_deref()
-                .is_some_and(|system| system.contains("Chat plugin prompt")),
-            "service restart must preserve cached dynamic prompt sections"
+            system.contains("Chat plugin prompt (plugin-a)"),
+            "service restart must preserve plugin-a cached dynamic prompt sections: {system}"
+        );
+        assert!(
+            system.contains("Chat plugin prompt (plugin-b)"),
+            "service restart must preserve plugin-b cached dynamic prompt sections: {system}"
         );
         assert!(reloader.prepare_one("nonexistent-plugin").await.is_err());
 
@@ -2099,6 +2100,78 @@ mod tests {
         assert!(
             agent.attachment_resolver().is_none(),
             "plugin rebuild on a non-catalog model must not restore the startup catalog model"
+        );
+    }
+
+    #[tokio::test]
+    async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire_a: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let wire_b: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+
+        let mut runtime = test_resolved_runtime();
+        runtime.subagent.active_provider = Some("openai".to_owned());
+        let openai_provider = ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("openai-key".to_owned()),
+            ..runtime.model.provider.clone()
+        };
+        runtime
+            .subagent
+            .providers
+            .insert("openai".to_owned(), openai_provider);
+        runtime.subagent.models.insert(
+            "fast".to_owned(),
+            ox_core::config::ModelConfig {
+                provider: "openai".to_owned(),
+                model: TEST_MODEL.to_owned(),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+        );
+
+        let mut agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire_a))
+            .build();
+        let before_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
+        let startup_target = before_switch
+            .resolve(None, Some("fast"), None)
+            .expect("resolve startup provider before switch");
+        assert!(
+            Arc::ptr_eq(&startup_target.wire, &wire_a),
+            "before switching providers, startup provider should reuse startup wire"
+        );
+
+        let target_b = ox_core::subagent::ResolvedModelTarget {
+            wire: Arc::clone(&wire_b),
+            model: TEST_MODEL_ALT.to_owned(),
+            provider: Some("anthropic".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            reasoning_effort: None,
+        };
+        agent.apply_model_target(&target_b, None);
+
+        let after_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
+        let inherited = after_switch
+            .resolve(None, None, None)
+            .expect("resolve inherited target after switch");
+        assert!(
+            Arc::ptr_eq(&inherited.wire, &wire_b),
+            "inherited subagent target should use live switched wire"
+        );
+        assert_eq!(inherited.model, TEST_MODEL_ALT);
+
+        let back_to_startup = after_switch
+            .resolve(None, Some("fast"), None)
+            .expect("resolve original startup provider model after switch");
+        assert_eq!(back_to_startup.model, TEST_MODEL);
+        assert!(
+            !Arc::ptr_eq(&back_to_startup.wire, &wire_b),
+            "subagent targeting original startup provider must not reuse provider B's live wire"
         );
     }
 

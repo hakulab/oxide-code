@@ -511,6 +511,10 @@ impl Agent {
 
     /// Replaces the optional [`PluginManager`] attached to this agent.
     pub fn set_plugins(&mut self, plugins: Option<Arc<PluginManager>>) {
+        if let Some(template) = &self.runtime.attachment_resolver_template {
+            self.runtime.attachment_resolver_template =
+                Some(Arc::new(template.with_optional_plugins(plugins.clone())));
+        }
         self.runtime.plugins = plugins;
     }
 

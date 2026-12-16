@@ -777,3 +777,83 @@ async fn apply_model_target_refreshes_clears_and_restores_attachment_resolver() 
         "switching back to a catalog text-only model should restore attachment resolution: {reblocked:?}"
     );
 }
+
+#[tokio::test]
+async fn set_plugins_updates_attachment_resolver_template_across_uncataloged_model_switch() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([text_turn("converted-ok")]));
+
+    let make_converter = |label: &'static str| async move {
+        let manifest = PluginManifest {
+            attachment_converters: vec!["application/pdf".into()],
+            ..test_manifest(label)
+        };
+        Arc::new(
+            ScriptedPlugin::new(manifest)
+                .on_request("attachment/convert", move |_| {
+                    ScriptedReply::Result(serde_json::json!({
+                        "blocks": [{ "type": "text", "text": label }],
+                    }))
+                })
+                .connect()
+                .await
+                .expect("connect scripted plugin"),
+        )
+    };
+
+    let p1 = make_converter("from-p1").await;
+    let p2 = make_converter("from-p2").await;
+    let plugins_1 = Arc::new(PluginManager::from_clients(vec![Arc::clone(&p1)]));
+    let plugins_2 = Arc::new(PluginManager::from_clients(vec![Arc::clone(&p2)]));
+
+    let resolver = Arc::new(
+        AttachmentResolver::new(AttachmentsConfig::default(), text_only_model())
+            .with_plugins(plugins_1),
+    );
+    let mut agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .build()
+        .with_attachment_resolver(resolver);
+
+    let uncataloged = crate::subagent::ResolvedModelTarget {
+        wire: Arc::clone(&wire) as Arc<dyn Wire>,
+        model: "custom-uncataloged".to_owned(),
+        provider: Some("openai".to_owned()),
+        pricing: None,
+        display_name: None,
+        context_window: Some(128_000),
+        max_output_tokens: Some(16_384),
+        reasoning_effort: None,
+    };
+    agent.apply_model_target(&uncataloged, None);
+    assert!(agent.attachment_resolver().is_none());
+
+    agent.set_plugins(Some(plugins_2));
+    agent.set_attachment_resolver(None);
+    _ = p1.shutdown().await;
+
+    let cataloged = crate::subagent::ResolvedModelTarget {
+        model: TEST_MODEL.to_owned(),
+        ..uncataloged
+    };
+    agent.apply_model_target(&cataloged, Some(&text_only_model()));
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![pdf_user_message()], RunOptions::default())
+        .collect()
+        .await;
+    assert!(
+        events.contains(&AgentEvent::TextDelta("converted-ok".into())),
+        "restored resolver should convert PDF using reloaded plugin P2: {events:?}"
+    );
+    let recorded = wire.recorded_requests();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(
+        recorded[0].messages[0].content,
+        vec![ContentBlock::Text {
+            text: "from-p2".to_owned(),
+        }]
+    );
+
+    _ = p2.shutdown().await;
+}

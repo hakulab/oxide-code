@@ -423,7 +423,9 @@ impl WorkspaceRuntime {
 
         let live_wire = Arc::clone(agent.wire());
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
-        let model_resolver = self.runtime.build_model_resolver_for_agent(agent);
+        let model_resolver = self
+            .runtime
+            .build_model_resolver_for_agent(agent, &self.wire);
         let (tools, spawner) = build_tool_registry(
             clients,
             inputs.skills,

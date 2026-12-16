@@ -84,7 +84,7 @@ run_chat_prompt_shutdown() {
         ;;
       *'"method":"prompt/sections"'*)
         touch "$prompt_path"
-        reply "$id" '{"sections":[{"name":"chat_sec","content":"Chat plugin prompt"}]}'
+        reply "$id" "{\"sections\":[{\"name\":\"chat_sec_$plugin_name\",\"content\":\"Chat plugin prompt ($plugin_name)\"}]}"
         ;;
       *'"method":"shutdown"'*)
         touch "$shutdown_path"

@@ -125,8 +125,12 @@ impl ResolvedRuntime {
     pub(crate) fn build_model_resolver_for_agent(
         &self,
         agent: &ox_core::agent::Agent,
+        startup_wire: &Arc<dyn Wire>,
     ) -> Arc<dyn ModelResolver> {
         let live_wire = Arc::clone(agent.wire());
+        let active_provider = Arc::ptr_eq(&live_wire, startup_wire)
+            .then(|| self.subagent.active_provider.clone())
+            .flatten();
         let cfg = agent.config();
         let display_name = agent
             .attachment_resolver()
@@ -149,7 +153,7 @@ impl ResolvedRuntime {
         };
         Arc::new(ConfigModelResolver::new(
             live_wire,
-            self.subagent.active_provider.clone(),
+            active_provider,
             default_target,
             self.subagent.providers.clone(),
             self.subagent.models.clone(),
