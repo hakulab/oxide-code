@@ -1154,3 +1154,96 @@ fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
     );
     assert!(app.overlay().is_none());
 }
+
+#[test]
+fn custom_exact_and_prefix_chord_executes_fallback_on_expiry_and_mismatch() {
+    let custom_toml = toml::toml! {
+        "toggle-expand" = "ctrl+g"
+        "open-palette" = "ctrl+g ctrl+p"
+    };
+    let cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
+        .expect("custom keybindings should parse");
+    let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+    let mut app = test_app().with_keymap(keymap);
+
+    let t0 = Instant::now();
+    assert!(!app.expanded());
+
+    assert_eq!(app.handle_key_at(ctrl('g'), t0), None);
+    assert!(
+        !app.expanded(),
+        "shorter command waits while prefix chord is pending"
+    );
+
+    let after_timeout = t0 + Duration::from_millis(app.tui_config().input.chord_timeout_ms + 10);
+    assert_eq!(app.handle_key_at(key('a'), after_timeout), None);
+    assert!(
+        app.expanded(),
+        "expired ExactAndPrefix chord must execute its fallback command"
+    );
+    assert_eq!(app.input(), "a");
+
+    let t1 = after_timeout + Duration::from_millis(10);
+    assert_eq!(app.handle_key_at(ctrl('g'), t1), None);
+    assert!(app.expanded());
+    assert_eq!(
+        app.handle_key_at(key('b'), t1 + Duration::from_millis(20)),
+        None
+    );
+    assert!(
+        !app.expanded(),
+        "non-matching follow-up key must execute fallback before replaying the key"
+    );
+    assert_eq!(app.input(), "ab");
+
+    let t2 = t1 + Duration::from_millis(50);
+    assert_eq!(app.handle_key_at(ctrl('g'), t2), None);
+    assert_eq!(
+        app.handle_key_at(ctrl('p'), t2 + Duration::from_millis(20)),
+        None
+    );
+    assert!(
+        !app.expanded(),
+        "completing the longer chord must not trigger the shorter fallback"
+    );
+    assert!(app.overlay().is_some());
+}
+
+#[test]
+fn custom_exact_and_prefix_action_fallback_returns_without_replaying_followup_key() {
+    let custom_toml = toml::toml! {
+        "open-editor" = "ctrl+g"
+        "open-palette" = "ctrl+g ctrl+p"
+    };
+    let cfg = crate::input::keymap::parse_keybindings_table(custom_toml)
+        .expect("custom keybindings should parse");
+    let keymap = crate::input::keymap::Keymap::from_config(&cfg).expect("custom keymap");
+    let mut app = test_app().with_keymap(keymap);
+
+    let t0 = Instant::now();
+    assert_eq!(app.handle_key_at(ctrl('g'), t0), None);
+    let after_timeout = t0 + Duration::from_millis(app.tui_config().input.chord_timeout_ms + 10);
+    assert_eq!(
+        app.handle_key_at(key('a'), after_timeout),
+        Some(AppAction::OpenEditor),
+        "expired fallback returning an AppAction must return immediately"
+    );
+    assert_eq!(
+        app.input(),
+        "",
+        "follow-up key must not mutate composer state when expired fallback returned an action"
+    );
+
+    let t1 = after_timeout + Duration::from_millis(10);
+    assert_eq!(app.handle_key_at(ctrl('g'), t1), None);
+    assert_eq!(
+        app.handle_key_at(key('b'), t1 + Duration::from_millis(20)),
+        Some(AppAction::OpenEditor),
+        "mismatched fallback returning an AppAction must return immediately"
+    );
+    assert_eq!(
+        app.input(),
+        "",
+        "follow-up key must not be replayed when mismatch fallback returned an action"
+    );
+}

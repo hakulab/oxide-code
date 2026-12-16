@@ -14,7 +14,7 @@ use ox_protocol::display::ToolDisplay;
 
 use super::state::{ScrollState, TopScrollState};
 use crate::diff::DiffScope;
-use crate::input::keymap::KeyChord;
+use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::Overlay;
 use crate::render::hit_map::HitTarget;
 use crate::render::markdown::CodeBlockSnippet;
@@ -255,6 +255,7 @@ pub(super) struct PendingQuit {
 pub(super) struct PendingChord {
     pub(super) chords: Vec<KeyChord>,
     pub(super) started_at: Instant,
+    pub(super) fallback: Option<CommandId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

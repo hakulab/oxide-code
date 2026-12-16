@@ -1965,8 +1965,20 @@ impl App {
         }
     }
 
+    fn close_fullscreen(&mut self) {
+        match self.fullscreen {
+            Some(FullscreenMode::Rewind(_)) => self.cancel_rewind(),
+            Some(FullscreenMode::TaskPreview(_)) => self.close_task_preview(),
+            Some(FullscreenMode::Resume(_) | FullscreenMode::PluginView(_)) => {
+                self.fullscreen = None;
+                self.last_click = None;
+            }
+            None => {}
+        }
+    }
+
     fn activate_permission_request(&mut self, request: PendingPermissionRequest) {
-        self.close_task_preview();
+        self.close_fullscreen();
         let id = self.next_permission_id;
         self.next_permission_id = self.next_permission_id.wrapping_add(1);
         let overlay = if request.tool_name == EXIT_PLAN_MODE_TOOL_NAME {

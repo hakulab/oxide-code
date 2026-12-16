@@ -149,31 +149,18 @@ pub(super) fn render_input(
     } else {
         ctx.theme.chrome.muted
     };
-    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
-    let continuation_pad = " ".repeat(usize::from(prompt_width));
 
-    let (lines, chip_rows) = build_input_lines(
-        app,
-        ctx,
-        config,
-        prompt_style,
-        &continuation_pad,
-        content_area,
-        hits,
-    );
-    frame.render_widget(Paragraph::new(lines), content_area);
+    let (lines, scroll_y, cursor_pos) =
+        build_input_lines_and_scroll(app, ctx, config, prompt_style, content_area, hits);
+    let visible_lines: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(scroll_y)
+        .take(usize::from(content_area.height))
+        .collect();
+    frame.render_widget(Paragraph::new(visible_lines), content_area);
 
     if focused && content_area.width > 0 && content_area.height > 0 {
-        let layout = CursorLayout {
-            input: app.input(),
-            raw_cursor: app.cursor(),
-            prompt: &cfg.prompt,
-            continuation_pad: &continuation_pad,
-            prompt_width,
-            chip_rows,
-            content_area,
-        };
-        place_input_cursor(&layout, frame);
+        place_input_cursor(content_area, cursor_pos.0, cursor_pos.1, scroll_y, frame);
     }
 }
 
@@ -204,28 +191,52 @@ fn render_input_border(
     inner
 }
 
-fn build_input_lines(
+fn build_input_lines_and_scroll(
     app: &App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     prompt_style: Style,
-    continuation_pad: &str,
     content_area: Rect,
     hits: &mut HitMap,
-) -> (Vec<Line<'static>>, usize) {
+) -> (Vec<Line<'static>>, usize, (usize, usize)) {
     let cfg = &config.input;
+    let prompt_width = u16::try_from(cfg.prompt.width()).unwrap_or(0);
+    let continuation_pad = " ".repeat(usize::from(prompt_width));
     let content_width = usize::from(content_area.width);
     let mut lines = Vec::new();
-    let chip_rows = if app.pending_attachments().is_empty() {
-        0
+
+    let chip_data = if app.pending_attachments().is_empty() {
+        None
     } else {
         let (full_text, chip_ranges) =
             attachment_chip_text_with_ranges(app.pending_attachments(), &config.glyphs.attachment);
         let wrapped_ranges = wrap_raw_line_ranges(&full_text, content_width);
+        Some((full_text, chip_ranges, wrapped_ranges))
+    };
+    let chip_rows = chip_data.as_ref().map_or(0, |(_, _, ranges)| ranges.len());
+
+    let layout = CursorLayout {
+        input: app.input(),
+        raw_cursor: app.cursor(),
+        prompt: &cfg.prompt,
+        continuation_pad: &continuation_pad,
+        prompt_width,
+        chip_rows,
+        content_area,
+    };
+    let (cursor_row, cursor_col) = compute_input_cursor(&layout);
+    let scroll_y = if content_area.width > 0 && content_area.height > 0 {
+        compute_vertical_scroll(cursor_row, content_area.height)
+    } else {
+        0
+    };
+
+    if let Some((full_text, chip_ranges, wrapped_ranges)) = chip_data {
         record_attachment_chip_hits(
             &full_text,
             &chip_ranges,
             &wrapped_ranges,
+            scroll_y,
             content_area,
             hits,
         );
@@ -235,8 +246,7 @@ fn build_input_lines(
                 ctx.theme.message.user_prefix,
             ))
         }));
-        wrapped_ranges.len()
-    };
+    }
 
     let placeholder = if app.is_busy() {
         "Working..."
@@ -246,7 +256,7 @@ fn build_input_lines(
     let raw_input_lines = build_prompted_input_lines(
         app.input(),
         &cfg.prompt,
-        continuation_pad,
+        &continuation_pad,
         placeholder,
         prompt_style,
         ctx.theme.message.user_body,
@@ -254,13 +264,14 @@ fn build_input_lines(
     );
 
     lines.extend(wrap_lines(&raw_input_lines, content_width));
-    (lines, chip_rows)
+    (lines, scroll_y, (cursor_row, cursor_col))
 }
 
 fn record_attachment_chip_hits(
     full_text: &str,
     chip_ranges: &[(usize, usize)],
     wrapped_ranges: &[(usize, usize)],
+    scroll_y: usize,
     content_area: Rect,
     hits: &mut HitMap,
 ) {
@@ -268,7 +279,10 @@ fn record_attachment_chip_hits(
         return;
     }
     for (row_idx, &(row_start, row_end)) in wrapped_ranges.iter().enumerate() {
-        if row_idx >= usize::from(content_area.height) {
+        let Some(visible_row) = row_idx.checked_sub(scroll_y) else {
+            continue;
+        };
+        if visible_row >= usize::from(content_area.height) {
             break;
         }
         for (chip_idx, &(chip_start, chip_end)) in chip_ranges.iter().enumerate() {
@@ -279,7 +293,7 @@ fn record_attachment_chip_hits(
                 let width = full_text[ov_start..ov_end].width();
                 hits.push_row_span(
                     content_area,
-                    row_idx,
+                    visible_row,
                     x_off,
                     width,
                     HitTarget::AttachmentChip(chip_idx),
@@ -289,8 +303,11 @@ fn record_attachment_chip_hits(
     }
 }
 
-pub(super) fn place_input_cursor(layout: &CursorLayout<'_>, frame: &mut Frame) {
+pub(super) fn compute_input_cursor(layout: &CursorLayout<'_>) -> (usize, usize) {
     let content_width = usize::from(layout.content_area.width);
+    if content_width == 0 {
+        return (layout.chip_rows, 0);
+    }
     let cursor = layout.raw_cursor.min(layout.input.len());
     let mut cursor_row = layout.chip_rows;
     let mut cursor_col = usize::from(layout.prompt_width);
@@ -323,23 +340,34 @@ pub(super) fn place_input_cursor(layout: &CursorLayout<'_>, frame: &mut Frame) {
         cursor_row += ranges.len();
         line_byte_start = line_byte_end + 1;
     }
-    let max_x = layout
-        .content_area
+    (cursor_row, cursor_col)
+}
+
+pub(super) const fn compute_vertical_scroll(cursor_row: usize, viewport_height: u16) -> usize {
+    cursor_row.saturating_sub(viewport_height.saturating_sub(1) as usize)
+}
+
+pub(super) fn place_input_cursor(
+    content_area: Rect,
+    cursor_row: usize,
+    cursor_col: usize,
+    scroll_y: usize,
+    frame: &mut Frame,
+) {
+    let max_x = content_area
         .x
-        .saturating_add(layout.content_area.width.saturating_sub(1));
-    let max_y = layout
-        .content_area
+        .saturating_add(content_area.width.saturating_sub(1));
+    let max_y = content_area
         .y
-        .saturating_add(layout.content_area.height.saturating_sub(1));
-    let cursor_x = layout
-        .content_area
+        .saturating_add(content_area.height.saturating_sub(1));
+    let cursor_x = content_area
         .x
         .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
         .min(max_x);
-    let cursor_y = layout
-        .content_area
+    let visible_row = cursor_row.saturating_sub(scroll_y);
+    let cursor_y = content_area
         .y
-        .saturating_add(u16::try_from(cursor_row).unwrap_or(u16::MAX))
+        .saturating_add(u16::try_from(visible_row).unwrap_or(u16::MAX))
         .min(max_y);
     frame.set_cursor_position(Position::new(cursor_x, cursor_y));
 }

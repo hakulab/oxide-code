@@ -99,3 +99,39 @@ pub const fn version() -> &'static str {
 pub(crate) const fn pluralize<'a>(count: usize, singular: &'a str, plural: &'a str) -> &'a str {
     if count == 1 { singular } else { plural }
 }
+
+/// Consumes the remainder of an ANSI escape sequence immediately after `'\x1b'`.
+pub(crate) fn skip_ansi_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) {
+    match chars.peek().copied() {
+        // CSI sequence: ESC '[' parameter / intermediate bytes until 0x40..=0x7E
+        Some('[') => {
+            _ = chars.next();
+            for next in chars.by_ref() {
+                if ('@'..='~').contains(&next) {
+                    break;
+                }
+            }
+        }
+        // OSC sequence: ESC ']' payload terminated by BEL or ST (ESC '\')
+        Some(']') => {
+            _ = chars.next();
+            let mut prev_esc = false;
+            for next in chars.by_ref() {
+                if next == '\x07' || (prev_esc && next == '\\') {
+                    break;
+                }
+                prev_esc = next == '\x1b';
+            }
+        }
+        // Character set designation: ESC ( / ) / * / + followed by one byte
+        Some('(' | ')' | '*' | '+') => {
+            _ = chars.next();
+            _ = chars.next();
+        }
+        // Standard two-byte escape sequence
+        Some(_) => {
+            _ = chars.next();
+        }
+        None => {}
+    }
+}

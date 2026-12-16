@@ -3,11 +3,11 @@
 use std::cell::Cell;
 
 use ratatui::Frame;
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use unicode_width::UnicodeWidthStr as _;
+use unicode_width::{UnicodeWidthChar as _, UnicodeWidthStr as _};
 
 use super::hint_bar::hint_separator;
 use super::{bordered_block, list_item_prefix, search_icon_prefix, visible_window};
@@ -149,8 +149,12 @@ pub(super) fn render_overlay(
             render_confirm_overlay(view, ctx, chrome.ascii, frame, area, hits);
         }
 
-        Overlay::Input { title, value, .. } => {
-            render_input_overlay(title, value, ctx, chrome.ascii, frame, area);
+        Overlay::Input {
+            title,
+            value,
+            cursor,
+        } => {
+            render_input_overlay(title, value, *cursor, ctx, chrome.ascii, frame, area);
         }
 
         Overlay::Palette { title, list } => {
@@ -379,24 +383,66 @@ fn confirm_message_lines(
 fn render_input_overlay(
     title: &str,
     value: &str,
+    cursor: usize,
     ctx: RenderCtx<'_>,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) {
-    let inner_width = usize::from(area.width.saturating_sub(OVERLAY_HORIZONTAL_CHROME));
     let block_title = format_overlay_title(
         title,
         "Enter confirm, Esc cancel",
         usize::from(area.width.saturating_sub(2)),
         ascii,
     );
-    let widget = Paragraph::new(truncate_to_width(value, inner_width, ascii)).block(overlay_block(
-        block_title,
-        ctx.theme.chrome.border_focused,
-        ascii,
-    ));
+    let block = overlay_block(block_title, ctx.theme.chrome.border_focused, ascii);
+    let inner = block.inner(area);
+    let max_width = usize::from(inner.width);
+    let (visible, cursor_col) = slice_horizontal_input_window(value, cursor, max_width);
+    let widget = Paragraph::new(visible).block(block);
     frame.render_widget(widget, area);
+
+    if inner.width > 0 && inner.height > 0 {
+        let max_x = inner.x.saturating_add(inner.width.saturating_sub(1));
+        let cursor_x = inner
+            .x
+            .saturating_add(u16::try_from(cursor_col).unwrap_or(u16::MAX))
+            .min(max_x);
+        frame.set_cursor_position(Position::new(cursor_x, inner.y));
+    }
+}
+
+fn slice_horizontal_input_window(value: &str, cursor: usize, max_width: usize) -> (String, usize) {
+    if max_width == 0 {
+        return (String::new(), 0);
+    }
+    let cursor_byte = value.floor_char_boundary(cursor.min(value.len()));
+    let cursor_col = value[..cursor_byte].width();
+    let scroll_x = cursor_col.saturating_sub(max_width.saturating_sub(1));
+
+    let mut col = 0usize;
+    let mut start_col = None;
+    let mut visible_width = 0usize;
+    let mut visible = String::new();
+    for ch in value.chars() {
+        let ch_width = ch.width().unwrap_or(0);
+        if start_col.is_none() {
+            if col < scroll_x {
+                col += ch_width;
+                continue;
+            }
+            start_col = Some(col);
+        }
+        if visible_width + ch_width > max_width {
+            break;
+        }
+        visible.push(ch);
+        visible_width += ch_width;
+        col += ch_width;
+    }
+
+    let rel_cursor = start_col.map_or(0, |origin| cursor_col.saturating_sub(origin));
+    (visible, rel_cursor)
 }
 
 fn render_palette_overlay(
@@ -1566,5 +1612,20 @@ mod tests {
         let scrolled = draw_overlay_text(&app, &expanded_overlay, ctx, 84, 6);
         assert!(scrolled.contains("↑↓ 3-6/"));
         assert!(!scrolled.contains("Reloading plugins..."));
+    }
+
+    #[test]
+    fn slice_horizontal_input_window_handles_wide_chars_at_narrow_width() {
+        let (visible, cursor_col) = super::slice_horizontal_input_window("中", "中".len(), 2);
+        assert_eq!(visible, "");
+        assert_eq!(cursor_col, 0);
+
+        let (visible, cursor_col) = super::slice_horizontal_input_window("中a", "中a".len(), 2);
+        assert_eq!(visible, "a");
+        assert_eq!(cursor_col, 1);
+
+        let (visible, cursor_col) = super::slice_horizontal_input_window("中文", "中文".len(), 4);
+        assert_eq!(visible, "文");
+        assert_eq!(cursor_col, 2);
     }
 }

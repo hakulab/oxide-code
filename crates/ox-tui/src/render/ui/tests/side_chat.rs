@@ -296,6 +296,34 @@ fn side_chat_header_normalizes_default_and_prefixed_titles() {
     }
 }
 
+#[test]
+fn render_side_chat_composer_scrolls_vertically_past_max_rows_and_clamps_cursor() {
+    let mut app = test_app().with_messages(vec![Message::user("main hello")]);
+    app.open_side_chat(None, "Scroll test".into(), app.messages().to_vec(), 1);
+    let pasted = (0..6)
+        .map(|idx| format!("side-line-{idx}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.handle_paste(pasted);
+
+    let (buf, cursor) = super::render_frame(&app, 120, 24);
+    let screen = crate::test_support::buffer_text(&buf);
+    assert!(
+        screen.contains("side-line-5"),
+        "cursor's tail line must be visible in side chat composer:\n{screen}"
+    );
+    assert!(
+        !screen.contains("side-line-0"),
+        "top line must scroll out of view in side chat composer:\n{screen}"
+    );
+    let cursor_row_text = crate::test_support::row_text(&buf, cursor.y);
+    assert!(
+        cursor_row_text.contains("side-line-5"),
+        "cursor y={} should land on side-line-5, got row {cursor_row_text:?}",
+        cursor.y
+    );
+}
+
 const fn mouse_event(kind: MouseEventKind, column: u16, row: u16) -> MouseEvent {
     MouseEvent {
         kind,

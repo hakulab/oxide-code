@@ -420,28 +420,36 @@ fn handle_select_key(list: &mut FilterableList<String>, key: KeyEvent) -> Option
 }
 
 fn handle_confirm_key(selected: &mut bool, key: KeyEvent) -> Option<OverlayOutcome> {
-    match key.code {
-        KeyCode::Left
-        | KeyCode::Right
-        | KeyCode::Up
-        | KeyCode::Down
-        | KeyCode::Tab
-        | KeyCode::BackTab => {
+    let forbidden = KeyModifiers::CONTROL | KeyModifiers::ALT | KeyModifiers::SUPER;
+    if key.modifiers.intersects(forbidden) {
+        return None;
+    }
+
+    match (key.code, key.modifiers) {
+        (
+            KeyCode::Left
+            | KeyCode::Right
+            | KeyCode::Up
+            | KeyCode::Down
+            | KeyCode::Tab
+            | KeyCode::BackTab,
+            _,
+        ) => {
             *selected = !*selected;
             None
         }
 
-        KeyCode::Char('y' | 'Y') => {
+        (KeyCode::Char('y' | 'Y'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
             *selected = true;
             Some(OverlayOutcome::Confirmed(true))
         }
 
-        KeyCode::Char('n' | 'N') => {
+        (KeyCode::Char('n' | 'N'), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
             *selected = false;
             Some(OverlayOutcome::Confirmed(false))
         }
 
-        KeyCode::Enter => Some(OverlayOutcome::Confirmed(*selected)),
+        (KeyCode::Enter, _) => Some(OverlayOutcome::Confirmed(*selected)),
 
         _ => None,
     }
@@ -735,6 +743,42 @@ mod tests {
         assert_eq!(
             overlay.handle_key(key(KeyCode::Esc)),
             Some(OverlayOutcome::Dismissed)
+        );
+    }
+
+    #[test]
+    fn permission_rejects_modified_confirm_and_navigation_keys() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+
+        let mut overlay = Overlay::permission("Permission Required", "Allow `bash`?");
+        for modified in [
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::SUPER),
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Char('n'), KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Tab, KeyModifiers::CONTROL),
+            KeyEvent::new(KeyCode::Left, KeyModifiers::ALT),
+            KeyEvent::new(KeyCode::Right, KeyModifiers::SUPER),
+        ] {
+            assert_eq!(
+                overlay.handle_key(modified),
+                None,
+                "modified key {modified:?} must not trigger confirm action"
+            );
+        }
+
+        assert_eq!(
+            overlay.handle_key(key(KeyCode::Enter)),
+            Some(OverlayOutcome::Confirmed(false)),
+            "default Deny selection must remain untouched by rejected navigation keys"
+        );
+        assert_eq!(
+            overlay.handle_key(KeyEvent::new(KeyCode::Char('Y'), KeyModifiers::SHIFT)),
+            Some(OverlayOutcome::Confirmed(true))
         );
     }
 
