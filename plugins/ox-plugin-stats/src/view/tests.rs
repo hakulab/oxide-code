@@ -78,7 +78,9 @@ fn sample_report() -> StatsReport {
             error_count: 0,
             error_pct: 0.0,
             avg_duration_ms: Some(14.0),
+            duration_samples: 9,
             avg_output_bytes: Some(2_048.0),
+            output_bytes_samples: 9,
         }],
         heatmap: vec![DailyActivity {
             date: "2026-12-01".to_owned(),
@@ -471,4 +473,54 @@ fn build_stats_view_never_overflows_viewport_width_including_narrow_widths() {
             }
         }
     }
+}
+
+#[test]
+fn tools_footer_weights_averages_by_non_null_sample_counts() {
+    let mut report = sample_report();
+    report.tools = vec![
+        ToolUsageSummary {
+            tool_name: "read".to_owned(),
+            calls: 100,
+            share_pct: 90.9,
+            error_count: 0,
+            error_pct: 0.0,
+            avg_duration_ms: Some(100.0),
+            duration_samples: 1,
+            avg_output_bytes: Some(100.0),
+            output_bytes_samples: 1,
+        },
+        ToolUsageSummary {
+            tool_name: "bash".to_owned(),
+            calls: 10,
+            share_pct: 9.1,
+            error_count: 0,
+            error_pct: 0.0,
+            avg_duration_ms: Some(300.0),
+            duration_samples: 3,
+            avg_output_bytes: Some(500.0),
+            output_bytes_samples: 3,
+        },
+    ];
+
+    let ctx = RenderContext {
+        width: 100,
+        glyphs: GlyphsInput::default(),
+        theme: StatsTheme::default(),
+    };
+    let view = build_stats_view(StatsRange::Month, &report, None, &ctx);
+    let tools_tab = view
+        .tabs
+        .iter()
+        .find(|t| t.id.as_deref() == Some("tools"))
+        .expect("tools tab");
+    let footer = tools_tab
+        .lines
+        .iter()
+        .map(|l| strip_ansi(l))
+        .find(|l| l.starts_with("Total"))
+        .expect("tools footer line");
+
+    assert!(footer.contains("250ms"), "expected 250ms in `{footer}`");
+    assert!(footer.contains("400 B"), "expected 400 B in `{footer}`");
 }

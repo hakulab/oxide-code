@@ -87,9 +87,9 @@ fn format_cache_hit(
 
 pub(crate) fn format_cost_usd(cost_micros: i64) -> String {
     let sign = if cost_micros < 0 { "-" } else { "" };
-    let abs = cost_micros.unsigned_abs();
-    let dollars = abs / 1_000_000;
-    let frac = (abs % 1_000_000) / 100;
+    let scaled = cost_micros.unsigned_abs().saturating_add(50) / 100;
+    let dollars = scaled / 10_000;
+    let frac = scaled % 10_000;
     format!("{sign}${dollars}.{frac:04}")
 }
 
@@ -200,7 +200,16 @@ mod tests {
 
     #[test]
     fn compact_formatters_scale_units() {
-        for (micros, expected) in [(0, "$0.0000"), (12_500, "$0.0125"), (-250_000, "-$0.2500")] {
+        for (micros, expected) in [
+            (0, "$0.0000"),
+            (49, "$0.0000"),
+            (50, "$0.0001"),
+            (12_500, "$0.0125"),
+            (12_550, "$0.0126"),
+            (999_950, "$1.0000"),
+            (-250_000, "-$0.2500"),
+            (-12_550, "-$0.0126"),
+        ] {
             assert_eq!(format_cost_usd(micros), expected, "micros={micros}");
         }
         for (tokens, expected) in [

@@ -33,7 +33,8 @@ jobs:
           filters: |
             rust:
               - '**'
-              - '!docs/**'
+              - '!docs/!(assets)'
+              - '!docs/!(assets)/**'
               - '!website/**'
               - '!.cspell/**'
               - '!.markdownlint*'

@@ -137,6 +137,25 @@ fn parse_args(args: impl IntoIterator<Item = String>) -> Result<Mode, String> {
     let mut saw_idle_timeout = false;
 
     while let Some(arg) = iter.next() {
+        if let Some(value) = arg.strip_prefix("--socket=") {
+            if value.is_empty() {
+                return Err("--socket requires a path argument".to_owned());
+            }
+            socket = Some(PathBuf::from(value));
+            continue;
+        }
+        if let Some(value) = arg.strip_prefix("--idle-timeout=") {
+            if value.is_empty() {
+                return Err("--idle-timeout requires a seconds argument".to_owned());
+            }
+            let secs: u64 = value
+                .parse()
+                .map_err(|_| format!("invalid --idle-timeout value `{value}`"))?;
+            idle_timeout = Duration::from_secs(secs);
+            saw_idle_timeout = true;
+            continue;
+        }
+
         match arg.as_str() {
             "--help" | "-h" => help = true,
             "--version" | "-V" => version = true,
@@ -443,6 +462,20 @@ mod tests {
                     idle_timeout: Duration::from_secs(15),
                 },
             ),
+            (
+                &["--socket=/tmp/test.sock"],
+                Mode::Socket {
+                    path: PathBuf::from("/tmp/test.sock"),
+                    idle_timeout: DEFAULT_IDLE_TIMEOUT,
+                },
+            ),
+            (
+                &["--socket=/tmp/test.sock", "--idle-timeout=15"],
+                Mode::Socket {
+                    path: PathBuf::from("/tmp/test.sock"),
+                    idle_timeout: Duration::from_secs(15),
+                },
+            ),
             (&[], Mode::Stdio),
         ];
 
@@ -453,12 +486,21 @@ mod tests {
 
         let invalid_cases: &[(&[&str], &str)] = &[
             (&["--socket"], "--socket requires a path argument"),
+            (&["--socket="], "--socket requires a path argument"),
             (
                 &["--socket", "/tmp/test.sock", "--idle-timeout"],
                 "--idle-timeout requires a seconds argument",
             ),
             (
+                &["--socket=/tmp/test.sock", "--idle-timeout="],
+                "--idle-timeout requires a seconds argument",
+            ),
+            (
                 &["--socket", "/tmp/test.sock", "--idle-timeout", "abc"],
+                "invalid --idle-timeout value `abc`",
+            ),
+            (
+                &["--socket=/tmp/test.sock", "--idle-timeout=abc"],
                 "invalid --idle-timeout value `abc`",
             ),
             (

@@ -1025,6 +1025,151 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
     bridge.shutdown().await;
 }
 
+#[tokio::test]
+async fn initialize_supports_prompts_only_server_without_tools_capability() {
+    let server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200)
+                    .insert_header("mcp-session-id", "prompts-only-1")
+                    .set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "prompts": {} },
+                            "serverInfo": { "name": "prompts-only", "version": "1.0.0" }
+                        }
+                    })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32601, "message": "method not found" }
+                })),
+                "prompts/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "prompts": [{ "name": "summarize", "description": "Summarize changes" }]
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("docs".to_owned(), http_server_config(server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+    });
+
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
+            .expect("manifest");
+    assert_eq!(manifest.tools, Vec::new());
+    assert_eq!(manifest.commands.len(), 1);
+    assert_eq!(manifest.commands[0].name, "docs:summarize");
+    assert_eq!(manifest.services.len(), 1);
+    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn service_restart_validates_name_before_lazy_init_and_avoids_double_connect() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let init_calls = Arc::new(AtomicUsize::new(0));
+    let init_calls_hook = Arc::clone(&init_calls);
+    let server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(move |req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => {
+                    init_calls_hook.fetch_add(1, Ordering::SeqCst);
+                    wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "tools": {} },
+                            "serverInfo": { "name": "mock-mcp", "version": "1.0.0" }
+                        }
+                    }))
+                }
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "ping",
+                            "description": "Ping",
+                            "inputSchema": { "type": "object" }
+                        }]
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("svc".to_owned(), http_server_config(server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+    });
+
+    let (unknown_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            1,
+            METHOD_SERVICE_RESTART,
+            json!({ "name": "nonexistent" }),
+        ))
+        .await;
+    let unknown_err = unknown_resp
+        .expect("response")
+        .error
+        .expect("unknown server error");
+    assert_eq!(unknown_err.code, ox_jsonrpc::INVALID_PARAMS);
+    assert_eq!(init_calls.load(Ordering::SeqCst), 0);
+    assert!(!bridge.lock().await.initialized);
+
+    let (restart_resp, _) = bridge
+        .handle_request(RpcRequest::new(
+            2,
+            METHOD_SERVICE_RESTART,
+            json!({ "name": "svc" }),
+        ))
+        .await;
+    let result: ServiceRestartResult =
+        serde_json::from_value(restart_resp.expect("response").result.expect("result"))
+            .expect("ServiceRestartResult");
+    assert_eq!(result.service.name, "svc");
+    assert_eq!(result.service.state, PluginServiceState::Ready);
+    assert_eq!(result.service.summary.as_deref(), Some("1 tool"));
+    assert_eq!(init_calls.load(Ordering::SeqCst), 1);
+
+    bridge.shutdown().await;
+}
+
 fn http_server_config(url: String) -> McpServerConfig {
     McpServerConfig::Http(HttpServerConfig {
         url,

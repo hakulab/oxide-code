@@ -255,9 +255,9 @@ fn build_tools_tab(
                 total_calls.to_string(),
                 format_pct(100.0),
                 format_pct(ratio_pct(total_errors, total_calls)),
-                weighted_mean(tools, |t| (t.calls, t.avg_duration_ms))
+                weighted_mean(tools, |t| (t.duration_samples, t.avg_duration_ms))
                     .map_or_else(|| "--".to_owned(), format_duration_ms),
-                weighted_mean(tools, |t| (t.calls, t.avg_output_bytes))
+                weighted_mean(tools, |t| (t.output_bytes_samples, t.avg_output_bytes))
                     .map_or_else(|| "--".to_owned(), format_bytes),
             ]),
         };

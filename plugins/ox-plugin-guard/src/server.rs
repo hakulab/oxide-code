@@ -120,7 +120,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let meta: HookInvokeMeta = serde_json::from_value(params.clone())
+    let meta = HookInvokeMeta::deserialize(&params)
         .map_err(|err| RpcError::invalid_params(format!("invalid hook/invoke params: {err}")))?;
 
     let mut system_messages = Vec::new();

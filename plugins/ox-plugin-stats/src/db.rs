@@ -407,8 +407,12 @@ pub struct ToolUsageSummary {
     pub error_pct: f64,
     /// Mean execution duration in milliseconds, when recorded.
     pub avg_duration_ms: Option<f64>,
+    /// Number of invocations with a recorded duration.
+    pub duration_samples: u64,
     /// Mean UTF-8 output byte size, when recorded.
     pub avg_output_bytes: Option<f64>,
+    /// Number of invocations with a recorded output byte size.
+    pub output_bytes_samples: u64,
 }
 
 /// Full SQLite report backing both the Markdown report and the 4-tab
@@ -708,7 +712,9 @@ fn query_daily_activity(
         }
         if let Some((epoch_day, _)) = parse_ymd(&day_str) {
             tokens_by_day.insert(epoch_day, all_tokens);
-            active_days.push(epoch_day);
+            if all_tokens > 0 {
+                active_days.push(epoch_day);
+            }
         }
     }
 
@@ -731,7 +737,9 @@ fn query_tool_summary(
             COUNT(*) AS calls,
             COALESCE(SUM(CASE WHEN is_error != 0 THEN 1 ELSE 0 END), 0) AS error_count,
             AVG(duration_ms) AS avg_duration_ms,
-            AVG(output_bytes) AS avg_output_bytes
+            COUNT(duration_ms) AS duration_samples,
+            AVG(output_bytes) AS avg_output_bytes,
+            COUNT(output_bytes) AS output_bytes_samples
         FROM tool_events
         WHERE (?1 IS NULL OR ts_ms >= ?1)
         GROUP BY tool_name
@@ -745,13 +753,17 @@ fn query_tool_summary(
         let calls = non_neg_u64(row.get(1)?);
         let error_count = non_neg_u64(row.get(2)?);
         let avg_duration_ms: Option<f64> = row.get(3)?;
-        let avg_output_bytes: Option<f64> = row.get(4)?;
+        let duration_samples = non_neg_u64(row.get(4)?);
+        let avg_output_bytes: Option<f64> = row.get(5)?;
+        let output_bytes_samples = non_neg_u64(row.get(6)?);
         Ok((
             tool_name,
             calls,
             error_count,
             avg_duration_ms,
+            duration_samples,
             avg_output_bytes,
+            output_bytes_samples,
         ))
     })?;
 
@@ -764,7 +776,15 @@ fn query_tool_summary(
     Ok(raw_rows
         .into_iter()
         .map(
-            |(tool_name, calls, error_count, avg_duration_ms, avg_output_bytes)| {
+            |(
+                tool_name,
+                calls,
+                error_count,
+                avg_duration_ms,
+                duration_samples,
+                avg_output_bytes,
+                output_bytes_samples,
+            )| {
                 let share_pct = if total_calls > 0 {
                     (u64_to_f64(calls) / u64_to_f64(total_calls)) * 100.0
                 } else {
@@ -782,7 +802,9 @@ fn query_tool_summary(
                     error_count,
                     error_pct,
                     avg_duration_ms,
+                    duration_samples,
                     avg_output_bytes,
+                    output_bytes_samples,
                 }
             },
         )
@@ -1153,6 +1175,37 @@ mod tests {
         for &(name, days, expected) in cases {
             assert_eq!(compute_streaks(days, today), expected, "case `{name}`");
         }
+    }
+
+    #[test]
+    fn zero_token_days_are_excluded_from_streaks() {
+        let now_ms = 1_767_225_600_000_i64;
+        let dir = TempDir::new().expect("tempdir");
+        let db_path = dir.path().join("stats.db");
+        let store = StatsStore::open(&db_path).expect("open store");
+
+        store
+            .record_usage(&UsageEvent {
+                ts_ms: now_ms - 1_000,
+                session_id: Some("s1".to_owned()),
+                provider: "test-provider".to_owned(),
+                model: "test-model".to_owned(),
+                input_tokens: 0,
+                output_tokens: 0,
+                cache_read_tokens: 0,
+                cache_write_tokens: 0,
+                reasoning_tokens: 0,
+                cost_micros: None,
+                duration_ms: Some(100),
+                ttft_ms: None,
+                is_error: true,
+            })
+            .expect("record zero-token event");
+
+        let report = query_stats_report(&db_path, StatsRange::Month, now_ms).expect("query report");
+        assert_eq!(report.current_streak_days, 0);
+        assert_eq!(report.longest_streak_days, 0);
+        assert!(report.heatmap.iter().all(|d| d.value == 0));
     }
 
     #[test]

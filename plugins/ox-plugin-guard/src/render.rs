@@ -85,11 +85,14 @@ pub fn render_template(template: &str, hook_input: &Value) -> String {
             if let Some(value) = hook_input.get(key) {
                 format_json_field(value, &mut out);
             }
+            rest = &after_open[close + 2..];
+        } else if after_open.starts_with('{') {
+            out.push('{');
+            rest = &rest[open + 1..];
         } else {
-            out.push_str(&rest[open..open + 2 + close + 2]);
+            out.push_str("{{");
+            rest = after_open;
         }
-
-        rest = &after_open[close + 2..];
     }
 
     out.push_str(rest);
@@ -169,6 +172,16 @@ mod tests {
         assert_eq!(
             render_template("prefix {{event}} trailing {{unclosed", &input),
             "prefix Stop trailing {{unclosed"
+        );
+    }
+
+    #[test]
+    fn expands_placeholders_inside_nested_and_triple_braces() {
+        let input = json!({ "tool_name": "bash" });
+        assert_eq!(render_template("{{{tool_name}}}", &input), "{bash}");
+        assert_eq!(
+            render_template(r#"{{ "tool": "{{tool_name}}" }}"#, &input),
+            r#"{{ "tool": "bash" }}"#
         );
     }
 

@@ -152,20 +152,22 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 - **`initialize`**:
 
-  1. Connects to configured MCP servers in parallel, completing the MCP `initialize` / `notifications/initialized` handshake and calling `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-prompts] within each server's `startup_timeout_ms` budget.
+  1. Connects to configured MCP servers in parallel, completing the MCP `initialize` / `notifications/initialized` handshake and calling `tools/list` and `prompts/list` (following `nextCursor` pagination)[^mcp-optional] within each server's `startup_timeout_ms` budget.
   2. Isolates per-server connection, discovery, and timeout failures by logging a structured warning and marking that server unavailable while keeping all healthy servers active. Only invalid configuration fails `initialize`.
   3. Marks discovered tools according to each server's effective `defer_tools` setting (default `true`).
-  4. Builds the `mcp_tools` prompt section for deferred tools, populates `services` with each server's `ready` or `failed` status, and returns the aggregated `PluginManifest`.
+  4. Builds the `mcp_tools` prompt section for deferred tools, populates `services` with each server's `ready` or `failed` status, and returns the aggregated `PluginManifest`. Clients connected over the `--listen` Unix socket receive `-32600` (`Invalid Request`) when calling `initialize`.
 
 - **`tools/list`**: Returns `{ tools }` for all configured MCP servers, initializing lazily if needed.
 
-- **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `resource`) and `isError` into `{ content, is_error }`.
+- **`tool/call`**: Splits `<server>__<tool>`, forwards `tools/call` to the matching MCP server, and flattens `content` blocks (`text`, `image`, `audio`, `resource`, `resource_link`) and `isError` into `{ content, is_error, display }`.
 
 - **`prompt/sections`**: Returns `{ sections }` containing the compact `mcp_tools` prompt section (or an empty list when no deferred MCP tools are discovered), initializing lazily if needed.
 
 - **`command/list`**: Refreshes prompts from all connected MCP servers via `prompts/list` and returns `{ commands }`.
 
 - **`command/invoke`**: Splits `<server>:<prompt>`, validates required prompt arguments (returning `-32602` naming any missing required arguments), forwards `prompts/get` to the matching MCP server, and flattens message content blocks into `{ content, description }`.
+
+- **`service/restart`**: Validates the named server against the configured servers, reconnects it (or completes initial startup if the bridge has not yet initialized), and returns `{ service, manifest }` with the updated server status and refreshed `PluginManifest`.
 
 - **`shutdown`**: Closes stdio MCP child processes cleanly, removes the Unix socket file if `--listen` was set, and exits. Clients connected over the `--listen` Unix socket receive `-32600` (`Invalid Request`) when calling `shutdown`.
 
@@ -178,7 +180,7 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
 
-[^mcp-prompts]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `prompts/list` are treated as having no prompts.
+[^mcp-optional]: MCP servers that omit `capabilities.tools` or `capabilities.prompts`, or return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, are treated as having no tools or prompts respectively.
 
 [CLI Reference]: ../../docs/reference/core/cli.md#ox-mcp
 [Official Plugins]: ../../docs/reference/plugins/index.md
