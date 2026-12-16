@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result};
 use ox_jsonrpc::{DispatchAction, Response, RpcError, parse_optional_params, serve_ndjson};
 use ox_protocol::plugin::{
-    CommandListResult, HookErrorPolicy, HookEvent, HookInput, PROTOCOL_VERSION, PluginCapabilities,
-    PluginCommand, PluginCommandArg, PluginCommandOutput, PluginCommandOutputMode, PluginHint,
-    PluginHookSubscription, PluginManifest,
+    CommandListResult, HookErrorPolicy, HookEvent, HookInput, PluginCommand, PluginCommandArg,
+    PluginCommandOutput, PluginCommandOutputMode, PluginHint, PluginHookSubscription,
+    PluginManifest,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -105,12 +105,6 @@ where
 
 fn plugin_manifest() -> PluginManifest {
     PluginManifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        protocol_version: Some(PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
-        capabilities: PluginCapabilities::default(),
-        tools: Vec::new(),
         commands: vec![stats_command()],
         hooks: vec![
             PluginHookSubscription {
@@ -124,16 +118,13 @@ fn plugin_manifest() -> PluginManifest {
                 on_error: HookErrorPolicy::Allow,
             },
         ],
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
             text: "Run /stats [7d|30d|all] [--plain] to inspect usage, models, tools, and session context."
                 .to_owned(),
             priority: 0,
         }],
-        compaction: false,
-        services: Vec::new(),
+        ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     }
 }
 

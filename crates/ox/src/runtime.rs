@@ -567,7 +567,8 @@ mod tests {
 
     use indoc::{formatdoc, indoc};
     use ox_core::catalog::ModelCatalog;
-    use ox_core::client::{ReasoningEffort, build_wire};
+    use ox_core::client::ReasoningEffort::{self, High, Low, Medium, Xhigh};
+    use ox_core::client::build_wire;
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
     use tempfile::{NamedTempFile, TempDir};
@@ -885,8 +886,6 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_provider_clamps_reasoning_effort_across_user_and_project_catalogs() {
-        use ReasoningEffort::{High, Low, Medium, Xhigh};
-
         let user_dir = TempDir::new().expect("user tempdir");
         let project_dir = TempDir::new().expect("project tempdir");
         let project_ox = project_dir.path().join(".ox");

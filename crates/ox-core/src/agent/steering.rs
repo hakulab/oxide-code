@@ -9,7 +9,7 @@ use super::{AgentEvent, RunContext};
 use crate::message::{ContentBlock, Message};
 
 /// Delivery mode for a mid-stream steering message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SteeringMode {
     /// Queue the message for injection at the next agent loop boundary.
     #[default]

@@ -307,6 +307,7 @@ fn build_pill_spans(
 mod tests {
     use std::collections::BTreeMap;
 
+    use indoc::formatdoc;
     use insta::assert_snapshot;
     use unicode_width::UnicodeWidthStr as _;
 
@@ -347,7 +348,11 @@ mod tests {
         assert_no_pua_chrome(&ascii_plain);
 
         assert_snapshot!(
-            format!("unicode: |{unicode_plain}|\nnerd:    |{nerd_plain}|\nascii:   |{ascii_plain}|"),
+            formatdoc! {"
+                unicode: |{unicode_plain}|
+                nerd:    |{nerd_plain}|
+                ascii:   |{ascii_plain}|"
+            },
             @"
         unicode: | Test Model   ◔ 21%                      expanded |
         nerd:    |\u{e0b6}Test Model\u{e0b4} \u{e0b6}\u{f0a9f} 21%\u{e0b4}                    \u{e0b6}expanded\u{e0b4}|

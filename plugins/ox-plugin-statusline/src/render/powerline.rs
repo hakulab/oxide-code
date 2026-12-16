@@ -160,6 +160,7 @@ fn resolve_powerline_content_style(
 mod tests {
     use std::collections::BTreeMap;
 
+    use indoc::formatdoc;
     use insta::assert_snapshot;
     use unicode_width::UnicodeWidthStr as _;
 
@@ -192,7 +193,11 @@ mod tests {
         assert_no_pua_chrome(&ascii_plain);
 
         assert_snapshot!(
-            format!("unicode: |{unicode_plain}|\nnerd:    |{nerd_plain}|\nascii:   |{ascii_plain}|"),
+            formatdoc! {"
+                unicode: |{unicode_plain}|
+                nerd:    |{nerd_plain}|
+                ascii:   |{ascii_plain}|"
+            },
             @"
         unicode: | Test Model > Ctx: 21% >               < expanded |
         nerd:    | Test Model \u{e0b0} Ctx: 21% \u{e0b0}               \u{e0b2} expanded |

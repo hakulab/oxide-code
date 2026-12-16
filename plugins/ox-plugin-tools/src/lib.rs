@@ -41,6 +41,12 @@ pub(crate) const MAX_OUTPUT_BYTES: usize = 64 * 1024;
 /// Suffix appended when tool output exceeds [`MAX_OUTPUT_BYTES`].
 pub(crate) const TRUNCATION_NOTICE: &str = "\n... [output truncated]";
 
+/// Maximum prefix size inspected for NUL bytes to reject binary files.
+pub(crate) const BINARY_SNIFF_BYTES: usize = 8 * 1024;
+
+/// Byte budget reserved for the truncation footer in search tool outputs.
+pub(crate) const TRUNCATION_FOOTER_RESERVE: usize = 128;
+
 /// Version-control metadata directories always skipped by file walks.
 const VCS_DIRS: &[&str] = &[".git", ".svn", ".hg", ".bzr", ".jj", ".sl"];
 

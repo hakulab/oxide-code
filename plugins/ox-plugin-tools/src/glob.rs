@@ -13,14 +13,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::display::clamped_text_block;
 use crate::{
-    MAX_OUTPUT_BYTES, ToolContext, ToolDisplay, ToolError, ToolOutput, build_file_walker,
-    compile_glob_pattern, format_relative_display_path, format_search_summary,
+    MAX_OUTPUT_BYTES, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay, ToolError, ToolOutput,
+    build_file_walker, compile_glob_pattern, format_relative_display_path, format_search_summary,
     resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 200;
 const MAX_LIMIT: usize = 1000;
-const TRUNCATION_FOOTER_RESERVE: usize = 128;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -41,11 +40,11 @@ pub(crate) fn spec() -> ToolDefinition {
             "properties": {
                 "pattern": {
                     "type": "string",
-                    "description": "Relative glob pattern to match file paths (bare patterns such as \"*.rs\" match recursively)."
+                    "description": r#"Relative glob pattern to match file paths (bare patterns such as "*.rs" match recursively)."#
                 },
                 "path": {
                     "type": "string",
-                    "description": "Optional directory to search (relative to cwd or absolute, defaults to \".\")."
+                    "description": r#"Optional directory to search (relative to cwd or absolute, defaults to ".")."#
                 },
                 "limit": {
                     "type": "integer",

@@ -404,14 +404,7 @@ async fn check_tool_permission(
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
     };
-    let read_only = if tool_name == LOAD_TOOL_SCHEMAS_NAME {
-        Some(true)
-    } else {
-        ctx.runtime
-            .tools
-            .get(tool_name)
-            .map(|tool| tool.spec().read_only)
-    };
+    let read_only = ctx.runtime.tools.is_read_only(tool_name);
     let request = PermissionRequest::new(tool_name, arguments)
         .with_tool_call_id(Some(tool_call_id))
         .with_summary(summary)

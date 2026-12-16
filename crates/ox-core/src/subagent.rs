@@ -74,7 +74,7 @@ pub fn filter_tool_registry(
 }
 
 /// Initial conversation context for a spawned [`Agent`].
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum SpawnContext {
     /// Start with a clean conversation containing only the spawn prompt.
     #[default]
@@ -84,7 +84,7 @@ pub enum SpawnContext {
 }
 
 /// Lifecycle policy for a spawned [`Agent`].
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum SpawnLifecycle {
     /// Run to completion and return the final output.
     #[default]
@@ -94,7 +94,7 @@ pub enum SpawnLifecycle {
 }
 
 /// Persistence policy for a spawned [`Agent`] run.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum SpawnPersistence {
     /// Run in memory without writing to any [`SessionStore`].
     #[default]

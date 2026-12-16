@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 anstyle.workspace = true
 anstyle-parse.workspace = true
+indoc.workspace = true
 ox-jsonrpc.workspace = true
 ox-protocol.workspace = true
 ox-sys.workspace = true

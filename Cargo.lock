@@ -2106,6 +2106,7 @@ version = "0.2.0-alpha.5"
 dependencies = [
  "anstyle",
  "anstyle-parse",
+ "indoc",
  "insta",
  "ox-jsonrpc",
  "ox-protocol",

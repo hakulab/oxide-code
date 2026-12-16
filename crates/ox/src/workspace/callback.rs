@@ -121,17 +121,6 @@ impl WorkspaceHostCallback {
         self.write_state().tools = Some(tools);
     }
 
-    pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
-        Arc::clone(&self.session_mode)
-    }
-
-    fn current_session_mode(&self) -> SessionMode {
-        *self
-            .session_mode
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub(crate) fn set_base_spawner(&self, spawner: AgentSpawner) {
         self.write_state().base_spawner = Some(spawner);
     }
@@ -176,6 +165,17 @@ impl WorkspaceHostCallback {
         state.base_spawner = Some(base_spawner);
         state.team = team;
         state.trusted = trusted;
+    }
+
+    pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
+        Arc::clone(&self.session_mode)
+    }
+
+    fn current_session_mode(&self) -> SessionMode {
+        *self
+            .session_mode
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn session_id_handle(&self) -> Arc<RwLock<Option<String>>> {
@@ -1231,23 +1231,13 @@ mod tests {
 
         let caller_plugin = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "ox-plugin-caller".into(),
-                version: "0.1.0".into(),
                 protocol_version: None,
-                supported_protocol_versions: Vec::new(),
-                capabilities: ox_core::plugin::PluginCapabilities::default(),
-                tools: Vec::new(),
-                commands: Vec::new(),
                 hooks: vec![PluginHookSubscription {
                     event: HookEvent::PermissionRequest,
                     matchers: Vec::new(),
                     on_error: HookErrorPolicy::Allow,
                 }],
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-                services: Vec::new(),
+                ..PluginManifest::new("ox-plugin-caller", "0.1.0")
             })
             .on_request("hook/invoke", move |_| {
                 hook_calls_ref.fetch_add(1, Ordering::SeqCst);
@@ -1311,23 +1301,13 @@ mod tests {
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("subagent verified")]));
         let guard_plugin = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "ox-plugin-guard".into(),
-                version: "0.1.0".into(),
                 protocol_version: None,
-                supported_protocol_versions: Vec::new(),
-                capabilities: ox_core::plugin::PluginCapabilities::default(),
-                tools: Vec::new(),
-                commands: Vec::new(),
                 hooks: vec![PluginHookSubscription {
                     event: HookEvent::Stop,
                     matchers: Vec::new(),
                     on_error: HookErrorPolicy::Allow,
                 }],
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-                services: Vec::new(),
+                ..PluginManifest::new("ox-plugin-guard", "0.1.0")
             })
             .on_request("hook/invoke", |_| {
                 ScriptedReply::Result(json!({

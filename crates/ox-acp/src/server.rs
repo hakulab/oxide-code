@@ -13,7 +13,7 @@ use ox_core::client::StopReason;
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{Message, Role};
-use ox_core::tools::{LOAD_TOOL_SCHEMAS_NAME, ToolRegistry};
+use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
     CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
     Response as RpcResponse, RpcError,
@@ -65,7 +65,7 @@ struct SessionState {
     permission_rx: Option<mpsc::UnboundedReceiver<PendingAcpPermission>>,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Default, Clone, Copy)]
 struct ClientSessionCapabilities {
     compaction: bool,
     notices: bool,
@@ -305,41 +305,30 @@ where
                     session.messages = updated;
                 }
 
-                match control {
-                    LoopControl::Continue => {
-                        if let Some(id) = id {
-                            _ = self
-                                .write_result(id, json!({ "stopReason": stop_reason }))
-                                .await?;
-                        }
-                        Ok(self.output_closed)
-                    }
+                if matches!(control, LoopControl::OutputClosed) {
+                    return Ok(true);
+                }
 
-                    LoopControl::Eof => {
-                        if let Some(id) = id {
-                            _ = self
-                                .write_result(id, json!({ "stopReason": stop_reason }))
-                                .await?;
-                        }
-                        Ok(true)
-                    }
+                if let Some(id) = id
+                    && self
+                        .write_result(id, json!({ "stopReason": stop_reason }))
+                        .await?
+                        == WriteStatus::Closed
+                {
+                    return Ok(true);
+                }
+
+                match control {
+                    LoopControl::Continue => Ok(self.output_closed),
+
+                    LoopControl::Eof | LoopControl::OutputClosed => Ok(true),
 
                     LoopControl::Shutdown(shutdown_id) => {
-                        if let Some(id) = id
-                            && self
-                                .write_result(id, json!({ "stopReason": stop_reason }))
-                                .await?
-                                == WriteStatus::Closed
-                        {
-                            return Ok(true);
-                        }
                         if let Some(sid) = shutdown_id {
                             _ = self.write_result(sid, json!({})).await?;
                         }
                         Ok(true)
                     }
-
-                    LoopControl::OutputClosed => Ok(true),
                 }
             }
         }
@@ -613,11 +602,7 @@ where
                 arguments,
                 summary,
             } => {
-                let read_only = if name == LOAD_TOOL_SCHEMAS_NAME {
-                    Some(true)
-                } else {
-                    tools.get(&name).map(|tool| tool.spec().read_only)
-                };
+                let read_only = tools.is_read_only(&name);
                 let kind = classify_tool_kind(&name, read_only);
                 let title = format_tool_title(&name, summary.as_deref());
                 tool_titles.insert(call_id.clone(), title.clone());

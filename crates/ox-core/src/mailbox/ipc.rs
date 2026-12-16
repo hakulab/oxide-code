@@ -125,7 +125,7 @@ fn repo_name(repo_root: Option<&Path>) -> Option<&str> {
 }
 
 /// Combined snapshot of in-process mailbox peers and live cross-process `ox` sessions.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PeerList {
     /// In-process peer identifiers registered in the local [`AgentMailbox`].
     pub local: Vec<String>,

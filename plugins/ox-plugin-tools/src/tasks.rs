@@ -723,10 +723,6 @@ fn classify_termination(termination: Termination) -> (TaskFinalState, Option<i32
     }
 }
 
-// -----------------------------------------------------------------------------
-// Deferred bash task tools
-// -----------------------------------------------------------------------------
-
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BashOutputArgs {

@@ -74,7 +74,7 @@ impl SessionMode {
     pub const fn description(self) -> &'static str {
         match self {
             Self::Auto => "Default: hooks and permission classifiers approve or ask",
-            Self::Plan => "Read-only tools with planning guidance; exit_plan_mode confirms exit",
+            Self::Plan => "Read-only tools with planning guidance. Confirms before exiting",
             Self::Manual => "Prompt for confirmation before running non-read-only tools",
             Self::Yolo => "Bypass all permission checks (high-contrast warning active)",
         }

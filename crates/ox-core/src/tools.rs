@@ -155,7 +155,7 @@ pub trait Tool: Send + Sync {
 }
 
 /// Registry mapping tool names to their implementations.
-#[derive(Clone, Default)]
+#[derive(Default, Clone)]
 pub struct ToolRegistry {
     tools: BTreeMap<String, Arc<dyn Tool>>,
 }
@@ -175,6 +175,17 @@ impl ToolRegistry {
     /// Looks up a registered tool by name.
     pub fn get(&self, name: &str) -> Option<Arc<dyn Tool>> {
         self.tools.get(name).cloned()
+    }
+
+    /// Returns whether `name` is a read-only tool, including built-in meta-tools, or `None` if
+    /// unknown.
+    #[must_use]
+    pub fn is_read_only(&self, name: &str) -> Option<bool> {
+        if name == LOAD_TOOL_SCHEMAS_NAME {
+            Some(true)
+        } else {
+            self.get(name).map(|tool| tool.spec().read_only)
+        }
     }
 
     /// Returns the [`ToolSpec`] for every registered tool in deterministic name order.

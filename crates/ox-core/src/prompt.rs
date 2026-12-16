@@ -74,7 +74,7 @@ pub struct PromptTokenBreakdown {
 }
 
 /// Ordered builder for assembling a system prompt from named sections.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SystemPromptBuilder {
     sections: Vec<PromptSection>,
 }

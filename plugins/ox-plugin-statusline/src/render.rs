@@ -19,7 +19,7 @@ use crate::config::{
 use crate::protocol::{ResolvedTheme, StatusLineInput, StatusLineOutput};
 
 /// Stateful statusline engine owning the shared [`CommandCache`].
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct StatuslineEngine {
     cache: CommandCache,
 }
