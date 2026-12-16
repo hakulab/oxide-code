@@ -879,7 +879,6 @@ mod tests {
             r"printf ' token-from-cmd \n'".to_owned(),
         ];
 
-        // header_files + auth_command when bearer_token_file is unset.
         let cmd_cfg = HttpServerConfig {
             header_files: BTreeMap::from([("X-Api-Key".to_owned(), key_file.path().to_path_buf())]),
             auth_command: Some(auth_cmd.clone()),
@@ -899,7 +898,6 @@ mod tests {
         assert_eq!(key_val.to_str().expect("utf8"), "key-from-file");
         assert!(key_val.is_sensitive());
 
-        // bearer_token_file takes precedence over auth_command.
         let bearer_cfg = HttpServerConfig {
             bearer_token_file: Some(bearer_file.path().to_path_buf()),
             auth_command: Some(vec!["sh".to_owned(), "-c".to_owned(), "exit 1".to_owned()]),
@@ -917,8 +915,6 @@ mod tests {
             "Bearer bearer-from-file"
         );
 
-        // header_files Authorization suppresses bearer_token_file and inline headers override
-        // header_files case-insensitively.
         let precedence_cfg = HttpServerConfig {
             headers: BTreeMap::from([("x-api-key".to_owned(), "inline-key".to_owned())]),
             header_files: BTreeMap::from([

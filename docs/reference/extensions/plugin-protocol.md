@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON). Each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr and forwards each line into `tracing::warn!` (written to the log file) so plugin diagnostics never corrupt the TUI, and terminates the child process on exit.
+`oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to `tracing::warn!` in the log file so diagnostics never corrupt the TUI, and terminates the child process on exit.
 
 ```mermaid
 sequenceDiagram
@@ -52,7 +52,7 @@ config = { mode = "strict", retries = 3 }
 
 ### `initialize`
 
-Sent immediately after spawning the plugin. The host advertises its preferred `protocol_version`, all `supported_protocol_versions`, and `capabilities` (`cancellation` and the standardized `host_callbacks` methods it handles). The `config` field carries the plugin's `[[plugins]].config` value verbatim (or `{}` when omitted). The plugin responds with its `PluginManifest`.
+Sent immediately after spawning the plugin. The host advertises `protocol_version`, `supported_protocol_versions`, `capabilities` (`cancellation` and supported `host_callbacks`), and the plugin's `[[plugins]].config` value verbatim (default `{}`). The plugin responds with its `PluginManifest`.
 
 Request:
 
@@ -164,15 +164,15 @@ Each entry in `tools` accepts these optional fields:
 
 - `deferred` (`boolean`, default `false`): When `true`, the host omits the tool's full schema from model requests until the model loads it via `load_tool_schemas`.
 - `read_only` (`boolean`, default `false`): When `true`, the tool declares that it does not modify state and stays available when `read_only` filtering is active. Tools that omit `read_only` or set it to `false` are excluded under `read_only` filtering.
-- `display_arg` (`string`, optional): Name of an argument property whose value summarizes a tool invocation in UI headers while the call is running. The host extracts strings, string arrays (joined with `", "`), numbers, and booleans, normalizes the result to a single line capped at 120 characters, and never sends `display_arg` to model provider APIs.
+- `display_arg` (`string`, optional): Argument property name whose value summarizes the call in UI headers while running. The host extracts strings, string arrays (joined with `", "`), numbers, or booleans, normalizes to one line (max 120 chars), and omits `display_arg` from model provider requests.
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
 
-Each entry in `services` (`PluginServiceStatus`, optional and omitted when empty) reports the health of a sub-service managed by the plugin, such as an upstream MCP server:
+Each entry in `services` (`PluginServiceStatus`, omitted when empty) reports the health of a sub-service managed by the plugin:
 
 - `name` (`string`): Stable sub-service identifier within the plugin.
 - `state` (`"ready" | "degraded" | "failed"`, `PluginServiceState`): Current sub-service health state.
-- `summary` (`string`, optional): Concise readiness detail (for example `"3 tools"`).
+- `summary` (`string`, optional): Concise readiness detail.
 - `error` (`string`, optional): Failure or degradation detail when `state` is `"degraded"` or `"failed"`.
 
 #### Protocol Version and Capability Negotiation
@@ -218,7 +218,8 @@ For subprocess-backed plugins spawned via `PluginClient::spawn`, `ox-core` monit
 - The host retries up to 3 consecutive times with exponential backoff (`1s`, `2s`, `4s`), re-running `initialize` on each new process and retrying the failed request once after recovery.
 - If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail with `PluginError::Unavailable`, directing users to run `/plugin reload`.
 - Stream-backed clients (`PluginClient::from_io`) and clients explicitly closed via `shutdown()` never auto-restart.
-- In interactive TUI sessions, automatic restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), exhaustion appends a transcript notice and persistent unavailable pill, `/plugin` opens the live plugin and child-service status overlay, and `/plugin reload` restarts and reloads all configured plugins in the background without waiting for backoff delays, rewiring tools, hooks, prompt sections, attachments, and slash commands and clearing unavailable indicators on recovery.
+- In interactive TUI sessions, restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), and exhaustion appends a transcript notice and a persistent unavailable pill.
+- Run `/plugin` to open the live plugin and child-service status overlay, or `/plugin reload` to restart and reload all configured plugins immediately in the background (rewiring tools, hooks, prompt sections, attachments, and slash commands and clearing unavailable indicators on recovery).
 
 ## Capability Requests
 
@@ -239,7 +240,7 @@ After `initialize`, the host dispatches capability requests according to the plu
 
 While handling an in-flight host request, a plugin may send JSON-RPC requests or notifications back to the host on stdout.
 
-The host handles each incoming request, writes the JSON-RPC response (`result` or `error`) to plugin stdin, and continues awaiting the original response. Unhandled methods return `-32601` (`method not found`), and malformed parameters for known methods return `-32602` (`invalid params`). Notifications (messages with `method` and no `id`) receive no reply.
+The host writes each callback response (`result` or `error`) to plugin stdin while continuing to await the original response. Unhandled methods return `-32601` (`method not found`), malformed parameters return `-32602` (`invalid params`), and notifications (no `id`) receive no reply.
 
 Standardized `host/*` callback methods (see [Plugin Callbacks] for full request and response schemas):
 
@@ -258,7 +259,9 @@ Standardized `host/*` callback methods (see [Plugin Callbacks] for full request 
 
 ## Concurrency and Cancellation (`$/cancelRequest`)
 
-The host transport is full-duplex and correlates every response by JSON-RPC `id`. Multiple host-to-plugin requests may be in flight simultaneously, and responses may arrive in any order. The host dispatches plugin-initiated requests concurrently so re-entrant callbacks can run without deadlocking, while plugin-initiated notifications are processed in stream order before subsequent responses.
+The host transport is full-duplex and correlates responses by JSON-RPC `id`, so multiple host-to-plugin requests can be in flight simultaneously and complete in any order.
+
+Plugin-initiated requests dispatch concurrently so re-entrant callbacks do not deadlock, while plugin-initiated notifications run in stream order before subsequent responses.
 
 When a caller cancels an in-flight request (on user interrupt, dropped future, or per-request timeout), the host sends an LSP-style `$/cancelRequest` notification naming the cancelled request `id`:
 
@@ -302,7 +305,7 @@ Target resolution checks, in order:
 2. A matching `[[plugins]]` entry in `--config` (or the default `config.toml`), falling back to the official plugin binary when `command` is omitted.
 3. Official plugin names and executables on `PATH` or adjacent to `ox`.
 
-The harness stubs `host/*` callbacks deterministically without live network or LLM calls and runs checks in order across `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown`. It exits with status `0` when no checks fail and non-zero otherwise. Pass `--json` to emit a structured JSON report to stdout.
+The harness stubs `host/*` callbacks offline (no network or LLM calls) and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
 
 [attachment-convert]: plugin-methods.md#attachmentconvert
 [command-invoke]: plugin-methods.md#commandinvoke

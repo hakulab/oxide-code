@@ -27,7 +27,7 @@ Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configurati
 
 ### Private Local IPC, Workspace Permissions & Lean Tokens
 
-`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), `ox-plugin-mcp --listen` is opt-in, and progressive skills plus deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
+`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in. Progressive skills and deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
 
 - [Local control-plane auth bypass (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
 - [Plaintext signing files in read-permissive workspaces][dsh-8678]
@@ -50,7 +50,9 @@ Each DeepSeek Harness surface projects onto `ox`'s orthogonal primitives or out-
 
 ## Migrate with an Agent Skill
 
-Run `/migrate-from-dsh` (`.agents/skills/migrate-from-dsh/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local DSH configuration, provider relays, workspace instructions, skills, hooks, MCP definitions, and session storage (in-process Cordis plugins and desktop-only settings are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
+Run `/migrate-from-dsh` (`.agents/skills/migrate-from-dsh/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local DSH config, provider relays, workspace instructions, skills, hooks, MCP definitions, and sessions. In-process Cordis plugins and desktop-only settings are reported with tracking issues.
+
+See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 

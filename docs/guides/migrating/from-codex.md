@@ -63,15 +63,8 @@ Run `/migrate-from-codex` (`.agents/skills/migrate-from-codex/SKILL.md`) inside 
 Codex plugins are declarative bundles without a general out-of-process RPC protocol or a custom TUI view API. `ox` exposes every extension surface over [`ox-protocol`][Plugin Protocol] (stdio newline-delimited JSON-RPC 2.0):
 
 - **Full RPC capabilities**: One standalone executable can register tools, dynamic slash commands, lifecycle hooks, prompt sections, attachment converters, compaction handlers, and fullscreen ANSI SGR views.
-
-- **Re-entrant host callbacks**: Plugins invoke `host/complete`, `host/invoke_tool`, `host/ask_permission`, and `host/log` directly.
-
-  - Avoids spawning cold nested CLI subprocesses for LLM evaluation or tool reuse.
-
-- **Predictable lifecycle**: The host manages configuration injection, timeouts, and teardown consistently (see [Building Plugins]).
-
-  - Forwards opaque `[[plugins]].config` and `env` maps in `initialize`.
-  - Enforces host-side `timeout_ms` and sends `$/cancelRequest` and `shutdown` cleanly.
+- **Re-entrant host callbacks**: Plugins invoke `host/complete`, `host/invoke_tool`, `host/ask_permission`, and `host/log` directly without spawning cold nested CLI subprocesses for LLM evaluation or tool reuse.
+- **Predictable lifecycle**: The host forwards opaque `[[plugins]].config` and `env` maps in `initialize`, enforces host-side `timeout_ms`, and sends `$/cancelRequest` and `shutdown` cleanly (see [Building Plugins]).
 
 [^auto-mode]: Planned auto-mode small-model permission classifier, tracked in [#999][Issue 999].
 

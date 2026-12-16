@@ -3,7 +3,7 @@ title: Building Plugins
 description: Guide to writing out-of-process oxide-code plugins over stdio JSON-RPC 2.0.
 ---
 
-`oxide-code` (`ox`) keeps its Rust core (`ox-core`) minimal and exposes every major agent surface to out-of-process plugins. Plugins communicate with the host over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), so you can write them in Rust, Python, TypeScript, Go, or any language that reads stdin and writes stdout.
+`oxide-code` (`ox`) exposes every major agent surface to out-of-process plugins over stdio newline-delimited JSON-RPC 2.0 (NDJSON), so you can write plugins in any language that reads stdin and writes stdout.
 
 See [Plugin Protocol] for the full wire specification and JSON schemas, and [Plugin UI] for ANSI statusline rendering, fullscreen views, and `ToolDisplay` blocks.
 
@@ -41,12 +41,12 @@ Declare tools with JSON Schema `input_schema` entries in `PluginManifest.tools`.
 Declare slash commands in `PluginManifest.commands` (with optional `default_keybinding`) or serve them dynamically via [`command/list`][proto-command-list].
 
 - Use [`command/invoke`][proto-command-invoke] to receive the raw argument string alongside runtime `context` and return `{ content, description, mode, view? }`, where `mode` is `"markdown"`, `"system"`, or `"prompt"`.
-- Return an optional `view` payload containing ANSI SGR lines (either multi-tab `tabs` or the single-tab `{ title?, lines }` shorthand) to open the host's fullscreen interactive shell with tab navigation, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views].
-- Plugins that persist their own telemetry or local state (such as [`ox-plugin-stats`][ox-plugin-stats]) subscribe to lifecycle hooks (`TurnEnd`, `PostToolUse`) and manage their own storage under `$XDG_STATE_HOME/ox/` or a path configured in `[[plugins]].config`.
+- Return an optional `view` payload of ANSI SGR lines (multi-tab `tabs` or single-tab `{ title?, lines }`) to open the fullscreen interactive shell with tabs, filters, scrolling, and debounced resize refreshes. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views].
+- Plugins that persist telemetry or local state subscribe to lifecycle hooks (`TurnEnd`, `PostToolUse`) and manage their own storage under `$XDG_STATE_HOME/ox/` or a path configured in `[[plugins]].config`.
 
 ### Custom Compaction
 
-Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact], receiving the older `messages`, compaction context, and prompt overrides from the host. See [Compaction][compaction] for fallback behavior when no compaction plugin is active.
+Set `"compaction": true` in `PluginManifest` to handle automatic and `/compact` [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact], receiving older `messages`, compaction context, and prompt overrides. See [Compaction][compaction] for fallback behavior when no compaction plugin is active.
 
 ### Lifecycle Hooks
 
@@ -58,7 +58,7 @@ Inject domain-specific instructions into the system prompt by returning static `
 
 ### Attachment Converters
 
-Advertise supported MIME types or wildcard patterns in `PluginManifest.attachment_converters`. When a model does not accept an attachment's media type or size natively, the host calls [`attachment/convert`][proto-attachment-convert] with either inline `data_base64` or a local file `path`, and your plugin returns wire-neutral `ContentBlock` items.
+Advertise supported MIME types or wildcard patterns in `PluginManifest.attachment_converters`. When a model does not accept an attachment's media type or size natively, the host calls [`attachment/convert`][proto-attachment-convert] with inline `data_base64` or a local file `path`, and your plugin returns wire-neutral `ContentBlock` items.
 
 ### Contextual TUI Hints
 
@@ -96,7 +96,6 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 [Configuration]: ../reference/core/configuration.md
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../reference/plugins/index.md
-[ox-plugin-stats]: ../../plugins/ox-plugin-stats/README.md
 [Plugin Callbacks]: ../reference/extensions/plugin-callbacks.md
 [Plugin Methods]: ../reference/extensions/plugin-methods.md
 [Plugin Protocol]: ../reference/extensions/plugin-protocol.md

@@ -54,11 +54,13 @@ Each Pi and OMP concept maps onto `ox`'s orthogonal core primitives or out-of-pr
 
 ## Migrate with an Agent Skill
 
-Run `/migrate-from-pi` (`.agents/skills/migrate-from-pi/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local Pi and OMP configs, `SYSTEM.md` overrides, skills, prompt templates, packages, MCP definitions, and session transcripts (custom TypeScript extensions are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
+Run `/migrate-from-pi` (`.agents/skills/migrate-from-pi/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local Pi and OMP configs, `SYSTEM.md` overrides, skills, prompt templates, packages, MCP definitions, and session transcripts. Custom TypeScript extensions are reported with tracking issues.
+
+See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
-Pi and OMP extensions are locked to in-process TypeScript / JavaScript running inside Node or Bun via TypeScript loaders (`jiti` / ESM), so you cannot author extensions in Rust, Go, Python, or other languages, and extension reliability stays coupled to runtime versions, module resolution, and host internals.
+Pi and OMP extensions run in-process as TypeScript / JavaScript inside Node or Bun via `jiti` / ESM loaders, preventing extensions in other languages and coupling reliability to runtime versions, module resolution, and host internals.
 
 In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Protocol]:
 

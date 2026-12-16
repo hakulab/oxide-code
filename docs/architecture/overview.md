@@ -5,7 +5,9 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` (`ox`) is a minimal Rust core agent harness designed around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend. Filesystem / shell tools, guard hooks, MCP bridges, compaction, persistent memory, telemetry stats, statusline, and custom tools run out of process as [plugins][Official Plugins].
+`oxide-code` (`ox`) is a minimal Rust core agent harness built around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend.
+
+Domain capabilities run out of process as [plugins][Official Plugins]: filesystem and shell tools, guard hooks, MCP bridges, compaction, persistent memory, telemetry stats, statusline, and custom tools.
 
 ## Workspace Layout
 
@@ -75,10 +77,10 @@ flowchart TB
 - `ox-tui-previews` is an internal preview-generator crate depending on `ox-tui`, `ox-tui-svg`, `ox-core`, `ox-protocol`, `ox-jsonrpc`, and `ox-plugin-stats`. Neither `ox` nor `ox-tui` depends on it.
 - `ox-acp` depends on `ox-core` and `ox-jsonrpc` to expose sessions over stdio JSON-RPC 2.0. It does not perform CLI parsing or terminal rendering.
 - `ox-core` never depends on `ox-tui`, `ox-acp`, or `ox`.
-- `ox-sys` is a leaf crate for Unix OS primitives (`fs`, `process`, `xdg`) with no dependency on `ox-core`, shared by `ox`, `ox-core`, `ox-tui`, and plugins under `plugins/`.
+- `ox-sys` is a leaf crate for Unix OS primitives (`fs`, `process`, `xdg`) with no dependency on `ox-core`, shared by `ox`, `ox-core`, `ox-tui`, and `plugins/`.
 - `ox-tui-ansi` is a zero-`ox`-dependency leaf crate rendering Ratatui buffers and widgets to minimal-diff ANSI SGR lines.
-- `ox-protocol` is a wire-only leaf crate depending only on `ox-jsonrpc`, `serde`, and `serde_json`, shared by `ox-core`, `ox-tui`, `ox-tui-previews`, and the plugins under `plugins/`. `ox-core` passes tool `display` and plugin `view` payloads through as opaque `Option<serde_json::Value>` and lets frontends decode and clamp them.
-- `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox`, `ox-protocol`, `ox-core`, `ox-tui`, `ox-acp`, and the plugins under `plugins/`.
+- `ox-protocol` is a wire-only leaf crate depending only on `ox-jsonrpc`, `serde`, and `serde_json`, shared across `ox-core`, `ox-tui`, `ox-tui-previews`, and `plugins/`. `ox-core` passes tool `display` and plugin `view` payloads through as opaque `Option<serde_json::Value>` for frontends to decode and clamp.
+- `ox-jsonrpc` is a protocol-agnostic leaf crate with no dependency on `ox-core`, shared by `ox`, `ox-protocol`, `ox-core`, `ox-tui`, `ox-acp`, and `plugins/`.
 - External plugins under `plugins/` are separate executables with no Rust crate dependency on `ox-core` internals.
 
 [Official Plugins]: ../reference/plugins/index.md

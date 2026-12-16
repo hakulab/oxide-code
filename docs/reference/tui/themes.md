@@ -52,7 +52,7 @@ Start from an optional `inherits` parent theme, which defaults to `catppuccin-mo
 
 `inherits` accepts a built-in theme name or a relative / absolute path to another TOML theme file, inheriting both colors and `[tui]` defaults with cycle detection.
 
-See [TUI][tui-precedence] for how theme `[tui]` defaults interact with presets and user overrides.
+See [TUI] for supported `[tui]` subsections, presets, and [precedence][tui-precedence] with user overrides.
 
 ```toml
 inherits = "catppuccin-mocha"
@@ -133,10 +133,6 @@ Slots are grouped into two-level TOML tables: `[chrome.*]`, `[message.*]`, `[too
 | `statusline.command`       | Optional override for statusline `{ command = [...] }` segments |
 
 See [`catppuccin-mocha.toml`][catppuccin-mocha] for a complete example setting every semantic slot.
-
-## Bundled `[tui]` Defaults
-
-Themes can optionally bundle default `[tui]` overrides. See [TUI] for the supported subsections, fields, and `[tui] preset` options.
 
 [ansi]: ../../../crates/ox-tui/themes/ansi.toml
 [catppuccin-latte]: ../../../crates/ox-tui/themes/catppuccin-latte.toml

@@ -30,26 +30,26 @@ flowchart TD
 
 ## Triggers
 
-Compaction runs either automatically or on demand:
+### Automatic
 
-- **Automatic**: Controlled by `[compaction]` in `config.toml` (see [Configuration] for fields and defaults). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold:
+Controlled by `[compaction]` in `config.toml` (see [Configuration] for fields and defaults). After a turn finishes, `ox` checks latest-turn context usage against the effective threshold:
 
-  ```text
-  min(window * auto_compact_pct / 100, window - reserve_tokens)
-  ```
+```text
+min(window * auto_compact_pct / 100, window - reserve_tokens)
+```
 
-  When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
+When `[compaction].enabled = false`, automatic compaction is disabled while manual `/compact` remains available.
 
-  During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff (see [`crates/ox-core/src/agent/compaction.rs`][agent-compaction-src]) while reporting progress in the TUI working spinner (`Compacting context...`, then `Compacting context (attempt N/M)...`).
+During automatic compaction, `ox` retries transient plugin failures up to `[compaction].max_attempts` times with cancellable capped exponential backoff (see [`crates/ox-core/src/agent/compaction.rs`][agent-compaction-src]) while reporting progress in the TUI working spinner (`Compacting context...`, then `Compacting context (attempt N/M)...`).
 
-  To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
+To prevent tight compaction loops when context remains near the limit, `ox` enforces a per-run high-water circuit breaker:
 
-  - **Exhausted retries**: If all configured attempts fail, `ox` emits an error notice (in the TUI transcript or on `stderr` in `ox run`) and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
-  - **High-water post-compaction usage**: If the turn immediately following automatic compaction still reports usage at or above the threshold, `ox` emits a warning noting fixed prompt or tool overhead or a low threshold and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
+- **Exhausted retries**: If all configured attempts fail, `ox` emits an error notice (in the TUI transcript or on `stderr` in `ox run`) and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
+- **High-water post-compaction usage**: If the turn immediately following automatic compaction still reports usage at or above the threshold, `ox` emits a warning noting fixed prompt or tool overhead or a low threshold and pauses further automatic compaction until usage drops below the threshold or you run `/compact`.
 
-- **Manual**: Run `/compact [focus]` in the TUI at any time. Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
+### Manual
 
-See [Commands] for slash command usage.
+Run `/compact [focus]` in the TUI at any time (see [Commands]). Optional `focus` text is forwarded to the active compaction plugin as user focus instructions.
 
 ## Safe Cut Point
 
@@ -91,7 +91,7 @@ If the entire conversation fits within `keep_recent_tokens` or no earlier user-t
 - Configured prompt overrides (`[compaction].prompt_file`, `[compaction].prompt`, and `[compaction].compact_prompt_append`).
 - Optional user focus and `PreCompact` hook guidance.
 
-Compaction plugins return plain summary prose in `summary`. `ox-core` wraps that prose together with `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` into `<compaction-summary>...</compaction-summary>` before inserting or persisting the summary, and unwraps the envelope when feeding `previous_summary` into subsequent compactions.
+Compaction plugins return plain summary prose in `summary`, and `ox-core` wraps and unwraps the `<compaction-summary>` envelope around it before persisting or feeding `previous_summary` into subsequent compactions.
 
 When no compaction plugin is available, manual `/compact` returns an unavailable error, and automatic compaction logs a warning and continues without compacting.
 

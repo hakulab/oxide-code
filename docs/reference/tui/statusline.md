@@ -5,10 +5,7 @@ sidebar:
   order: 5
 ---
 
-The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`][ox-plugin-statusline] plugin by default, or to a custom one-shot `statusline.command` (up to four rows):
-
-- Setting `enabled = false` under `[statusline]` collapses the bar to zero height so the composer sits flush at the bottom of the terminal.
-- When `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses gracefully to zero height as well.
+The `ox` TUI delegates statusline rendering out of process to the official [`ox-plugin-statusline`][ox-plugin-statusline] plugin by default, or to a custom one-shot `statusline.command` (up to four rows). When `[statusline].enabled = false` or `ox-plugin-statusline` is absent from `PATH` and next to `ox`, the bar collapses to zero height so the composer sits flush at the bottom of the terminal.
 
 ![Comparison of pill, plain, and powerline statusline styles](../../assets/plugins/statusline-styles.webp)
 
@@ -20,13 +17,6 @@ The `ox` TUI delegates statusline rendering out of process to the official [`ox-
 | --------- | ---------- | ------- | ---------------------------------------------------------------------------------------- |
 | `enabled` | `boolean`  | `true`  | Set to `false` to disable the statusline and collapse the bar to zero height             |
 | `command` | `string[]` | None    | Optional argv array for one-shot external command mode, replacing `ox-plugin-statusline` |
-
-To hide the bar completely:
-
-```toml
-[statusline]
-enabled = false
-```
 
 All other fields under `[statusline]` are forwarded verbatim inside `StatusLineInput.config`. See [Statusline Plugin][ox-plugin-statusline] for `ox-plugin-statusline`'s shared daemon lifecycle, layout styles, built-in and command segments, and narrow-terminal priority options.
 
@@ -49,23 +39,23 @@ command = ["my-statusline", "--compact"]
   "model": {
     "id": "gemini-4-hydrogen",
     // Optional (omitted when empty)
-    "display_name": "Gemini 4 Hydrogen"
+    "display_name": "Gemini 4 Hydrogen",
   },
   "context": {
     "used_tokens": 12000,
-    "window_size": 1048576 // null when unknown
+    "window_size": 1048576, // null when unknown
   },
   "status": "idle", // "idle", "thinking", "streaming", "compacting", or "tool:<name>"
   "width": 104,
   "glyphs": {
     "status_separator": " · ",
     // Optional (omitted when false)
-    "nerd": true
+    "nerd": true,
   },
   "theme": {
     // Representative subset of ThemeInput slots
     "status_bar": { "fg": "#cdd6f4", "bg": "#313244" },
-    "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true }
+    "selected": { "fg": "#1e1e2e", "bg": "#b4befe", "bold": true },
   },
   "config": { "style": "pill" },
   // Optional (omitted when unset, false, or zero)
@@ -73,7 +63,7 @@ command = ["my-statusline", "--compact"]
   "cost_usd": 0.0425, // omitted when model pricing is unset or no turn cost is estimated
   "output_tokens_per_sec": 64.5, // omitted until a turn completes with positive output tokens and duration
   "active_subagents": 1, // omitted when zero
-  "expanded": true // omitted when false
+  "expanded": true, // omitted when false
 }
 ```
 

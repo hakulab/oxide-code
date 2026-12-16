@@ -9,17 +9,19 @@ sidebar:
 
 ## Channel and Injection Points
 
-Frontends create a connected channel with `steering_channel() -> (SteeringSender, SteeringReceiver)` and pass the receiver to `Agent::run` via `RunOptions::with_steering`. Each entry carries a `SteeringMessage` (optional prompt text and `ContentBlock::Attachment` blocks) and a `SteeringMode` (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
+Frontends create a channel with `steering_channel() -> (SteeringSender, SteeringReceiver)` and pass the receiver to `Agent::run` via `RunOptions::with_steering`.
 
-- `SteeringMode::Queue`: drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tool calls) or pre-completion check (when the model returns no tool calls and `turns < config.max_turns`). In the interactive TUI, pressing `Enter` while the agent is busy queues a steering message, including staged attachments.
-- `SteeringMode::Interrupt`: cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the interactive TUI, pressing `Ctrl+Enter` (`steer-interrupt`) interrupts the active turn.
+Each entry carries a `SteeringMessage` (optional prompt text and `ContentBlock::Attachment` blocks) and a `SteeringMode` (`Queue` or `Interrupt`). Messages with neither non-whitespace text nor attachments are ignored.
+
+- `SteeringMode::Queue`: drains at the next tool-loop boundary (after appending tool results, without interrupting in-flight tools) or pre-completion check (no tool calls and `turns < config.max_turns`). In the TUI, `Enter` while busy queues a steering message with staged attachments.
+- `SteeringMode::Interrupt`: cancels the active stream or tool batch immediately and injects the steering message before the next turn. In the TUI, `Ctrl+Enter` (`steer-interrupt`) interrupts the active turn.
 
 ## Inspection and Atomic Recall
 
 `SteeringSender` and `SteeringReceiver` share a single synchronized queue:
 
 - `SteeringSender::snapshot` returns queued `SteeringMessage` items in FIFO order so frontends can render pending steering directly from the live queue. In the interactive TUI, queued items appear in a compact strip above the input box until injected or cleared.
-- `SteeringSender::pop_last` atomically removes and returns the most recently queued `(SteeringMessage, SteeringMode)` pair, preventing races with `Agent` draining the queue at a loop boundary. In the interactive TUI, pressing `Up` (`history-prev`) with an empty composer pops the latest queued message back into the input buffer (restoring both text and staged attachments) for editing.
+- `SteeringSender::pop_last` atomically removes and returns the latest queued `(SteeringMessage, SteeringMode)` pair, preventing races with `Agent` draining at a loop boundary. In the TUI, pressing `Up` (`history-prev`) in an empty composer recalls that message (text and staged attachments) into the input buffer for editing.
 
 ## Persistence and Events
 

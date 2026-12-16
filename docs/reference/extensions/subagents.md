@@ -132,7 +132,11 @@ Precedence when combining a `profile` with per-call overrides:
 - **Tool access**: `allowed_tools` is intersected with the profile's `tools` list so callers can narrow a profile's tools without widening them. `read_only` from the profile always remains enforced.
 - **Prompt, skills, and limits**: `system_prompt`, `reasoning_effort`, and `max_turns` override the corresponding profile defaults when supplied. The profile's `skills` are pinned at session start, and missing skills are logged and skipped.
 
-On success, foreground `invoke_subagent` calls return the child's final assistant text, while background calls return immediately with the assigned agent name. Schema or argument validation errors return `ToolError::InvalidArgs`, while unknown profiles, missing providers, wire errors, runtime failures, or depth-limit errors return a recoverable tool error output so the parent model can adjust.
+Return values and error handling:
+
+- **Foreground success**: Returns the child's final assistant text.
+- **Background success**: Returns immediately with the assigned agent name.
+- **Errors**: Schema or argument validation failures return `ToolError::InvalidArgs`. Unknown profiles, missing providers, wire errors, runtime failures, and depth-limit errors return recoverable tool error output so the parent model can adjust.
 
 ## Background Execution and Live Preview
 

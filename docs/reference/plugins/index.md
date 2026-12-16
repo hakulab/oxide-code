@@ -3,7 +3,9 @@ title: Official Plugins
 description: Shipped official plugins, auto-enable rules, and configuration for oxide-code.
 ---
 
-The `oxide-code` workspace ships official plugins under `plugins/` alongside the external official memory plugin [`ox-plugin-memory`][ox-plugin-memory], each built as a standalone executable with no runtime crate dependency on `ox-core`. Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol], while TUI plugins serve `ox-tui` requests over a shared Unix-socket daemon or stdio.
+Official plugins live under `plugins/` in the workspace, alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin. Each builds as a standalone executable with no runtime crate dependency on `ox-core`.
+
+Core plugins implement the `ox-core` stdio NDJSON-RPC 2.0 [Plugin Protocol], while TUI plugins serve `ox-tui` over a shared Unix-socket daemon or stdio.
 
 | Plugin / Nix Package                           | Capabilities                                                                                                      |
 | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
@@ -17,7 +19,10 @@ The `oxide-code` workspace ships official plugins under `plugins/` alongside the
 
 ## Installing and Locating Binaries
 
-The Nix flake (`oxWithPlugins`) bundles all official plugins including `ox-plugin-memory` alongside `ox` (see [Nix]). Homebrew and prebuilt release archives bundle workspace plugins under `plugins/` alongside `ox` (see [Getting Started]), while standalone tarball and Homebrew users install [`agent-memory`][ox-plugin-memory] separately to enable `ox-plugin-memory`. When building from source, compile an individual workspace plugin crate into `target/release/<binary>` with:
+- **Nix (`oxWithPlugins`)**: Bundles all official plugins, including `ox-plugin-memory`, alongside `ox` (see [Nix]).
+- **Homebrew and release tarballs**: Bundle workspace plugins under `plugins/` alongside `ox` (see [Getting Started]). Install [`agent-memory`][ox-plugin-memory] separately to enable `ox-plugin-memory`.
+
+To build a workspace plugin from source into `target/release/<binary>`, run:
 
 ```bash
 cargo build --release -p <binary>
@@ -27,7 +32,9 @@ At runtime, `ox` looks for each official plugin binary beside the `ox` executabl
 
 ## Auto-Enablement and Configuration
 
-`ox` automatically enables `ox-core` official plugins under `[[plugins]]` from a built-in allowlist when their executables are available beside the `ox` binary or on `PATH`, while `ox-tui` manages TUI plugins directly under their own configuration sections. Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when inline `config` or `enabled = true` is set:
+`ox` automatically enables `ox-core` official plugins from a built-in allowlist when their binaries exist beside `ox` or on `PATH`. `ox-tui` manages TUI plugins under their own configuration sections.
+
+Config-gated plugins check trusted `<workdir>/.ox/` and `$XDG_CONFIG_HOME/ox/` for their config files, and also activate when inline `config` or `enabled = true` is set:
 
 | Name         | Binary                 | Host      | Auto-enable policy                                                                        |
 | ------------ | ---------------------- | --------- | ----------------------------------------------------------------------------------------- |

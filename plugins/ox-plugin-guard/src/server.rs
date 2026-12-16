@@ -621,7 +621,6 @@ mod tests {
                 .expect("first hook result");
         assert!(!first_result.block);
 
-        // Deliver the late callback response after the rule already timed out.
         send_json(
             &mut host_out,
             &Response::ok(

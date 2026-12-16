@@ -27,7 +27,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by `ox-plugin-stats` (`OX_STATS_DB`)      |
 | `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts and permanent dismissals                       |
 | `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])    |
-| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (5 MiB limit, 3 retained backups)               |
+| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                 |
 
 ## Directory Layout and Layering
 
@@ -67,25 +67,7 @@ Merge behavior depends on value kind:
 
 ## Package Roots
 
-`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout:
-
-```text
-<package-root>/
-├── package.toml           # Optional manifest (`name = "..."`)
-├── config.toml            # Named entries and list items only
-├── config.d/*.toml        # Additional drop-in entries
-├── providers/<name>.toml  # Reusable provider definitions
-├── models/<name>.toml     # Reusable model definitions
-├── profiles/<name>.toml   # Reusable TOML profile definitions
-├── profiles/<name>.md     # Reusable Markdown profile definitions
-├── hooks/<name>.toml      # Reusable hooks
-├── plugins/<name>.toml    # Reusable plugins
-├── themes/<name>.toml     # Themes selectable by bare name
-├── tui/<name>.toml        # TUI presets selectable by bare name
-├── skills/                # Skill directories (`SKILL.md`)
-├── prompts/               # Prompt section overrides
-└── AGENTS.md              # Package-level instructions
-```
+`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout as `$XDG_CONFIG_HOME/ox/` above, plus an optional `package.toml` manifest (`name = "..."`).
 
 Package roots follow these rules:
 
@@ -287,6 +269,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
+[Logging]: cli.md#logging
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
 [models-section]: #modelsname

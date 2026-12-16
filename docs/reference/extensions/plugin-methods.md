@@ -190,7 +190,7 @@ Response:
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
 
-The result may also include an optional `view` object carrying an opaque ANSI-rendered view payload for interactive UI hosts. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views] for the multi-tab and single-tab shorthand schemas, examples, shell keybindings, resize refresh, and safety caps.
+The result may also include an optional `view` object with an ANSI-rendered payload for interactive UI hosts. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views] for `view` schemas, shell controls, resize refresh, and safety caps.
 
 ## `hook/invoke`
 
@@ -365,7 +365,9 @@ Response:
 }
 ```
 
-The host owns the `<compaction-summary>` XML envelope and its deterministic `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks. Plugins receive only the unwrapped prior summary prose in `previous_summary` (with the leading prior summary message omitted from `messages`) and return plain summary prose in `summary`, which the host wraps before inserting or persisting it.
+The host owns the `<compaction-summary>` XML envelope and its deterministic `<active-skills>`, `<subagent-outputs>`, and `<archived-transcript>` blocks.
+
+Plugins receive unwrapped prior summary prose in `previous_summary` (the leading prior summary message is omitted from `messages`) and return plain prose in `summary`, which the host wraps before inserting or persisting it.
 
 ## `task/cancel`
 
