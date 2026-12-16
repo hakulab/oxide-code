@@ -180,7 +180,7 @@ Header and credential precedence for Streamable HTTP servers is `headers` > `hea
 
 - **Streamable HTTP**: Sends JSON-RPC 2.0 `POST` requests with `Accept: application/json, text/event-stream`, propagates `Mcp-Session-Id` headers when returned by the server, and decodes both JSON and SSE responses.
 
-[^mcp-optional]: MCP servers that omit `capabilities.tools` or `capabilities.prompts`, or return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, are treated as having no tools or prompts respectively.
+[^mcp-optional]: MCP servers that return JSON-RPC `-32601` (`method not found`) for `tools/list` or `prompts/list`, or omit `capabilities.prompts`, are treated as having no tools or prompts respectively.
 
 [CLI Reference]: ../../docs/reference/core/cli.md#ox-mcp
 [Official Plugins]: ../../docs/reference/plugins/index.md

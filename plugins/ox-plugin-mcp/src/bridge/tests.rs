@@ -1026,8 +1026,8 @@ async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails(
 }
 
 #[tokio::test]
-async fn initialize_supports_prompts_only_server_without_tools_capability() {
-    let server = MockServer::start().await;
+async fn initialize_supports_prompts_only_and_minimal_capability_servers() {
+    let prompts_only = MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::method("POST"))
         .respond_with(|req: &wiremock::Request| {
             let body: Value = serde_json::from_slice(&req.body).expect("parse body");
@@ -1061,11 +1061,49 @@ async fn initialize_supports_prompts_only_server_without_tools_capability() {
                 _ => wiremock::ResponseTemplate::new(400),
             }
         })
-        .mount(&server)
+        .mount(&prompts_only)
+        .await;
+
+    let minimal_tools = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "protocolVersion": "2024-11-05",
+                        "capabilities": {},
+                        "serverInfo": { "name": "minimal", "version": "1.0.0" }
+                    }
+                })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "tools": [{
+                            "name": "echo",
+                            "description": "Echo input",
+                            "inputSchema": { "type": "object" }
+                        }]
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&minimal_tools)
         .await;
 
     let mut servers = BTreeMap::new();
-    servers.insert("docs".to_owned(), http_server_config(server.uri()));
+    servers.insert("docs".to_owned(), http_server_config(prompts_only.uri()));
+    servers.insert(
+        "minimal".to_owned(),
+        http_server_config(minimal_tools.uri()),
+    );
     let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers,
@@ -1077,11 +1115,17 @@ async fn initialize_supports_prompts_only_server_without_tools_capability() {
     let manifest: PluginManifest =
         serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
             .expect("manifest");
-    assert_eq!(manifest.tools, Vec::new());
+    assert_eq!(manifest.tools.len(), 1);
+    assert_eq!(manifest.tools[0].name, "minimal__echo");
     assert_eq!(manifest.commands.len(), 1);
     assert_eq!(manifest.commands[0].name, "docs:summarize");
-    assert_eq!(manifest.services.len(), 1);
-    assert_eq!(manifest.services[0].state, PluginServiceState::Ready);
+    assert_eq!(manifest.services.len(), 2);
+    assert!(
+        manifest
+            .services
+            .iter()
+            .all(|s| s.state == PluginServiceState::Ready)
+    );
 
     bridge.shutdown().await;
 }

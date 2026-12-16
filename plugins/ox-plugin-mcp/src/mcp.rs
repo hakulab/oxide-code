@@ -190,18 +190,13 @@ impl McpClient {
 
     /// Discovers tools from the server via `tools/list` and namespaces them under `server_name`.
     ///
-    /// Returns an empty list if the server did not advertise `capabilities.tools` or does not
-    /// implement `tools/list` (`-32601`).
+    /// Returns an empty list if the server does not implement `tools/list` (`-32601`).
     pub(crate) async fn list_tools(
         &self,
         server_name: &str,
         deferred: bool,
         timeout: Option<Duration>,
     ) -> Result<Vec<ToolDefinition>, McpError> {
-        if !self.supports_tools() {
-            return Ok(Vec::new());
-        }
-
         let tools = match with_timeout(
             timeout.unwrap_or(self.timeout),
             "tools/list",
@@ -330,12 +325,6 @@ impl McpClient {
             Ok(client) => client.shutdown().await,
             Err(shared) => shared.service.cancellation_token().cancel(),
         }
-    }
-
-    fn supports_tools(&self) -> bool {
-        self.service
-            .peer_info()
-            .is_some_and(|info| info.capabilities.tools.is_some())
     }
 
     fn supports_prompts(&self) -> bool {
