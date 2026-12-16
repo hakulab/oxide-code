@@ -1266,11 +1266,7 @@ where
         Ok(outcome) => {
             let display = outcome.target.display_model().to_owned();
             let resolved_effort = outcome.target.reasoning_effort;
-            let persist_value = outcome
-                .active_model_key
-                .as_deref()
-                .unwrap_or(target)
-                .to_owned();
+            let persist_value = outcome.active_model_key.clone();
             ctx.app
                 .apply_model_switch(&outcome.target, outcome.active_model_key);
             ctx.host.sync_context_metadata(ctx.app);
@@ -1280,7 +1276,7 @@ where
                 MODEL_SWITCH_NOTICE_KEY,
                 severity,
                 message,
-                Some(("default_model", persist_value.as_str())),
+                persist_value.as_deref().map(|key| ("default_model", key)),
                 None,
             );
         }
@@ -1352,14 +1348,16 @@ where
     ctx.app.set_reasoning_effort(clamped);
     let display = ctx.app.model_display_name().to_owned();
     let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
-    let persist_value = clamped.map(|level| level.to_string());
+    let persist = clamped
+        .zip(ctx.app.active_model_key())
+        .map(|(level, key)| (format!("models.{key}.reasoning_effort"), level.to_string()));
     ctx.app.notify_session_only_switch(
         EFFORT_SWITCH_NOTICE_KEY,
         severity,
         message,
-        persist_value
-            .as_deref()
-            .map(|value| ("reasoning_effort", value)),
+        persist
+            .as_ref()
+            .map(|(key, value)| (key.as_str(), value.as_str())),
         None,
     );
 }

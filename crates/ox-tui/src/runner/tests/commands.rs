@@ -1352,7 +1352,7 @@ async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
         effort_notice.message.contains("session only")
             && effort_notice
                 .message
-                .contains("reasoning_effort = \"medium\"")
+                .contains("models.alt.reasoning_effort = \"medium\"")
             && effort_notice.message.contains("config.toml"),
         "{}",
         effort_notice.message
