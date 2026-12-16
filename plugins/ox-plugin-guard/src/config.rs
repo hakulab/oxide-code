@@ -52,7 +52,7 @@ impl GuardErrorPolicy {
 #[serde(deny_unknown_fields)]
 pub struct AutoClassifierConfig {
     /// Whether the built-in Auto-mode permission classifier preset is enabled.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub enabled: bool,
     /// Optional named model profile resolved from host `[profiles]` (mutually exclusive with
     /// `model`).
@@ -285,7 +285,6 @@ pub struct GuardConfig {
     #[serde(default)]
     pub rules: Vec<GuardRule>,
     /// Optional opt-in Auto-mode permission classifier preset.
-    #[serde(default)]
     pub auto_classifier: Option<AutoClassifierConfig>,
 }
 
@@ -476,7 +475,8 @@ mod tests {
             allowed_tools = ["read", "bash"]
             max_turns = 4
             prompt = "Verify work: {{last_assistant_message}}"
-        "#};
+        "#
+        };
 
         let cfg = GuardConfig::from_toml_str(toml).expect("valid guard config");
         assert_eq!(cfg.rules.len(), 2);
@@ -516,7 +516,8 @@ mod tests {
                     name = "blank"
                     event = "Stop"
                     prompt = "   "
-                "#},
+                "#
+                },
                 "prompt must not be empty",
             ),
             (
@@ -528,7 +529,8 @@ mod tests {
                     kind = "agent"
                     max_turns = 0
                     prompt = "Check."
-                "#},
+                "#
+                },
                 "max_turns must be at least 1",
             ),
             (
@@ -540,7 +542,8 @@ mod tests {
                     profile = "fast"
                     model = "test-model"
                     prompt = "Check."
-                "#},
+                "#
+                },
                 "cannot specify both `profile` and `model`",
             ),
             (
@@ -551,7 +554,8 @@ mod tests {
                     event = "PreToolUse"
                     matchers = ["[unclosed"]
                     prompt = "Check."
-                "#},
+                "#
+                },
                 "invalid matcher glob",
             ),
         ];
@@ -664,7 +668,8 @@ mod tests {
             event = "PostToolUse"
             matchers = ["*"]
             prompt = "Rule 5"
-        "#};
+        "#
+        };
 
         let cfg = GuardConfig::from_toml_str(toml).expect("valid config");
         let subs = cfg.subscriptions();
@@ -691,7 +696,8 @@ mod tests {
             event = "PreToolUse"
             matchers = ["write", "mcp__*"]
             prompt = "Check."
-        "#};
+        "#
+        };
 
         let compiled = GuardConfig::from_toml_str(toml)
             .expect("valid config")
@@ -716,7 +722,8 @@ mod tests {
             mutating_only = true
             on_error = "ask"
             prompt = "Classify {{tool_name}}"
-        "#};
+        "#
+        };
 
         let compiled = GuardConfig::from_toml_str(toml)
             .expect("valid config")
@@ -770,7 +777,8 @@ mod tests {
             [auto_classifier]
             enabled = true
             profile = "fast"
-        "#};
+        "#
+        };
 
         let compiled = GuardConfig::from_toml_str(toml)
             .expect("valid config")
@@ -811,7 +819,8 @@ mod tests {
             event = "Stop"
             on_error = "ask"
             prompt = "Check."
-        "#})
+        "#
+        })
         .expect_err("ask on_error on non-PermissionRequest should fail");
         assert!(invalid_on_error.to_string().contains("PermissionRequest"));
 
@@ -820,7 +829,8 @@ mod tests {
             enabled = true
             profile = "fast"
             model = "small-model"
-        "#})
+        "#
+        })
         .expect_err("both profile and model should fail");
         assert!(
             conflict

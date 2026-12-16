@@ -245,7 +245,10 @@ pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
     parse_request_value(value)
 }
 
-pub(crate) fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
+/// Parses a pre-decoded JSON [`Value`] as a JSON-RPC 2.0 [`Request`], returning an error
+/// [`Response`] (`-32600`) with any request `id` preserved on an invalid request object or a
+/// non-`"2.0"` `jsonrpc` version.
+pub fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
     let id = value.get("id").cloned().unwrap_or(Value::Null);
     let request: Request = serde_json::from_value(value).map_err(|err| {
         Box::new(Response::err(

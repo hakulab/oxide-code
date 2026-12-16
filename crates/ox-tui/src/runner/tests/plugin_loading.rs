@@ -1052,3 +1052,68 @@ fn reconcile_session_mode_after_plugin_load_handles_startup_user_override_and_re
         vec![SessionMode::Manual]
     );
 }
+
+#[tokio::test]
+async fn single_plugin_reload_downgrades_auto_mode_when_classifier_is_removed() {
+    let guard = mock_named_plugin("guard").await;
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_prepared = Arc::clone(&recorded);
+    let mut host = TestHost::<TestBackend> {
+        on_apply_single_plugin: Box::new(|_, _| SinglePluginReloadOutcome::Single {
+            client: None,
+            error: None,
+        }),
+        on_set_session_mode: Box::new(move |mode| {
+            recorded_prepared.lock().expect("lock recorded").push(mode);
+        }),
+        ..TestHost::default()
+    };
+    let mut app = App::new(TEST_MODEL)
+        .with_plugins(vec![Arc::clone(&guard)])
+        .with_permission_classifier(false)
+        .with_session_mode(SessionMode::Auto);
+
+    apply_single_plugin_task_outcome(
+        SinglePluginTaskOutcome {
+            target: "guard".to_owned(),
+            payload: SinglePluginPayload::Prepared(Ok(PreparedPlugins::new(()))),
+        },
+        &mut app,
+        &mut host,
+    );
+
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![SessionMode::Manual]
+    );
+
+    let recorded = Arc::new(Mutex::new(Vec::new()));
+    let recorded_in_place = Arc::clone(&recorded);
+    let mut host = TestHost::<TestBackend> {
+        on_set_session_mode: Box::new(move |mode| {
+            recorded_in_place.lock().expect("lock recorded").push(mode);
+        }),
+        ..TestHost::default()
+    };
+    let mut app = App::new(TEST_MODEL)
+        .with_plugins(vec![Arc::clone(&guard)])
+        .with_permission_classifier(false)
+        .with_session_mode(SessionMode::Auto);
+
+    apply_single_plugin_task_outcome(
+        SinglePluginTaskOutcome {
+            target: "guard".to_owned(),
+            payload: SinglePluginPayload::InPlace(Ok(guard)),
+        },
+        &mut app,
+        &mut host,
+    );
+
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+    assert_eq!(
+        *recorded.lock().expect("lock recorded"),
+        vec![SessionMode::Manual]
+    );
+}
