@@ -1,6 +1,4 @@
-//! Shared deterministic SVG frame generator for the `ox-tui` animated WebP demo.
-
-use std::fmt::Write as _;
+//! Shared deterministic SVG frame generator for the `ox-tui` animated WebP hero demo.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
@@ -9,47 +7,19 @@ use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
 use ox_tui::{ActiveTrigger, App, TriggerCandidate};
 use serde_json::json;
-use sha2::{Digest as _, Sha256};
 
-use crate::preview_scenes::{
-    base_app, mocha_canvas, mocha_theme, open_preview_stats, render_app_svg, sha256_hex,
-};
+use crate::animated::{AnimatedPreview, FrameRecorder};
+use crate::preview_scenes::{base_app, mocha_canvas, mocha_theme, open_preview_stats};
 use crate::statusline_helper::StatuslineHelper;
 
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
-const SPINNER_FRAME_MS: u32 = 120;
-
-pub struct DemoFrames {
-    /// `(filename, svg_content)` pairs in playback order.
-    pub frames: Vec<(String, String)>,
-    /// Line-delimited `<filename> <duration_ms>` manifest for WebP assembly.
-    pub manifest: String,
-}
-
-impl DemoFrames {
-    /// SHA-256 hex digest over `manifest` and all `frames`.
-    #[must_use]
-    pub fn sha256(&self) -> String {
-        let mut hasher = Sha256::new();
-        hasher.update(b"manifest.txt\0");
-        hasher.update(self.manifest.as_bytes());
-        hasher.update(b"\0");
-        for (filename, svg) in &self.frames {
-            hasher.update(filename.as_bytes());
-            hasher.update(b"\0");
-            hasher.update(svg.as_bytes());
-            hasher.update(b"\0");
-        }
-        let mut hex = sha256_hex(&hasher.finalize());
-        hex.push('\n');
-        hex
-    }
-}
+const DEMO_ZOOM: u8 = 4;
 
 #[must_use]
-pub fn render_demo_frames() -> DemoFrames {
-    let mut recorder = FrameRecorder::new();
+pub fn render_demo_preview(statusline: &mut StatuslineHelper) -> AnimatedPreview {
+    let mut recorder =
+        FrameRecorder::new(statusline, COLS, ROWS, "ox - oxide-code", mocha_canvas());
     let mut app = base_app(mocha_theme(), false);
     app.set_elapsed_turn_secs_override(Some(0));
 
@@ -59,65 +29,10 @@ pub fn render_demo_frames() -> DemoFrames {
     record_scene_3_skill_and_tools(&mut app, &mut recorder, &mut elapsed_ms);
     record_scene_4_summary_and_command(&mut app, &mut recorder, &mut elapsed_ms);
 
-    recorder.finish()
+    recorder.finish("demo/ox-demo", DEMO_ZOOM)
 }
 
-struct FrameRecorder {
-    frames: Vec<(String, String)>,
-    manifest: String,
-    statusline: StatuslineHelper,
-}
-
-impl FrameRecorder {
-    fn new() -> Self {
-        Self {
-            frames: Vec::new(),
-            manifest: String::new(),
-            statusline: StatuslineHelper::spawn(),
-        }
-    }
-
-    fn capture(&mut self, app: &mut App, duration_ms: u32) {
-        let index = self.frames.len() + 1;
-        let filename = format!("frame_{index:03}.svg");
-        let svg = render_app_svg(
-            app,
-            &mut self.statusline,
-            COLS,
-            ROWS,
-            "ox - oxide-code",
-            mocha_canvas(),
-        );
-        writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
-        self.frames.push((filename, svg));
-    }
-
-    fn capture_animated(&mut self, app: &mut App, total_ms: u32, elapsed_ms: &mut u32) {
-        assert_eq!(
-            total_ms % SPINNER_FRAME_MS,
-            0,
-            "animated duration {total_ms}ms must be an exact multiple of {SPINNER_FRAME_MS}ms"
-        );
-        let mut remaining = total_ms;
-        while remaining > 0 {
-            let step = remaining.min(SPINNER_FRAME_MS);
-            app.set_elapsed_turn_secs_override(Some(u64::from(*elapsed_ms / 1000)));
-            self.capture(app, step);
-            app.tick_spinner();
-            *elapsed_ms += step;
-            remaining -= step;
-        }
-    }
-
-    fn finish(self) -> DemoFrames {
-        DemoFrames {
-            frames: self.frames,
-            manifest: self.manifest,
-        }
-    }
-}
-
-fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
+fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder<'_>) {
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 52_000,
         output_tokens: 0,
@@ -128,7 +43,7 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
     recorder.capture(app, 1400);
 }
 
-fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
+fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder<'_>) {
     type_input(
         app,
         recorder,
@@ -167,7 +82,7 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
 
 fn record_scene_3_skill_and_tools(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    recorder: &mut FrameRecorder<'_>,
     elapsed_ms: &mut u32,
 ) {
     app.set_input(String::new());
@@ -307,7 +222,7 @@ struct DemoToolCall<'a> {
 
 fn record_demo_tool_call(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    recorder: &mut FrameRecorder<'_>,
     elapsed_ms: &mut u32,
     call: DemoToolCall<'_>,
 ) {
@@ -331,7 +246,7 @@ fn record_demo_tool_call(
 
 fn record_scene_4_summary_and_command(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    recorder: &mut FrameRecorder<'_>,
     elapsed_ms: &mut u32,
 ) {
     app.apply_agent_event(AgentEvent::TextDelta(
@@ -417,7 +332,7 @@ fn record_scene_4_summary_and_command(
 
 fn type_input(
     app: &mut App,
-    recorder: &mut FrameRecorder,
+    recorder: &mut FrameRecorder<'_>,
     prefix: &str,
     text: &str,
     final_delay_ms: Option<u32>,

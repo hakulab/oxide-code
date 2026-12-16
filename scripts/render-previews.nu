@@ -1,7 +1,7 @@
 #!/usr/bin/env nu
 
 # ==================================================================================================
-# Regenerate deterministic Maple Mono NF lossless WebP previews, animated hero demo, and SHA-256
+# Regenerate deterministic Maple Mono NF lossless static and animated WebP previews and SHA-256
 # manifests for `ox-tui`.
 # ==================================================================================================
 
@@ -36,6 +36,8 @@ def render-static-one [
   let stem = ($rel | str replace --regex '\.svg$' "")
   let png = ($static_png_dir | path join $"($stem).png")
   let webp = ("docs/assets" | path join $"($stem).webp")
+  mkdir ($png | path dirname)
+  mkdir ($webp | path dirname)
 
   (
     ^resvg $svg $png
@@ -54,20 +56,66 @@ def render-static-one [
   )
 }
 
-def render-demo-one [
+def render-animated-frame [
   svg: path
-  demo_png_dir: path
+  png_dir: path
   font_dir: path
+  zoom: string
 ]: nothing -> nothing {
   let base = ($svg | path parse | get stem)
-  let png = ($demo_png_dir | path join $"($base).png")
+  let png = ($png_dir | path join $"($base).png")
 
   (
     ^resvg $svg $png
       --skip-system-fonts
       --use-fonts-dir $font_dir
       --monospace-family "Maple Mono NF"
-      --zoom 4
+      --zoom $zoom
+  )
+}
+
+def render-animated-one [
+  rel_stem: string
+  zoom: string
+  animated_svg_dir: path
+  animated_png_dir: path
+  font_dir: path
+]: nothing -> nothing {
+  let svg_dir = ($animated_svg_dir | path join $rel_stem)
+  let png_dir = ($animated_png_dir | path join $rel_stem)
+  let webp = ("docs/assets" | path join $"($rel_stem).webp")
+  mkdir $png_dir
+  mkdir ($webp | path dirname)
+
+  let svg_files = (
+    glob ($svg_dir | path join "frame_*.svg")
+    | sort
+  )
+  let _ = (
+    $svg_files
+    | par-each {|svg|
+      render-animated-frame $svg $png_dir $font_dir $zoom
+    }
+  )
+
+  let frame_args = (
+    open --raw ($svg_dir | path join "manifest.txt")
+    | lines
+    | where { ($in | str trim | is-not-empty) }
+    | each {|line|
+      let parts = ($line | split row --regex '\s+')
+      let base = ($parts.0 | path parse | get stem)
+      let duration_ms = $parts.1
+      ["-d" $duration_ms "-lossless" ($png_dir | path join $"($base).png")]
+    }
+    | flatten
+  )
+
+  (
+    ^img2webp
+      -loop 0
+      ...$frame_args
+      -o $webp
   )
 }
 
@@ -75,8 +123,8 @@ def render-with-tools [
   paths: record<
     static_svg_dir: path
     static_png_dir: path
-    demo_svg_dir: path
-    demo_png_dir: path
+    animated_dir: path
+    animated_png_dir: path
     font_dir: path
   >
 ]: nothing -> nothing {
@@ -91,39 +139,26 @@ def render-with-tools [
     }
   )
 
-  let demo_svg_files = (
-    glob ($paths.demo_svg_dir | path join "frame_*.svg")
-    | sort
-  )
-  let _ = (
-    $demo_svg_files
-    | par-each {|svg|
-      render-demo-one $svg $paths.demo_png_dir $paths.font_dir
-    }
-  )
-
-  let frame_args = (
-    open --raw ($paths.demo_svg_dir | path join "manifest.txt")
+  let animated_svg_dir = ($paths.animated_dir | path join "svg")
+  let animated_entries = (
+    open --raw ($paths.animated_dir | path join "index.txt")
     | lines
     | where { ($in | str trim | is-not-empty) }
     | each {|line|
       let parts = ($line | split row --regex '\s+')
-      let base = ($parts.0 | path parse | get stem)
-      let duration_ms = $parts.1
-      ["-d" $duration_ms "-lossless" ($paths.demo_png_dir | path join $"($base).png")]
+      {
+        rel_stem: $parts.0
+        zoom: $parts.1
+      }
     }
-    | flatten
   )
 
-  (
-    ^img2webp
-      -loop 0
-      ...$frame_args
-      -o "docs/assets/demo/ox-demo.webp"
-  )
+  for entry in $animated_entries {
+    render-animated-one $entry.rel_stem $entry.zoom $animated_svg_dir $paths.animated_png_dir $paths.font_dir
+  }
 }
 
-# Regenerate static WebP previews, animated hero demo, and SHA-256 parity manifests.
+# Regenerate static and animated WebP previews and SHA-256 parity manifests.
 def main []: nothing -> nothing {
   let repo_root = ($SCRIPT_DIR | path dirname)
   cd $repo_root
@@ -135,8 +170,8 @@ def main []: nothing -> nothing {
   try {
     let static_svg_dir = ($tmp_root | path join "previews/svg")
     let static_png_dir = ($tmp_root | path join "previews/png")
-    let demo_svg_dir = ($tmp_root | path join "demo/frames")
-    let demo_png_dir = ($tmp_root | path join "demo/png")
+    let animated_dir = ($tmp_root | path join "animated")
+    let animated_png_dir = ($tmp_root | path join "animated/png")
 
     ^cargo build -p ox-plugin-statusline
 
@@ -153,32 +188,19 @@ def main []: nothing -> nothing {
     )
     let font_dir = ($maple_out | path join "share/fonts/truetype")
 
-    for dir in [
-      ($static_png_dir | path join "plugins")
-      ($static_png_dir | path join "themes")
-      ($static_png_dir | path join "tui")
-      $demo_png_dir
-      "docs/assets/plugins"
-      "docs/assets/themes"
-      "docs/assets/tui"
-      "docs/assets/demo"
-    ] {
-      mkdir $dir
-    }
-
     let render_path = (resolve-render-path $repo_root)
     with-env {PATH: $render_path} {
       render-with-tools {
         static_svg_dir: $static_svg_dir
         static_png_dir: $static_png_dir
-        demo_svg_dir: $demo_svg_dir
-        demo_png_dir: $demo_png_dir
+        animated_dir: $animated_dir
+        animated_png_dir: $animated_png_dir
         font_dir: $font_dir
       }
     }
 
     ^cp ($tmp_root | path join "previews.sha256") "crates/ox-tui-previews/tests/previews.sha256"
-    ^cp ($tmp_root | path join "ox-demo.sha256") "crates/ox-tui-previews/tests/ox-demo.sha256"
+    ^cp ($tmp_root | path join "animated-previews.sha256") "crates/ox-tui-previews/tests/animated-previews.sha256"
   } finally {
     rm -rf $tmp_root
   }
