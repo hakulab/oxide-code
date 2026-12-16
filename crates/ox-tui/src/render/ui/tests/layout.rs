@@ -854,15 +854,16 @@ fn assert_quit_notice_case(case: &QuitHintCase) {
         case.name
     );
     let notice_y = find_row(&after, case.expected_hint);
+    let input_y = find_row(&after, "Ask anything...");
     assert!(
-        notice_y > find_row(&after, "Ask anything..."),
-        "{}: quit notice should render in NoticeBar below input in:\n{after}",
+        notice_y < input_y,
+        "{}: quit notice should render in NoticeBar above input in:\n{after}",
         case.name
     );
     if case.include_hints_slot {
         assert!(
-            after.contains("Enter send") && find_row(&after, "Enter send") > notice_y,
-            "{}: hints slot should stay intact below NoticeBar in:\n{after}",
+            after.contains("Enter send") && find_row(&after, "Enter send") > input_y,
+            "{}: hints slot should stay intact below input in:\n{after}",
             case.name
         );
     }
@@ -890,6 +891,21 @@ fn quit_confirm_notice_surfaces_above_active_error_notices() {
         after.contains("⚠ Press Ctrl+C again to exit (+1)"),
         "urgent quit confirmation must surface above persistent Error notice in:\n{after}"
     );
+
+    let expire_at = Instant::now() + crate::QUIT_CONFIRM_WINDOW + Duration::from_secs(10);
+    assert!(app.expire_pending_quit(expire_at));
+    assert!(
+        !app.prune_expired_notices(expire_at),
+        "waiting queued toast must receive its full display window starting at expire_at"
+    );
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("plugin.unavailable")
+    );
+    assert_eq!(
+        app.notices().next_expiry(),
+        Some(expire_at + crate::DEFAULT_TOAST_DURATION)
+    );
 }
 
 #[test]
@@ -916,8 +932,8 @@ fn render_plugin_restart_and_unavailable_status_indicators() {
         find_row(
             &restarting_screen,
             "Restarting plugin tools (attempt 2/3)..."
-        ) > find_row(&restarting_screen, "Ask anything..."),
-        "restart notice should render in NoticeBar below input in:\n{restarting_screen}"
+        ) < find_row(&restarting_screen, "Ask anything..."),
+        "restart notice should render in NoticeBar above input in:\n{restarting_screen}"
     );
     assert!(!restarting_screen.contains("unavailable"));
 
@@ -1011,8 +1027,8 @@ fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
 }
 
 #[test]
-fn notice_bar_height_zero_when_empty_right_aligns_on_wide_and_truncates_narrow() {
-    use crate::notices::{Notice, NoticeSeverity};
+fn notice_bar_height_zero_when_empty_right_aligns_above_input_and_truncates_narrow() {
+    use crate::notices::{Notice, NoticeAction, NoticeSeverity};
     use crate::render::hit_map::HitTarget;
 
     let mut app = test_app();
@@ -1020,25 +1036,32 @@ fn notice_bar_height_zero_when_empty_right_aligns_on_wide_and_truncates_narrow()
     let empty_input_y = find_row(&empty_screen, "Ask anything...");
 
     app.notices_mut().upsert(
-        Notice::new("svc.slow", NoticeSeverity::Warn, "proxy/cache: degraded")
-            .with_action_hint("/plugin"),
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
     );
     app.notices_mut().upsert(
-        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
-            .with_action_hint("/plugin"),
+        Notice::new("svc.slow", NoticeSeverity::Warn, "proxy/cache: degraded")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
     );
 
     let wide = render_to_string(&app, 80, 12);
     let active_input_y = find_row(&wide, "Ask anything...");
     assert_eq!(
-        active_input_y + 1,
-        empty_input_y,
-        "NoticeBar should claim 1 row below input only when active"
+        active_input_y, empty_input_y,
+        "NoticeBar above input should claim 1 row from transcript without shifting input"
     );
     let notice_y = find_row(&wide, "proxy/db: failed");
+    assert!(
+        notice_y < active_input_y,
+        "NoticeBar should render above input in:\n{wide}"
+    );
     let notice_row = wide.lines().nth(notice_y).expect("notice row");
     assert!(
-        notice_row.ends_with("✗ proxy/db: failed · /plugin (+1)"),
+        notice_row.ends_with("✗ proxy/db: failed · click or /plugin (+1)"),
         "wide NoticeBar should right-align primary notice with hint and (+N), got: {notice_row:?}"
     );
     assert!(
@@ -1059,7 +1082,7 @@ fn notice_bar_height_zero_when_empty_right_aligns_on_wide_and_truncates_narrow()
     let narrow_y = find_row(&narrow, "✗ ");
     let narrow_row = narrow.lines().nth(narrow_y).expect("narrow notice row");
     assert!(
-        !narrow_row.contains("/plugin"),
+        !narrow_row.contains("click or /plugin"),
         "narrow NoticeBar should drop action_hint when constrained, got: {narrow_row:?}"
     );
     assert!(
@@ -1070,10 +1093,67 @@ fn notice_bar_height_zero_when_empty_right_aligns_on_wide_and_truncates_narrow()
     app.notices_mut().remove("svc.slow");
     app.notices_mut().remove("svc.down");
     let cleared = render_to_string(&app, 80, 12);
+    assert!(
+        !cleared.contains("proxy/db"),
+        "clearing notices should collapse NoticeBar to zero height in:\n{cleared}"
+    );
+}
+
+#[test]
+fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narrow() {
+    use crate::notices::{Notice, NoticeAction, NoticeSeverity};
+    use crate::render::hit_map::HitTarget;
+
+    let mut app = test_app();
+    app.submit_user_message("check status".into(), Vec::new());
+    app.notices_mut().upsert(
+        Notice::new("svc.down", NoticeSeverity::Error, "proxy/db: failed")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
+    );
+
+    let wide = render_to_string(&app, 90, 12);
+    let activity_y = find_row(&wide, "Thinking...");
+    let notice_y = find_row(&wide, "proxy/db: failed");
+    let input_y = find_row(&wide, "Working...");
     assert_eq!(
-        find_row(&cleared, "Ask anything..."),
-        empty_input_y,
-        "clearing notices should restore NoticeBar height to 0"
+        activity_y, notice_y,
+        "wide terminal should co-locate ActivityIndicator (left) and NoticeBar (right) on one row:\n{wide}"
+    );
+    assert!(
+        notice_y < input_y,
+        "co-located row should render above input in:\n{wide}"
+    );
+    let shared_row = wide.lines().nth(activity_y).expect("shared row");
+    assert!(
+        shared_row.starts_with("⣾ Thinking...")
+            && shared_row.contains(")  ")
+            && shared_row.ends_with("✗ proxy/db: failed · click or /plugin"),
+        "co-located row should separate left activity indicator and right notice pill, got: {shared_row:?}"
+    );
+
+    let shared_row_u16 = u16::try_from(activity_y).expect("row fits in u16");
+    let hits = app.hit_map().borrow();
+    assert_eq!(
+        hits.hit_test(0, shared_row_u16),
+        None,
+        "clicking ActivityIndicator must not hit NoticeBar"
+    );
+    assert_eq!(
+        hits.hit_test(89, shared_row_u16),
+        Some(HitTarget::NoticeBar),
+        "clicking right-aligned NoticeBar pill must hit NoticeBar"
+    );
+    drop(hits);
+
+    let narrow = render_to_string(&app, 48, 12);
+    let narrow_notice_y = find_row(&narrow, "proxy/db: failed");
+    let narrow_activity_y = find_row(&narrow, "Thinking...");
+    let narrow_input_y = find_row(&narrow, "Working...");
+    assert!(
+        narrow_notice_y < narrow_activity_y && narrow_activity_y < narrow_input_y,
+        "narrow terminal should stack NoticeBar above ActivityIndicator above input in:\n{narrow}"
     );
 }
 
@@ -1139,7 +1219,7 @@ async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
         .expect("degraded service notice");
     assert_eq!(degraded.severity, NoticeSeverity::Warn);
     assert_eq!(degraded.message, "gateway/slow: degraded (reconnecting)");
-    assert_eq!(degraded.action_hint.as_deref(), Some("/plugin"));
+    assert_eq!(degraded.action_hint.as_deref(), Some("click or /plugin"));
 
     let failed = app
         .notices()
@@ -1150,11 +1230,11 @@ async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
         failed.message,
         "gateway/broken: failed (connection refused)"
     );
-    assert_eq!(failed.action_hint.as_deref(), Some("/plugin"));
+    assert_eq!(failed.action_hint.as_deref(), Some("click or /plugin"));
 
     let screen = render_to_string(&app, 100, 14);
     assert!(
-        screen.contains("✗ gateway/broken: failed (connection refused) · /plugin (+1)"),
+        screen.contains("✗ gateway/broken: failed (connection refused) · click or /plugin (+1)"),
         "expected failed service notice as primary with (+1) in:\n{screen}"
     );
 

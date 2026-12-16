@@ -1211,3 +1211,70 @@ fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
     );
     assert!(matches!(app.overlay(), Some(Overlay::PluginStatus { .. })));
 }
+
+#[test]
+fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_overlay() {
+    use crate::notices::{Notice, NoticeSeverity};
+
+    let mut app = test_app();
+    app.notices_mut().upsert(
+        Notice::new(
+            "clipboard.copy",
+            NoticeSeverity::Info,
+            "Copied to clipboard",
+        )
+        .with_default_action_hint()
+        .queued(),
+    );
+    app.notices_mut().upsert(
+        Notice::new("task.cancel.error", NoticeSeverity::Error, "Cancel failed")
+            .with_default_action_hint()
+            .queued(),
+    );
+
+    let first_buf = render_buffer(&app, 90, 20);
+    let first_text = buffer_text(&first_buf);
+    assert!(
+        first_text.contains("Copied to clipboard · click to dismiss (+1)"),
+        "expected dismissible toast with hint and (+1) in:\n{first_text}"
+    );
+    let (col, row) = find_text(&first_buf, "Copied to clipboard");
+
+    assert_eq!(app.handle_mouse(left_click(col, row)), None);
+    assert!(
+        app.overlay().is_none(),
+        "dismissible notice click must not open plugin status overlay"
+    );
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("task.cancel.error")
+    );
+
+    let second_buf = render_buffer(&app, 90, 20);
+    let (col2, row2) = find_text(&second_buf, "Cancel failed");
+    assert_eq!(app.handle_mouse(left_click(col2, row2)), None);
+    assert!(app.notices().is_empty());
+}
+
+#[test]
+fn clicking_quit_pending_notice_dismisses_only_quit_without_triggering_underlying_toast() {
+    use crate::test_support::ctrl;
+
+    let mut app = test_app();
+    app.mark_plugin_unavailable("broken");
+    assert_eq!(app.handle_key(ctrl('c')), None);
+
+    let buf = render_buffer(&app, 90, 20);
+    let (col, row) = find_text(&buf, "Press Ctrl+C again to exit");
+
+    assert_eq!(app.handle_mouse(left_click(col, row)), None);
+    assert_eq!(app.quit_confirm_hint(), None);
+    assert!(
+        app.overlay().is_none(),
+        "clicking quit.pending pill must not fall through to underlying plugin notice"
+    );
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("plugin.unavailable")
+    );
+}
