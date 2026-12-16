@@ -11,6 +11,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use rustix::fs::OFlags;
 use rustix::io::Errno;
 use serde_json::Value;
 use tokio::net::{UnixListener, UnixStream};
@@ -90,6 +91,7 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(OFlags::NOFOLLOW.bits().cast_signed())
         .open(&lock_path)?;
 
     match lock_file.try_lock() {
@@ -438,6 +440,25 @@ mod tests {
                 .file_type()
                 .is_symlink()
         );
+    }
+
+    #[tokio::test]
+    async fn bind_private_unix_listener_rejects_symlink_lock_file() {
+        let dir = tempdir().expect("tempdir");
+        let target = dir.path().join("victim");
+        std::fs::write(&target, "keep").expect("write target");
+        std::fs::set_permissions(&target, Permissions::from_mode(0o644))
+            .expect("set target permissions");
+
+        let sock_path = dir.path().join("daemon.sock");
+        let lock_path = lock_path_for(&sock_path);
+        symlink(&target, &lock_path).expect("create symlink at lock path");
+
+        let err = bind_private_unix_listener(&sock_path)
+            .expect_err("symlink lock path must not be followed");
+        assert_eq!(Errno::from_io_error(&err), Some(Errno::LOOP));
+        assert_mode(&target, 0o644);
+        assert!(!sock_path.exists());
     }
 
     #[tokio::test]

@@ -10,12 +10,17 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["tokio", "unix"]
+tokio = ["dep:tokio", "dep:tokio-util"]
+unix = ["tokio", "dep:rustix"]
+
 [dependencies]
-rustix = { workspace = true, features = ["std"] }
+rustix = { workspace = true, features = ["fs", "std"], optional = true }
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["net"] }
-tokio-util.workspace = true
+tokio = { workspace = true, features = ["net"], optional = true }
+tokio-util = { workspace = true, optional = true }
 
 [dev-dependencies]
 indoc.workspace = true

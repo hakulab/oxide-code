@@ -2,7 +2,7 @@
 
 use std::env;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Returns the XDG config directory (`$XDG_CONFIG_HOME` or `$HOME/.config`).
 pub fn config_home() -> Option<PathBuf> {
@@ -30,18 +30,19 @@ pub fn data_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathB
     resolve_dir(xdg, home, &[".local", "share"])
 }
 
-/// Returns non-empty paths from `$XDG_DATA_DIRS` in order.
+/// Returns absolute paths from `$XDG_DATA_DIRS` in order, skipping empty and relative entries.
 pub fn data_dirs() -> Vec<PathBuf> {
     data_dirs_from(env::var_os("XDG_DATA_DIRS").as_deref())
 }
 
-/// Splits an explicit `XDG_DATA_DIRS` value into non-empty paths in order.
+/// Splits an explicit `XDG_DATA_DIRS` value into absolute paths in order, skipping empty and
+/// relative entries.
 pub fn data_dirs_from(xdg: Option<&OsStr>) -> Vec<PathBuf> {
     let Some(raw) = xdg.filter(|value| !value.is_empty()) else {
         return Vec::new();
     };
     env::split_paths(raw)
-        .filter(|path| !path.as_os_str().is_empty())
+        .filter(|path| path.is_absolute())
         .collect()
 }
 
@@ -58,14 +59,17 @@ pub fn state_home_from(xdg: Option<&OsStr>, home: Option<&OsStr>) -> Option<Path
     resolve_dir(xdg, home, &[".local", "state"])
 }
 
-/// Returns the XDG runtime directory (`$XDG_RUNTIME_DIR`), if set and non-empty.
+/// Returns the XDG runtime directory (`$XDG_RUNTIME_DIR`), if set to an absolute path.
 pub fn runtime_dir() -> Option<PathBuf> {
     runtime_dir_from(env::var_os("XDG_RUNTIME_DIR").as_deref())
 }
 
-/// Resolves the XDG runtime directory from an explicit `XDG_RUNTIME_DIR` value.
+/// Resolves the XDG runtime directory from an explicit `XDG_RUNTIME_DIR` value, ignoring empty
+/// or relative paths.
 pub fn runtime_dir_from(xdg: Option<&OsStr>) -> Option<PathBuf> {
-    xdg.filter(|value| !value.is_empty()).map(PathBuf::from)
+    xdg.map(Path::new)
+        .filter(|path| path.is_absolute())
+        .map(Path::to_path_buf)
 }
 
 fn resolve_dir(
@@ -73,8 +77,8 @@ fn resolve_dir(
     home: Option<&OsStr>,
     fallback_segments: &[&str],
 ) -> Option<PathBuf> {
-    if let Some(dir) = xdg.filter(|value| !value.is_empty()) {
-        return Some(PathBuf::from(dir));
+    if let Some(dir) = xdg.map(Path::new).filter(|path| path.is_absolute()) {
+        return Some(dir.to_path_buf());
     }
 
     let mut path = PathBuf::from(home.filter(|value| !value.is_empty())?);
@@ -126,6 +130,19 @@ mod tests {
                 "{label}: empty XDG falls back to HOME"
             );
             assert_eq!(
+                resolver(
+                    Some(OsStr::new("relative/dir")),
+                    Some(OsStr::new("/home/u"))
+                ),
+                Some(PathBuf::from(fallback_dir)),
+                "{label}: relative XDG falls back to HOME"
+            );
+            assert_eq!(
+                resolver(Some(OsStr::new("relative/dir")), None),
+                None,
+                "{label}: relative XDG without HOME returns None"
+            );
+            assert_eq!(
                 resolver(None, Some(OsStr::new("/home/u"))),
                 Some(PathBuf::from(fallback_dir)),
                 "{label}: missing XDG falls back to HOME"
@@ -140,9 +157,15 @@ mod tests {
     }
 
     #[test]
-    fn data_dirs_from_splits_paths_and_skips_empty_entries() {
-        let joined = std::env::join_paths(["/nix/store/ox/share", "", "/usr/local/share"])
-            .expect("join paths");
+    fn data_dirs_from_splits_paths_and_skips_empty_and_relative_entries() {
+        let joined = std::env::join_paths([
+            "/nix/store/ox/share",
+            "",
+            "relative/share",
+            "./dot-relative",
+            "/usr/local/share",
+        ])
+        .expect("join paths");
         assert_eq!(
             data_dirs_from(Some(&joined)),
             vec![
@@ -151,16 +174,21 @@ mod tests {
             ]
         );
 
+        assert_eq!(
+            data_dirs_from(Some(OsStr::new("relative/only"))),
+            Vec::<PathBuf>::new()
+        );
         assert_eq!(data_dirs_from(Some(OsStr::new(""))), Vec::<PathBuf>::new());
         assert_eq!(data_dirs_from(None), Vec::<PathBuf>::new());
     }
 
     #[test]
-    fn runtime_dir_from_returns_non_empty_value_only() {
+    fn runtime_dir_from_returns_absolute_value_only() {
         assert_eq!(
             runtime_dir_from(Some(OsStr::new("/run/user/1000"))),
             Some(PathBuf::from("/run/user/1000"))
         );
+        assert_eq!(runtime_dir_from(Some(OsStr::new("relative/run"))), None);
         assert_eq!(runtime_dir_from(Some(OsStr::new(""))), None);
         assert_eq!(runtime_dir_from(None), None);
     }

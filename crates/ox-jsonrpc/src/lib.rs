@@ -1,20 +1,24 @@
 //! Protocol-agnostic JSON-RPC 2.0 wire types and NDJSON async framing helpers.
 
+#[cfg(feature = "tokio")]
 mod server;
+#[cfg(feature = "unix")]
 pub mod unix;
 
+#[cfg(feature = "tokio")]
 use std::io;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+#[cfg(feature = "tokio")]
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader,
 };
 
+#[cfg(feature = "tokio")]
 pub use server::{
-    ConcurrentAction, DispatchAction, NotificationSender, parse_optional_params, parse_params,
-    serve_ndjson, serve_ndjson_concurrent,
+    ConcurrentAction, DispatchAction, NotificationSender, serve_ndjson, serve_ndjson_concurrent,
 };
 
 /// JSON-RPC protocol version string (`"2.0"`).
@@ -114,7 +118,11 @@ pub struct Request {
     /// JSON-RPC version string (`"2.0"`).
     pub jsonrpc: String,
     /// Request identifier (`None` for notifications).
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub id: Option<Value>,
     /// Target RPC method name.
     pub method: String,
@@ -181,7 +189,11 @@ pub struct Response {
     /// Matching request identifier.
     pub id: Value,
     /// Successful result payload.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_some_value",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub result: Option<Value>,
     /// Error payload when the request failed.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -233,6 +245,13 @@ impl Response {
     }
 }
 
+fn deserialize_some_value<'de, D>(deserializer: D) -> Result<Option<Value>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Value::deserialize(deserializer).map(Some)
+}
+
 /// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON
 /// (`-32700`), an invalid request object (`-32600`), or a non-`"2.0"` `jsonrpc` version (`-32600`).
 pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
@@ -271,7 +290,30 @@ pub fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
     Ok(request)
 }
 
+/// Deserializes JSON-RPC method parameters, returning [`RpcError::invalid_params`] on failure.
+pub fn parse_params<T: DeserializeOwned>(method: &str, params: Value) -> Result<T, RpcError> {
+    serde_json::from_value(params)
+        .map_err(|err| RpcError::invalid_params(format!("invalid {method} params: {err}")))
+}
+
+/// Deserializes optional JSON-RPC method parameters, returning `T::default()` when `params` is
+/// `Value::Null`.
+pub fn parse_optional_params<T: DeserializeOwned + Default>(
+    method: &str,
+    params: Value,
+) -> Result<T, RpcError> {
+    if params.is_null() {
+        return Ok(T::default());
+    }
+    parse_params(method, params)
+}
+
+/// Maximum allowed NDJSON frame size in bytes (64 MiB).
+#[cfg(feature = "tokio")]
+pub const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
+
 /// Reads the next non-empty NDJSON line from `reader`, returning `Ok(None)` on EOF.
+#[cfg(feature = "tokio")]
 pub async fn read_line<R>(reader: &mut R) -> io::Result<Option<String>>
 where
     R: AsyncBufRead + Unpin,
@@ -283,20 +325,71 @@ where
 /// Reads the next non-empty NDJSON line from `reader` using a caller-owned byte buffer, returning
 /// `Ok(None)` on EOF.
 ///
+/// Frames larger than [`MAX_FRAME_BYTES`] are rejected with [`io::ErrorKind::InvalidData`].
+///
 /// # Cancel safety
 ///
 /// This function is cancel-safe when the caller preserves `buf` across cancellations (for example
 /// inside `tokio::select!`). Partial bytes already consumed from `reader` remain in `buf` and are
 /// completed on the next call, and `buf` is only drained once a full line (or EOF) has been read.
+#[cfg(feature = "tokio")]
 pub async fn read_line_into<R>(reader: &mut R, buf: &mut Vec<u8>) -> io::Result<Option<String>>
 where
     R: AsyncBufRead + Unpin,
 {
+    read_line_into_capped(reader, buf, MAX_FRAME_BYTES).await
+}
+
+#[cfg(feature = "tokio")]
+async fn read_line_into_capped<R>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> io::Result<Option<String>>
+where
+    R: AsyncBufRead + Unpin,
+{
     loop {
-        let n = reader.read_until(b'\n', buf).await?;
-        if n == 0 && buf.is_empty() {
+        let mut saw_newline = false;
+        let mut hit_eof = false;
+        loop {
+            let chunk = reader.fill_buf().await?;
+            if chunk.is_empty() {
+                hit_eof = true;
+                break;
+            }
+            if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+                let to_take = pos + 1;
+                if buf.len().saturating_add(to_take) > max_bytes {
+                    reader.consume(to_take);
+                    buf.clear();
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("JSON-RPC frame exceeds maximum size of {max_bytes} bytes"),
+                    ));
+                }
+                buf.extend_from_slice(&chunk[..to_take]);
+                reader.consume(to_take);
+                saw_newline = true;
+                break;
+            }
+            let len = chunk.len();
+            if buf.len().saturating_add(len) > max_bytes {
+                reader.consume(len);
+                buf.clear();
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("JSON-RPC frame exceeds maximum size of {max_bytes} bytes"),
+                ));
+            }
+            buf.extend_from_slice(chunk);
+            reader.consume(len);
+        }
+
+        if hit_eof && buf.is_empty() {
             return Ok(None);
         }
+
         let result = std::str::from_utf8(buf)
             .map(|line| {
                 let trimmed = line.trim();
@@ -307,13 +400,14 @@ where
         if let Some(line) = result? {
             return Ok(Some(line));
         }
-        if n == 0 {
+        if hit_eof || !saw_newline {
             return Ok(None);
         }
     }
 }
 
 /// Serializes `payload` as a single NDJSON line, writes it to `writer`, and flushes.
+#[cfg(feature = "tokio")]
 pub async fn write_message<W, T>(writer: &mut W, payload: &T) -> io::Result<()>
 where
     W: AsyncWrite + Unpin,
@@ -331,6 +425,7 @@ where
 ///
 /// Returns `io::ErrorKind::InvalidData` when `req.id` is `None`, the response is not valid JSON,
 /// or `response.id` does not match `req.id`, and `io::ErrorKind::UnexpectedEof` on EOF.
+#[cfg(feature = "tokio")]
 pub async fn send_request<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -370,12 +465,14 @@ where
 /// Wraps a [`BufReader`] alongside a persistent byte buffer so callers can cancel
 /// [`Self::read_line`] (for example inside `tokio::time::timeout` or `tokio::select!`) and resume
 /// reading on the same `LineReader` without losing bytes already consumed from the stream.
+#[cfg(feature = "tokio")]
 #[derive(Debug)]
 pub struct LineReader<R> {
     reader: BufReader<R>,
     buf: Vec<u8>,
 }
 
+#[cfg(feature = "tokio")]
 impl<R> LineReader<R>
 where
     R: AsyncRead + Unpin,
@@ -411,6 +508,7 @@ where
 /// Because `reader` is a [`LineReader`], cancelling `call_peer` (for example with
 /// `tokio::time::timeout`) preserves any partial line bytes already read from the stream so
 /// subsequent reads on the same [`LineReader`] complete the frame intact.
+#[cfg(feature = "tokio")]
 pub async fn call_peer<R, W, P, T>(
     reader: &mut LineReader<R>,
     writer: &mut W,
@@ -477,17 +575,13 @@ pub fn is_response_frame(line: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::io;
-
-    use indoc::indoc;
     use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
-    use tokio::io::{AsyncWriteExt as _, BufReader};
 
     use super::{
         CANCEL_REQUEST_METHOD, CancelRequestParams, INTERNAL_ERROR, INVALID_PARAMS,
-        INVALID_REQUEST, JSONRPC_VERSION, LineReader, Notification, PARSE_ERROR, Request, Response,
-        RpcError, call_peer, parse_request, read_line, read_line_into, send_request, write_message,
+        INVALID_REQUEST, JSONRPC_VERSION, Notification, PARSE_ERROR, Request, Response, RpcError,
+        parse_optional_params, parse_params, parse_request,
     };
 
     #[test]
@@ -596,6 +690,21 @@ mod tests {
             json!({ "jsonrpc": "2.0", "id": 1, "result": { "status": "ok" } })
         );
 
+        let null_result = Response::ok(1, Value::Null);
+        let null_result_str = serde_json::to_string(&null_result).expect("serialize null result");
+        let decoded_null_result: Response =
+            serde_json::from_str(&null_result_str).expect("deserialize null result");
+        assert_eq!(decoded_null_result, null_result);
+        assert_eq!(decoded_null_result.result, Some(Value::Null));
+        assert_eq!(decoded_null_result.into_result(), Ok(Value::Null));
+
+        let null_id_req = Request::new(Value::Null, "ping", json!({}));
+        let null_id_str = serde_json::to_string(&null_id_req).expect("serialize null id request");
+        let decoded_null_id: Request =
+            serde_json::from_str(&null_id_str).expect("deserialize null id request");
+        assert_eq!(decoded_null_id, null_id_req);
+        assert_eq!(decoded_null_id.id, Some(Value::Null));
+
         let err = Response::err(Value::Null, RpcError::method_not_found("missing"));
         let err_json = serde_json::to_value(&err).expect("serialize err response");
         assert!(err_json.get("result").is_none());
@@ -697,6 +806,51 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_params_and_parse_optional_params_handle_valid_null_and_malformed() {
+        #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+        struct SampleParams {
+            limit: Option<u32>,
+        }
+
+        let parsed_required: SampleParams =
+            parse_params("initialize", json!({ "limit": 5 })).expect("valid required params");
+        assert_eq!(parsed_required, SampleParams { limit: Some(5) });
+
+        let err_required = parse_params::<SampleParams>("initialize", Value::Null)
+            .expect_err("null fails required params");
+        assert_eq!(err_required.code, INVALID_PARAMS);
+        assert!(err_required.message.contains("invalid initialize params"));
+
+        let defaulted: SampleParams =
+            parse_optional_params("initialize", Value::Null).expect("null should use default");
+        assert_eq!(defaulted, SampleParams { limit: None });
+
+        let parsed: SampleParams =
+            parse_optional_params("initialize", json!({ "limit": 10 })).expect("valid params");
+        assert_eq!(parsed, SampleParams { limit: Some(10) });
+
+        let err = parse_optional_params::<SampleParams>("initialize", json!({ "limit": "bad" }))
+            .expect_err("malformed params should fail");
+        assert_eq!(err.code, INVALID_PARAMS);
+        assert!(err.message.contains("invalid initialize params"));
+    }
+}
+
+#[cfg(all(test, feature = "tokio"))]
+mod async_tests {
+    use std::io;
+
+    use indoc::indoc;
+    use serde::{Deserialize, Serialize};
+    use serde_json::json;
+    use tokio::io::{AsyncWriteExt as _, BufReader};
+
+    use super::{
+        INTERNAL_ERROR, INVALID_PARAMS, LineReader, Request, Response, call_peer, read_line,
+        read_line_into, read_line_into_capped, send_request, write_message,
+    };
+
     #[tokio::test]
     async fn read_line_skips_blank_lines_and_handles_eof() {
         let input = "\n  \r\n{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\n";
@@ -788,6 +942,40 @@ mod tests {
             .expect_err("invalid UTF-8 should fail");
 
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(buf, Vec::<u8>::new());
+    }
+
+    #[tokio::test]
+    async fn read_line_into_capped_rejects_oversized_frames_and_clears_buffer() {
+        let mut buf = Vec::new();
+
+        // Exact cap succeeds.
+        let mut exact = BufReader::new(&b"12345\n"[..]);
+        let line = read_line_into_capped(&mut exact, &mut buf, 6)
+            .await
+            .expect("frame at exact cap should succeed");
+        assert_eq!(line.as_deref(), Some("12345"));
+        assert_eq!(buf, Vec::<u8>::new());
+
+        // Oversized frame with newline is rejected.
+        let mut too_long = BufReader::new(&b"123456\n"[..]);
+        let err = read_line_into_capped(&mut too_long, &mut buf, 6)
+            .await
+            .expect_err("oversized frame with newline should fail");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert_eq!(buf, Vec::<u8>::new());
+
+        // Oversized streaming frame without newline is rejected without unbounded growth.
+        let (mut writer, reader) = tokio::io::duplex(64);
+        let mut reader = BufReader::new(reader);
+        tokio::spawn(async move {
+            _ = writer.write_all(b"1234").await;
+            _ = writer.write_all(b"5678").await;
+        });
+        let stream_err = read_line_into_capped(&mut reader, &mut buf, 6)
+            .await
+            .expect_err("oversized streaming frame should fail");
+        assert_eq!(stream_err.kind(), io::ErrorKind::InvalidData);
         assert_eq!(buf, Vec::<u8>::new());
     }
 
