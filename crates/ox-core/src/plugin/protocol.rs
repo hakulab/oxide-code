@@ -71,9 +71,17 @@ mod tests {
     use std::collections::BTreeMap;
     use std::time::Duration;
 
+    use ox_protocol::plugin::{
+        DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
+        HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LOG, HostAskPermissionParams,
+        HostCompleteParams, HostInvokeToolParams, HostLogLevel, HostLogParams, HostRequest,
+        PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig,
+        PluginHint, PluginManifest, PromptSectionsParams, SessionContextSnapshot,
+    };
     use serde_json::{Value, json};
 
-    use super::super::*;
+    use super::super::RPC_INVALID_PARAMS;
+    use crate::client::ReasoningEffort;
     use crate::hooks::{HookErrorPolicy, HookEvent};
     use crate::test_support::{TEST_MODEL, TEST_PROVIDER};
 

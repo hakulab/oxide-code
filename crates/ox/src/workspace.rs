@@ -421,16 +421,17 @@ impl WorkspaceRuntime {
         let hook_runner =
             HookRunner::new(self.runtime.extensions.hooks.clone()).with_plugins(clients.to_vec());
 
+        let live_wire = Arc::clone(agent.wire());
         let profiles = Arc::new(self.runtime.subagent.profiles.clone());
         let model_resolver = self
             .runtime
-            .build_model_resolver(Arc::clone(&self.wire), agent.config().reasoning_effort);
+            .build_model_resolver_for_agent(agent, &self.wire);
         let (tools, spawner) = build_tool_registry(
             clients,
             inputs.skills,
             self.runtime.active_profile.as_ref(),
             SubagentWiring {
-                wire: &self.wire,
+                wire: &live_wire,
                 wire_model: &agent.config().model,
                 max_turns: agent.config().max_turns,
                 max_stop_blocks: agent.config().max_stop_blocks,
@@ -465,9 +466,19 @@ impl WorkspaceRuntime {
                 prompt_dirs: self.runtime.extensions.prompt_dirs.clone(),
             });
 
+        let catalog_model = agent
+            .attachment_resolver()
+            .map(|resolver| resolver.model().clone())
+            .or_else(|| {
+                self.runtime
+                    .subagent
+                    .catalog
+                    .get(&agent.config().model)
+                    .cloned()
+            });
         let attachment_resolver = build_attachment_resolver(
             self.runtime.extensions.attachments.clone(),
-            self.runtime.model.catalog_model.clone(),
+            catalog_model,
             clients,
         );
 

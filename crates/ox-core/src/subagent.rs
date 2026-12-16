@@ -636,7 +636,9 @@ impl AgentSpawner {
             .map_or_else(SessionMode::default, |handle| {
                 *crate::read_unpoisoned(handle)
             });
-        let child_read_only = spec.read_only || effective_mode == SessionMode::Plan;
+        let child_read_only = spec.read_only
+            || (spec.lifecycle != SpawnLifecycle::Persistent
+                && effective_mode == SessionMode::Plan);
         let child_tools = self.build_child_registry(
             spec.allowed_tools.as_deref(),
             child_read_only,

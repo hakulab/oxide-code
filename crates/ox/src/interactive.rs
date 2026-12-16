@@ -928,6 +928,10 @@ impl PluginReloader for WorkspacePluginReloader {
         if let Some(client) = clients
             .iter()
             .find(|client| client.manifest().name == plugin_name)
+            && !client
+                .negotiated_protocol()
+                .capabilities
+                .dynamic_prompt_sections
         {
             lock_unpoisoned(&self.plugin_prompt_sections).insert(
                 plugin_name.to_owned(),
@@ -1905,12 +1909,12 @@ mod tests {
 
             [[plugins]]
             name = "plugin-a"
-            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pa}", "{sa}"]
+            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pa}", "{sa}", "plugin-a"]
             timeout_ms = 5000
 
             [[plugins]]
             name = "plugin-b"
-            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pb}", "{sb}"]
+            command = ["sh", "{script_display}", "chat_prompt_shutdown", "{pb}", "{sb}", "plugin-b"]
             timeout_ms = 5000
 
             {DISABLE_OFFICIAL_PLUGINS_TOML}"#,
@@ -1955,7 +1959,31 @@ mod tests {
             }
         ));
 
-        reloader.apply_service_restart(&mut agent, "chat-plugin");
+        for _ in 0..40 {
+            if shutdown_a.exists() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        assert!(
+            shutdown_a.exists(),
+            "reloading plugin-a must shut down the replaced plugin-a instance"
+        );
+        assert!(
+            !shutdown_b.exists(),
+            "reloading plugin-a must not shut down plugin-b"
+        );
+
+        reloader.apply_service_restart(&mut agent, "plugin-a");
+        let system = agent.config().system.as_deref().unwrap_or("");
+        assert!(
+            system.contains("Chat plugin prompt (plugin-a)"),
+            "service restart must preserve plugin-a cached dynamic prompt sections: {system}"
+        );
+        assert!(
+            system.contains("Chat plugin prompt (plugin-b)"),
+            "service restart must preserve plugin-b cached dynamic prompt sections: {system}"
+        );
         assert!(reloader.prepare_one("nonexistent-plugin").await.is_err());
 
         let bad_payload = reloader.apply_one(&mut agent, "plugin-a", PreparedPlugins::new(()));
@@ -1972,6 +2000,217 @@ mod tests {
         shutdown_plugins(&latest).await;
         assert!(shutdown_a.exists());
         assert!(shutdown_b.exists());
+    }
+
+    #[tokio::test]
+    async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model_switch() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire_a = Arc::new(ScriptedWire::from_turns([]));
+        let wire_b = Arc::new(ScriptedWire::from_turns([text_turn("subagent-on-wire-b")]));
+
+        let model_a = test_catalog_model(TEST_MODEL, ProviderWire::OpenAi, false);
+        let model_b = test_catalog_model(TEST_MODEL_ALT, ProviderWire::Anthropic, true);
+
+        let mut runtime = test_resolved_runtime();
+        runtime.model.catalog_model = Some(model_a.clone());
+        let ws = WorkspaceRuntime {
+            workdir: dir.path().to_path_buf(),
+            trust: TrustDecision::Allowed,
+            runtime,
+            wire: Arc::clone(&wire_a) as Arc<dyn Wire>,
+        };
+
+        let resolver_a = Arc::new(ox_core::attachments::AttachmentResolver::new(
+            ox_core::config::AttachmentsConfig::default(),
+            model_a,
+        ));
+        let mut agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire_a) as Arc<dyn Wire>)
+            .build()
+            .with_attachment_resolver(resolver_a);
+
+        let target_b = ox_core::subagent::ResolvedModelTarget {
+            wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
+            model: TEST_MODEL_ALT.to_owned(),
+            provider: Some("anthropic".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            reasoning_effort: None,
+        };
+        agent.apply_model_target(&target_b, Some(&model_b));
+
+        let skills = Arc::new(ox_core::skills::SkillRegistry::new());
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire_a) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        ws.rebuild_agent_plugins(
+            &mut agent,
+            &[],
+            Vec::new(),
+            empty_plugin_apply_inputs(&skills, &host_callback),
+        );
+
+        assert_eq!(
+            agent
+                .attachment_resolver()
+                .map(|resolver| resolver.model().id.as_str()),
+            Some(TEST_MODEL_ALT),
+            "plugin rebuild must keep the live catalog model rather than startup model"
+        );
+
+        let invoke_tool = agent
+            .tools()
+            .get(INVOKE_SUBAGENT_TOOL_NAME)
+            .expect("invoke_subagent tool must be registered");
+        let output = invoke_tool
+            .execute(
+                &ox_core::tools::ToolContext::new(dir.path().to_path_buf()),
+                serde_json::json!({ "prompt": "check wire" }),
+            )
+            .await
+            .expect("subagent tool execution should return output");
+        assert!(
+            !output.is_error,
+            "subagent invocation failed: {}",
+            output.content
+        );
+        assert_eq!(output.content, "subagent-on-wire-b");
+        assert_eq!(wire_a.recorded_requests().len(), 0);
+        let requests_b = wire_b.recorded_requests();
+        assert_eq!(requests_b.len(), 1);
+        assert_eq!(requests_b[0].model, TEST_MODEL_ALT);
+
+        let custom_target = ox_core::subagent::ResolvedModelTarget {
+            model: "custom-uncataloged".to_owned(),
+            ..target_b
+        };
+        agent.apply_model_target(&custom_target, None);
+        ws.rebuild_agent_plugins(
+            &mut agent,
+            &[],
+            Vec::new(),
+            empty_plugin_apply_inputs(&skills, &host_callback),
+        );
+        assert!(
+            agent.attachment_resolver().is_none(),
+            "plugin rebuild on a non-catalog model must not restore the startup catalog model"
+        );
+    }
+
+    #[tokio::test]
+    async fn rebuild_agent_plugins_does_not_route_startup_provider_to_switched_wire() {
+        let dir = TempDir::new().expect("tempdir");
+        let wire_a: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+        let wire_b: Arc<dyn Wire> = Arc::new(ScriptedWire::from_turns([]));
+
+        let mut runtime = test_resolved_runtime();
+        runtime.subagent.active_provider = Some("openai".to_owned());
+        let openai_provider = ProviderConfig {
+            wire: ProviderWire::OpenAi,
+            base_url: Some("http://127.0.0.1:9".to_owned()),
+            api_key: Some("openai-key".to_owned()),
+            ..runtime.model.provider.clone()
+        };
+        runtime
+            .subagent
+            .providers
+            .insert("openai".to_owned(), openai_provider);
+        runtime.subagent.models.insert(
+            "fast".to_owned(),
+            ox_core::config::ModelConfig {
+                provider: "openai".to_owned(),
+                model: TEST_MODEL.to_owned(),
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+        );
+
+        let mut agent = AgentTestBuilder::new(dir.path())
+            .wire(Arc::clone(&wire_a))
+            .build();
+        let before_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
+        let startup_target = before_switch
+            .resolve(None, Some("fast"), None)
+            .expect("resolve startup provider before switch");
+        assert!(
+            Arc::ptr_eq(&startup_target.wire, &wire_a),
+            "before switching providers, startup provider should reuse startup wire"
+        );
+
+        let target_b = ox_core::subagent::ResolvedModelTarget {
+            wire: Arc::clone(&wire_b),
+            model: TEST_MODEL_ALT.to_owned(),
+            provider: Some("anthropic".to_owned()),
+            pricing: None,
+            display_name: None,
+            context_window: Some(128_000),
+            max_output_tokens: Some(16_384),
+            reasoning_effort: None,
+        };
+        agent.apply_model_target(&target_b, None);
+
+        let after_switch = runtime.build_model_resolver_for_agent(&agent, &wire_a);
+        let inherited = after_switch
+            .resolve(None, None, None)
+            .expect("resolve inherited target after switch");
+        assert!(
+            Arc::ptr_eq(&inherited.wire, &wire_b),
+            "inherited subagent target should use live switched wire"
+        );
+        assert_eq!(inherited.model, TEST_MODEL_ALT);
+
+        let back_to_startup = after_switch
+            .resolve(None, Some("fast"), None)
+            .expect("resolve original startup provider model after switch");
+        assert_eq!(back_to_startup.model, TEST_MODEL);
+        assert!(
+            !Arc::ptr_eq(&back_to_startup.wire, &wire_b),
+            "subagent targeting original startup provider must not reuse provider B's live wire"
+        );
+    }
+
+    fn test_catalog_model(
+        id: &str,
+        wire: ProviderWire,
+        vision: bool,
+    ) -> ox_core::catalog::CatalogModel {
+        let mut input_modalities = vec![ox_core::catalog::InputModality::Text];
+        if vision {
+            input_modalities.push(ox_core::catalog::InputModality::Image);
+        }
+        ox_core::catalog::CatalogModel {
+            id: id.to_owned(),
+            name: None,
+            wire,
+            context_window: 128_000,
+            max_output_tokens: 16_384,
+            supports_reasoning: false,
+            supported_efforts: Vec::new(),
+            input_modalities,
+            max_attachment_bytes: None,
+            pricing: None,
+        }
+    }
+
+    fn empty_plugin_apply_inputs<'a>(
+        skills: &'a Arc<ox_core::skills::SkillRegistry>,
+        host_callback: &'a Arc<WorkspaceHostCallback>,
+    ) -> crate::workspace::PluginApplyInputs<'a> {
+        crate::workspace::PluginApplyInputs {
+            skills,
+            host_callback,
+            permission_handler: None,
+            mailbox: None,
+            session_store: None,
+            team: None,
+            explicit_system: None,
+        }
     }
 
     fn ephemeral_session_args() -> SessionArgs {

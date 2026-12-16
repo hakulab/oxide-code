@@ -329,6 +329,23 @@ impl AttachmentResolver {
         self
     }
 
+    /// Returns a clone of this resolver with its optional converter [`PluginManager`] replaced,
+    /// preserving attachment config and target model.
+    #[must_use]
+    pub fn with_optional_plugins(&self, plugins: Option<Arc<PluginManager>>) -> Self {
+        Self {
+            config: self.config.clone(),
+            model: self.model.clone(),
+            plugins,
+        }
+    }
+
+    /// Returns the [`CatalogModel`] currently targeted by this resolver.
+    #[must_use]
+    pub const fn model(&self) -> &CatalogModel {
+        &self.model
+    }
+
     /// Returns a clone of this resolver targeting `model`, preserving attachment config and plugins.
     #[must_use]
     pub fn with_model(&self, model: CatalogModel) -> Self {

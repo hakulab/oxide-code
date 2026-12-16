@@ -577,6 +577,104 @@ async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
     }
 }
 
+#[tokio::test]
+async fn persistent_teammate_spawned_in_plan_mode_regains_mutating_tools_after_exit() {
+    let dir = tempdir().expect("create tempdir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("w1", "write_file", json!({})),
+        text_turn_with_usage("blocked in plan", 4, 2),
+        tool_call_turn("w2", "write_file", json!({})),
+        text_turn_with_usage("wrote after exit", 4, 2),
+    ]));
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(
+        crate::test_support::StubTool::new("read_file").read_only(),
+    ));
+    tools.register(Arc::new(crate::test_support::StubTool::new("write_file")));
+    let mode_handle = Arc::new(std::sync::RwLock::new(SessionMode::Plan));
+    let spawner = AgentSpawner::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(tools),
+        TEST_MODEL,
+    )
+    .with_session_mode_handle(Arc::clone(&mode_handle))
+    .with_permission_handler(Arc::new(AllowAllPermissions));
+    let team = TeamHandle::new(spawner);
+
+    let spec = SpawnSpec::new("attempt write in plan", dir.path());
+    spawn_teammate(&team, "worker", spec).expect("spawn persistent teammate");
+
+    let snap = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 2
+    })
+    .await;
+    assert_eq!(snap.turns, 2);
+
+    let requests_in_plan = wire.recorded_requests();
+    assert_eq!(requests_in_plan.len(), 2);
+    assert!(
+        !requests_in_plan[0]
+            .tools
+            .iter()
+            .any(|spec| spec.name == "write_file"),
+        "write_file must be hidden while in Plan mode"
+    );
+    let plan_tool_error = requests_in_plan[1]
+        .messages
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .find_map(|block| match block {
+            crate::message::ContentBlock::ToolResult {
+                call_id, is_error, ..
+            } if call_id == "w1" => Some(*is_error),
+            _ => None,
+        });
+    assert_eq!(
+        plan_tool_error,
+        Some(true),
+        "write_file must be blocked in Plan mode"
+    );
+
+    *mode_handle.write().expect("lock session mode") = SessionMode::Manual;
+    team.mailbox()
+        .send("lead", "worker", "plan approved, write now")
+        .expect("wake teammate");
+
+    let snap_after = wait_for_snapshot(&team, "worker", |s| {
+        s.state == TeammateState::Waiting && s.turns == 4
+    })
+    .await;
+    assert_eq!(snap_after.turns, 4);
+
+    let requests_after = wire.recorded_requests();
+    assert_eq!(requests_after.len(), 4);
+    assert!(
+        requests_after[2]
+            .tools
+            .iter()
+            .any(|spec| spec.name == "write_file"),
+        "write_file must be exposed after exiting Plan mode"
+    );
+    let post_plan_error = requests_after[3]
+        .messages
+        .iter()
+        .flat_map(|msg| msg.content.iter())
+        .find_map(|block| match block {
+            crate::message::ContentBlock::ToolResult {
+                call_id, is_error, ..
+            } if call_id == "w2" => Some(*is_error),
+            _ => None,
+        });
+    assert_eq!(
+        post_plan_error,
+        Some(false),
+        "write_file must succeed after exiting Plan mode"
+    );
+
+    _ = team.shutdown().await;
+}
+
 fn spawn_teammate(
     team: &TeamHandle,
     name: impl Into<String>,
