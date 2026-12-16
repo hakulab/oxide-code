@@ -53,6 +53,8 @@ In the agent loop, `PreToolUse` hooks run before `extract_display_summary`, `Age
 
 When the interactive TUI prompts for permission, it opens a binary confirmation overlay defaulting to **Deny** (`Esc` also denies):
 
+![Interactive permission confirmation overlay defaulting to Deny](../../assets/tui/permission-confirm.webp)
+
 | Key | Choice             | Effect                 |
 | --- | ------------------ | ---------------------- |
 | `y` | **Allow**          | Allows this invocation |

@@ -22,6 +22,7 @@ This page records only the rules specific to `oxide-code`.
 
 - **Shipped behavior only**: Record only behavior, flags, schemas, and protocols that exist in the codebase. Add `docs/reference/` pages and additional `docs/architecture/` pages in the PR that ships the feature, and update affected docs in the same PR as behavior changes.
 - **Focused pages**: Scope each page to a single topic. Split genuinely broad topics into focused sibling pages under `architecture/` or `reference/`, and never compress code blocks, JSON examples, or formatting just to shrink line count.
+- **Visual previews**: Prefer deterministic static or animated `.webp` previews generated via `ox-tui-previews` (`scripts/render-previews.nu`) for TUI layouts and multi-step interactions, keeping prose focused on behavior and constraints the preview cannot show.
 - **RFCs in GitHub Issues**: Track design proposals and surveys as GitHub issues (`rfc`, `design` labels).
 
 [agents-nix]: https://github.com/hakulab/agents.nix
