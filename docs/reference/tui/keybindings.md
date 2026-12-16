@@ -93,7 +93,7 @@ The command palette and text input overlays support standard readline editing ch
 
 ## Background Task Strip
 
-When background subagents, persistent teammates, or plugin background tasks (such as background `bash` commands) are present, a unified chip strip renders below the composer showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and live truncated `summary`, see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to move focus into the strip.
+When background subagents, persistent teammates, or plugin background tasks are active, a chip strip renders below the composer showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and `summary`, see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the strip.
 
 | Key              | Behavior                                               |
 | ---------------- | ------------------------------------------------------ |
@@ -107,17 +107,17 @@ When background subagents, persistent teammates, or plugin background tasks (suc
 
 Opened with `/diff` or `Ctrl+X Ctrl+D` (or automatically on wide terminals when `[tui.layout] diff_pane = true`).
 
-| Key                         | Behavior                                                                         |
-| --------------------------- | -------------------------------------------------------------------------------- |
-| `Left` / `Right`, `h` / `l` | Select the previous or next changed file                                         |
-| `Up` / `Down`, `j` / `k`    | Scroll the unified diff body up or down by 1 line (`Shift+Up`/`Shift+Down` too)  |
-| `PageUp` / `PageDown`       | Scroll the unified diff body up or down by one page                              |
-| `Home` / `g`, `End` / `G`   | Jump to the top or bottom of the selected file's diff                            |
-| `Tab` / `Shift+Tab`         | Toggle between working-tree changes and `Branch vs main`                         |
-| `r`                         | Trigger an asynchronous Git diff refresh immediately                             |
-| `Esc`                       | Return focus to the main composer (hiding the fullscreen view on narrow screens) |
-| `q` / `Ctrl+X Ctrl+D`       | Close the diff side pane                                                         |
-| `Alt+S`                     | Switch to the Side Chat pane                                                     |
+| Key                         | Behavior                                                                          |
+| --------------------------- | --------------------------------------------------------------------------------- |
+| `Left` / `Right`, `h` / `l` | Select the previous or next changed file                                          |
+| `Up` / `Down`, `j` / `k`    | Scroll the unified diff body up or down by 1 line (`Shift+Up` / `Shift+Down` too) |
+| `PageUp` / `PageDown`       | Scroll the unified diff body up or down by one page                               |
+| `Home` / `g`, `End` / `G`   | Jump to the top or bottom of the selected file's diff                             |
+| `Tab` / `Shift+Tab`         | Toggle between working-tree changes and `Branch vs main`                          |
+| `r`                         | Trigger an asynchronous Git diff refresh immediately                              |
+| `Esc`                       | Return focus to the main composer (hiding the fullscreen view on narrow screens)  |
+| `q` / `Ctrl+X Ctrl+D`       | Close the diff side pane                                                          |
+| `Alt+S`                     | Switch to the Side Chat pane                                                      |
 
 ## Fullscreen Modes
 
@@ -154,7 +154,9 @@ Opened with `/resume`.
 
 ### Task Preview
 
-Opened by pressing `Enter` on a focused background task strip chip or clicking a chip. Displays live streamed output from the task's bounded 128 KiB preview buffer alongside its state, elapsed duration, description, and kind-specific metadata (profile, model display name, and turn count for subagents; task kind and exit code for plugin tasks). Incoming permission confirmation prompts automatically close the preview so approval dialogs remain visible.
+Open this overlay by clicking a background task chip or pressing `Enter` on a focused chip. It shows live streamed output (128 KiB bounded buffer) alongside state, elapsed duration, description, and kind-specific metadata (profile, model, and turn count for subagents, or task kind and exit code for plugin tasks).
+
+Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
 | Key                   | Behavior                                                                                              |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |
@@ -198,7 +200,7 @@ open-editor = "Ctrl+X Ctrl+E"
 toggle-expand = []
 ```
 
-Separate multi-chord sequences with spaces. Modifier names are case-insensitive and accept `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, completion popup, and fullscreen mode bindings are built in, while transcript viewport actions in rewind mode follow their configured global bindings.
+Separate multi-chord sequences with spaces. Modifier names are case-insensitive: `Ctrl` (`Control`), `Alt` (`Opt`, `Option`, `Meta`), `Shift`, and `Cmd` (`Super`, `Command`, `Win`). Overlay, popup, and fullscreen bindings are built in, while rewind-mode transcript scrolling and expand actions follow configured global bindings.
 
 [Commands]: commands.md
 [keybindings-config]: ../core/configuration.md#keybindings

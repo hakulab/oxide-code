@@ -30,12 +30,12 @@ AI models and agent workflows evolve quickly, so `ox` keeps `ox-core` minimal an
 
 - **Full replaceability**: Swap any capability from a single tool (`edit`) to persistent memory (`ox-plugin-memory`) or compaction (`ox-plugin-compaction`), including replacing official plugins with third-party implementations.
 - **Process isolation in any language**: Write plugins in Rust, Python, TypeScript, Go, or shell scripts. A plugin crash terminates only its child process, and stderr logs cleanly to `$XDG_STATE_HOME/ox/logs/ox.log`.
-- **Same contract for official and third-party plugins**: Official plugins (`ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, `ox-plugin-stats`) ship as standalone executables using the same wire protocol as third-party code (see [Building Plugins]).
+- **Same contract for official and third-party plugins**: [Official plugins][Official Plugins] ship as standalone executables using the same wire protocol as third-party code (see [Building Plugins]).
 - **Single protocol across surfaces**: One executable can register tools, slash commands, lifecycle hooks, prompt sections, compaction handlers, and fullscreen ANSI SGR views under host-enforced `timeout_ms` and `$/cancelRequest` (see [Plugin UI]).
 
 ## Migrate with an Agent Skill
 
-You do not need to migrate configs, skills, hooks, or sessions by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run your existing harness (or `ox`) inside this repository, and invoke the matching project-scope skill:
+You do not need to migrate configs, skills, hooks, or sessions by hand. Install `ox` (see [Getting Started]), clone `oxide-code`, run your existing harness or `ox` inside this repository, and invoke the matching project-scope skill:
 
 - `/migrate-from-claude-code` (`.agents/skills/migrate-from-claude-code/SKILL.md`)
 - `/migrate-from-codex` (`.agents/skills/migrate-from-codex/SKILL.md`)
@@ -77,6 +77,7 @@ Each skill scans local configs and session stores, presents a concise migration 
 [Migrating from OpenCode]: from-opencode.md
 [Migrating from Pi / OMP]: from-pi.md
 [Nix]: ../nix.md
+[Official Plugins]: ../../reference/plugins/index.md
 [OMO]: https://github.com/code-yeongyu/oh-my-openagent
 [OMP]: https://github.com/can1357/oh-my-pi
 [OpenCode]: https://github.com/anomalyco/opencode

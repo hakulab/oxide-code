@@ -27,7 +27,7 @@ Configuration loading is strictly read-only: `ox` follows symlinks and never cre
 | `$XDG_STATE_HOME/ox/stats.db`                        | Read-write | SQLite usage and tool telemetry managed by `ox-plugin-stats` (`OX_STATS_DB`)      |
 | `$XDG_STATE_HOME/ox/tui-hints.json`                  | Read-write | TUI contextual hint display counts and permanent dismissals                       |
 | `$XDG_STATE_HOME/ox/trusted.toml`                    | Read-write | Canonicalized trusted workspace roots updated atomically (see [Project Trust])    |
-| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (5 MiB limit, 3 retained backups)               |
+| `$XDG_STATE_HOME/ox/logs/ox.log`                     | Read-write | Rotating scrubbed diagnostic logs (see [Logging])                                 |
 
 ## Directory Layout and Layering
 
@@ -67,30 +67,12 @@ Merge behavior depends on value kind:
 
 ## Package Roots
 
-`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout:
-
-```text
-<package-root>/
-├── package.toml           # Optional manifest (`name = "..."`)
-├── config.toml            # Named entries and list items only
-├── config.d/*.toml        # Additional drop-in entries
-├── providers/<name>.toml  # Reusable provider definitions
-├── models/<name>.toml     # Reusable model definitions
-├── profiles/<name>.toml   # Reusable TOML profile definitions
-├── profiles/<name>.md     # Reusable Markdown profile definitions
-├── hooks/<name>.toml      # Reusable hooks
-├── plugins/<name>.toml    # Reusable plugins
-├── themes/<name>.toml     # Themes selectable by bare name
-├── tui/<name>.toml        # TUI presets selectable by bare name
-├── skills/                # Skill directories (`SKILL.md`)
-├── prompts/               # Prompt section overrides
-└── AGENTS.md              # Package-level instructions
-```
+`package_roots` lists directories that bundle reusable declarative configuration and resources using the same layout as `$XDG_CONFIG_HOME/ox/` above, plus an optional `package.toml` manifest (`name = "..."`).
 
 Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
-- **Reusable definitions**: Package roots supply named providers, models, profiles, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
+- **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
 - **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
@@ -241,7 +223,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 | `converters` | `map<string, string>` | `{}`       | Optional MIME media type or wildcard pattern (`"video/*"`) mapped to a configured plugin name override |
 
 - `auto`: passes through natively when the model supports the media type and the payload fits within `max_bytes`, otherwise routes to a matching converter plugin or errors if none is available.
-- `native_only`: passes through natively when supported and within `max_bytes`, never invoking converter plugins.
+- `native_only`: passes through natively when supported and within `max_bytes`, without invoking converter plugins.
 - `plugin_first`: tries a matching converter plugin first, falling back to native pass-through when supported and within `max_bytes`.
 - `error`: rejects all non-text attachments with an error.
 
@@ -287,6 +269,7 @@ Optional table mapping kebab-case TUI action names to one or more key chord or k
 [Command Hooks]: ../extensions/hooks.md#configuration
 [Compaction]: compaction.md
 [Customizing Keybindings]: ../tui/keybindings.md#customizing-keybindings
+[Logging]: cli.md#logging
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
 [models-section]: #modelsname

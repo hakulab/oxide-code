@@ -3,7 +3,7 @@
 Documentation for `oxide-code` (`ox`) is organized into user-facing sections plus contributor guides:
 
 - **`guides/`**: Task-oriented tutorials and workflows for getting started and using `ox`.
-- **`reference/`**: Exact specifications for CLI flags, configuration schemas, and extension protocols (added alongside the features that ship them).
+- **`reference/`**: Exact specifications for CLI flags, configuration schemas, and extension protocols.
 - **`architecture/`**: Internal design, crate layout, and dependency boundaries.
 
 ## Guides
@@ -57,16 +57,16 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ### Official Plugins
 
-| Document                                       | Topic                                                                                                |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules                                        |
-| [`ox-plugin-compaction`][ox-plugin-compaction] | `ox-plugin-compaction` summarization, file tracking, and prompt config                               |
-| [`ox-plugin-guard`][ox-plugin-guard]           | `ox-plugin-guard` declarative TOML prompt and agent lifecycle hooks                                  |
-| [`ox-plugin-mcp`][ox-plugin-mcp]               | `ox-plugin-mcp` stdio and Streamable HTTP MCP bridge configuration                                   |
-| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`)                             |
-| [`ox-plugin-stats`][ox-plugin-stats]           | `ox-plugin-stats` hook-based telemetry (`TurnEnd` / `PostToolUse` → `stats.db`) and `/stats` reports |
-| [`ox-plugin-statusline`][ox-plugin-statusline] | `ox-plugin-statusline` shared daemon, styles, segments, and CLI / RPC                                |
-| [`ox-plugin-tools`][ox-plugin-tools]           | `ox-plugin-tools` core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools                     |
+| Document                                       | Topic                                                                              |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------- |
+| [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules                      |
+| [`ox-plugin-compaction`][ox-plugin-compaction] | Summarization, file tracking, and prompt config                                    |
+| [`ox-plugin-guard`][ox-plugin-guard]           | Declarative TOML prompt and agent lifecycle hooks                                  |
+| [`ox-plugin-mcp`][ox-plugin-mcp]               | Stdio and Streamable HTTP MCP bridge configuration                                 |
+| [`ox-plugin-memory`][ox-plugin-memory]         | External multi-harness persistent memory plugin (`hakulab/agent-memory`)           |
+| [`ox-plugin-stats`][ox-plugin-stats]           | Hook-based telemetry (`TurnEnd` / `PostToolUse` → `stats.db`) and `/stats` reports |
+| [`ox-plugin-statusline`][ox-plugin-statusline] | Shared daemon, styles, segments, and CLI / RPC                                     |
+| [`ox-plugin-tools`][ox-plugin-tools]           | Core `read`, `write`, `edit`, `glob`, `grep`, and `bash` tools                     |
 
 ## Architecture
 
@@ -77,10 +77,10 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ## Contributing
 
-| Document      | Topic                                                         |
-| ------------- | ------------------------------------------------------------- |
-| [Conventions] | Repository-specific architecture, RFC, and verification rules |
-| [Testing]     | Offline test suites and opt-in live provider tests            |
+| Document      | Topic                                                               |
+| ------------- | ------------------------------------------------------------------- |
+| [Conventions] | Repository-specific architecture, boundary, and documentation rules |
+| [Testing]     | Offline test suites and opt-in live provider tests                  |
 
 [ACP]: reference/extensions/acp.md
 [Building Plugins]: guides/building-plugins.md

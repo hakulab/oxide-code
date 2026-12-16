@@ -5,7 +5,9 @@ sidebar:
   order: 2
 ---
 
-`oxide-code` (`ox`) separates user-facing ergonomics from core runtime mechanics. Coding-agent harnesses accumulate complexity when each workflow feature introduces a dedicated subsystem with its own discovery rules, state store, and execution path. `ox` keeps `ox-core` small by projecting familiar configuration surfaces onto orthogonal primitives and pushing domain capabilities across an out-of-process plugin boundary.
+`oxide-code` (`ox`) separates user-facing ergonomics from core runtime mechanics. Dedicated subsystems with separate discovery rules, state stores, and execution paths compound complexity across a harness.
+
+`ox` keeps `ox-core` small by projecting familiar configuration surfaces onto orthogonal primitives and pushing domain capabilities across an out-of-process plugin boundary.
 
 ## Core Primitives
 
@@ -41,7 +43,7 @@ sidebar:
 
 ## Mapping Familiar Concepts
 
-Coding-agent harnesses often introduce separate subsystems for rules, skills, workflows, prompt templates, custom agents, packages, and extensions. In `oxide-code`, each concept across Claude Code, Codex, Cursor, DeepSeek Harness (DSH), OpenCode, Pi / OMP, and AGY maps to a specific primitive, trigger mechanism, or execution boundary.
+In `oxide-code`, familiar concepts from Claude Code, Codex, Cursor, DeepSeek Harness (DSH), OpenCode, Pi / OMP, and AGY map to a specific primitive, trigger mechanism, or execution boundary:
 
 | Concept                        | Elsewhere                                                                              | `oxide-code` Mapping                                                                                                                              |
 | ------------------------------ | -------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |

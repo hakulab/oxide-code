@@ -11,14 +11,14 @@ Every tool invocation in `oxide-code`, whether issued by the root agent, a spawn
 
 Execution and approval posture is unified into a single `SessionMode` (defaulting to `Auto`), switched only by direct human input (`Shift+Tab` to cycle `Auto → Plan → Manual → YOLO → Auto`, or `/mode [auto|plan|manual|yolo]`):
 
-| Mode     | Tool access                             | Approval behavior                                                                                    |
-| -------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `Auto`   | All registered tools                    | Delegates to `PermissionRequest` hooks and classifiers (prompting only when a hook returns `ask`)    |
-| `Plan`   | `read_only` tools plus `exit_plan_mode` | Injects planning guidance; leaving Plan mode requires interactive `Overlay::Confirm` approval        |
-| `Manual` | All registered tools                    | Prompts for confirmation before running non-`read_only` tools unless a hook explicitly allows/denies |
-| `YOLO`   | All registered tools                    | Bypasses all permission checks and displays a high-contrast warning badge and queued TUI notice      |
+| Mode     | Tool access                             | Approval behavior                                                                                       |
+| -------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Auto`   | All registered tools                    | Delegates to `PermissionRequest` hooks and classifiers (prompting only when a hook returns `ask`)       |
+| `Plan`   | `read_only` tools plus `exit_plan_mode` | Injects planning guidance and requires interactive `Overlay::Confirm` approval to leave Plan mode       |
+| `Manual` | All registered tools                    | Prompts for confirmation before running non-`read_only` tools unless a hook explicitly allows or denies |
+| `YOLO`   | All registered tools                    | Bypasses all permission checks and displays a high-contrast warning badge and queued TUI notice         |
 
-Mode transitions are enforced as human-only: no tool can directly set `SessionMode`. The model can only call `exit_plan_mode` while in `Plan` mode, which consults the interactive `PermissionHandler` directly (bypassing `PermissionRequest` hooks and failing closed when no interactive handler is attached) to confirm transitioning from `Plan` to `Auto`.
+Mode transitions are human-only: no tool can set `SessionMode` directly. In `Plan` mode, the model can only call `exit_plan_mode`, which bypasses `PermissionRequest` hooks and consults the interactive `PermissionHandler` directly (failing closed when none is attached) to confirm leaving `Plan` for `Auto`.
 
 ## Evaluation Precedence
 
@@ -29,18 +29,18 @@ flowchart TD
   Yolo -->|No| Hooks{PermissionRequest hooks}
   Hooks -->|Allow| Allow
   Hooks -->|Deny| Deny([Deny])
-  Hooks -->|None & Auto/Plan or read_only| Allow
+  Hooks -->|None & Auto / Plan or read_only| Allow
   Hooks -->|Ask, Manual non-read_only, or unspecified handler| Handler{Fallback PermissionHandler?}
-  Handler -->|None| FailClosed([Ask -> Fail Closed])
+  Handler -->|None| FailClosed([Ask → Fail Closed])
   Handler -->|Some| Prompt[Prompt user / handler]
   Prompt -->|Allow| Allow
   Prompt -->|Deny / Ask| Deny
 ```
 
-1. **`YOLO` bypass**: When `SessionMode::Yolo` is active, the permission gate immediately returns `Allow` without invoking `PermissionRequest` hooks or fallback handlers.
-2. **`PermissionRequest` hooks**: Command hooks and plugin-subscribed hooks run in order. An explicit `allow` permits execution immediately, an explicit `deny` blocks execution immediately, and `ask` delegates to the fallback handler. For plugin callbacks (`host/invoke_tool` and `host/ask_permission`), the calling plugin is excluded from the hook runner to prevent self-deadlock.
-3. **Unspecified pass-through**: When no hook rendered a decision and no handler opts into unspecified checks (`handles_unspecified() == false`, as in the interactive TUI), `Auto` and `Plan` allow the tool call without prompting. In `Manual` mode, non-`read_only` tools skip pass-through and fall through to the fallback handler. Explicit `host/ask_permission` requests also skip this step so they always consult any attached handler.
-4. **Fallback `PermissionHandler`**: If an interactive handler is attached, it prompts the user. If no handler is attached (for example, headless `ox run` when a hook returns `ask` or `Manual` mode requires approval), the gate returns `Ask` and callers fail closed.
+1. **`YOLO` bypass**: When `SessionMode::Yolo` is active, the gate immediately returns `Allow` without invoking `PermissionRequest` hooks or fallback handlers.
+2. **`PermissionRequest` hooks**: Command and plugin hooks run in order. `allow` permits execution immediately, `deny` blocks it immediately, and `ask` delegates to the fallback handler. For plugin callbacks (`host/invoke_tool`, `host/ask_permission`), the calling plugin is excluded to prevent self-deadlock.
+3. **Unspecified pass-through**: When no hook decides and no handler opts into unspecified checks (`handles_unspecified() == false`, as in the TUI), `Auto` and `Plan` allow the call without prompting. `Manual` mode non-`read_only` tools and explicit `host/ask_permission` calls skip pass-through to consult the fallback handler.
+4. **Fallback `PermissionHandler`**: An attached handler prompts the user. Without a handler, the gate returns `Ask` and callers fail closed.
 
 ## Post-`PreToolUse` Ordering
 

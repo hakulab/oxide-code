@@ -55,7 +55,9 @@ Each `ThemeStyle` slot carries optional `fg` and `bg` colors (`#RRGGBB` hex or A
 - **RPC daemon / stdio mode (`ox-plugin-statusline`)**: `ox-tui` sends `render` JSON-RPC 2.0 requests with a `StatusLineInput` payload and reads `{ "lines": ["..."] }` from the response.
 - **One-shot command mode (`[statusline].command`)**: `ox-tui` pipes `StatusLineInput` JSON to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
 
-`StatusLineInput` reuses the same `GlyphsInput` and `ThemeStyle` wire types alongside `cwd`, `model`, `context`, `status`, `width`, optional `expanded`, and forwarded `[statusline]` `config`. Width-only terminal resizes are debounced by `60ms`, and every returned line is parsed with an ANSI SGR parser supporting 16-color, 256-color, 24-bit RGB, and text modifiers. See [Statusline] for the complete `StatusLineInput` schema and `[statusline]` configuration.
+`StatusLineInput` reuses `GlyphsInput` and `ThemeStyle` alongside session, model, context, width, and `[statusline]` configuration (see [Statusline] for the full schema).
+
+Width-only terminal resizes are debounced by `60ms`. Returned lines support ANSI SGR 16-color, 256-color, 24-bit RGB, and text modifiers.
 
 ## Fullscreen Plugin View Shell
 
@@ -140,7 +142,9 @@ Selecting a filter or pressing `r` re-invokes `command/invoke` with the selected
 
 ### Debounced Resize Refresh
 
-Terminal resizes are debounced by `60ms` (`PLUGIN_VIEW_RESIZE_DEBOUNCE`). When the viewport size changes, `ox-tui` re-invokes `command/invoke` with the updated `context.render` dimensions while preserving `active_tab` and clamping `scroll_offset` to the new line count. Each refresh reserves a monotonic generation counter so stale responses from overlapping resizes or closed views are dropped cleanly.
+Terminal resizes are debounced by `60ms` (`PLUGIN_VIEW_RESIZE_DEBOUNCE`). On resize, `ox-tui` re-invokes `command/invoke` with updated `context.render` dimensions, preserving `active_tab` and clamping `scroll_offset` to the new line count.
+
+Each refresh uses a monotonic generation counter so stale responses from overlapping resizes or closed views are dropped.
 
 ### View Safety Caps
 
@@ -190,7 +194,10 @@ A plugin's [`tool/call`][tool-call] response may include an optional `display` o
 | `fields`   | `fields` (array of `{ key, value }` strings), optional `title`                             |
 | `text`     | `content`, optional `title`, `is_error`, `truncated`, `omitted_lines`                      |
 
-`ToolDisplay::clamp()` sanitizes single-line fields (`summary`, `preview`, titles, langs, paths, and `fields` entries) to at most `120` characters (`MAX_SUMMARY_CHARS`) and clamps every block's `content` to at most `200` lines (`MAX_DISPLAY_LINES`) and `16 KiB` (`16384` UTF-8 bytes, `MAX_DISPLAY_BYTES`), setting `truncated: true` when shortened and accumulating any dropped line count into `omitted_lines`.
+`ToolDisplay::clamp()` enforces these limits before rendering:
+
+- **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters (`MAX_SUMMARY_CHARS`).
+- **Block `content`**: Capped at `200` lines (`MAX_DISPLAY_LINES`) and `16 KiB` (`16384` UTF-8 bytes, `MAX_DISPLAY_BYTES`). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
 
 [command-invoke]: plugin-methods.md#commandinvoke
 [Plugin Methods]: plugin-methods.md

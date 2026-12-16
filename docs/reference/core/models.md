@@ -73,7 +73,9 @@ cache_write = 3.75
 | `cache_read`  | `float` | `0.0`    | USD per million cache-read input tokens  |
 | `cache_write` | `float` | `0.0`    | USD per million cache-write input tokens |
 
-Every rate must be a finite non-negative number, and unknown keys are rejected. When pricing is configured for the active model, `ox` estimates per-turn `cost_micros` (1 USD = 1,000,000 micros) in `usage_events` for `/stats` and accumulates `cost_usd` in `StatusLineInput`. `reasoning_tokens` is excluded from the sum because providers already count reasoning tokens inside `output_tokens`.
+- Every rate must be a finite non-negative number, and unknown keys are rejected.
+- When pricing is configured for the active model, `ox` estimates per-turn `cost_micros` (1 USD = 1,000,000 micros) in `usage_events` for `/stats` and accumulates `cost_usd` in `StatusLineInput`.
+- `reasoning_tokens` is excluded from the sum because providers already count reasoning tokens inside `output_tokens`.
 
 ## Reasoning Effort Clamping
 
@@ -96,7 +98,7 @@ standard = "gemini-4-neon"
 mini = "gemini-4-hydrogen"
 ```
 
-`Config::resolve_profile(name)` returns the model alias or ID configured for `name`, falling back to `default_model` when that profile is not defined. See [Configuration][profiles-config] for the canonical `AgentProfile` field table and standalone `profiles/` file schema.
+`Config::profile(name)` looks up a named `AgentProfile` by key, and CLI `--profile <name>` and `invoke_subagent` fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical `AgentProfile` field table and standalone `profiles/` file schema.
 
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
 [profiles-config]: configuration.md#profiles

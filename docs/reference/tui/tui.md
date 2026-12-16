@@ -12,7 +12,7 @@ sidebar:
 Effective TUI settings resolve from lowest to highest precedence:
 
 1. Built-in [`tui/default.toml`][preset-default]
-2. Active theme `[tui]` defaults (see [Themes][themes-bundled-tui])
+2. Active theme `[tui]` defaults (see [Themes])
 3. Selected `[tui] preset` (built-in preset, bare `tui/<name>.toml` stem, or custom TOML file path)
 4. Explicit user `[tui]` overrides in `config.toml` and `config.d/*.toml`
 
@@ -44,10 +44,10 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 ### `[tui.layout]`
 
-| Field       | Type       | Default                                 | Description                                                                                                     |
-| ----------- | ---------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                    |
-| `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`>= 100` columns), leaving focus in input |
+| Field       | Type       | Default                                 | Description                                                                                                    |
+| ----------- | ---------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                   |
+| `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`≥ 100` columns), leaving focus in input |
 
 ```toml
 [tui.layout]
@@ -143,7 +143,9 @@ All glyph fields default to the Unicode values in [`default.toml`][preset-defaul
 
 ### `[tui.hints]`
 
-Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`). Press `Esc` while idle with no overlay or completion popup active to dismiss the current tip permanently. Display counts and dismissals are persisted in `$XDG_STATE_HOME/ox/tui-hints.json` (falling back to `$HOME/.local/state/ox/tui-hints.json`).
+Controls contextual, rate-limited tips shown in the `hints` slot (or a transient row above the input box when `hints` is omitted from `layout.slots`).
+
+Press `Esc` while idle with no overlay or popup open to dismiss the current tip permanently. Display counts and dismissals persist in `$XDG_STATE_HOME/ox/tui-hints.json` (fallback: `$HOME/.local/state/ox/tui-hints.json`).
 
 | Field                | Type      | Default | Description                                                |
 | -------------------- | --------- | ------- | ---------------------------------------------------------- |
@@ -178,13 +180,17 @@ To select and copy text natively with your terminal emulator while mouse capture
 
 A right-aligned notice bar renders above the input box whenever notices are active and collapses to zero height when empty. When the left-aligned activity indicator is also active, both share a single row whenever terminal width permits and stack with the notice bar above the activity indicator on narrow terminals.
 
-Urgent notices (such as double-press quit confirmation) and in-flight spinner notices (background plugin startup, reload, and automatic restarts) take display priority while active. All other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially in a toast queue for a few seconds each—counting down the `(+N)` overflow badge—and disappear automatically once finished. Clicking a plugin or MCP notice opens the `/plugin` status overlay; clicking any other notice dismisses it immediately and advances to the next queued toast.
+- **Priority notices**: Urgent prompts (double-press quit confirmation) and in-flight spinner notices (plugin startup, reload, and automatic restarts) take display priority while active.
+- **Toast queue**: Other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially for a few seconds each, counting down the `(+N)` overflow badge before clearing.
+- **Click actions**: Clicking a plugin or MCP notice opens the `/plugin` status overlay. Clicking any other notice dismisses it and advances to the next queued toast.
 
-Interactive TUI sessions enter immediately while configured plugins load concurrently in the background with a spinning `Loading plugins...` notice. Prompts submitted before startup finishes queue automatically and dispatch once plugins are ready, and pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft into an empty composer.
+Interactive TUI sessions open immediately while configured plugins load in the background with a `Loading plugins...` spinner notice. Prompts submitted before startup finishes queue and dispatch once ready. Pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft to an empty composer.
 
 ## Inline Overlays
 
-Interactive confirmations, pickers, the command palette, and the `/plugin` status overlay render inline between the transcript and the composer so the active conversation remains visible. Running bare `/plugin` (or clicking a plugin notice pill) opens a live scrollable panel listing every active, restarting, and unavailable plugin, indented child services, and `statusline` health, with `r` triggering a non-blocking reload in place.
+Interactive confirmations, pickers, the command palette, and the `/plugin` status overlay render inline between the transcript and composer so the conversation stays visible.
+
+Running bare `/plugin` (or clicking a plugin notice pill) opens a live scrollable panel showing active, restarting, and unavailable plugins, indented child services, and `statusline` health. Press `r` to reload in place without blocking.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 
@@ -203,6 +209,5 @@ Interactive confirmations, pickers, the command palette, and the `/plugin` statu
 [preset-nerd]: ../../../crates/ox-tui/tui/nerd.toml
 [Statusline]: statusline.md
 [Themes]: themes.md
-[themes-bundled-tui]: themes.md#bundled-tui-defaults
 [tui-dir]: ../../../crates/ox-tui/tui/
 [tui-input-mouse]: #tuiinputmouse

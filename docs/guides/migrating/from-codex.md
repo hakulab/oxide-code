@@ -46,7 +46,7 @@ Each Codex CLI surface projects onto `ox`'s orthogonal core primitives or out-of
 | ---------------------------------- | ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `~/.codex/config.toml`             | `$XDG_CONFIG_HOME/ox/config.toml` + `config.d/*.toml` ([Configuration], [Models])           | Read-only TOML, with trust approvals stored in `$XDG_STATE_HOME/ox/trusted.toml`                    |
 | `AGENTS.md` / `AGENTS.override.md` | Layered `AGENTS.md` + `.ox/prompts/*.md` ([System Prompt Sections])                         | Package, user, and trusted workspace layers merge deterministically                                 |
-| Skills (`SKILL.md`)                | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation: always`, `on-demand`, `on-files`, and `on-tools`                              |
+| Skills (`SKILL.md`)                | `.agents/skills/<name>/SKILL.md` or `.ox/skills/<name>/SKILL.md` ([Skills])                 | Supports `activation`: `always` / `on-demand` plus `on-files` and `on-tools` matchers               |
 | Custom prompts                     | `SKILL.md` with `user-invocable: true` ([Skills])                                           | Invoked via `/<name>` in the TUI                                                                    |
 | `[profiles.<name>]`                | `[profiles.<name>]` or `profiles/<name>.md` ([Subagents])                                   | Shared by `ox --profile` and `invoke_subagent`                                                      |
 | Hooks                              | `[[hooks]]` ([Command Hooks]) + [`ox-plugin-guard`][Guard Plugin]                           | Deterministic `globset` matchers, `timeout_ms`, and `on_error = "block"`                            |
@@ -63,15 +63,8 @@ Run `/migrate-from-codex` (`.agents/skills/migrate-from-codex/SKILL.md`) inside 
 Codex plugins are declarative bundles without a general out-of-process RPC protocol or a custom TUI view API. `ox` exposes every extension surface over [`ox-protocol`][Plugin Protocol] (stdio newline-delimited JSON-RPC 2.0):
 
 - **Full RPC capabilities**: One standalone executable can register tools, dynamic slash commands, lifecycle hooks, prompt sections, attachment converters, compaction handlers, and fullscreen ANSI SGR views.
-
-- **Re-entrant host callbacks**: Plugins invoke `host/complete`, `host/invoke_tool`, `host/ask_permission`, and `host/log` directly.
-
-  - Avoids spawning cold nested CLI subprocesses for LLM evaluation or tool reuse.
-
-- **Predictable lifecycle**: The host manages configuration injection, timeouts, and teardown consistently (see [Building Plugins]).
-
-  - Forwards opaque `[[plugins]].config` and `env` maps in `initialize`.
-  - Enforces host-side `timeout_ms` and sends `$/cancelRequest` and `shutdown` cleanly.
+- **Re-entrant host callbacks**: Plugins invoke `host/complete`, `host/invoke_tool`, `host/ask_permission`, and `host/log` directly without spawning cold nested CLI subprocesses for LLM evaluation or tool reuse.
+- **Predictable lifecycle**: The host forwards opaque `[[plugins]].config` and `env` maps in `initialize`, enforces host-side `timeout_ms`, and sends `$/cancelRequest` and `shutdown` cleanly (see [Building Plugins]).
 
 [^auto-mode]: Planned auto-mode small-model permission classifier, tracked in [#999][Issue 999].
 

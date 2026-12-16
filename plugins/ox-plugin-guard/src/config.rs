@@ -29,18 +29,18 @@ pub struct GuardRule {
     pub name: Option<String>,
     /// Lifecycle event that triggers this rule.
     pub event: HookEvent,
-    /// Evaluation strategy (`prompt` or `agent`, defaults to `prompt`).
+    /// Evaluation strategy. Defaults to [`GuardKind::Prompt`].
     #[serde(default)]
     pub kind: GuardKind,
     /// Optional tool name filters (exact names or `globset` globs). Empty or `"*"` matches all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub matchers: Vec<String>,
-    /// Failure handling policy (`allow` or `block`, defaults to `allow`).
+    /// Failure handling policy. Defaults to [`HookErrorPolicy::Allow`].
     #[serde(default)]
     pub on_error: HookErrorPolicy,
     /// Prompt template rendered with `{{field}}` placeholders from `HookInput`.
     pub prompt: String,
-    /// Optional system prompt override (supports `{{field}}` placeholders).
+    /// Optional system prompt override supporting `{{field}}` placeholders.
     pub system: Option<String>,
     /// Optional named model profile resolved from host `[profiles]`.
     pub profile: Option<String>,
@@ -48,13 +48,13 @@ pub struct GuardRule {
     pub model: Option<String>,
     /// Optional reasoning effort override.
     pub reasoning_effort: Option<ReasoningEffort>,
-    /// Optional maximum output token limit (honored by `prompt` rules).
+    /// Optional maximum output token limit for [`GuardKind::Prompt`] rules.
     pub max_tokens: Option<u32>,
-    /// Optional tool allowlist (honored by `agent` rules).
+    /// Optional tool allowlist for [`GuardKind::Agent`] rules.
     pub allowed_tools: Option<Vec<String>>,
-    /// Optional turn cap (honored by `agent` rules, defaults to [`DEFAULT_AGENT_MAX_TURNS`]).
+    /// Optional turn cap for [`GuardKind::Agent`] rules. Defaults to [`DEFAULT_AGENT_MAX_TURNS`].
     pub max_turns: Option<usize>,
-    /// Optional per-rule timeout in milliseconds (`None` or `0` leaves execution unbounded).
+    /// Optional per-rule timeout in milliseconds. `None` or `0` leaves execution unbounded.
     pub timeout_ms: Option<u64>,
 }
 

@@ -84,15 +84,8 @@ Claude Code splits extensibility across shell hooks (where [one invalid matcher 
 
 In `ox`, third-party extensions run as standalone executables over [`ox-protocol`][Plugin Protocol] (stdio newline-delimited JSON-RPC 2.0):
 
-- **Process isolation and language freedom**: Ship extensions in any language without coupling to host internals.
-
-  - Host logs capture plugin stderr in `$XDG_STATE_HOME/ox/logs/ox.log` so diagnostics never corrupt the terminal.
-  - A crashing plugin terminates only its own child process.
-
-- **Unified capability manifest**: One executable can register multiple extension surfaces (see [Building Plugins]).
-
-  - Expose tools, slash commands, `hook/invoke` handlers, prompt sections, and ANSI SGR fullscreen views through one JSON-RPC protocol.
-
+- **Process isolation and language freedom**: Ship extensions in any language without coupling to host internals. Host logs capture plugin stderr in `$XDG_STATE_HOME/ox/logs/ox.log` so diagnostics never corrupt the terminal, and a crashing plugin terminates only its own child process.
+- **Unified capability manifest**: Expose tools, slash commands, `hook/invoke` handlers, prompt sections, and ANSI SGR fullscreen views from a single executable over one JSON-RPC protocol (see [Building Plugins]).
 - **Declarative distribution**: Bundle plugins, skills, profiles, hooks, and `AGENTS.md` into a directory and include it in `package_roots` without a centralized marketplace manifest (see [Configuration]). An official Claude Code compatibility bridge plugin[^claude-bridge] is also planned for teams migrating existing hooks and plugins incrementally.
 
 [^auto-mode]: Planned auto-mode small-model permission classifier, tracked in [#999][Issue 999].

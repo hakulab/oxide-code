@@ -57,7 +57,7 @@ Prompt override directories apply from lowest to highest precedence, deduplicate
 
 1. `<package_root>/prompts/` for each configured package root in list order (see [Package Roots]).
 2. `<config_root>/prompts/` in the user configuration directory.
-3. `<workdir>/.ox/prompts/` in the active workspace (requires workspace trust via `--trust` or `trusted.toml`, see [Project Trust]).
+3. `<workdir>/.ox/prompts/` in the active workspace (requires workspace trust, see [Project Trust]).
 
 Directory loading follows these rules:
 

@@ -61,7 +61,7 @@ pub(crate) struct StartedTask {
 /// Outcome of attempting to cancel a background task by ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum CancelTaskOutcome {
-    /// Active task was signalled and terminated.
+    /// Active task was signaled and terminated.
     Cancelled,
     /// Task existed but had already reached a terminal state.
     AlreadyFinished(String),
@@ -724,7 +724,7 @@ fn classify_termination(termination: Termination) -> (TaskFinalState, Option<i32
 }
 
 // -----------------------------------------------------------------------------
-// Deferred tools: `bash_output` and `bash_stop`
+// Deferred bash task tools
 // -----------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]

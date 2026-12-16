@@ -52,7 +52,7 @@ Response:
 
 ## `host/ask_permission`
 
-Prompts the unified host permission gate (`PermissionRequest` hooks and any attached interactive handler) before executing a sensitive operation (see [Permissions]).
+Prompts the unified host permission gate (`PermissionRequest` hooks and any attached interactive handler) before executing a sensitive operation. See [Permissions].
 
 Request:
 
@@ -194,7 +194,7 @@ Response:
 Delivers a message through the active agent mailbox:
 
 - **Direct delivery**: Sends to a registered in-process peer or another live `ox` session (`session:<id>`).
-- **Broadcast (`"*"`)**: Sends to every registered in-process peer other than the sender (broadcasts never cross process boundaries).
+- **Broadcast (`"*"`)**: Sends to every registered in-process peer other than the sender, without crossing process boundaries.
 - **Errors**: Returns `-32602` (`invalid params`) when `to`, `body`, or an explicit `from` is blank, when no agent mailbox is attached, or when `to` names an unknown peer. Returns `-32603` (`internal error`) when a cross-process session peer is unreachable.
 
 Request:

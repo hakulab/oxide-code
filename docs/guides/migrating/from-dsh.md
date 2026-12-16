@@ -27,7 +27,7 @@ Every `ox` plugin runs out-of-process over stdio NDJSON-RPC 2.0, and configurati
 
 ### Private Local IPC, Workspace Permissions & Lean Tokens
 
-`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), `ox-plugin-mcp --listen` is opt-in, and progressive skills plus deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
+`ox-core` plugins use private stdio pipes, `ox-tui` talks to `ox-plugin-statusline` over a user-only Unix socket (`0o700` dir, `0o600` socket), and `ox-plugin-mcp --listen` is opt-in. Progressive skills and deferred MCP keep token overhead low (OS sandboxing planned[^sandbox] per [Architectural Principles]). This avoids:
 
 - [Local control-plane auth bypass (CVE-2026-82533 / GHSA-8m2g-8cgm-3vcp)][ghsa-8m2g-8cgm-3vcp]
 - [Plaintext signing files in read-permissive workspaces][dsh-8678]
@@ -50,7 +50,9 @@ Each DeepSeek Harness surface projects onto `ox`'s orthogonal primitives or out-
 
 ## Migrate with an Agent Skill
 
-Run `/migrate-from-dsh` (`.agents/skills/migrate-from-dsh/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local DSH configuration, provider relays, workspace instructions, skills, hooks, MCP definitions, and session storage (in-process Cordis plugins and desktop-only settings are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
+Run `/migrate-from-dsh` (`.agents/skills/migrate-from-dsh/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local DSH config, provider relays, workspace instructions, skills, hooks, MCP definitions, and sessions. In-process Cordis plugins and desktop-only settings are reported with tracking issues.
+
+See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 
@@ -62,7 +64,7 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 
 - **Self-hosted official plugins**: Official plugins exercise the exact same external contracts as third-party code.
 
-  - `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, and `ox-plugin-stats` implement the same `ox-protocol` v1 wire protocol as third-party plugins.
+  - Core [official plugins][Official Plugins] implement the same `ox-protocol` v1 wire protocol as third-party plugins.
   - `ox-plugin-statusline` speaks the `ox-tui` `[statusline]` JSON-RPC / stdin contract without an `initialize` handshake.
 
 - **Explicit diagnostics and lifecycle**: Host logs capture plugin stderr, host-side `timeout_ms` bounds hung calls, and `$/cancelRequest` plus `shutdown` provide clean teardown (see [Building Plugins]).
@@ -104,6 +106,7 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
+[Official Plugins]: ../../reference/plugins/index.md
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md

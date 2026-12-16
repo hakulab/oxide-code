@@ -35,7 +35,10 @@ This guide covers switching from [OpenCode] and [Oh-My-OpenAgent] (OMO) to `oxid
 
 ### Explicit Trust & Bounded Subagent Guardrails
 
-Project-local instructions, skills, profiles, guards, and MCP configs require explicit trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]). Cap delegation with `read_only`, `tools` allowlists, `max_turns`, and `max_depth` (model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS sandboxing[^sandbox] planned per [Architectural Principles]).
+- **Explicit trust**: Project-local instructions, skills, profiles, guards, and MCP configs require trust in `$XDG_STATE_HOME/ox/trusted.toml` or `--trust` (see [Project Trust]).
+- **Bounded delegation**: Cap subagents with `read_only`, `tools` allowlists, `max_turns`, and `max_depth`.
+
+Model catalog sync[^model-catalog], remote MCP OAuth 2.1[^mcp-oauth], and OS sandboxing[^sandbox] are planned per [Architectural Principles].
 
 ## File and Concept Mapping
 
@@ -55,7 +58,9 @@ Each OpenCode and OMO concept projects onto `ox`'s orthogonal primitives or out-
 
 ## Migrate with an Agent Skill
 
-Run `/migrate-from-opencode` (`.agents/skills/migrate-from-opencode/SKILL.md`) inside a clone of `oxide-code` to scan and incrementally migrate your local `opencode.json`, `AGENTS.md`, skills, custom commands, agent / plan profiles, MCP definitions, and session storage (custom Bun / Effect-TS plugins and OMO orchestration hooks are reported with tracking issues). See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
+Run `/migrate-from-opencode` (`.agents/skills/migrate-from-opencode/SKILL.md`) in an `oxide-code` clone to scan and incrementally migrate `opencode.json`, `AGENTS.md`, skills, custom commands, agent / plan profiles, MCP definitions, and sessions. Custom Bun / Effect-TS plugins and OMO orchestration hooks are reported with tracking issues.
+
+See [Migrate with an Agent Skill][migrate-skill] for setup and workflow details.
 
 ## For Plugin and Extension Authors
 

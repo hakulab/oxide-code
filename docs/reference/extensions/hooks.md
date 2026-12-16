@@ -96,7 +96,7 @@ Each hook process receives a single JSON object on stdin with `cwd` set to the a
   "session_id": "session-1",
   // Event-specific (omitted when absent)
   "tool_name": "bash",
-  "tool_input": { "command": "ls -la" }
+  "tool_input": { "command": "ls -la" },
 }
 ```
 
@@ -132,8 +132,8 @@ Optional and event-specific fields are omitted when absent:
       "updatedInput": { "command": "echo safe" }, // PreToolUse only
       "additionalContext": "Repository policy requires clean diffs.",
       "permissionDecision": "allow", // PermissionRequest only: "allow", "deny", or "ask"
-      "permissionDecisionReason": "Approved by local policy." // PermissionRequest only
-    }
+      "permissionDecisionReason": "Approved by local policy.", // PermissionRequest only
+    },
   }
   ```
 
@@ -145,7 +145,7 @@ Optional and event-specific fields are omitted when absent:
 - **Exit `2` (block)**: Short-circuits the hook chain and blocks the operation on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, and `Stop`:
 
   - Trimmed stderr (falling back to stdout) is returned as the block reason.
-  - On `Stop`, when `stop_block_count < max_stop_blocks` (default `3`, configurable via top-level `max_stop_blocks` in `config.toml`) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
+  - On `Stop`, when `stop_block_count < max_stop_blocks` (see [Configuration]) and `turns < max_turns`, `ox` injects `"Stop blocked by hook: <reason>"` as a user message and continues the agent loop without firing `SessionEnd`.
 
 - **Any other exit code, spawn failure, or timeout**: Controlled by `on_error`. With `"allow"` (default), the hook fails open and execution continues. With `"block"` on `UserPromptSubmit`, `PreToolUse`, `PermissionRequest`, or `Stop`, the error is converted into a block so guard hooks fail closed.
 
@@ -159,6 +159,7 @@ When `matchers` is omitted, empty, or contains `"*"`, the hook matches every inv
 
 [^prompt-wait]: `PromptWait` fires only in the interactive TUI and executes asynchronously without blocking input or delaying exit, so it sits outside the core `ox-core` agent loop diagram below.
 
+[Configuration]: ../core/configuration.md#top-level-fields
 [Lifecycle Events]: #lifecycle-events
 [Logging]: ../core/cli.md#logging
 [ox-plugin-guard]: ../../../plugins/ox-plugin-guard/README.md
