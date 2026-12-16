@@ -1853,43 +1853,11 @@ async fn cancelled_restart_init_aborts_without_marking_unavailable() {
     let dir = tempdir().expect("tempdir");
     let count_file = dir.path().join("spawn-count");
     let second_started = dir.path().join("second-started");
-    let count_path = count_file.display();
-    let started_path = second_started.display();
-
-    let script = indoc::formatdoc! {r#"
-        count=0
-        if [ -f "{count_path}" ]; then
-            count=$(cat "{count_path}")
-        fi
-        count=$((count + 1))
-        printf '%s' "$count" > "{count_path}"
-
-        if [ "$count" -ge 2 ]; then
-            printf 'started' > "{started_path}"
-            sleep 30
-            exit 0
-        fi
-
-        while IFS= read -r line; do
-            case "$line" in
-                *'"method":"initialize"'*)
-                    printf '%s\n' '{{"jsonrpc":"2.0","id":1,"result":{{"name":"cancel-init","version":"0.1.0","protocol_version":1,"tools":[{{"name":"ping","description":"ping","input_schema":{{"type":"object"}}}}]}}}}'
-                    ;;
-                *'"method":"tool/call"'*)
-                    exit 1
-                    ;;
-            esac
-        done
-    "#};
-
-    let cfg = PluginConfig {
-        name: "cancel-init".into(),
-        command: vec!["sh".into(), "-c".into(), script],
-        enabled: None,
-        timeout_ms: Some(30_000),
-        env: BTreeMap::new(),
-        config: Value::Null,
-    };
+    let cfg = RestartPluginFixture::new("cancel-init", &count_file)
+        .crash_first_tool()
+        .hang_init_after_first(&second_started)
+        .with_ping_tool()
+        .build();
 
     let (lifecycle_tx, mut lifecycle_rx) = mpsc::unbounded_channel();
     let client = Arc::new(

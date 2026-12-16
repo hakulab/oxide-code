@@ -573,6 +573,7 @@ pub struct RestartPluginFixture {
     count_file: PathBuf,
     fail_spawns: Option<(u32, u32)>,
     crash_first_tool: bool,
+    hang_init_after_first: Option<PathBuf>,
     content_prefix: Option<String>,
     with_ping_tool: bool,
 }
@@ -585,6 +586,7 @@ impl RestartPluginFixture {
             count_file: count_file.into(),
             fail_spawns: None,
             crash_first_tool: false,
+            hang_init_after_first: None,
             content_prefix: None,
             with_ping_tool: false,
         }
@@ -601,6 +603,13 @@ impl RestartPluginFixture {
     #[must_use]
     pub fn crash_first_tool(mut self) -> Self {
         self.crash_first_tool = true;
+        self
+    }
+
+    /// Writes `marker_file` and hangs before replying to `initialize` on spawns after the first.
+    #[must_use]
+    pub fn hang_init_after_first(mut self, marker_file: impl Into<PathBuf>) -> Self {
+        self.hang_init_after_first = Some(marker_file.into());
         self
     }
 
@@ -634,6 +643,10 @@ impl RestartPluginFixture {
         }
         if self.crash_first_tool {
             command.push("--crash-first-tool".to_owned());
+        }
+        if let Some(marker) = self.hang_init_after_first {
+            command.push("--hang-init-after-first".to_owned());
+            command.push(marker.to_string_lossy().into_owned());
         }
         if let Some(prefix) = self.content_prefix {
             command.push("--content-prefix".to_owned());

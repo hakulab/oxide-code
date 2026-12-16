@@ -931,6 +931,23 @@ impl PluginClient {
         Ok(new_transport)
     }
 
+    async fn spawn_and_init_cancellable(
+        &self,
+        source: &SpawnSource,
+        cancel: Option<&CancellationToken>,
+    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
+        let attempt_cancel = self.shutdown.child_token();
+        let _forward_guard = cancel.map(|caller| {
+            let caller = caller.clone();
+            let target = attempt_cancel.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                caller.cancelled().await;
+                target.cancel();
+            }))
+        });
+        self.spawn_and_init(source, Some(&attempt_cancel)).await
+    }
+
     async fn finish_restart_success(
         &self,
         new_transport: PluginTransport,
@@ -953,27 +970,6 @@ impl PluginClient {
         Ok(installed)
     }
 
-    async fn spawn_and_init_cancellable(
-        &self,
-        source: &SpawnSource,
-        cancel: Option<&CancellationToken>,
-    ) -> Result<(PluginTransport, PluginManifest), PluginError> {
-        let attempt_cancel = self.shutdown.child_token();
-        let forward_cancel = cancel.map(|caller| {
-            let caller = caller.clone();
-            let target = attempt_cancel.clone();
-            tokio::spawn(async move {
-                caller.cancelled().await;
-                target.cancel();
-            })
-        });
-        let result = self.spawn_and_init(source, Some(&attempt_cancel)).await;
-        if let Some(handle) = forward_cancel {
-            handle.abort();
-        }
-        result
-    }
-
     async fn spawn_and_init(
         &self,
         source: &SpawnSource,
@@ -989,6 +985,14 @@ impl PluginClient {
             Err(PluginError::Cancelled) if self.shutdown.is_cancelled() => Err(PluginError::Closed),
             Err(err) => Err(err),
         }
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
     }
 }
 

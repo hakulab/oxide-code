@@ -8,7 +8,10 @@ use tempfile::tempdir;
 use tokio::sync::Notify;
 
 use super::super::compaction::AutoCompactionGuard;
-use super::super::{AgentConfig, AgentEvent, CancellationToken, RunOptions};
+use super::super::{
+    AgentConfig, AgentEvent, CancellationToken, RunOptions, SteeringMode, SteeringSender,
+    steering_channel,
+};
 use super::{compactor_plugin, high_usage_write_turn, sh_hook, stub_file_tools_registry};
 use crate::client::{ResponseEvent, StopReason, Usage, Wire};
 use crate::compaction::{
@@ -904,63 +907,8 @@ async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_
     );
 }
 
-fn scripted_write_usage_turn(
-    call_id: &str,
-    path: &str,
-    content: &str,
-    input_tokens: u64,
-) -> crate::test_support::ScriptedTurn {
-    events_turn([
-        ResponseEvent::ToolCall {
-            id: call_id.into(),
-            name: "write".into(),
-            arguments: json!({ "path": path, "content": content }),
-            thought_signature: None,
-        },
-        ResponseEvent::Usage(Usage {
-            input_tokens,
-            output_tokens: 100,
-            reasoning_tokens: 0,
-            cache_read_tokens: 0,
-            cache_write_tokens: 0,
-        }),
-        ResponseEvent::Done(StopReason::ToolUse),
-    ])
-}
-
-async fn multi_epoch_compactor_plugin(
-    steer_tx: crate::agent::SteeringSender,
-) -> Arc<PluginManager> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use crate::agent::SteeringMode;
-
-    let calls = Arc::new(AtomicUsize::new(0));
-    let plugin = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("multi-compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
-            if n == 1 {
-                steer_tx
-                    .send("Second steering turn", SteeringMode::Queue)
-                    .expect("queue second steering turn");
-            }
-            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
-        })
-        .connect()
-        .await
-        .expect("connect compactor"),
-    );
-    Arc::new(PluginManager::from_clients(vec![plugin]))
-}
-
 #[tokio::test]
 async fn mid_run_auto_compaction_flushes_turns_and_steering_across_multiple_epochs() {
-    use crate::agent::{SteeringMode, steering_channel};
-
     let dir = tempdir().expect("create tempdir");
     let store = SessionSeed::new("session-mid-run")
         .title("MidRunCompact")
@@ -1066,6 +1014,53 @@ fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     cfg.compaction.reserve_tokens = 1_000;
     cfg.compaction.keep_recent_tokens = 0;
     cfg
+}
+
+fn scripted_write_usage_turn(
+    call_id: &str,
+    path: &str,
+    content: &str,
+    input_tokens: u64,
+) -> ScriptedTurn {
+    events_turn([
+        ResponseEvent::ToolCall {
+            id: call_id.into(),
+            name: "write".into(),
+            arguments: json!({ "path": path, "content": content }),
+            thought_signature: None,
+        },
+        ResponseEvent::Usage(Usage {
+            input_tokens,
+            output_tokens: 100,
+            reasoning_tokens: 0,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+        }),
+        ResponseEvent::Done(StopReason::ToolUse),
+    ])
+}
+
+async fn multi_epoch_compactor_plugin(steer_tx: SteeringSender) -> Arc<PluginManager> {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let plugin = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("multi-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            let n = calls.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                steer_tx
+                    .send("Second steering turn", SteeringMode::Queue)
+                    .expect("queue second steering turn");
+            }
+            ScriptedReply::Result(json!({ "summary": format!("## Epoch {n} summary") }))
+        })
+        .connect()
+        .await
+        .expect("connect compactor"),
+    );
+    Arc::new(PluginManager::from_clients(vec![plugin]))
 }
 
 fn compacted_session_fixture() -> SessionStore {

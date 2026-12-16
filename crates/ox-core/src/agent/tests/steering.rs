@@ -6,16 +6,19 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 use super::super::{
-    AgentEvent, AgentStopReason, CancellationToken, RunOptions, SteeringMessage, SteeringMode,
-    steering_channel,
+    AgentConfig, AgentEvent, AgentStopReason, CancellationToken, RunOptions, SteeringMessage,
+    SteeringMode, SteeringSender, steering_channel,
 };
-use super::{GatedStreamWire, stub_file_tools_registry};
+use super::{GatedStreamWire, sh_hook, stub_file_tools_registry};
 use crate::attachments::attachment_from_bytes;
-use crate::client::{ResponseEvent, StopReason, Wire};
+use crate::client::{ResponseEvent, StopReason, Usage, Wire};
+use crate::hooks::{HookEvent, HookRunner};
 use crate::message::{AttachmentSource, ContentBlock, Message};
+use crate::plugin::{PluginManager, PluginManifest};
 use crate::session::SessionStore;
 use crate::test_support::{
-    AgentTestBuilder, ScriptedWire, SessionSeed, events_turn, text_turn, tool_call_turn,
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, SessionSeed, TEST_MODEL,
+    events_turn, test_manifest, text_turn, tool_call_turn,
 };
 use crate::tools::{ToolContext, ToolRegistry};
 
@@ -830,48 +833,16 @@ async fn queued_steering_does_not_interrupt_in_flight_tool_call() {
     ));
 }
 
-async fn interrupting_compactor_plugin(
-    tx: super::super::SteeringSender,
-) -> Arc<crate::plugin::PluginManager> {
-    use crate::plugin::{PluginManager, PluginManifest};
-    use crate::test_support::{ScriptedPlugin, ScriptedReply, test_manifest};
-
-    let compactor = Arc::new(
-        ScriptedPlugin::new(PluginManifest {
-            compaction: true,
-            ..test_manifest("slow-compactor")
-        })
-        .on_request("compaction/compact", move |_| {
-            tx.send("Interrupt during compaction", SteeringMode::Interrupt)
-                .expect("send interrupt during compaction");
-            ScriptedReply::Hang
-        })
-        .connect()
-        .await
-        .expect("connect slow compactor"),
-    );
-    Arc::new(PluginManager::from_clients(vec![compactor]))
-}
-
 #[tokio::test]
 async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_or_turn_end() {
-    use crate::agent::AgentConfig;
-    use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
-    use crate::test_support::TEST_MODEL;
-
     let dir = tempdir().expect("create tempdir");
     let turn_end_log = dir.path().join("turn-end.log");
-    let hooks = HookRunner::new(vec![HookConfig {
-        event: HookEvent::TurnEnd,
-        matchers: Vec::new(),
-        command: vec![
-            "sh".into(),
-            "-c".into(),
-            format!("printf 'turn\\n' >> '{}'", turn_end_log.display()),
-        ],
-        timeout_ms: Some(5_000),
-        on_error: HookErrorPolicy::Allow,
-    }]);
+    let turn_end_log_path = turn_end_log.display();
+    let hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::TurnEnd,
+        None,
+        format!("printf 'turn\\n' >> '{turn_end_log_path}'"),
+    )]);
 
     let (tx, rx) = steering_channel();
     let plugins = interrupting_compactor_plugin(tx.clone()).await;
@@ -884,7 +855,7 @@ async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_
                 arguments: json!({ "path": "a.txt", "content": "hi" }),
                 thought_signature: None,
             },
-            ResponseEvent::Usage(crate::client::Usage {
+            ResponseEvent::Usage(Usage {
                 input_tokens: 9_000,
                 output_tokens: 100,
                 reasoning_tokens: 0,
@@ -938,6 +909,21 @@ async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_
         })
     ));
 
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, AgentEvent::Compacting { .. }))
+            .count(),
+        1,
+        "interrupted auto-compaction must not retry or re-enter compaction"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::CompactionFailed { .. })),
+        "interrupted auto-compaction must not emit CompactionFailed"
+    );
+
     let requests = wire.recorded_requests();
     assert_eq!(requests.len(), 2);
     assert_eq!(
@@ -951,6 +937,84 @@ async fn steering_interrupt_during_auto_compaction_injects_without_burning_turn_
             .count(),
         2,
     );
+}
+
+#[tokio::test]
+async fn non_compacted_run_with_persisted_steering_does_not_duplicate_on_append_turn_messages() {
+    let dir = tempdir().expect("create tempdir");
+    let store = SessionSeed::new("session-steer-no-compact")
+        .title("SteerNoCompact")
+        .messages([Message::user("Write note.txt")])
+        .into_shared_store();
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "call_1",
+            "write",
+            json!({ "path": "note.txt", "content": "hi" }),
+        ),
+        text_turn("Steered final answer."),
+    ]));
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .build()
+        .with_session(Arc::clone(&store), "session-steer-no-compact");
+
+    let (tx, rx) = steering_channel();
+    tx.send("Follow-up steering.", SteeringMode::Queue)
+        .expect("queue steering");
+
+    let initial_messages = store
+        .lock()
+        .expect("lock store")
+        .load_active_messages("session-steer-no-compact")
+        .expect("load initial messages");
+    let prior_count = initial_messages.len();
+
+    let events: Vec<AgentEvent> = agent
+        .run(initial_messages, RunOptions::default().with_steering(rx))
+        .collect()
+        .await;
+
+    let final_messages = match events.last() {
+        Some(AgentEvent::Done { messages, .. }) => messages.clone(),
+        other => panic!("expected Done event, got {other:?}"),
+    };
+
+    let guard = store.lock().expect("lock store");
+    guard
+        .append_turn_messages(
+            "session-steer-no-compact",
+            &final_messages,
+            prior_count,
+            false,
+        )
+        .expect("append turn messages");
+
+    let reloaded = guard
+        .load_active_messages("session-steer-no-compact")
+        .expect("reload active messages");
+    assert_eq!(reloaded, final_messages);
+}
+
+async fn interrupting_compactor_plugin(tx: SteeringSender) -> Arc<PluginManager> {
+    let compactor = Arc::new(
+        ScriptedPlugin::new(PluginManifest {
+            compaction: true,
+            ..test_manifest("slow-compactor")
+        })
+        .on_request("compaction/compact", move |_| {
+            tx.send("Interrupt during compaction", SteeringMode::Interrupt)
+                .expect("send interrupt during compaction");
+            ScriptedReply::Hang
+        })
+        .connect()
+        .await
+        .expect("connect slow compactor"),
+    );
+    Arc::new(PluginManager::from_clients(vec![compactor]))
 }
 
 struct PreCompletionCase {

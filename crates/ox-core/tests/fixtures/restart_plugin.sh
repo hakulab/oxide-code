@@ -1,5 +1,5 @@
 #!/bin/sh
-# Usage: restart_plugin.sh <plugin_name> <count_file> [--fail-spawns <min>-<max>] [--crash-first-tool] [--content-prefix <prefix>] [--with-ping-tool]
+# Usage: restart_plugin.sh <plugin_name> <count_file> [--fail-spawns <min>-<max>] [--crash-first-tool] [--hang-init-after-first <marker_file>] [--content-prefix <prefix>] [--with-ping-tool]
 
 set -eu
 
@@ -10,6 +10,7 @@ shift 2
 fail_min=0
 fail_max=0
 crash_first_tool=0
+hang_init_marker=
 content_prefix="ok"
 tools_json=
 
@@ -23,6 +24,10 @@ while [ "$#" -gt 0 ]; do
     --crash-first-tool)
       crash_first_tool=1
       shift
+      ;;
+    --hang-init-after-first)
+      hang_init_marker="$2"
+      shift 2
       ;;
     --content-prefix)
       content_prefix="$2"
@@ -48,6 +53,12 @@ printf '%s' "$count" >"$count_file"
 
 if [ "$fail_min" -gt 0 ] && [ "$count" -ge "$fail_min" ] && [ "$count" -le "$fail_max" ]; then
   exit 1
+fi
+
+if [ -n "$hang_init_marker" ] && [ "$count" -ge 2 ]; then
+  printf 'started' >"$hang_init_marker"
+  sleep 30
+  exit 0
 fi
 
 extract_id() {

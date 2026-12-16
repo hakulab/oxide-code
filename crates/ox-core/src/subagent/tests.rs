@@ -11,7 +11,7 @@ use crate::catalog::ModelCatalog;
 use crate::client::{ClientError, ResponseEvent, StopReason};
 use crate::config::{AgentProfile, ModelConfig, ProviderConfig, ProviderWire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, PermissionDecision};
-use crate::mailbox::AgentMailbox;
+use crate::mailbox::{AgentMailbox, SendMessageTool};
 use crate::permissions::SessionMode;
 use crate::plugin::{PluginManager, PluginManifest, ToolDefinition, register_plugin_tools};
 use crate::skills::SkillRegistry;
@@ -2103,9 +2103,6 @@ async fn spawned_subagent_inherits_live_session_mode_and_cannot_exit_plan_mode()
 
 #[tokio::test]
 async fn oneshot_subagent_strips_parent_send_message_and_background_rebinds_to_own_name() {
-    use crate::mailbox::SendMessageTool;
-    use crate::subagent::TeamSpawnOptions;
-
     let dir = tempfile::TempDir::new().expect("create temp dir");
     let mailbox = Arc::new(AgentMailbox::new());
     let (root_tx, _root_rx) = crate::agent::steering_channel();

@@ -751,7 +751,7 @@ impl LoopState {
             return StepOutcome::Aborted;
         }
 
-        let cancel = self
+        let mut cancel = self
             .steering
             .as_ref()
             .map(SteeringReceiver::active_token)
@@ -764,15 +764,21 @@ impl LoopState {
         }
 
         if is_cancelled(cancel.as_ref()) {
-            return match inject_steering(
+            if inject_steering(
                 &self.ctx,
                 &mut self.steering,
                 &mut self.messages,
                 &mut self.persisted_prefix_len,
-            ) {
-                Ok(_) => StepOutcome::Continue,
-                Err(()) => StepOutcome::Aborted,
-            };
+            )
+            .is_err()
+            {
+                return StepOutcome::Aborted;
+            }
+            cancel = self
+                .steering
+                .as_ref()
+                .map(SteeringReceiver::active_token)
+                .or_else(|| self.external_cancel.clone());
         }
 
         self.turns += 1;

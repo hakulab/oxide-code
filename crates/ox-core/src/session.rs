@@ -450,7 +450,9 @@ impl SessionStore {
     ///
     /// When `compacted` is `true`, skips the currently active persisted prefix (the recorded
     /// compaction summary and any retained prior messages) instead of `persisted_prefix_len` so
-    /// post-compaction messages are neither dropped nor duplicated.
+    /// post-compaction messages are neither dropped nor duplicated. When `compacted` is `false`,
+    /// skips `persisted_prefix_len.max(persisted_len)` so messages already persisted mid-run
+    /// (such as flushed steering turns) are not duplicated.
     pub fn append_turn_messages(
         &self,
         session_id: &str,
