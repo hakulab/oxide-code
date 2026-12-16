@@ -17,6 +17,7 @@ const WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 const PTY_COLS: u16 = 120;
 const PTY_ROWS: u16 = 100;
 const END_SYNC_UPDATE: &[u8] = b"\x1b[?2026l";
+const SHOW_CURSOR: &[u8] = b"\x1b[?25h";
 
 #[test]
 fn chat_tui_real_pty_smoke() {
@@ -56,13 +57,17 @@ fn chat_tui_real_pty_smoke() {
     pty.wait_for("Context Breakdown", WAIT_TIMEOUT);
     pty.wait_for("Free space", WAIT_TIMEOUT);
     let after_total = pty.wait_for("Total", WAIT_TIMEOUT);
-    pty.wait_for_frame_since(after_total, WAIT_TIMEOUT);
+    let after_context = pty.wait_for_frame_since(after_total, WAIT_TIMEOUT);
 
-    let after_context = pty.output_len();
     pty.send(b"\x1b");
-    pty.wait_for_frame_since(after_context, WAIT_TIMEOUT);
+    // `SHOW_CURSOR` is emitted only when `Overlay::Info` closes and focus
+    // returns to the composer, whereas background ticks can end a frame first.
+    let after_cursor_shown = pty.wait_for_bytes_since(after_context, SHOW_CURSOR, WAIT_TIMEOUT);
+    let after_dismiss = pty.wait_for_frame_since(after_cursor_shown, WAIT_TIMEOUT);
 
-    pty.send(b"/quit\r");
+    pty.send(b"/quit");
+    pty.wait_for_since(after_dismiss, "/quit", WAIT_TIMEOUT);
+    pty.send(b"\r");
     let status = pty.wait_exit(WAIT_TIMEOUT);
 
     let raw = pty.raw_output();
@@ -188,54 +193,59 @@ impl PtySession {
     }
 
     fn wait_for(&self, needle: &str, timeout: Duration) -> usize {
-        let deadline = Instant::now() + timeout;
-        let (lock, cvar) = &*self.output;
-        let mut buf = lock.lock().expect("lock PTY output buffer");
-
-        loop {
-            let stripped = strip_ansi(&buf.bytes);
-            if stripped.contains(needle) {
-                return rfind_bytes(&buf.bytes, needle.as_bytes())
-                    .map_or(buf.bytes.len(), |pos| pos + needle.len());
-            }
-            if buf.closed {
-                drop(buf);
-                panic!("PTY closed before seeing {needle:?}\n--- stripped output ---\n{stripped}");
-            }
-            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
-                drop(buf);
-                panic!(
-                    "timed out after {timeout:?} waiting for {needle:?}\n--- stripped output ---\n{stripped}"
-                );
-            };
-            let (guard, _) = cvar
-                .wait_timeout(buf, remaining)
-                .expect("wait on PTY output condvar");
-            buf = guard;
-        }
+        self.wait_for_since(0, needle, timeout)
     }
 
-    fn wait_for_frame_since(&self, mark: usize, timeout: Duration) {
+    fn wait_for_since(&self, mark: usize, needle: &str, timeout: Duration) -> usize {
+        self.wait_until(mark, &format!("{needle:?}"), timeout, |tail| {
+            strip_ansi(tail).contains(needle).then(|| {
+                rfind_bytes(tail, needle.as_bytes()).map_or(tail.len(), |pos| pos + needle.len())
+            })
+        })
+    }
+
+    fn wait_for_frame_since(&self, mark: usize, timeout: Duration) -> usize {
+        self.wait_until(mark, "synchronized frame", timeout, |tail| {
+            find_bytes(tail, END_SYNC_UPDATE).map(|pos| pos + END_SYNC_UPDATE.len())
+        })
+    }
+
+    fn wait_for_bytes_since(&self, mark: usize, needle: &[u8], timeout: Duration) -> usize {
+        let expected = format!("\"{}\"", needle.escape_ascii());
+        self.wait_until(mark, &expected, timeout, |tail| {
+            find_bytes(tail, needle).map(|pos| pos + needle.len())
+        })
+    }
+
+    fn wait_until(
+        &self,
+        mark: usize,
+        expected: &str,
+        timeout: Duration,
+        mut find_end: impl FnMut(&[u8]) -> Option<usize>,
+    ) -> usize {
         let deadline = Instant::now() + timeout;
         let (lock, cvar) = &*self.output;
         let mut buf = lock.lock().expect("lock PTY output buffer");
 
         loop {
-            if buf.bytes.len() >= mark && contains_bytes(&buf.bytes[mark..], END_SYNC_UPDATE) {
-                return;
+            if let Some(tail) = buf.bytes.get(mark..)
+                && let Some(end) = find_end(tail)
+            {
+                return mark + end;
             }
             if buf.closed {
                 let stripped = strip_ansi(&buf.bytes);
                 drop(buf);
                 panic!(
-                    "PTY closed before completing synchronized frame past byte {mark}\n--- stripped output ---\n{stripped}"
+                    "PTY closed before seeing {expected} past byte {mark}\n--- stripped output ---\n{stripped}"
                 );
             }
             let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
                 let stripped = strip_ansi(&buf.bytes);
                 drop(buf);
                 panic!(
-                    "timed out after {timeout:?} waiting for synchronized frame past byte {mark}\n--- stripped output ---\n{stripped}"
+                    "timed out after {timeout:?} waiting for {expected} past byte {mark}\n--- stripped output ---\n{stripped}"
                 );
             };
             let (guard, _) = cvar
@@ -249,11 +259,6 @@ impl PtySession {
         let writer = self.writer.as_mut().expect("PTY writer still open");
         writer.write_all(bytes).expect("write to PTY master");
         writer.flush().expect("flush PTY master");
-    }
-
-    fn output_len(&self) -> usize {
-        let (lock, _) = &*self.output;
-        lock.lock().expect("lock PTY output buffer").bytes.len()
     }
 
     fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
@@ -370,9 +375,13 @@ fn strip_ansi(bytes: &[u8]) -> String {
 }
 
 fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    find_bytes(haystack, needle).is_some()
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack
         .windows(needle.len())
-        .any(|window| window == needle)
+        .position(|window| window == needle)
 }
 
 fn rfind_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
