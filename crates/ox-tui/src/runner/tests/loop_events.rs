@@ -1278,6 +1278,70 @@ async fn run_loop_auto_expires_standalone_transient_notice_with_paused_time() {
     assert!(app.notices().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn run_loop_plays_queued_toasts_sequentially_and_clears_when_finished() {
+    use crate::notices::{Notice, NoticeAction, NoticeSeverity};
+
+    let mut app = test_app();
+    app.notices_mut().upsert(
+        Notice::new("toast.one", NoticeSeverity::Error, "First queued notice")
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued_for(Duration::from_secs(2)),
+    );
+    app.notices_mut().upsert(
+        Notice::new("toast.two", NoticeSeverity::Warn, "Second queued notice")
+            .with_default_action_hint()
+            .queued_for(Duration::from_secs(2)),
+    );
+    app.notices_mut().upsert(
+        Notice::new("toast.three", NoticeSeverity::Info, "Third queued notice")
+            .with_default_action_hint()
+            .queued_for(Duration::from_secs(2)),
+    );
+
+    let (tx, mut rx) = mpsc::unbounded_channel::<io::Result<Event>>();
+    let (frames_tx, mut frames_rx) = mpsc::unbounded_channel::<String>();
+    let backend = SnapshotBackend::new(90, 12, frames_tx);
+    let mut terminal = Terminal::new(backend).expect("create test terminal");
+
+    let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    let driver = async move {
+        let first = frames_rx.recv().await.expect("first toast frame");
+        assert!(
+            first.contains("First queued notice · click or /plugin (+2)"),
+            "expected first toast with (+2) in:\n{first}"
+        );
+
+        wait_for_frame(
+            &mut frames_rx,
+            "Second queued notice · click to dismiss (+1)",
+        )
+        .await;
+
+        wait_for_frame(&mut frames_rx, "Third queued notice · click to dismiss").await;
+
+        loop {
+            let frame = frames_rx.recv().await.expect("frame after queue drains");
+            if !frame.contains("Third queued notice") {
+                assert!(!frame.contains("(+"));
+                break;
+            }
+        }
+
+        drop(tx);
+    };
+
+    let (loop_res, ()) = tokio::join!(
+        run_loop_with_noop_handlers(&mut terminal, &mut app, &mut events),
+        driver,
+    );
+
+    loop_res.expect("run_loop should exit cleanly on EOF");
+    assert!(app.notices().is_empty());
+    assert_eq!(app.notices().next_expiry(), None);
+}
+
 #[tokio::test]
 async fn run_loop_terminate_signal_cancels_active_turn_and_exits_cleanly() {
     let mut app = test_app();

@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 use std::process::Stdio;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::Result;
 use ox_core::agent::{
@@ -789,7 +789,6 @@ fn copy_and_report(app: &mut App, text: &str) {
 }
 
 pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, text: &str) {
-    let now = Instant::now();
     match copy_to_clipboard(writer, text) {
         Ok(summary) => {
             let line_word = crate::pluralize(summary.lines, "line", "lines");
@@ -805,7 +804,8 @@ pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, te
             };
             app.notices_mut().upsert(
                 Notice::new(CLIPBOARD_COPY_NOTICE_KEY, severity, msg)
-                    .transient_for(now, CLIPBOARD_NOTICE_TTL),
+                    .with_default_action_hint()
+                    .queued_for(CLIPBOARD_NOTICE_TTL),
             );
         }
 
@@ -816,7 +816,8 @@ pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, te
                     NoticeSeverity::Error,
                     format!("failed to copy to clipboard: {err}"),
                 )
-                .transient_for(now, CLIPBOARD_NOTICE_TTL),
+                .with_default_action_hint()
+                .queued_for(CLIPBOARD_NOTICE_TTL),
             );
         }
     }

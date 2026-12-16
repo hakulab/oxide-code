@@ -824,7 +824,8 @@ impl App {
         } else {
             self.notices.upsert(
                 Notice::new(TASK_CANCEL_ERROR_NOTICE_KEY, NoticeSeverity::Error, message)
-                    .transient_for(Instant::now(), TASK_CANCEL_ERROR_TTL),
+                    .with_default_action_hint()
+                    .queued_for(TASK_CANCEL_ERROR_TTL),
             );
         }
     }

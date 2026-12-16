@@ -178,6 +178,10 @@ const MAX_HINT_ROWS: u16 = 2;
 /// Maximum visual rows allocated to the queued steering strip above the input box.
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 
+/// Minimum horizontal gap (in columns) between a co-located left-aligned activity indicator and a
+/// right-aligned notice pill on the same row.
+const ACTIVITY_NOTICE_GAP: usize = 2;
+
 /// Resolved vertical slot entry, including optional inline overlay, completion popup, background
 /// task strip, transient contextual hint, live activity indicator, queued steering strip, and
 /// unified notice bar.
@@ -188,9 +192,20 @@ enum ResolvedSlot {
     CompletionPopup,
     BackgroundTaskStrip,
     ContextualHint,
+    ActivityNoticeRow,
     ActivityIndicator,
     PendingSteering,
     NoticeBar,
+}
+
+/// Arrangement of the optional activity indicator and notice bar rows above the input box.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActivityNoticeLayout {
+    None,
+    NoticeOnly,
+    ActivityOnly,
+    CoLocated,
+    Stacked,
 }
 
 struct LayoutPlanInputs<'a> {
@@ -200,8 +215,7 @@ struct LayoutPlanInputs<'a> {
     has_tasks: bool,
     has_active_hint: bool,
     hint_height: u16,
-    show_activity: bool,
-    notice_count: usize,
+    activity_notice: ActivityNoticeLayout,
     pending_steering_rows: u16,
     input_height: u16,
     statusline_height: u16,
@@ -313,6 +327,15 @@ fn render_main_layout(
         .map(|overlay| overlay::overlay_height(app, overlay, ctx, root_area.height, ascii));
     let pending_steering = app.pending_steering();
     let pending_steering_rows = pending_steering_height(&pending_steering);
+    let activity_parts = (app.is_busy() && config.chrome.activity_indicator)
+        .then(|| build_activity_parts(app, config))
+        .flatten();
+    let notice_parts = build_notice_bar_parts(app, ctx, config, ascii);
+    let activity_notice = resolve_activity_notice_layout(
+        activity_parts.as_ref(),
+        notice_parts.as_ref(),
+        root_area.width,
+    );
 
     let (slots, constraints) = build_layout_plan(&LayoutPlanInputs {
         config,
@@ -321,8 +344,7 @@ fn render_main_layout(
         has_tasks: !app.background_tasks().is_empty(),
         has_active_hint: app.active_hint().is_some(),
         hint_height,
-        show_activity: app.is_busy() && config.chrome.activity_indicator,
-        notice_count: app.notices().len(),
+        activity_notice,
         pending_steering_rows,
         input_height,
         statusline_height,
@@ -352,21 +374,7 @@ fn render_main_layout(
             }
 
             ResolvedSlot::Overlay => {
-                if let Some(overlay) = app.overlay() {
-                    overlay::render_overlay(
-                        app,
-                        overlay,
-                        ctx,
-                        overlay::OverlayChrome {
-                            search_icon: &config.glyphs.search,
-                            spinner: config.glyphs.spinner_frame(app.spinner_tick()),
-                            ascii,
-                        },
-                        frame,
-                        area,
-                        hits,
-                    );
-                }
+                render_overlay_slot(app, ctx, config, ascii, frame, area, hits);
             }
 
             ResolvedSlot::CompletionPopup => {
@@ -379,8 +387,16 @@ fn render_main_layout(
                 render_background_task_strip(app, ctx, config, frame, area, hits);
             }
 
+            ResolvedSlot::ActivityNoticeRow => {
+                if let (Some(activity), Some(notice)) = (&activity_parts, &notice_parts) {
+                    render_activity_and_notice_row(activity, notice, ctx, ascii, frame, area, hits);
+                }
+            }
+
             ResolvedSlot::ActivityIndicator => {
-                render_activity_indicator(app, ctx, config, ascii, frame, area);
+                if let Some(activity) = &activity_parts {
+                    render_activity_indicator(activity, ctx, ascii, frame, area);
+                }
             }
 
             ResolvedSlot::PendingSteering => {
@@ -388,9 +404,37 @@ fn render_main_layout(
             }
 
             ResolvedSlot::NoticeBar => {
-                render_notice_bar(app, ctx, config, ascii, frame, area, hits);
+                if let Some(notice) = &notice_parts {
+                    render_notice_bar(notice, ctx, ascii, frame, area, hits);
+                }
             }
         }
+    }
+}
+
+fn render_overlay_slot(
+    app: &App,
+    ctx: RenderCtx<'_>,
+    config: &TuiConfig,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    if let Some(overlay) = app.overlay() {
+        overlay::render_overlay(
+            app,
+            overlay,
+            ctx,
+            overlay::OverlayChrome {
+                search_icon: &config.glyphs.search,
+                spinner: config.glyphs.spinner_frame(app.spinner_tick()),
+                ascii,
+            },
+            frame,
+            area,
+            hits,
+        );
     }
 }
 
@@ -504,6 +548,27 @@ fn render_rewind_footer(
     );
 }
 
+fn resolve_activity_notice_layout(
+    activity: Option<&ActivityParts<'_>>,
+    notice: Option<&NoticeBarParts<'_>>,
+    width: u16,
+) -> ActivityNoticeLayout {
+    match (activity, notice) {
+        (None, None) => ActivityNoticeLayout::None,
+        (None, Some(_)) => ActivityNoticeLayout::NoticeOnly,
+        (Some(_), None) => ActivityNoticeLayout::ActivityOnly,
+        (Some(activity), Some(notice)) => {
+            if activity.natural_width() + ACTIVITY_NOTICE_GAP + notice.natural_width()
+                <= usize::from(width)
+            {
+                ActivityNoticeLayout::CoLocated
+            } else {
+                ActivityNoticeLayout::Stacked
+            }
+        }
+    }
+}
+
 fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<Constraint>) {
     let config = inputs.config;
     let needs_transient_hint =
@@ -512,16 +577,30 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
         (inputs.overlay_height.is_some(), ResolvedSlot::Overlay),
         (inputs.completion.is_some(), ResolvedSlot::CompletionPopup),
         (needs_transient_hint, ResolvedSlot::ContextualHint),
-        (inputs.show_activity, ResolvedSlot::ActivityIndicator),
+        (
+            inputs.activity_notice == ActivityNoticeLayout::CoLocated,
+            ResolvedSlot::ActivityNoticeRow,
+        ),
+        (
+            matches!(
+                inputs.activity_notice,
+                ActivityNoticeLayout::NoticeOnly | ActivityNoticeLayout::Stacked
+            ),
+            ResolvedSlot::NoticeBar,
+        ),
+        (
+            matches!(
+                inputs.activity_notice,
+                ActivityNoticeLayout::ActivityOnly | ActivityNoticeLayout::Stacked
+            ),
+            ResolvedSlot::ActivityIndicator,
+        ),
         (
             inputs.pending_steering_rows > 0,
             ResolvedSlot::PendingSteering,
         ),
     ];
-    let below_input = [
-        (inputs.has_tasks, ResolvedSlot::BackgroundTaskStrip),
-        (inputs.notice_count > 0, ResolvedSlot::NoticeBar),
-    ];
+    let below_input = [(inputs.has_tasks, ResolvedSlot::BackgroundTaskStrip)];
     let extra = transient.iter().filter(|&&(active, _)| active).count()
         + below_input.iter().filter(|&&(active, _)| active).count();
     let mut slots = Vec::with_capacity(config.layout.slots.len() + extra);
@@ -581,6 +660,7 @@ fn build_layout_plan(inputs: &LayoutPlanInputs<'_>) -> (Vec<ResolvedSlot>, Vec<C
             }
             ResolvedSlot::Configured(LayoutSlot::Header)
             | ResolvedSlot::BackgroundTaskStrip
+            | ResolvedSlot::ActivityNoticeRow
             | ResolvedSlot::ActivityIndicator
             | ResolvedSlot::NoticeBar => Constraint::Length(1),
             ResolvedSlot::Configured(LayoutSlot::Hints) | ResolvedSlot::ContextualHint => {
@@ -1015,16 +1095,24 @@ fn build_task_chip_spans(view: TaskChipView<'_>) -> Vec<Span<'static>> {
     spans
 }
 
-fn render_activity_indicator(
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-) {
+struct ActivityParts<'a> {
+    spinner: &'a str,
+    spinner_prefix: String,
+    label: String,
+    elapsed: Option<String>,
+}
+
+impl ActivityParts<'_> {
+    fn natural_width(&self) -> usize {
+        self.spinner_prefix.width()
+            + self.label.width()
+            + self.elapsed.as_deref().map_or(0, UnicodeWidthStr::width)
+    }
+}
+
+fn build_activity_parts<'a>(app: &App, config: &'a TuiConfig) -> Option<ActivityParts<'a>> {
     let label = match app.status() {
-        AppStatus::Idle => return,
+        AppStatus::Idle => return None,
         AppStatus::Thinking | AppStatus::Streaming => "Thinking...".to_owned(),
         AppStatus::RunningTool(name) => format!("Running {name}..."),
         AppStatus::Compacting {
@@ -1038,17 +1126,31 @@ fn render_activity_indicator(
             }
         }
     };
+    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+    Some(ActivityParts {
+        spinner,
+        spinner_prefix: format!("{spinner} "),
+        label,
+        elapsed: app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)")),
+    })
+}
+
+fn render_activity_indicator(
+    parts: &ActivityParts<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+) {
     let width = usize::from(area.width);
     if width == 0 {
         return;
     }
-    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-    let spinner_prefix = format!("{spinner} ");
-    let prefix_w = spinner_prefix.width();
+    let prefix_w = parts.spinner_prefix.width();
     if prefix_w >= width {
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(
-                truncate_to_width(spinner, width, ascii),
+                truncate_to_width(parts.spinner, width, ascii),
                 ctx.theme.tool.running,
             ))),
             area,
@@ -1056,25 +1158,54 @@ fn render_activity_indicator(
         return;
     }
 
-    let elapsed = app.elapsed_turn_secs().map(|secs| format!(" ({secs}s)"));
     let remaining = width - prefix_w;
-    let mut spans = vec![Span::styled(spinner_prefix, ctx.theme.tool.running)];
-    if let Some(secs_text) = elapsed
-        && (label.width() + secs_text.width() <= remaining || secs_text.width() + 4 <= remaining)
+    let mut spans = vec![Span::styled(
+        parts.spinner_prefix.clone(),
+        ctx.theme.tool.running,
+    )];
+    if let Some(secs_text) = &parts.elapsed
+        && (parts.label.width() + secs_text.width() <= remaining
+            || secs_text.width() + 4 <= remaining)
     {
         let label_budget = remaining - secs_text.width();
         spans.push(Span::styled(
-            truncate_to_width(&label, label_budget, ascii),
+            truncate_to_width(&parts.label, label_budget, ascii),
             ctx.theme.overlay.title,
         ));
-        spans.push(Span::styled(secs_text, ctx.theme.chrome.muted));
+        spans.push(Span::styled(secs_text.clone(), ctx.theme.chrome.muted));
     } else {
         spans.push(Span::styled(
-            truncate_to_width(&label, remaining, ascii),
+            truncate_to_width(&parts.label, remaining, ascii),
             ctx.theme.overlay.title,
         ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+fn render_activity_and_notice_row(
+    activity: &ActivityParts<'_>,
+    notice: &NoticeBarParts<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let activity_w = u16::try_from(activity.natural_width())
+        .unwrap_or(area.width)
+        .min(area.width);
+    let activity_area = Rect::new(area.x, area.y, activity_w, area.height);
+    render_activity_indicator(activity, ctx, ascii, frame, activity_area);
+
+    let gap = u16::try_from(ACTIVITY_NOTICE_GAP).unwrap_or(0);
+    let notice_offset = activity_w.saturating_add(gap).min(area.width);
+    let notice_area = Rect::new(
+        area.x.saturating_add(notice_offset),
+        area.y,
+        area.width.saturating_sub(notice_offset),
+        area.height,
+    );
+    render_notice_bar(notice, ctx, ascii, frame, notice_area, hits);
 }
 
 fn pending_steering_height(queued: &[SteeringMessage]) -> u16 {
@@ -1145,85 +1276,118 @@ fn format_pending_steering_row(msg: &SteeringMessage, ascii: bool) -> String {
     }
 }
 
-fn render_notice_bar(
-    app: &App,
+struct NoticeBarParts<'a> {
+    prefix: String,
+    message: &'a str,
+    hint_text: Option<String>,
+    extra_text: Option<String>,
+    indicator_style: Style,
+    message_style: Style,
+}
+
+impl NoticeBarParts<'_> {
+    fn natural_width(&self) -> usize {
+        self.prefix.width()
+            + self.message.width()
+            + self.hint_text.as_deref().map_or(0, UnicodeWidthStr::width)
+            + self.extra_text.as_deref().map_or(0, UnicodeWidthStr::width)
+    }
+}
+
+fn build_notice_bar_parts<'a>(
+    app: &'a App,
     ctx: RenderCtx<'_>,
     config: &TuiConfig,
     ascii: bool,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    let Some(primary) = app.notices().primary() else {
-        return;
-    };
-    let width = usize::from(area.width);
-    if width == 0 || area.height == 0 {
-        return;
-    }
-
+) -> Option<NoticeBarParts<'a>> {
+    let primary = app.notices().primary()?;
     let (indicator, indicator_style, message_style) =
         notice_indicator_and_styles(primary, ctx, config, app.spinner_tick(), ascii);
-    let prefix = format!("{indicator} ");
-    let prefix_w = prefix.width();
-    let msg_w = primary.message.width();
     let sep = &config.glyphs.status_separator;
     let hint_text = primary
         .action_hint
         .as_deref()
         .map(|hint| format!("{sep}{hint}"));
-    let hint_w = hint_text.as_deref().map_or(0, UnicodeWidthStr::width);
     let extra = app.notices().len().saturating_sub(1);
     let extra_text = (extra > 0).then(|| format!(" (+{extra})"));
-    let extra_w = extra_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    Some(NoticeBarParts {
+        prefix: format!("{indicator} "),
+        message: &primary.message,
+        hint_text,
+        extra_text,
+        indicator_style,
+        message_style,
+    })
+}
+
+fn render_notice_bar(
+    parts: &NoticeBarParts<'_>,
+    ctx: RenderCtx<'_>,
+    ascii: bool,
+    frame: &mut Frame,
+    area: Rect,
+    hits: &mut HitMap,
+) {
+    let width = usize::from(area.width);
+    if width == 0 || area.height == 0 {
+        return;
+    }
+
+    let prefix_w = parts.prefix.width();
+    let msg_w = parts.message.width();
+    let hint_w = parts.hint_text.as_deref().map_or(0, UnicodeWidthStr::width);
+    let extra_w = parts
+        .extra_text
+        .as_deref()
+        .map_or(0, UnicodeWidthStr::width);
 
     let spans = if prefix_w + msg_w + hint_w + extra_w <= width {
         let mut spans = vec![
-            Span::styled(prefix, indicator_style),
-            Span::styled(primary.message.clone(), message_style),
+            Span::styled(parts.prefix.clone(), parts.indicator_style),
+            Span::styled(parts.message.to_owned(), parts.message_style),
         ];
-        if let Some(hint) = hint_text {
-            spans.push(Span::styled(hint, ctx.theme.chrome.muted));
+        if let Some(hint) = &parts.hint_text {
+            spans.push(Span::styled(hint.clone(), ctx.theme.chrome.muted));
         }
-        if let Some(badge) = extra_text {
-            spans.push(Span::styled(badge, ctx.theme.chrome.muted));
+        if let Some(badge) = &parts.extra_text {
+            spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
         }
         spans
     } else if prefix_w + msg_w + extra_w <= width {
         let mut spans = vec![
-            Span::styled(prefix, indicator_style),
-            Span::styled(primary.message.clone(), message_style),
+            Span::styled(parts.prefix.clone(), parts.indicator_style),
+            Span::styled(parts.message.to_owned(), parts.message_style),
         ];
-        if let Some(badge) = extra_text {
-            spans.push(Span::styled(badge, ctx.theme.chrome.muted));
+        if let Some(badge) = &parts.extra_text {
+            spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
         }
         spans
     } else if extra_w > 0 && prefix_w + extra_w + 4 <= width {
         let msg_budget = width - prefix_w - extra_w;
         let mut spans = vec![
-            Span::styled(prefix, indicator_style),
+            Span::styled(parts.prefix.clone(), parts.indicator_style),
             Span::styled(
-                truncate_to_width(&primary.message, msg_budget, ascii),
-                message_style,
+                truncate_to_width(parts.message, msg_budget, ascii),
+                parts.message_style,
             ),
         ];
-        if let Some(badge) = extra_text {
-            spans.push(Span::styled(badge, ctx.theme.chrome.muted));
+        if let Some(badge) = &parts.extra_text {
+            spans.push(Span::styled(badge.clone(), ctx.theme.chrome.muted));
         }
         spans
     } else if prefix_w < width {
         let msg_budget = width - prefix_w;
         vec![
-            Span::styled(prefix, indicator_style),
+            Span::styled(parts.prefix.clone(), parts.indicator_style),
             Span::styled(
-                truncate_to_width(&primary.message, msg_budget, ascii),
-                message_style,
+                truncate_to_width(parts.message, msg_budget, ascii),
+                parts.message_style,
             ),
         ]
     } else {
         vec![Span::styled(
-            truncate_to_width(&format!("{prefix}{}", primary.message), width, ascii),
-            indicator_style,
+            truncate_to_width(&format!("{}{}", parts.prefix, parts.message), width, ascii),
+            parts.indicator_style,
         )]
     };
 

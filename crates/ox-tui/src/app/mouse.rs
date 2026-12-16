@@ -521,7 +521,7 @@ impl App {
                         _ = self.open_task_preview(idx);
                     }
                     Some(HitTarget::NoticeBar) => {
-                        self.open_plugin_status_overlay();
+                        self.handle_notice_bar_click();
                     }
                     Some(HitTarget::TranscriptToggleExpand) => {
                         self.transcript.expanded = !self.transcript.expanded;

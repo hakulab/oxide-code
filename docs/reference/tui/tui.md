@@ -172,13 +172,15 @@ To select and copy text natively with your terminal emulator while mouse capture
 
 ## Notices and Startup
 
-A single-row notice bar renders below the input box whenever transient or persistent status pills are active and collapses to zero height when empty. It surfaces double-press quit confirmation, clipboard feedback, background plugin startup and reload spinners, automatic plugin restarts, unavailable plugins, and degraded or failed child services reported in plugin manifests. Clicking the notice pill opens the `/plugin` status overlay.
+A right-aligned notice bar renders above the input box whenever notices are active and collapses to zero height when empty. When the left-aligned activity indicator is also active, both share a single row whenever terminal width permits and stack with the notice bar above the activity indicator on narrow terminals.
+
+Urgent notices (such as double-press quit confirmation) and in-flight spinner notices (background plugin startup, reload, and automatic restarts) take display priority while active. All other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially in a toast queue for a few seconds each—counting down the `(+N)` overflow badge—and disappear automatically once finished. Clicking a plugin or MCP notice opens the `/plugin` status overlay; clicking any other notice dismisses it immediately and advances to the next queued toast.
 
 Interactive TUI sessions enter immediately while configured plugins load concurrently in the background with a spinning `Loading plugins...` notice. Prompts submitted before startup finishes queue automatically and dispatch once plugins are ready, and pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft into an empty composer.
 
 ## Inline Overlays
 
-Interactive confirmations, pickers, the command palette, and the `/plugin` status overlay render inline between the transcript and the composer so the active conversation remains visible. Running bare `/plugin` (or clicking the notice bar) opens a live scrollable panel listing every active, restarting, and unavailable plugin, indented child services, and `statusline` health, with `r` triggering a non-blocking reload in place.
+Interactive confirmations, pickers, the command palette, and the `/plugin` status overlay render inline between the transcript and the composer so the active conversation remains visible. Running bare `/plugin` (or clicking a plugin notice pill) opens a live scrollable panel listing every active, restarting, and unavailable plugin, indented child services, and `statusline` health, with `r` triggering a non-blocking reload in place.
 
 ![Permission confirmation overlay over an active tool call](../../assets/tui/permission-confirm.webp)
 

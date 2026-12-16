@@ -68,7 +68,7 @@ use crate::input::command::CommandRegistry;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::trigger::ActiveTrigger;
-use crate::notices::{Notice, NoticeCenter, NoticeSeverity};
+use crate::notices::{Notice, NoticeAction, NoticeCenter, NoticeSeverity};
 use crate::permissions::{PendingPermissionRequest, PermissionRequestReceiver};
 use crate::render::hit_map::HitMap;
 use crate::render::markdown::MarkdownCache;
@@ -370,6 +370,7 @@ impl App {
                 format!("{verb} (message queued)..."),
             )
             .with_spinner(true)
+            .with_action(NoticeAction::OpenPluginStatus)
             .with_action_hint("Esc to cancel")
         } else {
             Notice::new(
@@ -378,6 +379,8 @@ impl App {
                 format!("{verb}..."),
             )
             .with_spinner(true)
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
         };
         self.notices.upsert(notice);
     }
@@ -807,8 +810,12 @@ impl App {
                 let key = format!("{PLUGIN_RESTARTING_NOTICE_PREFIX}{plugin}");
                 let message =
                     format!("Restarting plugin {plugin} (attempt {attempt}/{max_attempts})...");
-                self.notices
-                    .upsert(Notice::new(key, NoticeSeverity::Warn, message).with_spinner(true));
+                self.notices.upsert(
+                    Notice::new(key, NoticeSeverity::Warn, message)
+                        .with_spinner(true)
+                        .with_action(NoticeAction::OpenPluginStatus)
+                        .with_default_action_hint(),
+                );
             }
 
             PluginLifecycleEvent::Restarted { plugin } => {
@@ -862,12 +869,15 @@ impl App {
                 NoticeSeverity::Error,
                 format!("{count} {noun} unavailable"),
             )
-            .with_action_hint("/plugin reload"),
+            .with_action(NoticeAction::OpenPluginStatus)
+            .with_default_action_hint()
+            .queued(),
         );
     }
 
     fn sync_plugin_service_notices(&mut self) {
         self.notices.remove_prefix(PLUGIN_SERVICE_NOTICE_PREFIX);
+        let mut pending = Vec::new();
         for client in &self.session.plugins {
             let manifest = client.manifest();
             if client.is_unavailable() || self.unavailable_plugins.contains(&manifest.name) {
@@ -897,9 +907,19 @@ impl App {
                     }
                     None => format!("{}/{}: {state_label}", manifest.name, service.name),
                 };
-                self.notices
-                    .upsert(Notice::new(key, severity, message).with_action_hint("/plugin"));
+                pending.push(
+                    Notice::new(key, severity, message)
+                        .with_action(NoticeAction::OpenPluginStatus)
+                        .with_default_action_hint()
+                        .queued(),
+                );
             }
+        }
+        // Queue failures ahead of degraded warnings while preserving manifest order within each
+        // severity tier.
+        pending.sort_by_key(|notice| std::cmp::Reverse(notice.severity));
+        for notice in pending {
+            self.notices.upsert(notice);
         }
     }
 
@@ -1255,6 +1275,24 @@ impl App {
     /// Prunes expired transient notices at `now`, returning `true` if any expired.
     pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
         self.notices.prune_expired(now)
+    }
+
+    pub(super) fn handle_notice_bar_click(&mut self) {
+        let Some(action) = self.notices.primary().map(|notice| notice.action) else {
+            return;
+        };
+        match action {
+            NoticeAction::OpenPluginStatus => {
+                self.open_plugin_status_overlay();
+            }
+            NoticeAction::Dismiss => {
+                if let Some(dismissed) = self.notices.dismiss_primary()
+                    && dismissed.key == QUIT_PENDING_NOTICE_KEY
+                {
+                    self.pending_quit = None;
+                }
+            }
+        }
     }
 
     /// Returns `true` while an agent turn is in progress.
