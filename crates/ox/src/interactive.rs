@@ -842,7 +842,7 @@ mod tests {
         AgentTestBuilder, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn,
     };
     use ox_core::trust::TrustDecision;
-    use ox_tui::{App, SinglePluginReloadOutcome, Theme};
+    use ox_tui::{App, PreparedPlugins, SinglePluginReloadOutcome, Theme};
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
@@ -1737,6 +1737,18 @@ mod tests {
             SinglePluginReloadOutcome::Single {
                 client: Some(_),
                 error: None,
+            }
+        ));
+
+        reloader.apply_service_restart(&mut agent, "chat-plugin");
+        assert!(reloader.prepare_one("nonexistent-plugin").await.is_err());
+
+        let bad_payload = reloader.apply_one(&mut agent, "plugin-a", PreparedPlugins::new(()));
+        assert!(matches!(
+            bad_payload,
+            SinglePluginReloadOutcome::Single {
+                client: None,
+                error: Some(_),
             }
         ));
 

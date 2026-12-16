@@ -549,10 +549,59 @@ mod tests {
     fn format_selected_copy_text_includes_full_details() {
         let mut state =
             InspectorState::new("Plugins", "No plugins", sample_items(), global_actions());
+        state.select_index(0);
+        assert_eq!(
+            state.format_selected_copy_text().as_deref(),
+            Some("tools v1.0.0: 2 tools\nTools: read, write")
+        );
+
         state.select_index(2);
         assert_eq!(
             state.format_selected_copy_text().as_deref(),
             Some("github: auth failed\nHTTP 401 Unauthorized\nCheck token")
         );
+    }
+
+    #[test]
+    fn click_scroll_empty_and_modifier_edge_cases() {
+        let mut empty = InspectorState::new("Empty", "Nothing", Vec::new(), global_actions());
+        assert_eq!(empty.selected_index(), None);
+        assert_eq!(empty.format_selected_copy_text(), None);
+        assert!(!empty.select_index(0));
+        assert!(!empty.toggle_expand_selected());
+        assert!(!empty.expand_selected());
+        assert!(!empty.collapse_or_parent());
+        empty.move_selection(1);
+
+        empty.update_items(sample_items(), None);
+        assert_eq!(empty.selected_id.as_deref(), Some("plugin:mcp"));
+        assert!(empty.follow_selection.get());
+
+        empty.click_row(2);
+        assert_eq!(empty.selected_id.as_deref(), Some("service:mcp:github"));
+        assert!(!empty.is_expanded("service:mcp:github"));
+        empty.click_row(2);
+        assert!(empty.is_expanded("service:mcp:github"));
+
+        assert_eq!(empty.handle_key(key(KeyCode::PageDown)), None);
+        assert_eq!(empty.scroll.get(), 5);
+        assert!(!empty.follow_selection.get());
+        assert_eq!(empty.handle_key(key(KeyCode::PageUp)), None);
+        assert_eq!(empty.scroll.get(), 0);
+
+        assert_eq!(empty.handle_key(key(' ')), None);
+        assert!(!empty.is_expanded("service:mcp:github"));
+        assert_eq!(empty.handle_key(key('l')), None);
+        assert!(empty.is_expanded("service:mcp:github"));
+        assert_eq!(empty.handle_key(key('h')), None);
+        assert!(!empty.is_expanded("service:mcp:github"));
+
+        assert_eq!(
+            empty.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL)),
+            None
+        );
+
+        empty.update_items(Vec::new(), None);
+        assert_eq!(empty.selected_id, None);
     }
 }

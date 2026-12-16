@@ -399,3 +399,197 @@ fn format_service_detail(service: &PluginServiceStatus, fallback: &str) -> Strin
         .and_then(first_line_compact)
         .unwrap_or_else(|| fallback.to_owned())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use ox_core::plugin::{PluginLifecycleEvent, ToolDefinition};
+    use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
+    use ox_protocol::plugin::{
+        HookErrorPolicy, HookEvent, PluginCapabilities, PluginCommand, PluginHookSubscription,
+        PluginManifest, PluginServiceState, PluginServiceStatus, PromptSection,
+    };
+    use serde_json::json;
+
+    use super::*;
+    use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
+
+    fn rich_manifest() -> PluginManifest {
+        PluginManifest {
+            name: "suite".into(),
+            version: "v2.0.0".into(),
+            protocol_version: None,
+            supported_protocol_versions: Vec::new(),
+            capabilities: PluginCapabilities::default(),
+            tools: vec![ToolDefinition {
+                name: "search".into(),
+                description: "Search".into(),
+                input_schema: json!({ "type": "object" }),
+                deferred: false,
+                read_only: true,
+                display_arg: None,
+            }],
+            commands: vec![PluginCommand {
+                name: "stats".into(),
+                description: "Show stats".into(),
+                default_keybinding: None,
+                arguments: Vec::new(),
+            }],
+            hooks: vec![PluginHookSubscription {
+                event: HookEvent::PreToolUse,
+                matchers: Vec::new(),
+                on_error: HookErrorPolicy::Allow,
+            }],
+            prompt_sections: vec![PromptSection::new("guide", "rules")],
+            attachment_converters: vec!["application/pdf".into()],
+            hints: Vec::new(),
+            compaction: true,
+            services: vec![
+                PluginServiceStatus {
+                    name: "primary".into(),
+                    state: PluginServiceState::Ready,
+                    summary: None,
+                    error: None,
+                },
+                PluginServiceStatus {
+                    name: "search".into(),
+                    state: PluginServiceState::Degraded,
+                    summary: Some("2 tools".into()),
+                    error: Some("high latency\nretry soon".into()),
+                },
+                PluginServiceStatus {
+                    name: "auth".into(),
+                    state: PluginServiceState::Failed,
+                    summary: None,
+                    error: None,
+                },
+            ],
+        }
+    }
+
+    #[tokio::test]
+    async fn build_plugin_inspector_items_projects_capabilities_states_and_statusline() {
+        let client = Arc::new(
+            ScriptedPlugin::new(rich_manifest())
+                .connect()
+                .await
+                .expect("connect scripted plugin"),
+        );
+        let mut app = App::new(TEST_MODEL).with_plugins(vec![client]);
+        app.begin_plugin_load(PluginLoadKind::Startup);
+        app.mark_plugin_unavailable_with_reason("offline", "spawn failed\nmissing binary");
+        app.begin_single_plugin_reload("offline".into());
+        app.begin_service_restart("suite".into(), "auth".into());
+
+        let (items, banner) = app.build_plugin_inspector_items();
+        assert_eq!(
+            banner,
+            Some((InspectorStatus::Pending, "Loading plugins...".into()))
+        );
+
+        let suite = items
+            .iter()
+            .find(|i| i.id == "plugin:suite")
+            .expect("suite");
+        assert_eq!(suite.status, InspectorStatus::Warn);
+        assert_eq!(suite.tag.as_deref(), Some("v2.0.0"));
+        assert_eq!(
+            suite.summary,
+            "1 tool, 1 command, 1 hook, 1 prompt, 1 converter, compaction"
+        );
+        assert!(suite.details.iter().any(|l| l == "Tools (1): search"));
+        assert!(suite.details.iter().any(|l| l == "Commands (1): /stats"));
+        assert!(suite.details.iter().any(|l| l == "Hooks: 1 subscription"));
+        assert!(suite.details.iter().any(|l| l == "Prompts: guide"));
+        assert!(
+            suite
+                .details
+                .iter()
+                .any(|l| l == "Converters: application/pdf")
+        );
+        assert!(suite.details.iter().any(|l| l == "Compaction: enabled"));
+        assert!(
+            suite
+                .details
+                .iter()
+                .any(|l| l == "Service issues: 1 failed, 1 degraded")
+        );
+
+        let primary = items
+            .iter()
+            .find(|i| i.id == "service:suite:primary")
+            .expect("primary");
+        assert_eq!(primary.summary, "ready");
+
+        let degraded = items
+            .iter()
+            .find(|i| i.id == "service:suite:search")
+            .expect("degraded");
+        assert_eq!(degraded.status, InspectorStatus::Warn);
+        assert_eq!(
+            degraded.details,
+            vec!["high latency", "retry soon", "2 tools"]
+        );
+
+        let restarting_svc = items
+            .iter()
+            .find(|i| i.id == "service:suite:auth")
+            .expect("restarting auth");
+        assert_eq!(restarting_svc.status, InspectorStatus::Pending);
+        assert_eq!(restarting_svc.summary, "restarting...");
+
+        let offline = items
+            .iter()
+            .find(|i| i.id == "plugin:offline")
+            .expect("offline");
+        assert_eq!(offline.status, InspectorStatus::Pending);
+        assert_eq!(offline.details, vec!["spawn failed", "missing binary"]);
+
+        app.apply_plugin_lifecycle_event(PluginLifecycleEvent::Restarting {
+            plugin: "suite".into(),
+            attempt: 2,
+            max_attempts: 3,
+        });
+        let (restarting_items, _) = app.build_plugin_inspector_items();
+        let suite_restarting = restarting_items
+            .iter()
+            .find(|i| i.id == "plugin:suite")
+            .expect("suite restarting");
+        assert_eq!(suite_restarting.status, InspectorStatus::Pending);
+        assert_eq!(suite_restarting.summary, "restarting (attempt 2/3)");
+    }
+
+    #[test]
+    fn build_plugin_inspector_items_projects_statusline_states() {
+        for (command, lines, expected_status, expected_summary) in [
+            (None, Vec::new(), InspectorStatus::Inactive, "inactive"),
+            (
+                Some(vec!["echo".into()]),
+                Vec::new(),
+                InspectorStatus::Inactive,
+                "custom command (inactive)",
+            ),
+            (
+                Some(vec!["echo".into()]),
+                parse_ansi_lines(["ok"]),
+                InspectorStatus::Ok,
+                "custom command",
+            ),
+        ] {
+            let mut sl_app = App::new(TEST_MODEL).with_statusline(StatusLineConfig {
+                enabled: true,
+                command,
+                ..StatusLineConfig::default()
+            });
+            sl_app.set_statusline_lines(lines);
+            let (sl_items, _) = sl_app.build_plugin_inspector_items();
+            let row = sl_items
+                .iter()
+                .find(|i| i.id == "statusline")
+                .expect("statusline row");
+            assert_eq!(row.status, expected_status);
+            assert_eq!(row.summary, expected_summary);
+        }
+    }
+}

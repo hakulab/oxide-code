@@ -15,7 +15,7 @@ use ox_core::client::StopReason;
 use ox_core::message::{ContentBlock, Message};
 use ox_core::plugin::{
     METHOD_SERVICE_RESTART, NoopHostCallback, PluginCapabilities, PluginClient, PluginManifest,
-    ServiceRestartResult,
+    RpcError, ServiceRestartResult,
 };
 use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL};
 use ox_protocol::plugin::{PROTOCOL_VERSION, PluginServiceState, PluginServiceStatus};
@@ -24,10 +24,14 @@ use ratatui::backend::TestBackend;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
 
-use super::super::actions::apply_single_plugin_task_outcome;
+use super::super::actions::{
+    apply_service_restart_outcome, apply_single_plugin_task_outcome, spawn_service_restart,
+    spawn_single_plugin_reload,
+};
 use super::super::{
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, SinglePluginPayload,
-    SinglePluginReloadOutcome, SinglePluginTaskOutcome, run_loop,
+    PluginReloadOutcome, PluginReloader, PreparedPlugins, ServiceRestartOutcome,
+    ServiceRestartTaskOutcome, SinglePluginPayload, SinglePluginReloadOutcome,
+    SinglePluginTaskOutcome, run_loop,
 };
 use super::{RUN_LOOP_TEST_TIMEOUT, SnapshotBackend, TestHost};
 use crate::app::App;
@@ -897,4 +901,107 @@ async fn prepared_single_plugin_error_retains_existing_client_handle_on_app() {
         app.unavailable_plugin_reason("alpha"),
         Some("prepare_one failed")
     );
+}
+
+#[tokio::test]
+async fn single_reload_and_service_restart_guards_fallback_and_errors() {
+    let alpha = mock_named_plugin("alpha").await;
+    let beta = mock_named_plugin("beta").await;
+    let rpc_err_plugin = Arc::new(
+        ScriptedPlugin::new(service_manifest(
+            "bridge",
+            true,
+            PluginServiceStatus {
+                name: "gh".into(),
+                state: PluginServiceState::Failed,
+                summary: None,
+                error: Some("down".into()),
+            },
+        ))
+        .on_request(METHOD_SERVICE_RESTART, |_| {
+            ScriptedReply::Error(RpcError::method_not_found(METHOD_SERVICE_RESTART))
+        })
+        .connect()
+        .await
+        .expect("connect bridge"),
+    );
+
+    let mut app = App::new(TEST_MODEL).with_plugins(vec![
+        Arc::clone(&alpha),
+        Arc::clone(&beta),
+        Arc::clone(&rpc_err_plugin),
+    ]);
+    let mut host = TestHost::<TestBackend>::default();
+    let (plugin_tx, mut plugin_rx) = mpsc::unbounded_channel();
+    let (service_tx, mut service_rx) = mpsc::unbounded_channel();
+
+    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "missing".into());
+    assert!(plugin_rx.try_recv().is_err());
+
+    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "alpha".into());
+    assert!(app.is_reloading_plugin("alpha"));
+    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "alpha".into());
+    let outcome = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, plugin_rx.recv())
+        .await
+        .expect("in-place reload completes")
+        .expect("outcome");
+    apply_single_plugin_task_outcome(outcome, &mut app, &mut host);
+    assert!(!app.is_reloading_plugin("alpha"));
+    assert!(app.unavailable_plugins().contains("alpha"));
+
+    spawn_service_restart(
+        &mut app,
+        &host,
+        &service_tx,
+        &plugin_tx,
+        "bridge".into(),
+        "gh".into(),
+    );
+    assert!(app.has_restarting_service_for_plugin("bridge"));
+    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "bridge".into());
+    let svc_outcome = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, service_rx.recv())
+        .await
+        .expect("service restart completes")
+        .expect("svc outcome");
+    assert!(matches!(
+        svc_outcome.outcome,
+        ServiceRestartOutcome::FallbackToPluginReload
+    ));
+    apply_service_restart_outcome(svc_outcome, &mut app, &mut host, &plugin_tx);
+    assert!(!app.has_restarting_service_for_plugin("bridge"));
+    assert!(app.is_reloading_plugin("bridge"));
+
+    app.begin_service_restart("bridge".into(), "gh".into());
+    apply_service_restart_outcome(
+        ServiceRestartTaskOutcome {
+            plugin: "bridge".into(),
+            service: "gh".into(),
+            outcome: ServiceRestartOutcome::Completed(Err("boom".into())),
+        },
+        &mut app,
+        &mut host,
+        &plugin_tx,
+    );
+    assert!(!app.has_restarting_service_for_plugin("bridge"));
+
+    let mut full_host = TestHost::<TestBackend> {
+        on_apply_single_plugin: Box::new(move |_, _| {
+            SinglePluginReloadOutcome::Full(PluginReloadOutcome {
+                plugins: vec![Arc::clone(&beta)],
+                failed: Vec::new(),
+                guard_rules: None,
+            })
+        }),
+        ..TestHost::default()
+    };
+    apply_single_plugin_task_outcome(
+        SinglePluginTaskOutcome {
+            target: "beta".into(),
+            payload: SinglePluginPayload::Prepared(Ok(PreparedPlugins::new(()))),
+        },
+        &mut app,
+        &mut full_host,
+    );
+    assert_eq!(app.plugins().len(), 1);
+    assert_eq!(app.plugins()[0].manifest().name, "beta");
 }

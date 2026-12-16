@@ -760,13 +760,9 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
             json!({ "name": "flaky" }),
         ))
         .await;
-    let restart_result: ServiceRestartResult = serde_json::from_value(
-        restart_resp
-            .expect("restart response")
-            .result
-            .expect("restart result"),
-    )
-    .expect("deserialize ServiceRestartResult");
+    let restart_result: ServiceRestartResult =
+        serde_json::from_value(restart_resp.expect("restart").result.expect("result"))
+            .expect("ServiceRestartResult");
     assert_eq!(restart_result.service.name, "flaky");
     assert_eq!(restart_result.service.state, PluginServiceState::Ready);
     assert_eq!(restart_result.service.summary.as_deref(), Some("1 tool"));
@@ -783,18 +779,29 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
             .all(|s| s.state == PluginServiceState::Ready)
     );
 
-    let (unknown_resp, _) = bridge
+    for (id, params) in [(3, json!({ "name": "nonexistent" })), (4, json!({}))] {
+        let (resp, _) = bridge
+            .handle_request(RpcRequest::new(id, METHOD_SERVICE_RESTART, params))
+            .await;
+        assert_eq!(
+            resp.expect("resp").error.expect("error").code,
+            ox_jsonrpc::INVALID_PARAMS
+        );
+    }
+
+    flaky_server.reset().await;
+    let (failed_resp, _) = bridge
         .handle_request(RpcRequest::new(
-            3,
+            5,
             METHOD_SERVICE_RESTART,
-            json!({ "name": "nonexistent" }),
+            json!({ "name": "flaky" }),
         ))
         .await;
-    let err = unknown_resp
-        .expect("unknown response")
-        .error
-        .expect("unknown error");
-    assert_eq!(err.code, ox_jsonrpc::INVALID_PARAMS);
+    let failed_result: ServiceRestartResult =
+        serde_json::from_value(failed_resp.expect("failed").result.expect("result"))
+            .expect("failed ServiceRestartResult");
+    assert_eq!(failed_result.service.state, PluginServiceState::Failed);
+    assert!(failed_result.service.error.is_some());
 
     bridge.shutdown().await;
 }
