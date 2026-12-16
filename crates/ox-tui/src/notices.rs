@@ -43,6 +43,9 @@ impl NoticeAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoticeLifetime {
     /// Plays sequentially in the toast queue for `duration` once active, then disappears.
+    ///
+    /// Intended for non-preemptive notices; preemptive (`urgent` or `spinner`) notices should use
+    /// [`Self::Transient`] or [`Self::Persistent`].
     Queued {
         /// Display duration once this notice reaches the front of the toast queue.
         duration: Duration,
@@ -141,6 +144,9 @@ impl Notice {
     }
 
     /// Marks this notice as a sequentially queued toast visible for `duration` once active.
+    ///
+    /// Intended for non-preemptive notices; preemptive (`urgent` or `spinner`) notices are treated
+    /// as fixed-deadline transient notices starting at insertion time.
     #[must_use]
     pub const fn queued_for(mut self, duration: Duration) -> Self {
         self.lifetime = NoticeLifetime::Queued { duration };
@@ -200,8 +206,13 @@ impl NoticeCenter {
     }
 
     /// Inserts or replaces `notice` using an explicit monotonic timestamp `now`.
-    pub fn upsert_at(&mut self, notice: Notice, now: Instant) {
+    pub fn upsert_at(&mut self, mut notice: Notice, now: Instant) {
         if notice.is_preemptive() {
+            if let NoticeLifetime::Queued { duration } = notice.lifetime {
+                notice.lifetime = NoticeLifetime::Transient {
+                    expires_at: now + duration,
+                };
+            }
             if self
                 .active_toast
                 .as_ref()

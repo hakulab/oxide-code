@@ -891,6 +891,21 @@ fn quit_confirm_notice_surfaces_above_active_error_notices() {
         after.contains("⚠ Press Ctrl+C again to exit (+1)"),
         "urgent quit confirmation must surface above persistent Error notice in:\n{after}"
     );
+
+    let expire_at = Instant::now() + crate::QUIT_CONFIRM_WINDOW + Duration::from_secs(10);
+    assert!(app.expire_pending_quit(expire_at));
+    assert!(
+        !app.prune_expired_notices(expire_at),
+        "waiting queued toast must receive its full display window starting at expire_at"
+    );
+    assert_eq!(
+        app.notices().primary().map(|n| n.key.as_str()),
+        Some("plugin.unavailable")
+    );
+    assert_eq!(
+        app.notices().next_expiry(),
+        Some(expire_at + crate::DEFAULT_TOAST_DURATION)
+    );
 }
 
 #[test]

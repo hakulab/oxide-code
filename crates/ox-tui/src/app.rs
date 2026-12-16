@@ -1236,7 +1236,7 @@ impl App {
         if let Some(pending) = self.pending_quit
             && now.saturating_duration_since(pending.armed_at) >= QUIT_CONFIRM_WINDOW
         {
-            self.clear_pending_quit();
+            self.clear_pending_quit_at(now);
             return true;
         }
         false
@@ -1244,13 +1244,17 @@ impl App {
 
     /// Clears any armed quit-confirmation state immediately.
     pub fn clear_pending_quit(&mut self) {
+        self.clear_pending_quit_at(Instant::now());
+    }
+
+    fn clear_pending_quit_at(&mut self, now: Instant) {
         self.pending_quit = None;
-        self.notices.remove(QUIT_PENDING_NOTICE_KEY);
+        self.notices.remove_at(QUIT_PENDING_NOTICE_KEY, now);
     }
 
     fn arm_pending_quit(&mut self, key: QuitConfirmKey, now: Instant) {
         self.pending_quit = Some(PendingQuit { key, armed_at: now });
-        self.notices.upsert(
+        self.notices.upsert_at(
             Notice::new(
                 QUIT_PENDING_NOTICE_KEY,
                 NoticeSeverity::Warn,
@@ -1258,6 +1262,7 @@ impl App {
             )
             .with_urgent(true)
             .transient_until(now + QUIT_CONFIRM_WINDOW),
+            now,
         );
     }
 
@@ -1272,7 +1277,8 @@ impl App {
         &mut self.notices
     }
 
-    /// Prunes expired transient notices at `now`, returning `true` if any expired.
+    /// Prunes expired transient notices and advances expired queued toasts at `now`, returning
+    /// `true` if any expired.
     pub fn prune_expired_notices(&mut self, now: Instant) -> bool {
         self.notices.prune_expired(now)
     }
