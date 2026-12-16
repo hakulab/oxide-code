@@ -304,13 +304,6 @@ impl StatusLineConfig {
         self.style = style;
         self
     }
-
-    /// Overrides the context usage color thresholds.
-    #[must_use]
-    pub const fn with_context_thresholds(mut self, thresholds: ContextThresholds) -> Self {
-        self.context_thresholds = thresholds;
-        self
-    }
 }
 
 fn default_left_segments() -> Vec<StatusSegment> {

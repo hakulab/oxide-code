@@ -1185,7 +1185,15 @@ mod tests {
                     }),
                 )
                 .await;
-            assert_eq!(res.is_ok(), expect_skill, "turn {id} ({sid})");
+            let loaded_only_a = match res {
+                Ok(val) => {
+                    let tool_res: HostInvokeToolResult =
+                        serde_json::from_value(val).expect("deserialize invoke_tool result");
+                    !tool_res.is_error && tool_res.content.contains("Body.")
+                }
+                Err(_) => false,
+            };
+            assert_eq!(loaded_only_a, expect_skill, "turn {id} ({sid})");
         }
 
         client.finish().await;

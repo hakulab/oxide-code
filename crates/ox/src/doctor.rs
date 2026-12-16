@@ -981,13 +981,15 @@ mod tests {
     use ox_core::plugin::PluginConfig;
     use ox_core::sqlite::SqliteInspection;
     use ox_core::test_support::TEST_MODEL;
+    use ox_core::trust::TrustDecision;
     use ox_plugin_stats::StatsStore;
     use serde_json::json;
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_hooks, collect_report, default_stats_db_path,
-        redact_proxy_url, resolve_stats_db_path, run_doctor, storage_check_from_inspection,
+        CheckStatus, DoctorArgs, check_config, check_hooks, check_prompts, collect_report,
+        default_stats_db_path, redact_proxy_url, resolve_stats_db_path, run_doctor,
+        storage_check_from_inspection,
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
@@ -1330,6 +1332,158 @@ mod tests {
         assert!(
             !cli_stats_db.exists(),
             "doctor must not create missing stats.db"
+        );
+    }
+
+    #[test]
+    fn check_config_classifies_valid_missing_unreadable_invalid_and_schema_errors() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let valid_path = dir.path().join("valid.toml");
+        std::fs::write(
+            &valid_path,
+            formatdoc! {
+                r#"
+                default_model = "fast"
+
+                [providers.openai]
+                wire = "openai"
+
+                [models.fast]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+            "#
+            },
+        )
+        .expect("write valid config");
+
+        let empty_dir = dir.path().join("empty-config-dir");
+        std::fs::create_dir_all(&empty_dir).expect("create empty config dir");
+
+        let invalid_toml_path = dir.path().join("invalid.toml");
+        std::fs::write(&invalid_toml_path, "default_model = [unclosed")
+            .expect("write invalid toml");
+
+        let bad_refs_path = dir.path().join("bad-refs.toml");
+        std::fs::write(
+            &bad_refs_path,
+            formatdoc! {
+                r#"
+                default_model = "ghost"
+
+                [models.fast]
+                provider = "missing-provider"
+                model = "{TEST_MODEL}"
+            "#
+            },
+        )
+        .expect("write bad-refs config");
+
+        let cases = [
+            (
+                "valid",
+                Some(valid_path),
+                None,
+                CheckStatus::Pass,
+                "1 provider(s), 1 model(s)",
+                true,
+            ),
+            (
+                "missing config",
+                None,
+                None,
+                CheckStatus::Warn,
+                "no configuration file found",
+                false,
+            ),
+            (
+                "empty default dir",
+                None,
+                Some(empty_dir.join("config.toml")),
+                CheckStatus::Warn,
+                "no configuration file found in",
+                false,
+            ),
+            (
+                "unreadable explicit path",
+                Some(dir.path().join("does-not-exist.toml")),
+                None,
+                CheckStatus::Fail,
+                "failed to load config",
+                false,
+            ),
+            (
+                "invalid toml syntax",
+                Some(invalid_toml_path),
+                None,
+                CheckStatus::Fail,
+                "failed to load config",
+                false,
+            ),
+            (
+                "schema reference errors",
+                Some(bad_refs_path),
+                None,
+                CheckStatus::Fail,
+                "invalid model / provider references",
+                true,
+            ),
+        ];
+
+        for (label, explicit, default_path, expected_status, expected_summary, expect_loaded) in
+            cases
+        {
+            let (check, loaded) = check_config(explicit, default_path);
+            assert_eq!(check.status, expected_status, "case `{label}` status");
+            assert!(
+                check.summary.contains(expected_summary),
+                "case `{label}` summary `{}` did not contain `{expected_summary}`",
+                check.summary
+            );
+            assert_eq!(loaded.is_some(), expect_loaded, "case `{label}` loaded");
+        }
+    }
+
+    #[test]
+    fn check_prompts_deduplicates_duplicate_roots_and_warns_on_dangling_symlink() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("repo");
+        let project_prompts = workdir.join(".ox").join("prompts");
+        std::fs::create_dir_all(&project_prompts).expect("create project prompts");
+        std::fs::write(project_prompts.join("instructions.md"), "Override {{cwd}}")
+            .expect("write prompt override");
+
+        let user_cfg = dir.path().join("user-cfg");
+        std::fs::create_dir_all(&user_cfg).expect("create user cfg");
+        std::os::unix::fs::symlink(&project_prompts, user_cfg.join("prompts"))
+            .expect("symlink duplicate prompts dir");
+
+        let dedup = check_prompts(None, Some(&user_cfg), &workdir, TrustDecision::Allowed);
+        assert_eq!(dedup.status, CheckStatus::Pass);
+        assert_eq!(dedup.summary, "1 prompt override(s) valid");
+
+        let dangling_cfg = dir.path().join("dangling-cfg");
+        std::fs::create_dir_all(&dangling_cfg).expect("create dangling cfg");
+        std::os::unix::fs::symlink(
+            dir.path().join("missing-prompts"),
+            dangling_cfg.join("prompts"),
+        )
+        .expect("create dangling prompts symlink");
+
+        let dangling = check_prompts(
+            None,
+            Some(&dangling_cfg),
+            &workdir,
+            TrustDecision::Untrusted,
+        );
+        assert_eq!(dangling.status, CheckStatus::Warn);
+        assert!(
+            dangling
+                .details
+                .iter()
+                .any(|d| d.contains("dangling prompt directory symlink")),
+            "expected dangling symlink detail, got {:?}",
+            dangling.details
         );
     }
 

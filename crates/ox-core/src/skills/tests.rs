@@ -351,15 +351,29 @@ fn discover_with_diagnostics_isolates_malformed_and_dangling_symlinks_while_load
     )
     .expect("create dangling entry symlink");
 
-    let discovery = SkillRegistry::discover_with_diagnostics(&[missing_root, dangling_root, root]);
+    let broken_skill_dir = root.join("broken-file");
+    std::fs::create_dir_all(&broken_skill_dir).expect("create broken skill dir");
+    let broken_skill_file = broken_skill_dir.join(SKILL_FILENAME);
+    std::os::unix::fs::symlink(temp.path().join("missing-skill.md"), &broken_skill_file)
+        .expect("create dangling SKILL.md symlink");
+
+    let not_a_dir = temp.path().join("not-a-dir");
+    std::fs::write(&not_a_dir, "plain file").expect("write plain file");
+
+    let discovery = SkillRegistry::discover_with_diagnostics(&[
+        missing_root,
+        dangling_root,
+        not_a_dir.clone(),
+        root,
+    ]);
     assert_eq!(discovery.registry.len(), 1);
     assert!(discovery.registry.get("valid").is_some());
-    assert_eq!(discovery.diagnostics.len(), 3);
+    assert_eq!(discovery.diagnostics.len(), 5);
     assert!(
         discovery
             .diagnostics
             .iter()
-            .any(|err| matches!(err, SkillError::ReadDir { .. }))
+            .any(|err| matches!(err, SkillError::ReadDir { path, .. } if path == &not_a_dir))
     );
     assert!(
         discovery
@@ -371,7 +385,7 @@ fn discover_with_diagnostics_isolates_malformed_and_dangling_symlinks_while_load
         discovery
             .diagnostics
             .iter()
-            .any(|err| matches!(err, SkillError::Io { .. }))
+            .any(|err| matches!(err, SkillError::Io { path, .. } if path == &broken_skill_file))
     );
 }
 

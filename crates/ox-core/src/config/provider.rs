@@ -447,13 +447,6 @@ mod tests {
         assert_eq!(resolve_token(&all_blank).await.unwrap(), None);
     }
 
-    async fn resolve_token(cfg: &ProviderConfig) -> Result<Option<String>, ConfigError> {
-        Ok(cfg
-            .resolve_credential_with_source()
-            .await?
-            .and_then(|(cred, _)| cred.token))
-    }
-
     #[tokio::test]
     async fn resolve_api_key_reports_missing_file() {
         let cfg = ProviderConfig {
@@ -788,5 +781,12 @@ mod tests {
         assert!(rendered.contains("x-tenant"));
         assert!(rendered.contains("[REDACTED]"));
         assert!(rendered.contains(&format!("expires_at: Some({expires_at:?})")));
+    }
+
+    async fn resolve_token(cfg: &ProviderConfig) -> Result<Option<String>, ConfigError> {
+        Ok(cfg
+            .resolve_credential_with_source()
+            .await?
+            .and_then(|(cred, _)| cred.token))
     }
 }

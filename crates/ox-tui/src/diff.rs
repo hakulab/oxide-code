@@ -501,7 +501,7 @@ mod tests {
 
     use super::{
         DiffFileStatus, DiffScope, DiffSnapshot, clamp_utf8_output, load_diff_snapshot,
-        parse_unified_diff,
+        parse_unified_diff, unquote_git_path,
     };
 
     #[test]
@@ -601,6 +601,15 @@ mod tests {
         assert_eq!(full, input);
     }
 
+    #[test]
+    fn unquote_git_path_unescapes_quotes_and_backslashes() {
+        assert_eq!(unquote_git_path("src/lib.rs"), "src/lib.rs");
+        assert_eq!(
+            unquote_git_path(r#""dir\\sub\"quote.rs""#),
+            r#"dir\sub"quote.rs"#
+        );
+    }
+
     fn git(dir: &std::path::Path, args: &[&str]) {
         let status = StdCommand::new("git")
             .args(args)
@@ -659,5 +668,43 @@ mod tests {
         assert_eq!(vs_main.files[0].path, "README.md");
         assert_eq!(vs_main.files[0].additions, 1);
         assert_eq!(vs_main.files[0].deletions, 1);
+    }
+
+    #[tokio::test]
+    async fn load_diff_snapshot_handles_empty_untracked_empty_branch_and_detached_head() {
+        let dir = tempdir().expect("tempdir");
+        let root = dir.path();
+
+        git(root, &["init", "-b", "main"]);
+        std::fs::write(root.join("README.md"), "hello\n").expect("write readme");
+        git(root, &["add", "README.md"]);
+        git(root, &["commit", "-m", "initial"]);
+
+        let empty_branch = load_diff_snapshot(root, DiffScope::BranchVsMain)
+            .await
+            .expect("empty branch diff on main");
+        assert_eq!(empty_branch.branch, "main");
+        assert_eq!(empty_branch.base_branch.as_deref(), Some("main"));
+        assert_eq!(empty_branch.files, []);
+
+        std::fs::write(root.join("empty.txt"), "").expect("write empty untracked");
+        std::fs::write(root.join("binary.bin"), [0u8, 1, 2]).expect("write binary untracked");
+        git(root, &["checkout", "--detach", "HEAD"]);
+
+        let detached = load_diff_snapshot(root, DiffScope::WorkingTree)
+            .await
+            .expect("detached head working tree diff");
+        assert!(
+            detached.branch.starts_with("detached@"),
+            "expected detached@<sha>, got {}",
+            detached.branch
+        );
+        assert_eq!(detached.files.len(), 2);
+        for file in &detached.files {
+            assert_eq!(file.status, DiffFileStatus::Untracked);
+            assert_eq!(file.additions, 0);
+            assert_eq!(file.deletions, 0);
+            assert_eq!(file.patch, "");
+        }
     }
 }

@@ -421,13 +421,6 @@ impl AgentSpawner {
         self
     }
 
-    /// Overrides the default compaction policy inherited by [`SpawnLifecycle::Persistent`] spawns.
-    #[must_use]
-    pub fn with_compaction(mut self, compaction: CompactionConfig) -> Self {
-        self.default_compaction = compaction;
-        self
-    }
-
     /// Sets the current nesting depth (used when constructing child spawners).
     #[must_use]
     pub fn with_depth(mut self, depth: usize) -> Self {
@@ -456,13 +449,6 @@ impl AgentSpawner {
         self
     }
 
-    /// Attaches an [`AttachmentResolver`] passed to every spawned [`Agent`].
-    #[must_use]
-    pub fn with_attachment_resolver(mut self, resolver: Arc<AttachmentResolver>) -> Self {
-        self.attachment_resolver = Some(resolver);
-        self
-    }
-
     /// Attaches a fallback [`PermissionHandler`] passed to every spawned [`Agent`].
     #[must_use]
     pub fn with_permission_handler(mut self, handler: Arc<dyn PermissionHandler>) -> Self {
@@ -475,14 +461,6 @@ impl AgentSpawner {
     #[must_use]
     pub fn with_session_store(mut self, store: Arc<Mutex<SessionStore>>) -> Self {
         self.session_store = Some(store);
-        self
-    }
-
-    /// Sets the fallback session identifier propagated to spawned agents' [`ToolContext`] when no
-    /// persisted session or [`SpawnSpec::session_id`] override applies.
-    #[must_use]
-    pub fn with_session_id(mut self, session_id: impl Into<String>) -> Self {
-        self.session_id = Some(session_id.into());
         self
     }
 

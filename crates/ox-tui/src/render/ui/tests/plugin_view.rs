@@ -123,6 +123,52 @@ fn render_plugin_view_single_tab_shorthand_hides_tab_bar_and_shows_scroll_indica
     assert!(scrolled.contains("3-10 / 30"));
 }
 
+#[test]
+fn render_plugin_view_width_matrix_handles_narrow_pills_scope_header_overflow_and_empty_body() {
+    let view = CachedPluginView::from_value(json!({
+        "title": "Diagnostics",
+        "filters": [
+            { "id": "24h", "label": "24h", "args": "24h" },
+            { "id": "30d", "label": "30d", "args": "30d" },
+            { "id": "all", "label": "All time", "args": "all" },
+        ],
+        "active_filter": "30d",
+        "footer": "custom",
+        "tabs": [
+            {
+                "id": "overview",
+                "label": "Overview",
+                "filterable": true,
+                "lines": [],
+            },
+            {
+                "id": "errors",
+                "label": "Errors",
+                "scope_label": "Current workspace scope",
+                "filterable": false,
+                "lines": ["Error: failed to fetch"],
+            },
+        ],
+    }))
+    .expect("valid view");
+
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view("ox-diag".into(), "diag".into(), view, "30d".into(), (36, 8));
+    let narrow_filter = buffer_snapshot(&render_buffer(&app, 36, 8));
+    assert!(narrow_filter.contains("[30d]"));
+    assert!(narrow_filter.contains("No data available for this tab."));
+
+    let overflow = buffer_snapshot(&render_buffer(&app, 14, 6));
+    assert_ne!(overflow, "");
+
+    app.handle_key(key('2'));
+    let narrow_scope = buffer_snapshot(&render_buffer(&app, 36, 8));
+    assert!(narrow_scope.contains("Error: failed to fetch"));
+    assert!(narrow_scope.contains("Cur"));
+
+    _ = render_buffer(&app, 4, 2);
+}
+
 fn config_for_preset(preset: &str) -> TuiConfig {
     let table = load_builtin_tui_preset(preset).expect("load builtin preset");
     resolve_tui_config(None, Some(&table), &toml::Table::new()).expect("resolve builtin preset")

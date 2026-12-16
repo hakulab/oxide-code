@@ -610,10 +610,6 @@ impl Keymap {
         self.bindings.remove(&[*chord][..]);
     }
 
-    pub fn unbind_sequence(&mut self, sequence: &KeySequence) {
-        self.bindings.remove(sequence);
-    }
-
     pub fn unbind_command(&mut self, command: CommandId) {
         self.bindings.retain(|_, bound| *bound != command);
     }

@@ -65,11 +65,6 @@ pub struct BackgroundTaskRecord {
 }
 
 impl BackgroundTaskRecord {
-    #[must_use]
-    pub fn from_snapshot(snapshot: TeammateSnapshot) -> Self {
-        Self::from_snapshot_at(snapshot, Instant::now())
-    }
-
     pub(crate) fn from_snapshot_at(snapshot: TeammateSnapshot, now: Instant) -> Self {
         let state = map_teammate_state(snapshot.state);
         let finished_at = state.is_finished().then_some(now);
@@ -91,11 +86,6 @@ impl BackgroundTaskRecord {
             preview_bytes: 0,
             finished_seq: None,
         }
-    }
-
-    #[must_use]
-    pub fn from_plugin_started(plugin_name: String, params: TaskStartedParams) -> Self {
-        Self::from_plugin_started_at(plugin_name, params, Instant::now())
     }
 
     pub(crate) fn from_plugin_started_at(
@@ -161,11 +151,6 @@ impl BackgroundTaskRecord {
         self.finished_at
             .unwrap_or(now)
             .saturating_duration_since(self.started_at)
-    }
-
-    #[must_use]
-    pub fn elapsed_now(&self) -> Duration {
-        self.elapsed(Instant::now())
     }
 
     #[must_use]
@@ -647,26 +632,12 @@ impl App {
         self.tasks.selected_index()
     }
 
-    #[must_use]
-    pub fn selected_task(&self) -> Option<&BackgroundTaskRecord> {
-        self.tasks.selected()
-    }
-
     pub fn focus_task_strip(&mut self) -> bool {
         if self.tasks.select_at(0) {
             self.normal_focus = NormalFocus::TaskStrip;
             true
         } else {
             self.unfocus_task_strip();
-            false
-        }
-    }
-
-    pub fn focus_task_strip_at(&mut self, index: usize) -> bool {
-        if self.tasks.select_at(index) {
-            self.normal_focus = NormalFocus::TaskStrip;
-            true
-        } else {
             false
         }
     }
@@ -1113,4 +1084,195 @@ fn truncate_head_utf8(s: &mut String, max_bytes: usize) {
     }
     let end = s.floor_char_boundary(max_bytes);
     s.truncate(end);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use ox_core::agent::{AgentEvent, AgentStopReason};
+    use ox_core::plugin::{PluginTaskEvent, TaskStartedParams};
+    use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
+    use ox_core::test_support::TEST_MODEL;
+
+    use super::{
+        App, BackgroundTaskRecord, FullscreenMode, TaskKind, ToolCallStatus, TranscriptEntry,
+        truncate_entry_to_bytes, truncate_head_utf8,
+    };
+
+    #[test]
+    fn from_plugin_started_falls_back_from_blank_label_to_kind_then_task_id() {
+        let now = Instant::now();
+        let with_kind = BackgroundTaskRecord::from_plugin_started_at(
+            "demo".into(),
+            TaskStartedParams {
+                task_id: "task-1".into(),
+                kind: "build".into(),
+                label: "   ".into(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+            },
+            now,
+        );
+        assert_eq!(with_kind.name, "build");
+
+        let with_id_fallback = BackgroundTaskRecord::from_plugin_started_at(
+            "demo".into(),
+            TaskStartedParams {
+                task_id: "task-2".into(),
+                kind: " \t ".into(),
+                label: String::new(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+            },
+            now,
+        );
+        assert_eq!(with_id_fallback.name, "task-2");
+    }
+
+    #[test]
+    fn subagent_max_turns_reached_appends_system_notice_and_updates_turn_count() {
+        let now = Instant::now();
+        let mut record = BackgroundTaskRecord::from_snapshot_at(
+            TeammateSnapshot {
+                name: "worker-1".into(),
+                profile: None,
+                model: TEST_MODEL.into(),
+                description: "task".into(),
+                lifecycle: SpawnLifecycle::OneShot,
+                state: TeammateState::Running,
+                turns: 1,
+                session_id: None,
+            },
+            now,
+        );
+
+        record.apply_agent_event(AgentEvent::Done {
+            reason: AgentStopReason::MaxTurnsReached,
+            turns: 5,
+            messages: Vec::new(),
+        });
+
+        assert!(matches!(record.kind, TaskKind::Subagent { turns: 5, .. }));
+        assert!(matches!(
+            record.entries.last(),
+            Some(TranscriptEntry::System(msg)) if msg == "max turns (5) reached"
+        ));
+    }
+
+    #[test]
+    fn team_event_max_turns_reached_surfaces_in_app_task_record() {
+        let mut app = App::new(TEST_MODEL);
+        app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
+            name: "worker-2".into(),
+            profile: None,
+            model: TEST_MODEL.into(),
+            description: "run".into(),
+            lifecycle: SpawnLifecycle::OneShot,
+            state: TeammateState::Running,
+            turns: 0,
+            session_id: None,
+        }));
+        app.apply_team_event(TeamEvent::AgentEvent {
+            name: "worker-2".into(),
+            event: AgentEvent::Done {
+                reason: AgentStopReason::MaxTurnsReached,
+                turns: 3,
+                messages: Vec::new(),
+            },
+        });
+        assert!(matches!(
+            app.tasks.records()[0].entries.last(),
+            Some(TranscriptEntry::System(msg)) if msg == "max turns (3) reached"
+        ));
+    }
+
+    #[test]
+    fn handle_task_preview_page_up_and_page_down_scroll_viewport() {
+        let mut app = App::new(TEST_MODEL);
+        app.apply_plugin_task_event(PluginTaskEvent::Started {
+            plugin_name: "demo".into(),
+            params: TaskStartedParams {
+                task_id: "t-scroll".into(),
+                kind: "shell".into(),
+                label: "scroll-demo".into(),
+                description: None,
+                agent_id: None,
+                output_path: None,
+            },
+        });
+        assert!(app.open_task_preview(0));
+
+        if let Some(FullscreenMode::TaskPreview(state)) = app.fullscreen() {
+            state.scroll.set_viewport_height(10);
+        }
+
+        _ = app.handle_task_preview_key(KeyEvent::new(KeyCode::PageUp, KeyModifiers::NONE));
+        let after_up = match app.fullscreen() {
+            Some(FullscreenMode::TaskPreview(state)) => state.scroll.offset(),
+            other => panic!("expected TaskPreview, got {other:?}"),
+        };
+        assert!(after_up > 0, "PageUp should scroll upward from bottom");
+
+        _ = app.handle_task_preview_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        let after_down = match app.fullscreen() {
+            Some(FullscreenMode::TaskPreview(state)) => state.scroll.offset(),
+            other => panic!("expected TaskPreview, got {other:?}"),
+        };
+        assert_eq!(after_down, 0, "PageDown should scroll back toward bottom");
+    }
+
+    #[test]
+    fn truncate_entry_to_bytes_and_head_utf8_preserve_multibyte_char_boundaries() {
+        let mut head = "é🦀abc".to_owned();
+        truncate_head_utf8(&mut head, 5);
+        assert_eq!(head, "é");
+
+        let mut assistant = TranscriptEntry::Assistant("aé🦀z".into());
+        truncate_entry_to_bytes(&mut assistant, 5);
+        assert_eq!(assistant, TranscriptEntry::Assistant("🦀z".into()));
+
+        let mut tool = TranscriptEntry::ToolCall {
+            id: "1".into(),
+            name: "t".into(),
+            arguments: "é🦀".into(),
+            summary: None,
+            status: ToolCallStatus::Ok("🦀ok".into()),
+            display: None,
+            started_at: None,
+            duration: None,
+        };
+        truncate_entry_to_bytes(&mut tool, 8);
+        match tool {
+            TranscriptEntry::ToolCall {
+                arguments,
+                status: ToolCallStatus::Ok(out),
+                ..
+            } => {
+                assert_eq!(arguments, "é🦀");
+                assert_eq!(out, "");
+            }
+            other => panic!("unexpected tool entry: {other:?}"),
+        }
+
+        let mut shell = TranscriptEntry::Shell {
+            command: "cmd".into(),
+            output: "x🦀y".into(),
+            exit_code: None,
+            injected: false,
+        };
+        truncate_entry_to_bytes(&mut shell, 8);
+        assert_eq!(
+            shell,
+            TranscriptEntry::Shell {
+                command: "cmd".into(),
+                output: "🦀y".into(),
+                exit_code: None,
+                injected: false,
+            }
+        );
+    }
 }

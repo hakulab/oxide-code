@@ -571,7 +571,7 @@ mod tests {
         )
         .expect("write on-demand SKILL.md");
 
-        let skills = discover_skills(dir.path(), TrustDecision::Allowed, None, &[]);
+        let skills = Arc::new(SkillRegistry::discover(&[skills_root]));
         let base_inputs = || SystemPromptInputs {
             workdir: dir.path().to_path_buf(),
             trust: TrustDecision::Allowed,
