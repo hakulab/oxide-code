@@ -29,7 +29,10 @@ use crate::runtime::{
     user_catalog_path_from_config,
 };
 use crate::sessions::resolve_session_db_path;
-use crate::workspace::{collect_skill_roots, resolve_effective_plugins, resolve_workspace_trust};
+use crate::workspace::{
+    collect_skill_roots, fold_configured_plugins, resolve_effective_plugins,
+    resolve_workspace_trust,
+};
 
 const PROXY_ENV_VARS: &[&str] = &[
     "HTTPS_PROXY",
@@ -190,7 +193,10 @@ async fn collect_report(args: &DoctorArgs) -> Result<DoctorReport> {
     ));
 
     checks.push(check_session_storage(args.session_db.clone()));
-    checks.push(check_stats_storage(args.stats_db.clone()));
+    checks.push(check_stats_storage(
+        args.stats_db.clone(),
+        configured_plugins,
+    ));
 
     checks.push(check_tls_proxy(loaded_config.as_ref()));
 
@@ -714,14 +720,12 @@ fn check_session_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
     storage_check_from_inspection("storage:sessions.db", &inspection)
 }
 
-fn check_stats_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
-    let Some(path) = override_path
-        .or_else(|| {
-            env::var_os("OX_STATS_DB")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(default_stats_db_path)
+fn check_stats_storage(
+    override_path: Option<PathBuf>,
+    configured_plugins: &[PluginConfig],
+) -> DiagnosticCheck {
+    let env_path = env::var_os("OX_STATS_DB");
+    let Some(path) = resolve_stats_db_path(override_path, configured_plugins, env_path.as_deref())
     else {
         return DiagnosticCheck {
             name: "storage:stats.db".to_owned(),
@@ -733,6 +737,39 @@ fn check_stats_storage(override_path: Option<PathBuf>) -> DiagnosticCheck {
 
     let inspection = inspect_sqlite(&path, 1);
     storage_check_from_inspection("storage:stats.db", &inspection)
+}
+
+fn resolve_stats_db_path(
+    override_path: Option<PathBuf>,
+    configured_plugins: &[PluginConfig],
+    env_path: Option<&OsStr>,
+) -> Option<PathBuf> {
+    if let Some(path) = override_path {
+        return Some(path);
+    }
+
+    let stats_plugin = fold_configured_plugins(configured_plugins)
+        .into_iter()
+        .find(|plugin| plugin.name == "stats" && plugin.is_enabled());
+
+    if let Some(config_path) = stats_plugin
+        .as_ref()
+        .and_then(|plugin| plugin.config.get("db_path"))
+        .and_then(serde_json::Value::as_str)
+        .filter(|path| !path.is_empty())
+    {
+        return Some(PathBuf::from(config_path));
+    }
+
+    let effective_env = stats_plugin
+        .as_ref()
+        .and_then(|plugin| plugin.env.get("OX_STATS_DB").map(OsStr::new))
+        .or(env_path);
+    if let Some(path) = effective_env.filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+
+    default_stats_db_path()
 }
 
 fn default_stats_db_path() -> Option<PathBuf> {
@@ -941,20 +978,23 @@ fn write_report(report: &DoctorReport, json: bool, mut out: impl Write) -> Resul
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::ffi::OsStr;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
     use indoc::{formatdoc, indoc};
     use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent};
+    use ox_core::plugin::PluginConfig;
     use ox_core::sqlite::SqliteInspection;
     use ox_core::test_support::TEST_MODEL;
     use ox_plugin_stats::StatsStore;
+    use serde_json::json;
     use tempfile::TempDir;
 
     use super::{
-        CheckStatus, DoctorArgs, check_hooks, collect_report, redact_proxy_url, run_doctor,
-        storage_check_from_inspection,
+        CheckStatus, DoctorArgs, check_hooks, collect_report, default_stats_db_path,
+        redact_proxy_url, resolve_stats_db_path, run_doctor, storage_check_from_inspection,
     };
     use crate::test_support::{DISABLE_OFFICIAL_PLUGINS_TOML, mock_plugin_script};
 
@@ -1213,6 +1253,93 @@ mod tests {
         assert!(err.to_string().contains("failure(s)"));
     }
 
+    #[tokio::test]
+    async fn run_doctor_honors_stats_plugin_config_db_path_and_cli_override() {
+        let dir = TempDir::new().expect("tempdir");
+        let workdir = dir.path().join("work");
+        std::fs::create_dir_all(&workdir).expect("create workdir");
+
+        let configured_stats_db = dir.path().join("configured-stats.db");
+        let _store = StatsStore::open(&configured_stats_db).expect("open configured stats store");
+        let cli_stats_db = dir.path().join("cli-stats.db");
+        let session_db = dir.path().join("missing-sessions.db");
+
+        let config_path = dir.path().join("config.toml");
+        let configured_stats_db_display = configured_stats_db.display();
+        std::fs::write(
+            &config_path,
+            formatdoc! {r#"
+                default_model = "fast"
+
+                [providers.openai]
+                wire = "openai"
+                api_key = "test-key"
+
+                [models.fast]
+                provider = "openai"
+                model = "{TEST_MODEL}"
+
+                {DISABLE_OFFICIAL_PLUGINS_TOML}
+
+                [[plugins]]
+                name = "stats"
+                enabled = true
+                config = {{ db_path = "{configured_stats_db_display}" }}
+            "#},
+        )
+        .expect("write config");
+
+        let from_config = collect_report(&DoctorArgs {
+            config: Some(config_path.clone()),
+            cwd: Some(workdir.clone()),
+            trust: true,
+            session_db: Some(session_db.clone()),
+            stats_db: None,
+            json: false,
+        })
+        .await
+        .expect("collect report with configured stats db");
+        let stats_check = from_config
+            .checks
+            .iter()
+            .find(|c| c.name == "storage:stats.db")
+            .expect("storage:stats.db check");
+        assert_eq!(stats_check.status, CheckStatus::Pass);
+        assert!(stats_check.summary.contains("ok"));
+        assert!(
+            stats_check
+                .details
+                .contains(&format!("path: {}", configured_stats_db.display()))
+        );
+
+        let from_cli = collect_report(&DoctorArgs {
+            config: Some(config_path),
+            cwd: Some(workdir),
+            trust: true,
+            session_db: Some(session_db),
+            stats_db: Some(cli_stats_db.clone()),
+            json: false,
+        })
+        .await
+        .expect("collect report with --stats-db override");
+        let stats_check = from_cli
+            .checks
+            .iter()
+            .find(|c| c.name == "storage:stats.db")
+            .expect("storage:stats.db check");
+        assert_eq!(stats_check.status, CheckStatus::Pass);
+        assert_eq!(stats_check.summary, "not yet created");
+        assert!(
+            stats_check
+                .details
+                .contains(&format!("path: {}", cli_stats_db.display()))
+        );
+        assert!(
+            !cli_stats_db.exists(),
+            "doctor must not create missing stats.db"
+        );
+    }
+
     #[test]
     fn check_hooks_flags_empty_command_invalid_glob_and_missing_executable() {
         let dir = TempDir::new().expect("tempdir");
@@ -1320,6 +1447,95 @@ mod tests {
             None,
         );
         assert_eq!(empty_cmd.status, CheckStatus::Fail);
+    }
+
+    #[test]
+    fn resolve_stats_db_path_matches_plugin_precedence() {
+        let stats_plugin = |config: serde_json::Value| PluginConfig {
+            name: "stats".to_owned(),
+            command: Vec::new(),
+            enabled: None,
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config,
+        };
+
+        let cli_path = PathBuf::from("/cli/stats.db");
+        let config_path = PathBuf::from("/config/stats.db");
+        let env_path = OsStr::new("/env/stats.db");
+        let configured = [stats_plugin(json!({ "db_path": config_path }))];
+
+        assert_eq!(
+            resolve_stats_db_path(Some(cli_path.clone()), &configured, Some(env_path)),
+            Some(cli_path)
+        );
+        assert_eq!(
+            resolve_stats_db_path(None, &configured, Some(env_path)),
+            Some(config_path.clone())
+        );
+        assert_eq!(
+            resolve_stats_db_path(None, &[], Some(env_path)),
+            Some(PathBuf::from("/env/stats.db"))
+        );
+        assert_eq!(
+            resolve_stats_db_path(None, &[], Some(OsStr::new(""))),
+            default_stats_db_path()
+        );
+
+        let preserved_across_null = [
+            stats_plugin(json!({ "db_path": config_path })),
+            stats_plugin(serde_json::Value::Null),
+        ];
+        assert_eq!(
+            resolve_stats_db_path(None, &preserved_across_null, Some(env_path)),
+            Some(config_path)
+        );
+
+        let cleared_by_empty_object = [
+            stats_plugin(json!({ "db_path": "/first/stats.db" })),
+            stats_plugin(json!({})),
+        ];
+        assert_eq!(
+            resolve_stats_db_path(None, &cleared_by_empty_object, Some(env_path)),
+            Some(PathBuf::from("/env/stats.db"))
+        );
+
+        let overridden_with_empty = [
+            stats_plugin(json!({ "db_path": "/first/stats.db" })),
+            stats_plugin(json!({ "db_path": "" })),
+        ];
+        assert_eq!(
+            resolve_stats_db_path(None, &overridden_with_empty, Some(env_path)),
+            Some(PathBuf::from("/env/stats.db"))
+        );
+
+        let plugin_env_override = [PluginConfig {
+            env: BTreeMap::from([("OX_STATS_DB".to_owned(), "/plugin-env/stats.db".to_owned())]),
+            ..stats_plugin(serde_json::Value::Null)
+        }];
+        assert_eq!(
+            resolve_stats_db_path(None, &plugin_env_override, Some(env_path)),
+            Some(PathBuf::from("/plugin-env/stats.db"))
+        );
+
+        let plugin_env_clears_host = [PluginConfig {
+            env: BTreeMap::from([("OX_STATS_DB".to_owned(), String::new())]),
+            ..stats_plugin(serde_json::Value::Null)
+        }];
+        assert_eq!(
+            resolve_stats_db_path(None, &plugin_env_clears_host, Some(env_path)),
+            default_stats_db_path()
+        );
+
+        let disabled = [PluginConfig {
+            enabled: Some(false),
+            env: BTreeMap::from([("OX_STATS_DB".to_owned(), "/plugin-env/stats.db".to_owned())]),
+            ..stats_plugin(json!({ "db_path": "/disabled/stats.db" }))
+        }];
+        assert_eq!(
+            resolve_stats_db_path(None, &disabled, Some(env_path)),
+            Some(PathBuf::from("/env/stats.db"))
+        );
     }
 
     #[test]
