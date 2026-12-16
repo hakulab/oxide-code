@@ -115,5 +115,5 @@ Session resume loads the latest compaction summary followed by messages after th
 [Configuration]: configuration.md#compaction
 [Hooks]: ../extensions/hooks.md
 [ox-plugin-compaction]: ../../../plugins/ox-plugin-compaction/README.md
-[Plugin Methods]: ../extensions/plugin-methods.md#compactioncompact
+[Plugin Methods]: ../plugins/methods.md#compactioncompact
 [Sessions]: sessions.md

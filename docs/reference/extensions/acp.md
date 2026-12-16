@@ -2,7 +2,7 @@
 title: Agent Client Protocol (ACP)
 description: Running ox acp as a stdio JSON-RPC 2.0 Agent Client Protocol server.
 sidebar:
-  order: 8
+  order: 4
 ---
 
 `ox acp` exposes `oxide-code` as an Agent Client Protocol server over newline-delimited JSON-RPC 2.0 on stdin and stdout. The server lives in the `crates/ox-acp` frontend crate and depends only on `ox-core` and `ox-jsonrpc`.

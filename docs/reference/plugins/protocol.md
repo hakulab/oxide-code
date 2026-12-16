@@ -2,7 +2,7 @@
 title: Plugin Protocol
 description: Stdio NDJSON JSON-RPC 2.0 wire protocol, lifecycle, callbacks, and cancellation for out-of-process oxide-code plugins.
 sidebar:
-  order: 1
+  order: 2
 ---
 
 `oxide-code` hosts long-lived out-of-process plugins over stdio using newline-delimited JSON-RPC 2.0 (NDJSON), where each message is a single UTF-8 JSON object terminated by `\n`. The host pipes plugin stderr to `tracing::warn!` in the log file so diagnostics never corrupt the TUI, and terminates the child process on exit.
@@ -309,25 +309,25 @@ Target resolution checks, in order:
 
 The harness stubs `host/*` callbacks offline (no network or LLM calls) and checks `initialize`, declared capabilities, malformed-request handling, `$/cancelRequest` tolerance, and `shutdown` in order. It exits `0` when all checks pass and non-zero otherwise. Pass `--json` for a structured JSON report.
 
-[attachment-convert]: plugin-methods.md#attachmentconvert
-[command-invoke]: plugin-methods.md#commandinvoke
-[command-list]: plugin-methods.md#commandlist
+[attachment-convert]: methods.md#attachmentconvert
+[command-invoke]: methods.md#commandinvoke
+[command-list]: methods.md#commandlist
 [Commands]: ../tui/commands.md#plugin-commands
-[compaction-compact]: plugin-methods.md#compactioncompact
-[hook-invoke]: plugin-methods.md#hookinvoke
-[host-ask-perm]: plugin-callbacks.md#hostask_permission
-[host-complete]: plugin-callbacks.md#hostcomplete
-[host-emit-hint]: plugin-callbacks.md#hostemit_hint
-[host-invoke-tool]: plugin-callbacks.md#hostinvoke_tool
-[host-list-peers]: plugin-callbacks.md#hostlist_peers
-[host-log]: plugin-callbacks.md#hostlog
-[host-send-message]: plugin-callbacks.md#hostsend_message
-[Plugin Callbacks]: plugin-callbacks.md
-[Plugin Methods]: plugin-methods.md
-[prompt-sections]: plugin-methods.md#promptsections
-[service-restart]: plugin-methods.md#servicerestart
-[task-cancel]: plugin-methods.md#taskcancel
-[task-finished]: plugin-callbacks.md#taskfinished
-[task-output]: plugin-callbacks.md#taskoutput
-[task-started]: plugin-callbacks.md#taskstarted
-[tool-call]: plugin-methods.md#toolcall
+[compaction-compact]: methods.md#compactioncompact
+[hook-invoke]: methods.md#hookinvoke
+[host-ask-perm]: callbacks.md#hostask_permission
+[host-complete]: callbacks.md#hostcomplete
+[host-emit-hint]: callbacks.md#hostemit_hint
+[host-invoke-tool]: callbacks.md#hostinvoke_tool
+[host-list-peers]: callbacks.md#hostlist_peers
+[host-log]: callbacks.md#hostlog
+[host-send-message]: callbacks.md#hostsend_message
+[Plugin Callbacks]: callbacks.md
+[Plugin Methods]: methods.md
+[prompt-sections]: methods.md#promptsections
+[service-restart]: methods.md#servicerestart
+[task-cancel]: methods.md#taskcancel
+[task-finished]: callbacks.md#taskfinished
+[task-output]: callbacks.md#taskoutput
+[task-started]: callbacks.md#taskstarted
+[tool-call]: methods.md#toolcall

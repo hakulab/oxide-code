@@ -110,8 +110,8 @@ In `ox`, extensions run as standalone executables over [`ox-protocol`][Plugin Pr
 [oh-my-pi-17874]: https://github.com/can1357/oh-my-pi/issues/17874
 [Performance]: ../../reference/core/performance.md
 [Pi]: https://github.com/earendil-works/pi
-[Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../../reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../../reference/plugins/protocol.md
+[Plugin UI]: ../../reference/plugins/ui.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline Plugin]: ../../../plugins/ox-plugin-statusline/README.md

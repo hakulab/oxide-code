@@ -154,7 +154,7 @@ In `ox`, third-party extensions run as standalone executables over [`ox-protocol
 [Memory Plugin]: https://github.com/hakulab/agent-memory
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Performance]: ../../reference/core/performance.md
-[Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
+[Plugin Protocol]: ../../reference/plugins/protocol.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline]: ../../reference/tui/statusline.md

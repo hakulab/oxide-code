@@ -1,6 +1,8 @@
 ---
 title: Official Plugins
 description: Shipped official plugins, auto-enable rules, and configuration for oxide-code.
+sidebar:
+  order: 1
 ---
 
 Official plugins live under `plugins/` in the workspace, alongside the external [`ox-plugin-memory`][ox-plugin-memory] plugin. Each builds as a standalone executable with no runtime crate dependency on `ox-core`.
@@ -81,4 +83,4 @@ To build your own plugin in any language, see the [Building Plugins] guide and t
 [ox-plugin-stats]: ../../../plugins/ox-plugin-stats/README.md
 [ox-plugin-statusline]: ../../../plugins/ox-plugin-statusline/README.md
 [ox-plugin-tools]: ../../../plugins/ox-plugin-tools/README.md
-[Plugin Protocol]: ../extensions/plugin-protocol.md
+[Plugin Protocol]: protocol.md

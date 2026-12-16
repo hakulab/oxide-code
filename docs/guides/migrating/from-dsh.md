@@ -108,8 +108,8 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [Models]: ../../reference/core/models.md
 [Official Plugins]: ../../reference/plugins/index.md
 [Performance]: ../../reference/core/performance.md
-[Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../../reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../../reference/plugins/protocol.md
+[Plugin UI]: ../../reference/plugins/ui.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md
 [Statusline Plugin]: ../../../plugins/ox-plugin-statusline/README.md

@@ -58,5 +58,5 @@ See [Official Plugins] to disable auto-enablement or override binary discovery.
 - **`shutdown`**: Replies `{}` and exits cleanly.
 
 [Official Plugins]: ../../docs/reference/plugins/index.md
-[Plugin Protocol]: ../../docs/reference/extensions/plugin-protocol.md
-[Plugin UI]: ../../docs/reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../../docs/reference/plugins/protocol.md
+[Plugin UI]: ../../docs/reference/plugins/ui.md

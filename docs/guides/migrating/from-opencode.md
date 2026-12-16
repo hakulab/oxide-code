@@ -116,8 +116,8 @@ In `ox`, plugins are standalone executables speaking [`ox-protocol`][Plugin Prot
 [opencode-48365]: https://github.com/anomalyco/opencode/issues/48365
 [opencode-66944]: https://github.com/anomalyco/opencode/issues/66944
 [Performance]: ../../reference/core/performance.md
-[Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../../reference/extensions/plugin-ui.md
+[Plugin Protocol]: ../../reference/plugins/protocol.md
+[Plugin UI]: ../../reference/plugins/ui.md
 [Project Trust]: ../../reference/core/trust.md
 [Sessions]: ../../reference/core/sessions.md
 [Skills]: ../../reference/extensions/skills.md

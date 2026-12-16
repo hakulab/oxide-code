@@ -70,4 +70,4 @@ When running `ox` alongside OS-level or container sandboxes, treat the host poli
 - **No self-escalation via plugins**: Plugin `host/invoke_tool` calls pass through the same unified gate and propagate the parent's `PermissionHandler` into spawned subagents.
 
 [Hooks]: ../extensions/hooks.md
-[Plugin Methods]: ../extensions/plugin-methods.md
+[Plugin Methods]: ../plugins/methods.md

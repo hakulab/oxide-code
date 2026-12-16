@@ -44,22 +44,22 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 
 ### Extensions
 
-| Document           | Topic                                                            |
-| ------------------ | ---------------------------------------------------------------- |
-| [Plugin Protocol]  | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks  |
-| [Plugin Methods]   | Host-to-plugin capability request and response schemas           |
-| [Plugin Callbacks] | Plugin-to-host `host/*` callback request and response schemas    |
-| [Plugin UI]        | Shared render context, ANSI statusline and views, and tool cards |
-| [Hooks]            | Out-of-process command hooks, lifecycle events, and error policy |
-| [Skills]           | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
-| [Subagents]        | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
-| [ACP]              | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
+| Document    | Topic                                                            |
+| ----------- | ---------------------------------------------------------------- |
+| [Hooks]     | Out-of-process command hooks, lifecycle events, and error policy |
+| [Skills]    | `SKILL.md` discovery roots, frontmatter schema, and `load_skill` |
+| [Subagents] | Unified `Agent` + `SpawnSpec` delegation and `invoke_subagent`   |
+| [ACP]       | `ox acp` stdio JSON-RPC 2.0 server methods and streaming updates |
 
-### Official Plugins
+### Plugins
 
 | Document                                       | Topic                                                                              |
 | ---------------------------------------------- | ---------------------------------------------------------------------------------- |
 | [Official Plugins]                             | Shipped official plugins, installation, and auto-enable rules                      |
+| [Plugin Protocol]                              | Stdio NDJSON-RPC 2.0 plugin transport, lifecycle, and callbacks                    |
+| [Plugin Methods]                               | Host-to-plugin capability request and response schemas                             |
+| [Plugin Callbacks]                             | Plugin-to-host `host/*` callback request and response schemas                      |
+| [Plugin UI]                                    | Shared render context, ANSI statusline and views, and tool cards                   |
 | [`ox-plugin-compaction`][ox-plugin-compaction] | Summarization, file tracking, and prompt config                                    |
 | [`ox-plugin-guard`][ox-plugin-guard]           | Declarative TOML prompt and agent lifecycle hooks                                  |
 | [`ox-plugin-mcp`][ox-plugin-mcp]               | Stdio and Streamable HTTP MCP bridge configuration                                 |
@@ -106,10 +106,10 @@ Documentation for `oxide-code` (`ox`) is organized into user-facing sections plu
 [ox-plugin-tools]: ../plugins/ox-plugin-tools/README.md
 [Performance]: reference/core/performance.md
 [Permissions]: reference/core/permissions.md
-[Plugin Callbacks]: reference/extensions/plugin-callbacks.md
-[Plugin Methods]: reference/extensions/plugin-methods.md
-[Plugin Protocol]: reference/extensions/plugin-protocol.md
-[Plugin UI]: reference/extensions/plugin-ui.md
+[Plugin Callbacks]: reference/plugins/callbacks.md
+[Plugin Methods]: reference/plugins/methods.md
+[Plugin Protocol]: reference/plugins/protocol.md
+[Plugin UI]: reference/plugins/ui.md
 [Principles]: architecture/principles.md
 [Sessions]: reference/core/sessions.md
 [Skills]: reference/extensions/skills.md

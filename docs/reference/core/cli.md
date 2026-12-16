@@ -143,7 +143,7 @@ warn,ox=info,ox_core=info,ox_tui=info,ox_acp=info,ox_jsonrpc=info
 [ACP]: ../extensions/acp.md
 [Commands]: ../tui/commands.md
 [Keybindings]: ../tui/keybindings.md
-[Plugin Protocol conformance harness]: ../extensions/plugin-protocol.md#conformance-test-harness-ox-plugin-test
+[Plugin Protocol conformance harness]: ../plugins/protocol.md#conformance-test-harness-ox-plugin-test
 [Project Trust]: trust.md
 [provider-flags]: #provider-flags
 [reasoning effort]: models.md#reasoning-effort-clamping

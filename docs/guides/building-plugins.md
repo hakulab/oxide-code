@@ -96,17 +96,17 @@ While handling an in-flight request, a plugin can send JSON-RPC requests or noti
 [Configuration]: ../reference/core/configuration.md
 [lifecycle events]: ../reference/extensions/hooks.md#lifecycle-events
 [Official Plugins]: ../reference/plugins/index.md
-[Plugin Callbacks]: ../reference/extensions/plugin-callbacks.md
-[Plugin Methods]: ../reference/extensions/plugin-methods.md
-[Plugin Protocol]: ../reference/extensions/plugin-protocol.md
-[Plugin UI]: ../reference/extensions/plugin-ui.md
-[Plugin-to-Host Callbacks]: ../reference/extensions/plugin-protocol.md#plugin-to-host-callbacks
-[plugin-ui-views]: ../reference/extensions/plugin-ui.md#fullscreen-plugin-view-shell
-[proto-attachment-convert]: ../reference/extensions/plugin-methods.md#attachmentconvert
-[proto-command-invoke]: ../reference/extensions/plugin-methods.md#commandinvoke
-[proto-command-list]: ../reference/extensions/plugin-methods.md#commandlist
-[proto-compaction-compact]: ../reference/extensions/plugin-methods.md#compactioncompact
-[proto-hook-invoke]: ../reference/extensions/plugin-methods.md#hookinvoke
-[proto-initialize]: ../reference/extensions/plugin-protocol.md#initialize
-[proto-prompt-sections]: ../reference/extensions/plugin-methods.md#promptsections
-[proto-tool-call]: ../reference/extensions/plugin-methods.md#toolcall
+[Plugin Callbacks]: ../reference/plugins/callbacks.md
+[Plugin Methods]: ../reference/plugins/methods.md
+[Plugin Protocol]: ../reference/plugins/protocol.md
+[Plugin UI]: ../reference/plugins/ui.md
+[Plugin-to-Host Callbacks]: ../reference/plugins/protocol.md#plugin-to-host-callbacks
+[plugin-ui-views]: ../reference/plugins/ui.md#fullscreen-plugin-view-shell
+[proto-attachment-convert]: ../reference/plugins/methods.md#attachmentconvert
+[proto-command-invoke]: ../reference/plugins/methods.md#commandinvoke
+[proto-command-list]: ../reference/plugins/methods.md#commandlist
+[proto-compaction-compact]: ../reference/plugins/methods.md#compactioncompact
+[proto-hook-invoke]: ../reference/plugins/methods.md#hookinvoke
+[proto-initialize]: ../reference/plugins/protocol.md#initialize
+[proto-prompt-sections]: ../reference/plugins/methods.md#promptsections
+[proto-tool-call]: ../reference/plugins/methods.md#toolcall

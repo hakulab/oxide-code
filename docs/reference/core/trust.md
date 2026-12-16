@@ -53,7 +53,7 @@ trusted_roots = [
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [Models]: models.md
 [Permissions]: permissions.md
-[Plugin Methods]: ../extensions/plugin-methods.md
+[Plugin Methods]: ../plugins/methods.md
 [Skills]: ../extensions/skills.md
 [Subagents]: ../extensions/subagents.md
 [System Prompt]: system-prompt.md

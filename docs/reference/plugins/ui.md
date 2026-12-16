@@ -2,7 +2,7 @@
 title: Plugin UI
 description: Shared render context, ANSI statusline and fullscreen view shell, and semantic tool display blocks for oxide-code plugins.
 sidebar:
-  order: 4
+  order: 5
 ---
 
 `ox-core` keeps its wire protocol UI-agnostic, while `ox-tui` and other interactive hosts support ANSI-rendered statuslines, ANSI-rendered fullscreen command views, and semantic `ToolDisplay` blocks on `tool/call` responses. See [Plugin Protocol] for the core stdio NDJSON-RPC 2.0 transport and [Plugin Methods] for capability method schemas.
@@ -199,8 +199,8 @@ A plugin's [`tool/call`][tool-call] response may include an optional `display` o
 - **Single-line fields** (`summary`, `preview`, titles, langs, paths, and `fields` entries): Sanitized and capped at `120` characters (`MAX_SUMMARY_CHARS`).
 - **Block `content`**: Capped at `200` lines (`MAX_DISPLAY_LINES`) and `16 KiB` (`16384` UTF-8 bytes, `MAX_DISPLAY_BYTES`). When shortened, `truncated` is set to `true` and dropped lines accumulate in `omitted_lines`.
 
-[command-invoke]: plugin-methods.md#commandinvoke
-[Plugin Methods]: plugin-methods.md
-[Plugin Protocol]: plugin-protocol.md
+[command-invoke]: methods.md#commandinvoke
+[Plugin Methods]: methods.md
+[Plugin Protocol]: protocol.md
 [Statusline]: ../tui/statusline.md
-[tool-call]: plugin-methods.md#toolcall
+[tool-call]: methods.md#toolcall
