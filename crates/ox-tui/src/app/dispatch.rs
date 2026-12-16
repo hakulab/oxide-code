@@ -416,11 +416,10 @@ impl App {
                     .map(AppAction::SetReasoningEffort)
             }
             (OverlayKind::SessionModeSelect, OverlayOutcome::Selected { index, .. }) => {
-                SessionMode::ALL.get(*index).copied().map(|mode| {
-                    self.set_session_mode(mode);
-                    self.push_system_message(format!("Session mode: {}", mode.display_name()));
-                    AppAction::SetSessionMode(mode)
-                })
+                SessionMode::ALL
+                    .get(*index)
+                    .copied()
+                    .map(|mode| self.select_session_mode(mode))
             }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
@@ -952,30 +951,17 @@ impl App {
                 None
             }
 
-            CommandEffect::Model(None) => {
-                self.open_model_picker();
-                None
-            }
+            CommandEffect::Model(target) => self.apply_model_command(target),
 
-            CommandEffect::Model(Some(target)) => Some(AppAction::SwitchModel(target)),
+            CommandEffect::Effort(level) => self.apply_effort_command(level),
 
-            CommandEffect::Effort(None) => {
-                self.open_effort_picker();
-                None
-            }
-
-            CommandEffect::Effort(Some(level)) => Some(AppAction::SetReasoningEffort(level)),
-
-            CommandEffect::SetSessionMode(mode) => {
-                self.set_session_mode(mode);
-                self.push_system_message(format!("Session mode: {}", mode.display_name()));
-                Some(AppAction::SetSessionMode(mode))
-            }
+            CommandEffect::SetSessionMode(mode) => Some(self.select_session_mode(mode)),
 
             CommandEffect::OpenModePicker => {
                 self.open_mode_picker();
                 None
             }
+
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
             CommandEffect::OpenCodeBlockPicker(blocks) => {
@@ -997,6 +983,33 @@ impl App {
                 args,
             }),
         }
+    }
+
+    fn apply_model_command(&mut self, target: Option<String>) -> Option<AppAction> {
+        if let Some(target) = target {
+            Some(AppAction::SwitchModel(target))
+        } else {
+            self.open_model_picker();
+            None
+        }
+    }
+
+    fn apply_effort_command(
+        &mut self,
+        level: Option<ox_core::client::ReasoningEffort>,
+    ) -> Option<AppAction> {
+        if let Some(level) = level {
+            Some(AppAction::SetReasoningEffort(level))
+        } else {
+            self.open_effort_picker();
+            None
+        }
+    }
+
+    fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
+        self.set_session_mode(mode);
+        self.push_system_message(format!("Session mode: {}", mode.display_name()));
+        AppAction::SetSessionMode(mode)
     }
 
     fn apply_side_chat_command(&mut self, cmd: SideChatCmd) -> Option<AppAction> {

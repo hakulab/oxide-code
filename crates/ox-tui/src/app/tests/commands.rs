@@ -675,7 +675,7 @@ fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
 
     assert_eq!(app.handle_key(alt(KeyCode::Char('m'))), None);
     match app.overlay() {
-        Some(Overlay::Select { title, list }) => {
+        Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Switch model");
             assert_eq!(list.items.len(), 2);
             assert_eq!(list.selected, 0);
@@ -730,7 +730,7 @@ fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning(
     app.set_input("/effort".into());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     match app.overlay() {
-        Some(Overlay::Select { title, list }) => {
+        Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reasoning effort");
             assert_eq!(list.items, vec!["low (active)", "medium", "high"]);
             assert_eq!(list.selected, 0);

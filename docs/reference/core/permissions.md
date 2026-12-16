@@ -16,7 +16,7 @@ Execution and approval posture is unified into a single `SessionMode` (defaultin
 | `Auto`   | All registered tools                    | Delegates to `PermissionRequest` hooks and classifiers (prompting only when a hook returns `ask`)    |
 | `Plan`   | `read_only` tools plus `exit_plan_mode` | Injects planning guidance; leaving Plan mode requires interactive `Overlay::Confirm` approval        |
 | `Manual` | All registered tools                    | Prompts for confirmation before running non-`read_only` tools unless a hook explicitly allows/denies |
-| `YOLO`   | All registered tools                    | Bypasses all permission checks and displays a high-contrast warning badge and persistent TUI notice  |
+| `YOLO`   | All registered tools                    | Bypasses all permission checks and displays a high-contrast warning badge and queued TUI notice      |
 
 Mode transitions are enforced as human-only: no tool can directly set `SessionMode`. The model can only call `exit_plan_mode` while in `Plan` mode, which consults the interactive `PermissionHandler` directly (bypassing `PermissionRequest` hooks and failing closed when no interactive handler is attached) to confirm transitioning from `Plan` to `Auto`.
 
