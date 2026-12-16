@@ -9,16 +9,18 @@ use std::time::Duration;
 
 use anyhow::Result;
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentEvent, AgentStopReason, CancellationToken, RunOptions};
+use ox_core::agent::{
+    AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
+};
 use ox_core::client::StopReason;
 use ox_core::compaction::CompactionTrigger;
 use ox_core::hooks::PermissionDecision;
 use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
-use ox_core::session::SessionStore;
+use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
-    Response as RpcResponse, RpcError,
+    CANCEL_REQUEST_METHOD, JSONRPC_VERSION, LineReader, Notification as RpcNotification,
+    Request as RpcRequest, Response as RpcResponse, RpcError,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -36,6 +38,7 @@ const ACP_PROTOCOL_VERSION: u32 = 1;
 const CANCEL_REQUEST_UNDERSCORE_METHOD: &str = "$/cancel_request";
 const CANCEL_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const DEFAULT_ACP_SESSION_TITLE: &str = "ACP session";
+const MAX_TITLE_CHARS: usize = 60;
 
 pub(crate) async fn serve_stdio<R, W, F, Fut>(
     reader: R,
@@ -67,6 +70,7 @@ struct SessionState {
     session: AcpSession,
     messages: Vec<Message>,
     permission_rx: Option<mpsc::UnboundedReceiver<PendingAcpPermission>>,
+    needs_title_update: bool,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -211,7 +215,7 @@ where
                 }
             };
 
-        let session_id = ox_core::session::generate_session_id();
+        let session_id = generate_session_id();
         let (permission_handler, permission_rx) = permission_channel();
         let req = AcpSessionRequest {
             session_id: session_id.clone(),
@@ -260,6 +264,7 @@ where
                 session,
                 messages: Vec::new(),
                 permission_rx: Some(permission_rx),
+                needs_title_update: true,
             },
         );
 
@@ -358,12 +363,14 @@ where
             return Ok(());
         }
 
+        let needs_title_update = record.title == DEFAULT_ACP_SESSION_TITLE && messages.is_empty();
         self.sessions.insert(
             parsed.session_id,
             SessionState {
                 session,
                 messages,
                 permission_rx: Some(permission_rx),
+                needs_title_update,
             },
         );
 
@@ -378,8 +385,12 @@ where
         id: Option<Value>,
         params: Option<Value>,
     ) -> Result<bool> {
-        let Some((session_id, messages, persisted_len)) =
-            self.prepare_prompt_turn(id.as_ref(), params).await?
+        let Some(PreparedPromptTurn {
+            session_id,
+            user_message,
+            turn_messages,
+            pre_turn_len,
+        }) = self.prepare_prompt_turn(id.as_ref(), params).await?
         else {
             return Ok(self.output_closed);
         };
@@ -391,15 +402,15 @@ where
                 .get_mut(&session_id)
                 .expect("session verified by prepare_prompt_turn");
             state.session.activate();
-            let tools = std::sync::Arc::clone(state.session.agent().tools());
+            let tools = Arc::clone(state.session.agent().tools());
             let permission_rx = state
                 .permission_rx
                 .take()
                 .expect("session permission_rx present between prompts");
-            let stream = state
-                .session
-                .agent()
-                .run(messages, RunOptions::default().with_cancel(cancel.clone()));
+            let stream = state.session.agent().run(
+                turn_messages,
+                RunOptions::default().with_cancel(cancel.clone()),
+            );
             (stream, tools, permission_rx)
         };
 
@@ -423,9 +434,15 @@ where
         }
 
         match outcome? {
-            PromptOutcome::Error { message, compacted } => {
+            PromptOutcome::Error {
+                message,
+                compacted,
+                saw_assistant_output,
+            } => {
                 if compacted {
                     self.reload_session_messages(&session_id);
+                } else if saw_assistant_output {
+                    self.persist_submitted_user_message(&session_id, user_message);
                 }
                 _ = self
                     .write_error(id, RpcError::internal_error(message))
@@ -434,7 +451,7 @@ where
             }
 
             PromptOutcome::Done(done) => {
-                self.finish_prompt_turn(id, &session_id, persisted_len, done)
+                self.finish_prompt_turn(id, &session_id, pre_turn_len, user_message, done)
                     .await
             }
         }
@@ -444,7 +461,8 @@ where
         &mut self,
         id: Option<Value>,
         session_id: &str,
-        persisted_len: usize,
+        pre_turn_len: usize,
+        user_message: Message,
         done: CompletedPromptTurn,
     ) -> Result<bool> {
         let CompletedPromptTurn {
@@ -457,7 +475,7 @@ where
         if let Some(updated) = final_messages {
             let persist_err = self.session_store.as_ref().and_then(|store| {
                 lock_unpoisoned(store)
-                    .append_turn_messages(session_id, &updated, persisted_len, compacted)
+                    .append_turn_messages(session_id, &updated, pre_turn_len, compacted)
                     .err()
             });
             if let Some(err) = persist_err {
@@ -479,11 +497,14 @@ where
                     return Ok(self.output_closed);
                 }
             }
+            self.maybe_update_session_title(session_id, &user_message);
             if let Some(session) = self.sessions.get_mut(session_id) {
                 session.messages = updated;
             }
         } else if compacted {
             self.reload_session_messages(session_id);
+        } else {
+            self.persist_submitted_user_message(session_id, user_message);
         }
 
         if matches!(control, LoopControl::OutputClosed) {
@@ -510,6 +531,47 @@ where
                 }
                 Ok(true)
             }
+        }
+    }
+
+    fn persist_submitted_user_message(&mut self, session_id: &str, user_message: Message) {
+        if let Some(store) = &self.session_store
+            && let Err(err) = lock_unpoisoned(store).append_message(session_id, &user_message)
+        {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to persist ACP prompt message"
+            );
+        }
+        self.maybe_update_session_title(session_id, &user_message);
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.messages.push(user_message);
+        }
+    }
+
+    fn maybe_update_session_title(&mut self, session_id: &str, user_message: &Message) {
+        let needs_update = self
+            .sessions
+            .get(session_id)
+            .is_some_and(|session| session.needs_title_update);
+        if !needs_update {
+            return;
+        }
+        let Some(title) = derive_prompt_title(user_message) else {
+            return;
+        };
+        if let Some(store) = &self.session_store
+            && let Err(err) = lock_unpoisoned(store).update_title(session_id, &title)
+        {
+            tracing::warn!(
+                session_id = %session_id,
+                error = %err,
+                "failed to update ACP session title"
+            );
+        }
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.needs_title_update = false;
         }
     }
 
@@ -565,7 +627,7 @@ where
         &mut self,
         id: Option<&Value>,
         params: Option<Value>,
-    ) -> Result<Option<(String, Vec<Message>, usize)>> {
+    ) -> Result<Option<PreparedPromptTurn>> {
         let Some(parsed) = self.parse_params::<SessionPromptParams>(id, params).await? else {
             return Ok(None);
         };
@@ -595,30 +657,21 @@ where
             role: Role::User,
             content,
         };
-        let persist_err = self.session_store.as_ref().and_then(|store| {
-            lock_unpoisoned(store)
-                .append_message(&parsed.session_id, &user_message)
-                .err()
-        });
-        if let Some(err) = persist_err {
-            _ = self
-                .write_error(
-                    id.cloned(),
-                    RpcError::internal_error(format!("failed to persist prompt message: {err}")),
-                )
-                .await?;
-            return Ok(None);
-        }
-
         let session = self
             .sessions
-            .get_mut(&parsed.session_id)
+            .get(&parsed.session_id)
             .expect("session verified above");
-        session.messages.push(user_message);
-        let persisted_len = session.messages.len();
-        let messages = session.messages.clone();
+        let pre_turn_len = session.messages.len();
+        let mut turn_messages = Vec::with_capacity(pre_turn_len + 1);
+        turn_messages.extend(session.messages.iter().cloned());
+        turn_messages.push(user_message.clone());
 
-        Ok(Some((parsed.session_id, messages, persisted_len)))
+        Ok(Some(PreparedPromptTurn {
+            session_id: parsed.session_id,
+            user_message,
+            turn_messages,
+            pre_turn_len,
+        }))
     }
 
     async fn replay_session_history(
@@ -761,13 +814,14 @@ where
         session_id: &str,
         prompt_id: Option<&Value>,
         tools: &ToolRegistry,
-        mut stream: ox_core::agent::AgentEventStream,
+        mut stream: AgentEventStream,
         perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
         cancel: CancellationToken,
     ) -> Result<PromptOutcome> {
         let mut pending_permissions: HashMap<String, PendingAcpPermission> = HashMap::new();
         let mut tool_titles: HashMap<String, String> = HashMap::new();
         let mut compacted = false;
+        let mut saw_assistant_output = false;
 
         let cancel_control = loop {
             tokio::select! {
@@ -797,12 +851,18 @@ where
 
                         AgentEvent::Error(message) => {
                             deny_all_pending(&mut pending_permissions);
-                            return Ok(PromptOutcome::Error { message, compacted });
+                            return Ok(PromptOutcome::Error {
+                                message,
+                                compacted,
+                                saw_assistant_output,
+                            });
                         }
 
                         other => {
                             if matches!(other, AgentEvent::Compacted { .. }) {
                                 compacted = true;
+                            } else if is_assistant_output(&other) {
+                                saw_assistant_output = true;
                             }
                             if self
                                 .write_agent_update(session_id, tools, &mut tool_titles, other)
@@ -1060,7 +1120,7 @@ where
             return Ok(InFlightAction::Continue);
         }
 
-        let Some(req) = self.parse_request(line).await? else {
+        let Some(req) = self.parse_request_value(value).await? else {
             return Ok(if self.output_closed {
                 InFlightAction::OutputClosed
             } else {
@@ -1124,6 +1184,36 @@ where
                 Ok(None)
             }
         }
+    }
+
+    async fn parse_request_value(&mut self, value: Value) -> Result<Option<RpcRequest>> {
+        let req = match serde_json::from_value::<RpcRequest>(value) {
+            Ok(req) => req,
+
+            Err(err) => {
+                let err_resp = RpcResponse::err(
+                    Value::Null,
+                    RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
+                );
+                _ = self.write_wire_message(&err_resp).await?;
+                return Ok(None);
+            }
+        };
+
+        if !req.is_valid_version() {
+            let id = req.id.unwrap_or(Value::Null);
+            let version = &req.jsonrpc;
+            let err_resp = RpcResponse::err(
+                id,
+                RpcError::invalid_request(format!(
+                    "unsupported jsonrpc version: expected {JSONRPC_VERSION:?}, got {version:?}"
+                )),
+            );
+            _ = self.write_wire_message(&err_resp).await?;
+            return Ok(None);
+        }
+
+        Ok(Some(req))
     }
 
     async fn parse_params<T: DeserializeOwned>(
@@ -1404,6 +1494,13 @@ enum LoopControl {
     OutputClosed,
 }
 
+struct PreparedPromptTurn {
+    session_id: String,
+    user_message: Message,
+    turn_messages: Vec<Message>,
+    pre_turn_len: usize,
+}
+
 struct CompletedPromptTurn {
     stop_reason: &'static str,
     final_messages: Option<Vec<Message>>,
@@ -1413,13 +1510,17 @@ struct CompletedPromptTurn {
 
 enum PromptOutcome {
     Done(CompletedPromptTurn),
-    Error { message: String, compacted: bool },
+    Error {
+        message: String,
+        compacted: bool,
+        saw_assistant_output: bool,
+    },
 }
 
 async fn cancel_and_drain(
     cancel: &CancellationToken,
     pending_permissions: &mut HashMap<String, PendingAcpPermission>,
-    stream: &mut ox_core::agent::AgentEventStream,
+    stream: &mut AgentEventStream,
     perm_rx: &mut mpsc::UnboundedReceiver<PendingAcpPermission>,
     mut compacted: bool,
     control: LoopControl,
@@ -1468,6 +1569,38 @@ async fn cancel_and_drain(
         compacted,
         control,
     })
+}
+
+fn is_assistant_output(event: &AgentEvent) -> bool {
+    matches!(
+        event,
+        AgentEvent::TextDelta(text) | AgentEvent::ThinkingDelta(text) if !text.is_empty()
+    ) || matches!(event, AgentEvent::ToolCallStart { .. })
+}
+
+fn derive_prompt_title(message: &Message) -> Option<String> {
+    let mut normalized = String::new();
+    for block in &message.content {
+        if let ContentBlock::Text { text } = block {
+            for word in text.split_whitespace() {
+                if !normalized.is_empty() {
+                    normalized.push(' ');
+                }
+                normalized.push_str(word);
+            }
+        }
+    }
+    if normalized.is_empty() {
+        return None;
+    }
+
+    let mut chars = normalized.chars();
+    let prefix: String = chars.by_ref().take(MAX_TITLE_CHARS).collect();
+    if chars.next().is_some() {
+        Some(format!("{prefix}..."))
+    } else {
+        Some(prefix)
+    }
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

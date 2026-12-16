@@ -1,5 +1,11 @@
 //! End-to-end Unix socket integration test for `ox-plugin-mcp --listen` and `ox mcp`.
 
+#[expect(
+    dead_code,
+    reason = "shared helpers are used by sibling integration tests"
+)]
+mod common;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -9,6 +15,8 @@ use serde_json::{Value, json};
 use tokio::io::AsyncReadExt as _;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+use crate::common::{build_sibling_plugin, ox_bin};
 
 struct MockMcpResponder;
 
@@ -91,16 +99,9 @@ async fn ox_mcp_list_and_call_pipe_over_unix_socket() {
         .mount(&server)
         .await;
 
-    let ox_bin = Path::new(env!("CARGO_BIN_EXE_ox"));
+    build_sibling_plugin("ox-plugin-mcp");
+    let ox_bin = Path::new(ox_bin());
     let plugin_bin = ox_bin.with_file_name("ox-plugin-mcp");
-    if !plugin_bin.exists() {
-        // Ensure `ox-plugin-mcp` is built when running `cargo test -p ox` standalone.
-        let status = Command::new("cargo")
-            .args(["build", "-p", "ox-plugin-mcp", "--bin", "ox-plugin-mcp"])
-            .status()
-            .expect("build ox-plugin-mcp");
-        assert!(status.success(), "building ox-plugin-mcp failed");
-    }
 
     let dir = tempfile::tempdir().expect("tempdir");
     let sock = dir.path().join("mcp.sock");

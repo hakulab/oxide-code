@@ -105,6 +105,12 @@ pub(crate) struct PluginApplyInputs<'a> {
     pub(crate) team: Option<Arc<TeamHandle>>,
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ResolveWorkspaceOptions {
+    pub(crate) interactive: bool,
+    pub(crate) clear_reasoning_effort: bool,
+}
+
 pub(crate) struct WorkspaceRuntime {
     pub(crate) workdir: PathBuf,
     pub(crate) trust: TrustDecision,
@@ -116,14 +122,13 @@ impl WorkspaceRuntime {
     pub(crate) async fn resolve(
         workspace: &WorkspaceArgs,
         default_config_path: Option<PathBuf>,
-        interactive: bool,
-        clear_reasoning_effort: bool,
+        options: ResolveWorkspaceOptions,
     ) -> Result<Self> {
         let workdir = resolve_workdir(workspace.cwd.clone())?;
-        let trust = resolve_workspace_trust(&workdir, workspace.trust, interactive);
+        let trust = resolve_workspace_trust(&workdir, workspace.trust, options.interactive);
         let project_root = (trust == TrustDecision::Allowed).then_some(workdir.as_path());
         let mut lookup = workspace.provider.to_lookup(project_root);
-        if clear_reasoning_effort {
+        if options.clear_reasoning_effort {
             lookup.reasoning_effort_arg = None;
         }
         lookup.default_config_path = default_config_path;

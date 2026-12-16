@@ -10,7 +10,6 @@ use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
 use clap::Args;
 use ox_core::catalog::InputModality;
-use ox_core::config::Config;
 use ox_core::hooks::{HookEvent, HookInput, PermissionDecision, PromptWaitKind};
 use ox_core::message::Message;
 use ox_core::plugin::{
@@ -22,7 +21,7 @@ use ox_core::plugin::{
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::runtime::{ConfigSource, resolve_config_source, resolve_default_config_path};
+use crate::runtime::{resolve_config_source, resolve_default_config_path};
 use crate::workspace::{fold_configured_plugins, resolve_official_plugin_binary};
 
 const DEFAULT_CONFORMANCE_TIMEOUT_MS: u64 = 5_000;
@@ -250,12 +249,9 @@ fn resolve_from_config(
     ) else {
         return Ok(None);
     };
-    let loaded = match source {
-        ConfigSource::File(path) => Config::load_from_file(&path)
-            .with_context(|| format!("failed to load config `{}`", path.display()))?,
-        ConfigSource::Dir(dir) => Config::load_from_dir(&dir)
-            .with_context(|| format!("failed to load config dir `{}`", dir.display()))?,
-    };
+    let loaded = source
+        .load()
+        .with_context(|| format!("failed to load config `{}`", source.path().display()))?;
 
     let folded = fold_configured_plugins(&loaded.config.plugins);
     Ok(folded.into_iter().find(|entry| entry.name == target))

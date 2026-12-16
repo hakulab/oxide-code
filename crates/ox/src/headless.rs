@@ -1,10 +1,14 @@
 //! Headless agent execution, single-turn completion, and stream rendering.
 
+use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
 use futures_util::StreamExt as _;
-use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason, RunOptions, steering_channel};
+use ox_core::agent::{
+    AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, CancellationToken, RunOptions,
+    steering_channel,
+};
 use ox_core::attachments::load_attachment_from_path;
 use ox_core::client::{Request, ResponseEvent, Wire};
 use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
@@ -20,14 +24,17 @@ use crate::RunArgs;
 use crate::runtime::resolve_default_config_path;
 use crate::sessions::{SessionContext, SessionMode, open_optional_session_store, prepare_session};
 use crate::workspace::{
-    AssembleAgentInputs, PluginChannels, WorkspaceRuntime, discover_skills, shutdown_plugins,
-    start_peer_session_handle,
+    AssembleAgentInputs, PluginChannels, ResolveWorkspaceOptions, WorkspaceRuntime,
+    discover_skills, shutdown_plugins, start_peer_session_handle,
 };
 
 pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
-    let ws =
-        WorkspaceRuntime::resolve(&args.workspace, resolve_default_config_path(), false, false)
-            .await?;
+    let ws = WorkspaceRuntime::resolve(
+        &args.workspace,
+        resolve_default_config_path(),
+        ResolveWorkspaceOptions::default(),
+    )
+    .await?;
     let session_mode = args.session.to_mode();
     let store =
         open_optional_session_store(session_mode.as_ref(), args.session.storage.session_db)?;
@@ -57,11 +64,7 @@ pub(crate) async fn run_headless(args: RunArgs) -> Result<()> {
     .await
 }
 
-pub(crate) async fn run_complete(
-    wire: &dyn Wire,
-    req: Request,
-    mut out: impl std::io::Write,
-) -> Result<()> {
+pub(crate) async fn run_complete(wire: &dyn Wire, req: Request, mut out: impl Write) -> Result<()> {
     let mut stream = wire.stream(req).await?;
     let mut wrote_text = false;
     let mut ends_with_newline = false;
@@ -88,22 +91,30 @@ async fn run_agent_with_io(
     agent_cfg: AgentConfig,
     skills: Arc<SkillRegistry>,
     (prompt, attachments, session): (String, Vec<ContentBlock>, SessionArg<'_>),
-    stdout: impl std::io::Write,
-    mut stderr: impl std::io::Write,
+    stdout: impl Write,
+    mut stderr: impl Write,
 ) -> Result<()> {
+    let model_name = agent_cfg.model.clone();
     let session_ctx = SessionContext {
-        model: &agent_cfg.model,
+        model: &model_name,
         workdir: &ws.workdir,
         prompt: &prompt,
     };
+    let is_new_session = matches!(session, Some((_, SessionMode::New)));
     let PreparedHeadlessSession {
         mut messages,
         prior_count,
-        session_id,
-        session_title,
-    } = prepare_headless_session(session, &session_ctx, &mut stderr)?;
+        mut session_id,
+        mut session_title,
+    } = if is_new_session {
+        PreparedHeadlessSession::empty()
+    } else {
+        prepare_headless_session(session, &session_ctx, &mut stderr)?
+    };
     let mut user_content = Vec::with_capacity(1 + attachments.len());
-    user_content.push(ContentBlock::Text { text: prompt });
+    user_content.push(ContentBlock::Text {
+        text: prompt.clone(),
+    });
     user_content.extend(attachments);
     messages.push(Message {
         role: Role::User,
@@ -128,14 +139,26 @@ async fn run_agent_with_io(
     let mut agent = assembled.agent;
     let plugin_clients = assembled.plugins;
     let team = assembled.team;
+    if is_new_session {
+        let mut sink = std::io::sink();
+        let created = prepare_headless_session(session, &session_ctx, &mut sink)?;
+        session_id = created.session_id;
+        session_title = created.session_title;
+    }
     if let (Some((store, _)), Some(id)) = (session, &session_id) {
         agent = agent.with_session(Arc::clone(store), id.clone());
     }
     let peer_session_id = session_id.clone().unwrap_or_else(generate_session_id);
     let peer_handle =
         start_peer_session_handle(mailbox, peer_session_id, ws.workdir.clone(), session_title);
-    let stream = agent.run(messages, RunOptions::default().with_steering(steering_rx));
-    let run_result = render_agent_stream(stream, stdout, stderr).await;
+    let cancel = CancellationToken::new();
+    let stream = agent.run(
+        messages,
+        RunOptions::default()
+            .with_steering(steering_rx)
+            .with_cancel(cancel.clone()),
+    );
+    let run_result = render_agent_stream_with_cancel(stream, stdout, &mut stderr, &cancel).await;
     if let Some(team) = team {
         if run_result.is_ok() {
             drain_active_oneshot_agents(&team, &mut team_event_rx).await;
@@ -146,10 +169,23 @@ async fn run_agent_with_io(
         handle.shutdown().await;
     }
     shutdown_plugins(&plugin_clients).await;
-    let (final_messages, compacted) = run_result?;
+    let (final_messages, compacted) = match run_result {
+        Ok(completed) => completed,
+
+        Err(err) => {
+            if is_new_session && let (Some((store, _)), Some(id)) = (session, session_id.as_deref())
+            {
+                cleanup_empty_new_session(store, id);
+            }
+            return Err(err);
+        }
+    };
 
     if let (Some((store, _)), Some(id)) = (session, session_id) {
         persist_run_messages(store, &id, &final_messages, prior_count, compacted)?;
+        if is_new_session {
+            writeln!(stderr, "[session] created {id}")?;
+        }
     }
 
     Ok(())
@@ -209,18 +245,24 @@ struct PreparedHeadlessSession {
     session_title: Option<String>,
 }
 
-fn prepare_headless_session(
-    session: SessionArg<'_>,
-    ctx: &SessionContext<'_>,
-    stderr: &mut impl std::io::Write,
-) -> Result<PreparedHeadlessSession> {
-    let Some((store, session_mode)) = session else {
-        return Ok(PreparedHeadlessSession {
+impl PreparedHeadlessSession {
+    fn empty() -> Self {
+        Self {
             messages: Vec::new(),
             prior_count: 0,
             session_id: None,
             session_title: None,
-        });
+        }
+    }
+}
+
+fn prepare_headless_session(
+    session: SessionArg<'_>,
+    ctx: &SessionContext<'_>,
+    stderr: &mut impl Write,
+) -> Result<PreparedHeadlessSession> {
+    let Some((store, session_mode)) = session else {
+        return Ok(PreparedHeadlessSession::empty());
     };
     let guard = store
         .lock()
@@ -233,6 +275,21 @@ fn prepare_headless_session(
         session_id: Some(session.id),
         session_title: Some(session.title),
     })
+}
+
+fn cleanup_empty_new_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
+    let guard = store
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let has_messages = guard
+        .load_messages(session_id)
+        .map_or(true, |msgs| !msgs.is_empty());
+    let has_children = guard
+        .list_child_sessions(session_id)
+        .map_or(true, |children| !children.is_empty());
+    if !has_messages && !has_children {
+        _ = guard.delete_session(session_id);
+    }
 }
 
 fn persist_run_messages(
@@ -250,10 +307,39 @@ fn persist_run_messages(
         .with_context(|| format!("failed to persist messages to session {session_id}"))
 }
 
+async fn render_agent_stream_with_cancel(
+    mut stream: AgentEventStream,
+    stdout: impl Write,
+    stderr: impl Write,
+    cancel: &CancellationToken,
+) -> Result<(Vec<Message>, bool)> {
+    let mut renderer = StreamRenderer::new(stdout, stderr);
+    let shutdown = wait_for_shutdown_signal();
+    tokio::pin!(shutdown);
+    loop {
+        tokio::select! {
+            biased;
+            () = &mut shutdown => {
+                cancel.cancel();
+                renderer.ensure_newline()?;
+                return Err(anyhow!("interrupted"));
+            }
+            event = stream.next() => {
+                let Some(event) = event else {
+                    break;
+                };
+                renderer.handle_event(event)?;
+            }
+        }
+    }
+    renderer.finish()
+}
+
+#[cfg(test)]
 async fn render_agent_stream(
-    mut stream: ox_core::agent::AgentEventStream,
-    stdout: impl std::io::Write,
-    stderr: impl std::io::Write,
+    mut stream: AgentEventStream,
+    stdout: impl Write,
+    stderr: impl Write,
 ) -> Result<(Vec<Message>, bool)> {
     let mut renderer = StreamRenderer::new(stdout, stderr);
     while let Some(event) = stream.next().await {
@@ -271,7 +357,7 @@ struct StreamRenderer<WOut, WErr> {
     compacted: bool,
 }
 
-impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
+impl<WOut: Write, WErr: Write> StreamRenderer<WOut, WErr> {
     fn new(stdout: WOut, stderr: WErr) -> Self {
         Self {
             stdout,
@@ -411,6 +497,7 @@ mod tests {
     use async_trait::async_trait;
     use futures_util::stream;
     use ox_core::agent::{AgentConfig, AgentEvent, AgentStopReason};
+    use ox_core::attachments::load_attachment_from_path;
     use ox_core::client::{ClientError, EventStream, Request, StopReason, Usage, Wire};
     use ox_core::compaction::CompactionTrigger;
     use ox_core::config::{ProviderConfig, ProviderWire};
@@ -419,8 +506,9 @@ mod tests {
     use ox_core::plugin::PluginConfig;
     use ox_core::session::SessionStore;
     use ox_core::skills::SkillRegistry;
-    use ox_core::test_support::{ScriptedWire, TEST_MODEL, text_turn, tool_call_turn};
+    use ox_core::test_support::{ScriptedWire, TEST_MODEL, error_turn, text_turn, tool_call_turn};
     use ox_core::trust::TrustDecision;
+    use serde_json::json;
     use tempfile::TempDir;
 
     use super::{
@@ -527,6 +615,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_agent_with_io_failed_new_session_leaves_no_orphan_record() {
+        let dir = TempDir::new().expect("create temp dir");
+        let store = Arc::new(Mutex::new(
+            SessionStore::open_in_memory().expect("open in-memory store"),
+        ));
+        let failing_wire = Arc::new(ScriptedWire::from_turns([error_turn(
+            ClientError::StreamParse("provider unavailable".to_owned()),
+        )]));
+        let ws = test_workspace(&failing_wire, dir.path());
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = run_agent_with_io(
+            &ws,
+            AgentConfig::new(TEST_MODEL),
+            Arc::new(SkillRegistry::new()),
+            (
+                "initial prompt".into(),
+                Vec::new(),
+                Some((&store, &SessionMode::New)),
+            ),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("wire error must fail run");
+
+        assert!(err.to_string().contains("provider unavailable"));
+        assert!(
+            store
+                .lock()
+                .expect("lock store")
+                .list_sessions()
+                .expect("list sessions")
+                .is_empty(),
+            "failed initial ox run must not leave an orphaned 0-message session"
+        );
+        assert!(
+            !String::from_utf8(stderr)
+                .expect("utf8")
+                .contains("[session] created"),
+            "failed initial ox run must not announce a created session"
+        );
+
+        // Resuming an existing session that fails must preserve the existing session.
+        let existing_id = "existing-session";
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session(existing_id, "Existing", TEST_MODEL, "/tmp")
+                .expect("create existing session");
+            guard
+                .append_message(existing_id, &Message::user("prior"))
+                .expect("append prior user");
+            guard
+                .append_message(existing_id, &Message::assistant("prior reply"))
+                .expect("append prior assistant");
+        }
+        let failing_resume_wire = Arc::new(ScriptedWire::from_turns([error_turn(
+            ClientError::StreamParse("resume boom".to_owned()),
+        )]));
+        let ws_resume = test_workspace(&failing_resume_wire, dir.path());
+        let resume_mode = SessionMode::Resume(existing_id.to_owned());
+
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let err = run_agent_with_io(
+            &ws_resume,
+            AgentConfig::new(TEST_MODEL),
+            Arc::new(SkillRegistry::new()),
+            ("follow up".into(), Vec::new(), Some((&store, &resume_mode))),
+            &mut stdout,
+            &mut stderr,
+        )
+        .await
+        .expect_err("resumed wire error must fail run");
+
+        assert!(err.to_string().contains("resume boom"));
+        let guard = store.lock().expect("lock store");
+        assert!(
+            guard
+                .get_session(existing_id)
+                .expect("get session")
+                .is_some(),
+            "failed resume must preserve existing session"
+        );
+        assert_eq!(
+            guard
+                .load_messages(existing_id)
+                .expect("load messages")
+                .len(),
+            2
+        );
+    }
+
+    #[tokio::test]
     async fn run_agent_with_io_ephemeral_mode_omits_session_output() {
         let dir = TempDir::new().expect("create temp dir");
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("Ephemeral answer")]));
@@ -544,8 +728,7 @@ mod tests {
         let png_bytes = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00];
         std::fs::write(&img_path, png_bytes).expect("write png");
 
-        let attachment =
-            ox_core::attachments::load_attachment_from_path(&img_path, 1024).expect("load png");
+        let attachment = load_attachment_from_path(&img_path, 1024).expect("load png");
         let wire = Arc::new(ScriptedWire::from_turns([text_turn("Looks like a PNG")]));
 
         let ws = test_workspace(&wire, dir.path());
@@ -593,7 +776,7 @@ mod tests {
         }];
 
         let wire = Arc::new(ScriptedWire::from_turns([
-            tool_call_turn("call-1", "echo_plugin", serde_json::json!({})),
+            tool_call_turn("call-1", "echo_plugin", json!({})),
             text_turn("Plugin done"),
         ]));
 
@@ -627,11 +810,7 @@ mod tests {
         }];
 
         let wire = Arc::new(ScriptedWire::from_turns([
-            tool_call_turn(
-                "call-1",
-                "echo_plugin",
-                serde_json::json!({ "text": "original" }),
-            ),
+            tool_call_turn("call-1", "echo_plugin", json!({ "text": "original" })),
             text_turn("All wired"),
         ]));
 
@@ -718,7 +897,7 @@ mod tests {
             AgentEvent::ToolCallStart {
                 id: "c1".into(),
                 name: "read".into(),
-                arguments: serde_json::json!({"path": "a.txt"}),
+                arguments: json!({"path": "a.txt"}),
                 summary: None,
             },
             AgentEvent::ToolResult {
@@ -731,7 +910,7 @@ mod tests {
             AgentEvent::ToolCallStart {
                 id: "c2".into(),
                 name: "edit".into(),
-                arguments: serde_json::json!({}),
+                arguments: json!({}),
                 summary: None,
             },
             AgentEvent::ToolResult {
@@ -916,7 +1095,7 @@ mod tests {
                 let call_turn = tool_call_turn(
                     "call-bg-1",
                     "invoke_subagent",
-                    serde_json::json!({
+                    json!({
                         "prompt": "background job",
                         "background": true,
                         "name": "bg-worker",
@@ -1001,7 +1180,7 @@ mod tests {
                 let call_turn = tool_call_turn(
                     "call-child-1",
                     "invoke_subagent",
-                    serde_json::json!({
+                    json!({
                         "prompt": "child task",
                         "background": true,
                         "name": "child-worker",

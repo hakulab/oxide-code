@@ -144,11 +144,16 @@ where
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use indoc::indoc;
-    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
     use tokio::net::UnixListener;
 
-    use super::*;
+    use super::{
+        parse_tool_arguments, resolve_socket_path, run_mcp_call, run_mcp_list, send_rpc_request,
+    };
 
     #[test]
     fn resolve_socket_path_requires_value() {
