@@ -102,7 +102,6 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     let mut stdin = child.stdin.take().expect("stdin");
     let mut stdout = BufReader::new(child.stdout.take().expect("stdout")).lines();
 
-    // 1. initialize
     stdin
         .write_all(
             indoc! {r#"
@@ -120,7 +119,6 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     let tool_names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert_eq!(tool_names, vec!["local__echo", "remote__fail"]);
 
-    // 2. tool/call -> stdio server
     stdin
         .write_all(
             indoc! {r#"
@@ -135,7 +133,6 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     assert_eq!(stdio_resp["result"]["content"], json!("stdio-ok"));
     assert!(stdio_resp["result"].get("is_error").is_none());
 
-    // 3. tool/call -> HTTP SSE server
     stdin
         .write_all(
             indoc! {r#"
@@ -150,7 +147,6 @@ async fn binary_bridges_stdio_and_http_mcp_servers() {
     assert_eq!(http_resp["result"]["content"], json!("http-err"));
     assert_eq!(http_resp["result"]["is_error"], json!(true));
 
-    // 4. shutdown
     stdin
         .write_all(
             indoc! {r#"

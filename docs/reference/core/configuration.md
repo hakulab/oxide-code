@@ -90,7 +90,7 @@ Merge behavior depends on value kind:
 Package roots follow these rules:
 
 - **Path resolution**: Relative package root paths resolve against the configuration root directory. Symlinks are followed, and roots are deduplicated by canonical path.
-- **Reusable definitions**: Package roots supply named providers, models, profiles, plugins, and converters, along with overridable `[compaction]`, `[tui]`, and `[statusline]` defaults, without taking over user-global preferences or security boundaries.
+- **Reusable definitions**: Package roots supply named providers, models, profiles, hooks, plugins, and converters, along with overridable `[compaction]`, `[tui]`, `[statusline]`, and `[keybindings]` defaults, without taking over user-global preferences or security boundaries.
 - **Resource discovery**: `skills/`, `prompts/`, and `AGENTS.md` are discovered across `package_roots` and the user configuration root, deduplicated by canonical path (see [Skills] and [System Prompt] for precedence order).
 - **Disallowed keys**: Package roots cannot set user-scoped or chaining keys: `default_model`, `max_stop_blocks`, `theme`, `attachments.policy`, `attachments.max_bytes`, or `package_roots` (setting any of these returns a configuration error).
 
@@ -241,7 +241,7 @@ Optional multimodal attachment resolution settings controlling how non-text atta
 | `converters` | `map<string, string>` | `{}`       | Optional MIME media type or wildcard pattern (`"video/*"`) mapped to a configured plugin name override |
 
 - `auto`: passes through natively when the model supports the media type and the payload fits within `max_bytes`, otherwise routes to a matching converter plugin or errors if none is available.
-- `native_only`: passes through natively when supported and within `max_bytes`, never invoking converter plugins.
+- `native_only`: passes through natively when supported and within `max_bytes`, without invoking converter plugins.
 - `plugin_first`: tries a matching converter plugin first, falling back to native pass-through when supported and within `max_bytes`.
 - `error`: rejects all non-text attachments with an error.
 

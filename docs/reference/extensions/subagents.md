@@ -11,23 +11,27 @@ sidebar:
 
 `SpawnSpec` configures how `AgentSpawner::spawn` runs a child `Agent`:
 
-| Field              | Type                      | Default                   | Description                                                               |
-| ------------------ | ------------------------- | ------------------------- | ------------------------------------------------------------------------- |
-| `prompt`           | `String`                  | Required                  | Initial user prompt sent to the spawned agent                             |
-| `context`          | `SpawnContext`            | `SpawnContext::Fresh`     | `Fresh` for a clean history, or `Fork(Vec<Message>)` to continue          |
-| `lifecycle`        | `SpawnLifecycle`          | `SpawnLifecycle::OneShot` | `OneShot` drops history on return, `Persistent` returns `messages`        |
-| `cwd`              | `PathBuf`                 | Required                  | Working directory for the child `ToolContext`                             |
-| `profile`          | `Option<String>`          | `None`                    | Named `AgentProfile` from configuration or `profiles/`                    |
-| `model`            | `Option<String>`          | Spawner default           | Model key in `[models]` or raw wire model identifier                      |
-| `reasoning_effort` | `Option<ReasoningEffort>` | Model or spawner default  | Optional reasoning effort override, clamped to the target model's catalog |
-| `system_prompt`    | `Option<String>`          | `None`                    | Optional system instruction override                                      |
-| `allowed_tools`    | `Option<Vec<String>>`     | All registered tools      | Optional allowlist of tool names exposed to the child agent               |
-| `max_turns`        | `Option<usize>`           | Spawner default (`32`)    | Maximum model turns before the child loop stops                           |
-| `max_depth`        | `Option<usize>`           | Spawner default (`3`)     | Maximum nesting depth for recursive delegation                            |
-| `read_only`        | `bool`                    | `false`                   | Keep only tools declaring `read_only: true` before applying allowlists    |
-| `pinned_skills`    | `Vec<String>`             | `[]`                      | Skill names pinned at session start from the spawner's skill registry     |
-| `session_id`       | `Option<String>`          | Inherited from spawner    | Optional session identifier forwarded to the child `ToolContext`          |
-| `agent_id`         | `Option<String>`          | Generated `subagent-<N>`  | Optional calling agent identifier assigned to the child `ToolContext`     |
+| Field              | Type                      | Default                       | Description                                                                            |
+| ------------------ | ------------------------- | ----------------------------- | -------------------------------------------------------------------------------------- |
+| `prompt`           | `String`                  | Required                      | Initial user prompt sent to the spawned agent                                          |
+| `context`          | `SpawnContext`            | `SpawnContext::Fresh`         | `Fresh` for a clean history, or `Fork(Vec<Message>)` to continue                       |
+| `lifecycle`        | `SpawnLifecycle`          | `SpawnLifecycle::OneShot`     | `OneShot` drops history on return, `Persistent` returns `messages`                     |
+| `persistence`      | `SpawnPersistence`        | `SpawnPersistence::Ephemeral` | Session persistence policy (`Ephemeral`, `PersistNew`, or `AttachSession`)             |
+| `cwd`              | `PathBuf`                 | Required                      | Working directory for the child `ToolContext`                                          |
+| `profile`          | `Option<String>`          | `None`                        | Named `AgentProfile` from configuration or `profiles/`                                 |
+| `model`            | `Option<String>`          | Spawner default               | Model key in `[models]` or raw wire model identifier                                   |
+| `reasoning_effort` | `Option<ReasoningEffort>` | Model or spawner default      | Optional reasoning effort override, clamped to the target model's catalog              |
+| `system_prompt`    | `Option<String>`          | `None`                        | Optional system instruction override                                                   |
+| `pinned_skills`    | `Vec<String>`             | `[]`                          | Skill names pinned at session start from the spawner's skill registry                  |
+| `allowed_tools`    | `Option<Vec<String>>`     | All registered tools          | Optional allowlist of tool names exposed to the child agent                            |
+| `read_only`        | `bool`                    | `false`                       | Keep only tools declaring `read_only: true` before applying allowlists                 |
+| `fire_hooks`       | `bool`                    | `true`                        | Whether lifecycle and subagent hooks fire for this run                                 |
+| `max_turns`        | `Option<usize>`           | Spawner default (`32`)        | Maximum model turns before the child loop stops                                        |
+| `max_stop_blocks`  | `Option<usize>`           | Spawner default (`3`)         | Maximum `Stop` hook blocks before completion proceeds                                  |
+| `max_depth`        | `Option<usize>`           | Spawner default (`3`)         | Maximum nesting depth for recursive delegation                                         |
+| `trusted`          | `Option<bool>`            | Inherited from spawner        | Optional workspace trust state propagated to the child `ToolContext`                   |
+| `session_id`       | `Option<String>`          | Inherited from spawner        | Optional session identifier forwarded when no persisted session is created or attached |
+| `agent_id`         | `Option<String>`          | Generated `subagent-<N>`      | Optional calling agent identifier assigned to the child `ToolContext`                  |
 
 ## Cross-Provider Model and Profile Resolution
 
@@ -99,7 +103,7 @@ Project-local profiles under `<workdir>/.ox/profiles/` are gated behind [Workspa
 
 Tool filtering enforces these invariants across parent and child agents:
 
-- **Read-only filtering**: When `read_only` is `true`, `filter_tool_registry` fails closed and keeps only tools whose `ToolDefinition` sets `read_only: true` before applying `allowed_tools`. Tools that omit `read_only` or set it to `false` are excluded, and `ox-plugin-mcp` populates this flag from each MCP tool's `annotations.readOnlyHint`.
+- **Read-only filtering**: When `read_only` is `true`, `filter_tool_registry` fails closed and keeps only tools whose `ToolSpec` sets `read_only: true` before applying `allowed_tools`. Tools that omit `read_only` or set it to `false` are excluded, and `ox-plugin-mcp` populates this flag from each MCP tool's `annotations.readOnlyHint`.
 - **No privilege widening**: Top-level `--profile` applies `read_only` and `tools` filtering before constructing `AgentSpawner` (applying the same `read_only` and `tools` checks to root-level built-in tools), so subagents can never widen tool access beyond the parent session.
 - **Recursive propagation**: When `invoke_subagent` is included in a child registry, `AgentSpawner` automatically re-registers it with `current_depth + 1` and the same model resolver, profiles, and skill registry.
 
@@ -126,7 +130,7 @@ Precedence when combining a `profile` with per-call overrides:
 
 - **Model selection**: `model` overrides the profile's `model`.
 - **Tool access**: `allowed_tools` is intersected with the profile's `tools` list so callers can narrow a profile's tools without widening them. `read_only` from the profile always remains enforced.
-- **Prompt, skills, and limits**: `system_prompt`, `reasoning_effort`, and `max_turns` override the corresponding profile defaults when supplied. The profile's `skills` are pinned at session start (missing skills are logged and skipped).
+- **Prompt, skills, and limits**: `system_prompt`, `reasoning_effort`, and `max_turns` override the corresponding profile defaults when supplied. The profile's `skills` are pinned at session start, and missing skills are logged and skipped.
 
 On success, foreground `invoke_subagent` calls return the child's final assistant text, while background calls return immediately with the assigned agent name. Schema or argument validation errors return `ToolError::InvalidArgs`, while unknown profiles, missing providers, wire errors, runtime failures, or depth-limit errors return a recoverable tool error output so the parent model can adjust.
 
@@ -145,7 +149,7 @@ On success, foreground `invoke_subagent` calls return the child's final assistan
 - **Preview controls**: Switch between agents, scroll live output, expand tool calls, cancel active runs, and send follow-up mailbox messages directly (see [Keybindings] for shortcuts).
 
 [Configuration]: ../core/configuration.md#modelsname
-[Keybindings]: ../tui/keybindings.md#subagent-preview
+[Keybindings]: ../tui/keybindings.md#task-preview
 [Models]: ../core/models.md
 [profiles-config]: ../core/configuration.md#profiles
 [Workspace Trust]: ../core/trust.md

@@ -5,7 +5,7 @@ sidebar:
   order: 1
 ---
 
-`oxide-code` (`ox`) is a minimal Rust core agent harness designed around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend. Filesystem / shell tools (`ox-plugin-tools`), guard hooks (`ox-plugin-guard`), MCP bridges, compaction, memory (`ox-plugin-memory`), stats, statusline, and custom tools run out of process as plugins.
+`oxide-code` (`ox`) is a minimal Rust core agent harness designed around process-isolated external extensions. The core owns the session loop, wire adapters, tool and extension hosts, terminal UI, and Agent Client Protocol (ACP) frontend. Filesystem / shell tools, guard hooks, MCP bridges, compaction, persistent memory, telemetry stats, statusline, and custom tools run out of process as [plugins][Official Plugins].
 
 ## Workspace Layout
 
@@ -18,7 +18,7 @@ sidebar:
 | `crates/ox-tui-ansi`     | Leaf crate rendering a `ratatui::buffer::Buffer` or widget to minimal-diff ANSI SGR lines.                                                    |
 | `crates/ox-tui-svg`      | Leaf crate rendering a `ratatui::buffer::Buffer` to deterministic SVG snapshots with vector box-drawing.                                      |
 | `crates/ox-tui`          | Terminal UI crate built on `ox-core`.                                                                                                         |
-| `crates/ox-tui-previews` | Internal tooling crate (`publish = false`) generating deterministic `ox-tui` SVG previews, animated demo frames, and SHA-256 parity tests.    |
+| `crates/ox-tui-previews` | Internal tooling crate generating deterministic `ox-tui` SVG previews, animated demo frames, and SHA-256 parity tests.                        |
 | `crates/ox-acp`          | Agent Client Protocol (ACP) stdio server crate built on `ox-core`.                                                                            |
 | `crates/ox`              | Binary crate (`ox`): CLI parsing and runtime bootstrap.                                                                                       |
 | `plugins/*`              | Official out-of-process plugins: stdio JSON-RPC core plugins and Unix-socket / stdio TUI plugins. See [Official Plugins].                     |

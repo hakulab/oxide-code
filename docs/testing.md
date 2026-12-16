@@ -27,7 +27,7 @@ Formatted text, tool output contracts, terminal frames, and SVG outputs use [`in
 
 ## Opt-in Live Smoke Tests
 
-Run `crates/ox-core/tests/live.rs` (provider wire contracts, usage, and prompt caching) or `crates/ox/tests/live_cli.rs` (end-to-end `ox run` text and tool-call roundtrips) with a local TOML configuration file (any valid `ox` config, never committed to the repository):
+Run `crates/ox-core/tests/live.rs` for provider wire contracts, usage, and prompt caching, or `crates/ox/tests/live_cli.rs` for end-to-end `ox run` text and tool-call roundtrips, using any valid local `ox` TOML configuration file (never committed to the repository):
 
 ```bash
 OX_LIVE_CONFIG=/path/to/config.toml cargo test -p ox-core --test live -- --ignored --nocapture

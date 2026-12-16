@@ -117,7 +117,7 @@ pub struct StdioServerConfig {
     pub clear_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
-    /// Per-server startup timeout in milliseconds (defaults to `timeout_ms`, or 10 seconds).
+    /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 10 seconds.
     pub startup_timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
@@ -203,7 +203,7 @@ pub struct HttpServerConfig {
     pub no_proxy: bool,
     /// Per-request timeout in milliseconds.
     pub timeout_ms: Option<u64>,
-    /// Per-server startup timeout in milliseconds (defaults to `timeout_ms`, or 10 seconds).
+    /// Per-server startup timeout in milliseconds. Defaults to `timeout_ms`, or 10 seconds.
     pub startup_timeout_ms: Option<u64>,
     /// Optional per-server override for `defer_tools`.
     pub defer_tools: Option<bool>,
@@ -260,7 +260,7 @@ impl HttpServerConfig {
 }
 
 impl McpConfig {
-    /// Loads configuration from a JSON or TOML file based on extension (falling back to content).
+    /// Loads configuration from a JSON or TOML file based on extension, falling back to content.
     pub fn from_file(path: &Path) -> Result<Self, ConfigError> {
         let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
             path: path.display().to_string(),

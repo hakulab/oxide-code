@@ -3,7 +3,7 @@
 Documentation for `oxide-code` (`ox`) is organized into user-facing sections plus contributor guides:
 
 - **`guides/`**: Task-oriented tutorials and workflows for getting started and using `ox`.
-- **`reference/`**: Exact specifications for CLI flags, configuration schemas, and extension protocols (added alongside the features that ship them).
+- **`reference/`**: Exact specifications for CLI flags, configuration schemas, and extension protocols.
 - **`architecture/`**: Internal design, crate layout, and dependency boundaries.
 
 ## Guides

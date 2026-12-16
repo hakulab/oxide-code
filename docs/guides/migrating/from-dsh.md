@@ -62,7 +62,7 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 
 - **Self-hosted official plugins**: Official plugins exercise the exact same external contracts as third-party code.
 
-  - `ox-plugin-tools`, `ox-plugin-mcp`, `ox-plugin-guard`, `ox-plugin-compaction`, `ox-plugin-memory`, and `ox-plugin-stats` implement the same `ox-protocol` v1 wire protocol as third-party plugins.
+  - Core [official plugins][Official Plugins] implement the same `ox-protocol` v1 wire protocol as third-party plugins.
   - `ox-plugin-statusline` speaks the `ox-tui` `[statusline]` JSON-RPC / stdin contract without an `initialize` handshake.
 
 - **Explicit diagnostics and lifecycle**: Host logs capture plugin stderr, host-side `timeout_ms` bounds hung calls, and `$/cancelRequest` plus `shutdown` provide clean teardown (see [Building Plugins]).
@@ -104,6 +104,7 @@ DSH's in-process Cordis architecture exposes internal monorepo packages directly
 [MCP Plugin]: ../../../plugins/ox-plugin-mcp/README.md
 [migrate-skill]: index.md#migrate-with-an-agent-skill
 [Models]: ../../reference/core/models.md
+[Official Plugins]: ../../reference/plugins/index.md
 [Performance]: ../../reference/core/performance.md
 [Plugin Protocol]: ../../reference/extensions/plugin-protocol.md
 [Plugin UI]: ../../reference/extensions/plugin-ui.md

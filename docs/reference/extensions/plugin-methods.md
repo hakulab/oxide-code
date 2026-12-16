@@ -121,7 +121,7 @@ Response:
 
 ## `command/invoke`
 
-Invokes a plugin slash command with a raw argument string and runtime `context` (see [Plugin UI][plugin-ui-render-context] for optional `session_context` and frontend `render` fields).
+Invokes a plugin slash command with a raw argument string and runtime `context`. See [Plugin UI][plugin-ui-render-context] for the interactive `render` field.
 
 Request:
 
@@ -190,7 +190,7 @@ Response:
 - `"system"`: Appends a plain system notice.
 - `"prompt"`: Submits `content` as a user prompt to the agent.
 
-The result may also include an optional `view` object carrying an opaque ANSI-rendered view payload for interactive UI hosts (headless hosts ignore `view` and fall back to `content` and `mode`). See [Plugin UI][plugin-ui-views] for the multi-tab and single-tab shorthand schemas, examples, shell keybindings, resize refresh, and safety caps.
+The result may also include an optional `view` object carrying an opaque ANSI-rendered view payload for interactive UI hosts. Headless hosts ignore `view` and fall back to `content` and `mode`. See [Plugin UI][plugin-ui-views] for the multi-tab and single-tab shorthand schemas, examples, shell keybindings, resize refresh, and safety caps.
 
 ## `hook/invoke`
 

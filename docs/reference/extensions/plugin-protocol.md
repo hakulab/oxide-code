@@ -168,7 +168,7 @@ Each entry in `tools` accepts these optional fields:
 
 `command/invoke` always receives the raw `name` declared in the manifest, whether the user invoked `/<plugin>:<name>` or a unique bare `/<name>` suffix. See [Commands] for TUI slash-command namespacing and resolution rules.
 
-Each entry in `services` (`PluginServiceStatus`, optional and omitted when empty) reports the health of a sub-service managed by the plugin (for example an upstream MCP server):
+Each entry in `services` (`PluginServiceStatus`, optional and omitted when empty) reports the health of a sub-service managed by the plugin, such as an upstream MCP server:
 
 - `name` (`string`): Stable sub-service identifier within the plugin.
 - `state` (`"ready" | "degraded" | "failed"`, `PluginServiceState`): Current sub-service health state.
@@ -216,7 +216,7 @@ For subprocess-backed plugins spawned via `PluginClient::spawn`, `ox-core` monit
 
 - Concurrent callers hitting the same crashed generation share a single serialized restart attempt.
 - The host retries up to 3 consecutive times with exponential backoff (`1s`, `2s`, `4s`), re-running `initialize` on each new process and retrying the failed request once after recovery.
-- If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail with `PluginError::Unavailable` (directing users to run `/plugin reload`).
+- If all 3 restart attempts fail, the plugin is marked unavailable and subsequent requests fast-fail with `PluginError::Unavailable`, directing users to run `/plugin reload`.
 - Stream-backed clients (`PluginClient::from_io`) and clients explicitly closed via `shutdown()` never auto-restart.
 - In interactive TUI sessions, automatic restart attempts appear in the notice bar (`Restarting plugin <name> (attempt N/3)...`), exhaustion appends a transcript notice and persistent unavailable pill, `/plugin` opens the live plugin and child-service status overlay, and `/plugin reload` restarts and reloads all configured plugins in the background without waiting for backoff delays, rewiring tools, hooks, prompt sections, attachments, and slash commands and clearing unavailable indicators on recovery.
 
@@ -293,7 +293,7 @@ UPDATE_WIRE_SCHEMA=1 cargo test -p ox-protocol
 Validate any out-of-process plugin executable or configured plugin name offline with:
 
 ```bash
-ox plugin test <TARGET> [-- <ARGS>...] [--config <PATH>] [--timeout-ms <MS>] [--plugin-config <JSON>] [--json]
+ox plugin test <TARGET> [--config <PATH>] [--timeout-ms <MS>] [--plugin-config <JSON>] [--json] [-- <ARGS>...]
 ```
 
 Target resolution checks, in order:

@@ -47,7 +47,7 @@ impl GuardVerdict {
     }
 }
 
-/// Parses a [`GuardVerdict`] from raw JSON or a fenced Markdown code block.
+/// Parses a [`GuardVerdict`] from raw JSON, a fenced Markdown code block, or an inline JSON object.
 pub fn parse_verdict(raw: &str) -> Result<GuardVerdict> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {

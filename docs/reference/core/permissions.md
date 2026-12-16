@@ -11,12 +11,12 @@ Every tool invocation in `oxide-code`, whether issued by the root agent, a spawn
 
 Execution and approval posture is unified into a single `SessionMode` (defaulting to `Auto`), switched only by direct human input (`Shift+Tab` to cycle `Auto → Plan → Manual → YOLO → Auto`, or `/mode [auto|plan|manual|yolo]`):
 
-| Mode     | Tool access                             | Approval behavior                                                                                    |
-| -------- | --------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `Auto`   | All registered tools                    | Delegates to `PermissionRequest` hooks and classifiers (prompting only when a hook returns `ask`)    |
-| `Plan`   | `read_only` tools plus `exit_plan_mode` | Injects planning guidance; leaving Plan mode requires interactive `Overlay::Confirm` approval        |
-| `Manual` | All registered tools                    | Prompts for confirmation before running non-`read_only` tools unless a hook explicitly allows/denies |
-| `YOLO`   | All registered tools                    | Bypasses all permission checks and displays a high-contrast warning badge and queued TUI notice      |
+| Mode     | Tool access                             | Approval behavior                                                                                       |
+| -------- | --------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `Auto`   | All registered tools                    | Delegates to `PermissionRequest` hooks and classifiers (prompting only when a hook returns `ask`)       |
+| `Plan`   | `read_only` tools plus `exit_plan_mode` | Injects planning guidance and requires interactive `Overlay::Confirm` approval to leave Plan mode       |
+| `Manual` | All registered tools                    | Prompts for confirmation before running non-`read_only` tools unless a hook explicitly allows or denies |
+| `YOLO`   | All registered tools                    | Bypasses all permission checks and displays a high-contrast warning badge and queued TUI notice         |
 
 Mode transitions are enforced as human-only: no tool can directly set `SessionMode`. The model can only call `exit_plan_mode` while in `Plan` mode, which consults the interactive `PermissionHandler` directly (bypassing `PermissionRequest` hooks and failing closed when no interactive handler is attached) to confirm transitioning from `Plan` to `Auto`.
 
@@ -29,9 +29,9 @@ flowchart TD
   Yolo -->|No| Hooks{PermissionRequest hooks}
   Hooks -->|Allow| Allow
   Hooks -->|Deny| Deny([Deny])
-  Hooks -->|None & Auto/Plan or read_only| Allow
+  Hooks -->|None & Auto / Plan or read_only| Allow
   Hooks -->|Ask, Manual non-read_only, or unspecified handler| Handler{Fallback PermissionHandler?}
-  Handler -->|None| FailClosed([Ask -> Fail Closed])
+  Handler -->|None| FailClosed([Ask → Fail Closed])
   Handler -->|Some| Prompt[Prompt user / handler]
   Prompt -->|Allow| Allow
   Prompt -->|Deny / Ask| Deny

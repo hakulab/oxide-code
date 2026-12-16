@@ -27,7 +27,7 @@ struct Cli {
     #[arg(long, value_name = "NAME=URL")]
     http: Vec<String>,
 
-    /// Optional Unix domain socket path for local IPC (`tools/list` and `tool/call`).
+    /// Optional Unix domain socket path for local JSON-RPC IPC.
     #[arg(long, env = "OX_MCP_SOCK", value_name = "PATH")]
     listen: Option<PathBuf>,
 }

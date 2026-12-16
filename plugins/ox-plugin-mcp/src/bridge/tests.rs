@@ -510,17 +510,14 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
         .map(|l| serde_json::from_str(l).expect("json line"))
         .collect();
     assert_eq!(lines.len(), 6);
-    // initialize includes discovered prompt command
     assert_eq!(
         lines[0]["result"]["commands"][0]["name"],
         json!("gh:review")
     );
-    // command/list returns refreshed commands
     assert_eq!(
         lines[1]["result"]["commands"][0]["name"],
         json!("gh:review")
     );
-    // command/invoke missing required arg `pr` returns -32602 naming `pr`
     assert_eq!(lines[2]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
     assert!(
         lines[2]["error"]["message"]
@@ -528,11 +525,8 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
             .unwrap_or_default()
             .contains("pr")
     );
-    // command/invoke with required arg succeeds
     assert_eq!(lines[3]["result"]["content"], json!("Please review PR #42"));
-    // unqualified command name returns -32602
     assert_eq!(lines[4]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
-    // shutdown succeeds
     assert_eq!(lines[5]["result"], json!({}));
 }
 

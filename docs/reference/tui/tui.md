@@ -44,10 +44,10 @@ Defaults below come from [`default.toml`][preset-default]. See [`ascii.toml`][pr
 
 ### `[tui.layout]`
 
-| Field       | Type       | Default                                 | Description                                                                                                     |
-| ----------- | ---------- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                    |
-| `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`>= 100` columns), leaving focus in input |
+| Field       | Type       | Default                                 | Description                                                                                                    |
+| ----------- | ---------- | --------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `slots`     | `string[]` | `["transcript", "input", "statusline"]` | Ordered vertical slots: `"header"`, `"transcript"`, `"input"`, `"statusline"`, and `"hints"`                   |
+| `diff_pane` | `boolean`  | `false`                                 | Open the right-hand `/diff` Git sidebar by default on wide terminals (`≥ 100` columns), leaving focus in input |
 
 ```toml
 [tui.layout]
@@ -178,7 +178,7 @@ To select and copy text natively with your terminal emulator while mouse capture
 
 A right-aligned notice bar renders above the input box whenever notices are active and collapses to zero height when empty. When the left-aligned activity indicator is also active, both share a single row whenever terminal width permits and stack with the notice bar above the activity indicator on narrow terminals.
 
-Urgent notices (such as double-press quit confirmation) and in-flight spinner notices (background plugin startup, reload, and automatic restarts) take display priority while active. All other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially in a toast queue for a few seconds each—counting down the `(+N)` overflow badge—and disappear automatically once finished. Clicking a plugin or MCP notice opens the `/plugin` status overlay; clicking any other notice dismisses it immediately and advances to the next queued toast.
+Urgent notices (such as double-press quit confirmation) and in-flight spinner notices (background plugin startup, reload, and automatic restarts) take display priority while active. All other notices (unavailable plugins, degraded or failed child services, clipboard feedback, and task cancellation errors) play sequentially in a toast queue for a few seconds each, counting down the `(+N)` overflow badge, and disappear automatically once finished. Clicking a plugin or MCP notice opens the `/plugin` status overlay, while clicking any other notice dismisses it immediately and advances to the next queued toast.
 
 Interactive TUI sessions enter immediately while configured plugins load concurrently in the background with a spinning `Loading plugins...` notice. Prompts submitted before startup finishes queue automatically and dispatch once plugins are ready, and pressing `Esc` or `Ctrl+C` cancels the queued submission and restores the draft into an empty composer.
 

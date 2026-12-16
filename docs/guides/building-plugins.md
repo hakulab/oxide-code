@@ -28,7 +28,7 @@ env = { MY_PLUGIN_MODE = "strict" }
 config = { retries = 3 }
 ```
 
-After spawning the process, `ox` sends [`initialize`][proto-initialize] with `protocol_version`, `capabilities`, and `config`. Your plugin responds with a `PluginManifest` declaring the capabilities it provides.
+After spawning the process, `ox` sends [`initialize`][proto-initialize] with `protocol_version`, `supported_protocol_versions`, `capabilities`, and `config`. Your plugin responds with a `PluginManifest` declaring the capabilities it provides.
 
 ## Extension Points
 
@@ -46,7 +46,7 @@ Declare slash commands in `PluginManifest.commands` (with optional `default_keyb
 
 ### Custom Compaction
 
-Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact]. The host sends the older `messages`, optional `previous_summary`, user `focus`, `hook_guidance` from `PreCompact` hooks, `trigger`, and active `model`. See [Compaction][compaction] for fallback behavior when no compaction plugin is active.
+Set `"compaction": true` in `PluginManifest` to handle automatic and manual (`/compact`) [conversation compaction][compaction] via [`compaction/compact`][proto-compaction-compact], receiving the older `messages`, compaction context, and prompt overrides from the host. See [Compaction][compaction] for fallback behavior when no compaction plugin is active.
 
 ### Lifecycle Hooks
 

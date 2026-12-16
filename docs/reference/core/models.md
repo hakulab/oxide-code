@@ -96,7 +96,7 @@ standard = "gemini-4-neon"
 mini = "gemini-4-hydrogen"
 ```
 
-`Config::resolve_profile(name)` returns the model alias or ID configured for `name`, falling back to `default_model` when that profile is not defined. See [Configuration][profiles-config] for the canonical `AgentProfile` field table and standalone `profiles/` file schema.
+`Config::profile(name)` looks up a named `AgentProfile` by key, and CLI `--profile <name>` and `invoke_subagent` fail strictly when a requested profile is missing. See [Configuration][profiles-config] for the canonical `AgentProfile` field table and standalone `profiles/` file schema.
 
 [models-catalog]: ../../../crates/ox-core/catalog/models.toml
 [profiles-config]: configuration.md#profiles

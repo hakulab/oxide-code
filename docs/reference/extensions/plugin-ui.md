@@ -55,7 +55,7 @@ Each `ThemeStyle` slot carries optional `fg` and `bg` colors (`#RRGGBB` hex or A
 - **RPC daemon / stdio mode (`ox-plugin-statusline`)**: `ox-tui` sends `render` JSON-RPC 2.0 requests with a `StatusLineInput` payload and reads `{ "lines": ["..."] }` from the response.
 - **One-shot command mode (`[statusline].command`)**: `ox-tui` pipes `StatusLineInput` JSON to stdin and renders up to 4 lines from stdout, dropping empty trailing lines.
 
-`StatusLineInput` reuses the same `GlyphsInput` and `ThemeStyle` wire types alongside `cwd`, `model`, `context`, `status`, `width`, optional `expanded`, and forwarded `[statusline]` `config`. Width-only terminal resizes are debounced by `60ms`, and every returned line is parsed with an ANSI SGR parser supporting 16-color, 256-color, 24-bit RGB, and text modifiers. See [Statusline] for the complete `StatusLineInput` schema and `[statusline]` configuration.
+`StatusLineInput` reuses the same `GlyphsInput` and `ThemeStyle` wire types alongside session, model, context, width, and forwarded `[statusline]` configuration. Width-only terminal resizes are debounced by `60ms`, and every returned line is parsed with an ANSI SGR parser supporting 16-color, 256-color, 24-bit RGB, and text modifiers. See [Statusline] for the complete `StatusLineInput` schema and `[statusline]` configuration.
 
 ## Fullscreen Plugin View Shell
 

@@ -107,17 +107,17 @@ When background subagents, persistent teammates, or plugin background tasks (suc
 
 Opened with `/diff` or `Ctrl+X Ctrl+D` (or automatically on wide terminals when `[tui.layout] diff_pane = true`).
 
-| Key                         | Behavior                                                                         |
-| --------------------------- | -------------------------------------------------------------------------------- |
-| `Left` / `Right`, `h` / `l` | Select the previous or next changed file                                         |
-| `Up` / `Down`, `j` / `k`    | Scroll the unified diff body up or down by 1 line (`Shift+Up`/`Shift+Down` too)  |
-| `PageUp` / `PageDown`       | Scroll the unified diff body up or down by one page                              |
-| `Home` / `g`, `End` / `G`   | Jump to the top or bottom of the selected file's diff                            |
-| `Tab` / `Shift+Tab`         | Toggle between working-tree changes and `Branch vs main`                         |
-| `r`                         | Trigger an asynchronous Git diff refresh immediately                             |
-| `Esc`                       | Return focus to the main composer (hiding the fullscreen view on narrow screens) |
-| `q` / `Ctrl+X Ctrl+D`       | Close the diff side pane                                                         |
-| `Alt+S`                     | Switch to the Side Chat pane                                                     |
+| Key                         | Behavior                                                                          |
+| --------------------------- | --------------------------------------------------------------------------------- |
+| `Left` / `Right`, `h` / `l` | Select the previous or next changed file                                          |
+| `Up` / `Down`, `j` / `k`    | Scroll the unified diff body up or down by 1 line (`Shift+Up` / `Shift+Down` too) |
+| `PageUp` / `PageDown`       | Scroll the unified diff body up or down by one page                               |
+| `Home` / `g`, `End` / `G`   | Jump to the top or bottom of the selected file's diff                             |
+| `Tab` / `Shift+Tab`         | Toggle between working-tree changes and `Branch vs main`                          |
+| `r`                         | Trigger an asynchronous Git diff refresh immediately                              |
+| `Esc`                       | Return focus to the main composer (hiding the fullscreen view on narrow screens)  |
+| `q` / `Ctrl+X Ctrl+D`       | Close the diff side pane                                                          |
+| `Alt+S`                     | Switch to the Side Chat pane                                                      |
 
 ## Fullscreen Modes
 
@@ -154,7 +154,7 @@ Opened with `/resume`.
 
 ### Task Preview
 
-Opened by pressing `Enter` on a focused background task strip chip or clicking a chip. Displays live streamed output from the task's bounded 128 KiB preview buffer alongside its state, elapsed duration, description, and kind-specific metadata (profile, model display name, and turn count for subagents; task kind and exit code for plugin tasks). Incoming permission confirmation prompts automatically close the preview so approval dialogs remain visible.
+Opened by pressing `Enter` on a focused background task strip chip or clicking a chip. Displays live streamed output from the task's bounded 128 KiB preview buffer alongside its state, elapsed duration, description, and kind-specific metadata (profile, model display name, and turn count for subagents, or task kind and exit code for plugin tasks). Incoming permission confirmation prompts automatically close the preview so approval dialogs remain visible.
 
 | Key                   | Behavior                                                                                              |
 | --------------------- | ----------------------------------------------------------------------------------------------------- |

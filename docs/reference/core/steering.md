@@ -25,7 +25,7 @@ Frontends create a connected channel with `steering_channel() -> (SteeringSender
 
 For each injected steering message, `Agent`:
 
-1. Converts the `SteeringMessage` to a user `Message` and persists it (externalizing inline attachment payloads to content-addressed blobs) to the attached `SessionStore` (if configured via `Agent::with_session`) before emitting the event.
+1. Converts the `SteeringMessage` to a user `Message` and persists it to the attached `SessionStore` when configured via `Agent::with_session`, externalizing inline attachment payloads to content-addressed blobs before emitting the event.
 2. Appends the message to the active conversation history.
 3. Emits `AgentEvent::SteeringInjected { message, mode }`.
 

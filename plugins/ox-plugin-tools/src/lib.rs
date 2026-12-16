@@ -1,5 +1,4 @@
-//! Out-of-process core tools (`read`, `write`, `edit`, `glob`, `grep`, `bash`, `bash_output`,
-//! `bash_stop`) plugin for `oxide-code`.
+//! Out-of-process core filesystem and shell tools plugin for `oxide-code`.
 //!
 //! Serves concurrent NDJSON-RPC 2.0 `tool/call` requests over stdio with a shared `FileTracker`,
 //! background bash task management, and `$/cancelRequest` process-group cancellation.
@@ -184,7 +183,7 @@ pub(crate) fn format_relative_display_path(base_prefix: Option<&str>, rel: &Path
 }
 
 /// Compiles a relative glob pattern for `glob` and `grep`, rejecting absolute paths, stripping
-/// leading `./` segments, and prepending `**/` to bare patterns without `/`.
+/// leading `./` segments, and prepending `**/` to bare patterns without `/` or a leading `**`.
 pub(crate) fn compile_glob_pattern(
     pattern: &str,
     field_name: &str,

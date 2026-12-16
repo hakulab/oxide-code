@@ -340,7 +340,7 @@ pub struct ModelUsageSummary {
     pub cache_write_tokens: u64,
     /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
     pub cache_hit_pct: Option<f64>,
-    /// Output throughput in tokens per second (`output_tokens / (total_duration_ms / 1000.0)`).
+    /// Output throughput in tokens per second across timed turns.
     pub output_tps: Option<f64>,
     /// Total estimated cost in microdollars, when at least one turn was priced.
     pub cost_micros: Option<i64>,
@@ -383,7 +383,7 @@ pub struct UsageSummary {
     pub output_tps: Option<f64>,
     /// Cache hit rate percentage (`cache_read / (input + cache_read + cache_write) * 100`).
     pub cache_hit_pct: Option<f64>,
-    /// Per-model breakdown sorted by total tokens desc, turns desc, and model asc.
+    /// Per-model breakdown sorted by total tokens descending, turns descending, and model ascending.
     pub by_model: Vec<ModelUsageSummary>,
 }
 
@@ -427,12 +427,13 @@ pub struct ToolUsageSummary {
     pub avg_output_bytes: Option<f64>,
 }
 
-/// Full SQLite report backing both the Markdown report and the 4-tab `PluginView`.
+/// Full SQLite report backing both the Markdown report and the 4-tab
+/// [`StatsView`](crate::view::StatsView).
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct StatsReport {
     /// Overall and per-model usage aggregates for the selected timeframe.
     pub usage: UsageSummary,
-    /// Contiguous 168-day (24-week) daily token activity ending on today's local date.
+    /// Contiguous [`HEATMAP_DAYS`]-day (24-week) daily token activity ending on today's local date.
     pub heatmap: Vec<DailyActivity>,
     /// Current consecutive active-day streak (counting through today or yesterday).
     pub current_streak_days: u64,
