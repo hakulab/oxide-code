@@ -49,7 +49,7 @@ jobs:
 
     steps:
       - name: Wait for CI on the tagged commit
-        uses: hakulab/devkit/.github/actions/tagged-ci@v7
+        uses: hakulab/devkit/.github/actions/tagged-ci@v8
 
   build:
     name: Build (${{ matrix.target }})
@@ -133,7 +133,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    uses: hakulab/devkit/.github/workflows/nix-cache.yml@v7
+    uses: hakulab/devkit/.github/workflows/nix-cache.yml@v8
 
   publish:
     name: Publish GitHub Release
@@ -167,7 +167,7 @@ jobs:
             release-assets/oxide-code-aarch64-apple-darwin.tar.gz
 
       - name: Publish release
-        uses: hakulab/devkit/.github/actions/publish-release@v7
+        uses: hakulab/devkit/.github/actions/publish-release@v8
         with:
           assets: |
             release-assets/oxide-code-x86_64-unknown-linux-gnu.tar.gz
@@ -179,7 +179,7 @@ jobs:
     name: Notify Homebrew Tap
     if: github.ref_type == 'tag' && !inputs.notes
     needs: publish
-    uses: hakulab/devkit/.github/workflows/homebrew.yml@v7
+    uses: hakulab/devkit/.github/workflows/homebrew.yml@v8
     with:
       formula: oxide-code
       tap-repository: homebrew-tap
