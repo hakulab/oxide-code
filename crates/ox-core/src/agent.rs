@@ -13,6 +13,7 @@ use std::task::{Context, Poll};
 
 use async_trait::async_trait;
 use futures_util::Stream;
+use indoc::indoc;
 use serde_json::Value;
 use tokio::sync::mpsc;
 pub use tokio_util::sync::CancellationToken;
@@ -44,13 +45,14 @@ use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
 
 /// Guidance appended to the system prompt while [`SessionMode::Plan`] is active.
-pub const PLAN_MODE_GUIDANCE: &str = "\
-## Plan Mode
+pub const PLAN_MODE_GUIDANCE: &str = indoc! {
+    "## Plan Mode
 
-You are currently in Plan mode (read-only). Inspect the codebase, analyze requirements, and \
-formulate a concrete implementation plan without modifying files or executing mutating commands. \
-When your plan is ready for user review, call `exit_plan_mode` with a concise summary to request \
-user confirmation before leaving Plan mode.";
+    You are currently in Plan mode (read-only). Inspect the codebase, analyze requirements, and \
+    formulate a concrete implementation plan without modifying files or executing mutating \
+    commands. When your plan is ready for user review, call `exit_plan_mode` with a concise \
+    summary to request user confirmation before leaving Plan mode."
+};
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
@@ -362,6 +364,16 @@ impl Agent {
         self
     }
 
+    /// Attaches a shared [`SessionMode`] handle so this agent observes live mode updates from its
+    /// parent or host.
+    #[must_use]
+    pub fn with_session_mode_handle(mut self, handle: Arc<RwLock<SessionMode>>) -> Self {
+        let current = *handle.read().unwrap_or_else(PoisonError::into_inner);
+        self.config.session_mode = current;
+        self.runtime.session_mode = handle;
+        self
+    }
+
     /// Attaches a shared session-id handle kept in sync whenever the active session changes.
     #[must_use]
     pub fn with_shared_session_id(mut self, handle: Arc<RwLock<Option<String>>>) -> Self {
@@ -615,6 +627,10 @@ impl RunContext {
             .write()
             .unwrap_or_else(PoisonError::into_inner) = mode;
     }
+
+    pub(super) fn is_root_agent(&self) -> bool {
+        self.runtime.tool_ctx.agent_id.as_deref() == Some(ROOT_AGENT_ID)
+    }
 }
 
 struct ReceiverStream(mpsc::UnboundedReceiver<AgentEvent>);
@@ -725,7 +741,7 @@ impl LoopState {
         if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
             specs.push(load_tool_schemas_spec());
         }
-        if mode == SessionMode::Plan {
+        if mode == SessionMode::Plan && self.ctx.is_root_agent() {
             specs.push(exit_plan_mode_spec());
         }
 

@@ -1295,18 +1295,10 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 
     use crate::ModePolicySummary;
 
-    let mut cfg = TuiConfig::default();
-    cfg.layout.slots = vec![
-        LayoutSlot::Header,
-        LayoutSlot::Transcript,
-        LayoutSlot::Input,
-    ];
-    let mut app = test_app()
-        .with_tui_config(cfg)
-        .with_mode_policy(ModePolicySummary {
-            hooks: vec!["PermissionRequest [bash]".into()],
-            guard_rules: vec!["block-rm (PreToolUse)".into()],
-        });
+    let mut app = test_app().with_mode_policy(ModePolicySummary {
+        hooks: vec!["PermissionRequest [bash]".into()],
+        guard_rules: vec!["block-rm (PreToolUse)".into()],
+    });
 
     let auto_screen = render_to_string(&app, 80, 16);
     assert!(!auto_screen.contains("[PLAN]"));
@@ -1322,10 +1314,14 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
 
     app.set_session_mode(SessionMode::Yolo);
     let yolo_buf = super::render_buffer(&app, 80, 16);
-    let header_row = crate::test_support::row_text(&yolo_buf, 0);
-    assert!(header_row.contains("YOLO"));
-    let yolo_col = header_row.find("YOLO").expect("YOLO badge in header");
-    let yolo_cell = &yolo_buf[(u16::try_from(yolo_col).unwrap_or(0), 0)];
+    let (yolo_row_idx, yolo_col) = (0..16u16)
+        .find_map(|y| {
+            let row = crate::test_support::row_text(&yolo_buf, y);
+            row.find("YOLO")
+                .map(|byte_idx| (y, unicode_width::UnicodeWidthStr::width(&row[..byte_idx])))
+        })
+        .expect("YOLO badge in default layout");
+    let yolo_cell = &yolo_buf[(u16::try_from(yolo_col).unwrap_or(0), yolo_row_idx)];
     assert!(yolo_cell.modifier.contains(Modifier::BOLD));
     assert!(yolo_cell.modifier.contains(Modifier::REVERSED));
     let yolo_screen = render_to_string(&app, 80, 16);

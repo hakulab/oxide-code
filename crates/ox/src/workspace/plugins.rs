@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result};
 use futures_util::future::join_all;
@@ -14,6 +14,7 @@ use ox_core::client::Wire;
 use ox_core::config::{AgentProfile, AttachmentsConfig};
 use ox_core::hooks::{HookConfig, HookRunner};
 use ox_core::mailbox::{AgentMailbox, ListPeersTool, ROOT_PEER_ID, SendMessageTool};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     HostCallback, PluginClient, PluginConfig, PluginHint, PluginLifecycleEvent, PluginManager,
     PluginTaskEvent, PromptSectionsParams, register_plugin_tools, resolve_plugin_binary_in,
@@ -406,6 +407,7 @@ pub(crate) struct SubagentWiring<'a> {
     pub(crate) model_resolver: Arc<dyn ModelResolver>,
     pub(crate) profiles: Arc<BTreeMap<String, AgentProfile>>,
     pub(crate) permission_handler: Option<Arc<dyn PermissionHandler>>,
+    pub(crate) session_mode: Option<Arc<RwLock<SessionMode>>>,
     pub(crate) mailbox: Option<Arc<AgentMailbox>>,
     pub(crate) session_store: Option<Arc<Mutex<SessionStore>>>,
     pub(crate) team: Option<Arc<TeamHandle>>,
@@ -450,6 +452,9 @@ pub(crate) fn build_tool_registry(
     }
     if let Some(handler) = subagent.permission_handler {
         spawner = spawner.with_permission_handler(handler);
+    }
+    if let Some(session_mode) = subagent.session_mode {
+        spawner = spawner.with_session_mode_handle(session_mode);
     }
     if let Some(store) = subagent.session_store {
         spawner = spawner.with_session_store(store);
@@ -1143,6 +1148,7 @@ mod tests {
                     model_resolver: resolver,
                     profiles: Arc::new(BTreeMap::new()),
                     permission_handler: None,
+                    session_mode: None,
                     mailbox: None,
                     session_store: None,
                     team: None,
@@ -1216,6 +1222,7 @@ mod tests {
                     model_resolver: make_resolver(),
                     profiles: Arc::new(BTreeMap::new()),
                     permission_handler: None,
+                    session_mode: None,
                     mailbox,
                     session_store: None,
                     team: None,

@@ -117,6 +117,7 @@ impl AcpSessionFactory {
                 model_resolver,
                 profiles: Arc::new(profiles),
                 permission_handler: Some(Arc::clone(&permission_handler)),
+                session_mode: Some(self.plugins.host_callback.session_mode_handle()),
                 mailbox: None,
                 session_store: None,
                 team: None,
@@ -143,6 +144,7 @@ impl AcpSessionFactory {
                 prompt_sections,
             })
             .with_shared_session_id(self.plugins.host_callback.session_id_handle())
+            .with_session_mode_handle(self.plugins.host_callback.session_mode_handle())
             .with_permission_handler(Arc::clone(&permission_handler));
         let session_id = req.session_id;
         agent.set_session_id(&session_id);
@@ -263,27 +265,20 @@ async fn build_chat_agent(
             return Err(err);
         }
     };
-    let app = finalize_chat_app(
-        app,
-        &agent,
-        &assembled.host_callback,
-        &mailbox,
-        &ws,
-        session_title,
-    )
-    .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
-        ws: Arc::new(ws),
-        host_callback: assembled.host_callback,
-        skills,
-        explicit_system,
-        permission_handler: Some(permission_handler),
-        mailbox: Some(mailbox),
-        session_store,
-        team: assembled.team,
-        lifecycle_tx: Some(lifecycle_tx),
-        active_plugins: Arc::clone(&active_plugins),
-    }))
-    .with_startup_plugin_load(has_plugins);
+    let app = finalize_chat_app(app, &mailbox, &ws, session_title)
+        .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
+            ws: Arc::new(ws),
+            host_callback: assembled.host_callback,
+            skills,
+            explicit_system,
+            permission_handler: Some(permission_handler),
+            mailbox: Some(mailbox),
+            session_store,
+            team: assembled.team,
+            lifecycle_tx: Some(lifecycle_tx),
+            active_plugins: Arc::clone(&active_plugins),
+        }))
+        .with_startup_plugin_load(has_plugins);
     Ok((agent, app, active_plugins))
 }
 
@@ -297,13 +292,10 @@ fn has_enabled_plugins(ws: &WorkspaceRuntime) -> bool {
 
 fn finalize_chat_app(
     app: App,
-    agent: &Agent,
-    host_callback: &WorkspaceHostCallback,
     mailbox: &Arc<AgentMailbox>,
     ws: &WorkspaceRuntime,
     session_title: Option<String>,
 ) -> App {
-    host_callback.set_session_mode_handle(agent.session_mode_handle());
     attach_peer_session_handle(app, mailbox, &ws.workdir, session_title).with_mode_policy(
         ModePolicySummary {
             hooks: Vec::new(),
@@ -315,38 +307,53 @@ fn finalize_chat_app(
 fn collect_guard_rule_summaries(ws: &WorkspaceRuntime) -> Vec<String> {
     let mut rules = Vec::new();
     for plugin in &ws.runtime.extensions.plugins {
-        if !plugin.is_enabled() {
+        if !plugin.is_enabled() || !is_guard_plugin(plugin) {
             continue;
         }
-        let is_guard = plugin.name == "guard" || plugin.name == "ox-plugin-guard";
-        if !is_guard {
-            continue;
-        }
-        extract_guard_rules_from_json(&plugin.config, &mut rules);
-    }
-    if !rules.is_empty() {
-        return rules;
-    }
-
-    let mut candidates = Vec::new();
-    if ws.trust == TrustDecision::Allowed {
-        candidates.push(ws.workdir.join(".ox").join("guard.toml"));
-    }
-    if let Some(dir) = ox_sys::xdg::config_home() {
-        candidates.push(dir.join("ox").join("guard.toml"));
-    }
-    for path in candidates {
-        if let Ok(raw) = std::fs::read_to_string(&path)
+        if let Some(path) = extract_guard_config_path(&plugin.command, &ws.workdir)
+            && let Ok(raw) = std::fs::read_to_string(&path)
             && let Ok(table) = raw.parse::<toml::Table>()
             && let Ok(value) = serde_json::to_value(&table)
         {
             extract_guard_rules_from_json(&value, &mut rules);
-            if !rules.is_empty() {
-                break;
-            }
         }
+        extract_guard_rules_from_json(&plugin.config, &mut rules);
     }
     rules
+}
+
+fn is_guard_plugin(plugin: &PluginConfig) -> bool {
+    if plugin.name == "guard" || plugin.name == "ox-plugin-guard" {
+        return true;
+    }
+    plugin
+        .command
+        .first()
+        .and_then(|bin| std::path::Path::new(bin).file_name())
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name == "ox-plugin-guard")
+}
+
+fn extract_guard_config_path(command: &[String], workdir: &std::path::Path) -> Option<PathBuf> {
+    let args = command.get(1..)?;
+    let mut iter = args.iter();
+    let mut raw_path = None;
+    while let Some(arg) = iter.next() {
+        if arg == "--config" || arg == "-c" {
+            raw_path = iter.next().map(String::as_str);
+        } else if let Some(rest) = arg
+            .strip_prefix("--config=")
+            .or_else(|| arg.strip_prefix("-c="))
+        {
+            raw_path = Some(rest);
+        }
+    }
+    let path = PathBuf::from(raw_path?);
+    if path.is_relative() {
+        Some(workdir.join(path))
+    } else {
+        Some(path)
+    }
 }
 
 fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String>) {
@@ -595,6 +602,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     "plugins".to_owned(),
                     "internal error: mismatched prepared plugins payload".to_owned(),
                 )],
+                guard_rules: None,
             };
         };
         let old_plugins = {
@@ -630,7 +638,11 @@ impl PluginReloader for WorkspacePluginReloader {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.clone_from(&plugins);
         }
-        PluginReloadOutcome { plugins, failed }
+        PluginReloadOutcome {
+            plugins,
+            failed,
+            guard_rules: Some(collect_guard_rule_summaries(&self.ws)),
+        }
     }
 }
 

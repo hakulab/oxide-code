@@ -719,7 +719,7 @@ fn render_header(
                 format!("{bullet}Side")
             }
         });
-    let mode_badge = format_header_mode_badge(app.session_mode(), ctx, ascii);
+    let mode_badge = format_session_mode_badge(app.session_mode(), ctx, ascii);
     let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
     let side_badge_w = side_badge.as_deref().map_or(0, UnicodeWidthStr::width);
 
@@ -774,7 +774,7 @@ fn render_header(
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn format_header_mode_badge(
+pub(super) fn format_session_mode_badge(
     mode: SessionMode,
     ctx: RenderCtx<'_>,
     ascii: bool,
@@ -1441,6 +1441,11 @@ fn notice_indicator_and_styles<'a>(
     ascii: bool,
 ) -> (&'a str, Style, Style) {
     let message_style = match notice.severity {
+        NoticeSeverity::Error if notice.key == "session.mode.yolo" => ctx
+            .theme
+            .tool
+            .error
+            .add_modifier(Modifier::BOLD | Modifier::REVERSED),
         NoticeSeverity::Error => ctx.theme.tool.error,
         NoticeSeverity::Warn => ctx.theme.tool.running,
         NoticeSeverity::Info if notice.spinner => ctx.theme.overlay.title,

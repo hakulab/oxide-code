@@ -144,6 +144,8 @@ pub struct PluginReloadOutcome {
     pub plugins: Vec<Arc<PluginClient>>,
     /// Plugins that failed to load or reload, paired with their error messages.
     pub failed: Vec<(String, String)>,
+    /// Refreshed active guard rule summaries, when provided by the host.
+    pub guard_rules: Option<Vec<String>>,
 }
 
 /// Host-provided two-phase callback that prepares plugins off the TUI event loop and swaps them
@@ -431,6 +433,7 @@ async fn reload_plugins_in_place(plugins: Vec<Arc<PluginClient>>) -> PluginReloa
     PluginReloadOutcome {
         plugins: retained,
         failed,
+        guard_rules: None,
     }
 }
 

@@ -56,12 +56,17 @@ pub(super) async fn execute_tools(
             continue;
         }
 
-        let (pre_blocked, pre_context) = tokio::select! {
-            biased;
-            () = cancelled_or_pending(state.cancel) => {
-                (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
+        let (pre_blocked, pre_context) = if let Some(blocked) = plan_mode_blocked_output(ctx, &name)
+        {
+            (Some(blocked), None)
+        } else {
+            tokio::select! {
+                biased;
+                () = cancelled_or_pending(state.cancel) => {
+                    (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
+                }
+                outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
             }
-            outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
         };
 
         let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
@@ -225,17 +230,8 @@ async fn run_single_tool(
     }
 
     let mode = ctx.session_mode();
-    if mode == SessionMode::Plan
-        && name != LOAD_TOOL_SCHEMAS_NAME
-        && !ctx
-            .runtime
-            .tools
-            .get(name)
-            .is_some_and(|tool| tool.spec().read_only)
-    {
-        return ToolOutput::error(format!(
-            "Tool `{name}` is disabled in Plan mode (read-only tools only). Call `{EXIT_PLAN_MODE_TOOL_NAME}` to request leaving Plan mode."
-        ));
+    if let Some(blocked) = plan_mode_blocked_output(ctx, name) {
+        return blocked;
     }
 
     if let Some(out) = check_tool_permission(ctx, tool_call_id, name, arguments, summary).await {
@@ -318,12 +314,38 @@ async fn run_single_tool(
     out
 }
 
+fn plan_mode_blocked_output(ctx: &RunContext, name: &str) -> Option<ToolOutput> {
+    if ctx.session_mode() != SessionMode::Plan
+        || name == EXIT_PLAN_MODE_TOOL_NAME
+        || name == LOAD_TOOL_SCHEMAS_NAME
+    {
+        return None;
+    }
+    let is_read_only = ctx
+        .runtime
+        .tools
+        .get(name)
+        .is_some_and(|tool| tool.spec().read_only);
+    if is_read_only {
+        return None;
+    }
+    Some(ToolOutput::error(format!(
+        "Tool `{name}` is disabled in Plan mode (read-only tools only). Call `{EXIT_PLAN_MODE_TOOL_NAME}` to request leaving Plan mode."
+    )))
+}
+
 async fn execute_exit_plan_mode(
     ctx: &RunContext,
     tool_call_id: &str,
     arguments: &Value,
     summary: Option<&str>,
 ) -> ToolOutput {
+    if !ctx.is_root_agent() {
+        return ToolOutput::error(format!(
+            "`{EXIT_PLAN_MODE_TOOL_NAME}` is only available to the root agent."
+        ));
+    }
+
     if ctx.session_mode() != SessionMode::Plan {
         return ToolOutput::error(format!(
             "`{EXIT_PLAN_MODE_TOOL_NAME}` is only available while in Plan mode."
@@ -354,9 +376,10 @@ async fn execute_exit_plan_mode(
                     .tx
                     .send(AgentEvent::SessionModeChanged(SessionMode::Auto));
             }
-            ToolOutput::ok(
-                "Exited Plan mode. Session mode is now Auto; mutating tools are enabled.",
-            )
+            let current = ctx.session_mode().display_name();
+            ToolOutput::ok(format!(
+                "Exited Plan mode. Session mode is now {current}; mutating tools are enabled."
+            ))
         }
 
         PermissionDecision::Deny | PermissionDecision::Ask => ToolOutput::error(

@@ -196,6 +196,7 @@ async fn startup_renders_loading_spinner_immediately_and_applies_plugins_on_read
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: Vec::new(),
+                guard_rules: None,
             }))
             .expect("release prepare gate");
 
@@ -277,6 +278,7 @@ async fn submit_while_loading_queues_pending_submit_and_auto_dispatches_on_ready
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: Vec::new(),
+                guard_rules: None,
             }))
             .expect("release prepare gate");
 
@@ -380,6 +382,7 @@ async fn esc_cancels_queued_pending_submit_and_restores_input_without_dispatchin
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: Vec::new(),
+                guard_rules: None,
             }))
             .expect("release prepare gate");
         _ = wait_for_frame(&mut frames_rx, |frame| {
@@ -479,6 +482,7 @@ async fn plugin_reload_runs_non_blockingly_rejects_concurrent_reload_and_swaps_p
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&beta)],
                 failed: Vec::new(),
+                guard_rules: None,
             }))
             .expect("release reload gate");
 
@@ -619,6 +623,7 @@ async fn startup_partial_failure_marks_failed_plugin_unavailable_and_reports_det
             .send(Ok(PluginReloadOutcome {
                 plugins: vec![Arc::clone(&alpha)],
                 failed: vec![("broken".to_owned(), "spawn failed".to_owned())],
+                guard_rules: None,
             }))
             .expect("release prepare gate with partial failure");
 

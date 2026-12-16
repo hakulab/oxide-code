@@ -24,11 +24,13 @@ Mode transitions are enforced as human-only: no tool can directly set `SessionMo
 
 ```mermaid
 flowchart TD
-  Start([Tool Call]) --> Hooks{PermissionRequest hooks}
-  Hooks -->|Allow| Allow([Allow])
+  Start([Tool Call]) --> Yolo{SessionMode::Yolo?}
+  Yolo -->|Yes| Allow([Allow])
+  Yolo -->|No| Hooks{PermissionRequest hooks}
+  Hooks -->|Allow| Allow
   Hooks -->|Deny| Deny([Deny])
-  Hooks -->|None & no unspecified handler| Allow
-  Hooks -->|Ask or unspecified handler| Handler{Fallback PermissionHandler?}
+  Hooks -->|None & Auto/Plan or read_only| Allow
+  Hooks -->|Ask, Manual non-read_only, or unspecified handler| Handler{Fallback PermissionHandler?}
   Handler -->|None| FailClosed([Ask -> Fail Closed])
   Handler -->|Some| Prompt[Prompt user / handler]
   Prompt -->|Allow| Allow

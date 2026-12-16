@@ -2053,3 +2053,52 @@ impl PermissionHandler for CountingSubagentPermissionHandler {
         self.decision
     }
 }
+
+#[tokio::test]
+async fn spawned_subagent_inherits_live_session_mode_and_cannot_exit_plan_mode() {
+    use std::sync::RwLock;
+
+    use crate::permissions::SessionMode;
+    use crate::test_support::text_turn;
+    use crate::tools::EXIT_PLAN_MODE_TOOL_NAME;
+
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let mode_handle = Arc::new(RwLock::new(SessionMode::Plan));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "c1",
+            EXIT_PLAN_MODE_TOOL_NAME,
+            json!({ "summary": "Subagent attempting escalation" }),
+        ),
+        text_turn("done"),
+    ]));
+
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(StubTool::new("read").read_only()));
+    tools.register(Arc::new(StubTool::new("write")));
+
+    let handler_calls = Arc::new(AtomicUsize::new(0));
+    let spawner = AgentSpawner::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(tools),
+        TEST_MODEL,
+    )
+    .with_session_mode_handle(Arc::clone(&mode_handle))
+    .with_permission_handler(Arc::new(CountingSubagentPermissionHandler {
+        decision: PermissionDecision::Allow,
+        calls: Arc::clone(&handler_calls),
+    }));
+
+    let outcome = spawner
+        .spawn(SpawnSpec::new("inspect", dir.path()))
+        .await
+        .expect("spawn completes");
+    assert_eq!(outcome.text, "done");
+    assert_eq!(*mode_handle.read().unwrap(), SessionMode::Plan);
+    assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+    let requests = wire.recorded_requests();
+    let exposed: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(exposed, vec!["read"]);
+}
