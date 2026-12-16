@@ -387,7 +387,8 @@ mod tests {
             reasoning_effort = "low"
             max_tokens = 128
             prompt = "Inspect tool={{tool_name}} args={{tool_input}}"
-        "#})
+        "#
+        })
         .expect("valid config");
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
@@ -472,7 +473,8 @@ mod tests {
             event = "Stop"
             kind = "prompt"
             prompt = "Summarize: {{last_assistant_message}}"
-        "#})
+        "#
+        })
         .expect("valid config");
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
@@ -564,7 +566,8 @@ mod tests {
                 event = "Stop"
                 on_error = "{policy_str}"
                 prompt = "Check."
-            "#})
+            "#
+            })
             .expect("valid config");
 
             let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
@@ -623,7 +626,8 @@ mod tests {
             on_error = "allow"
             timeout_ms = 20
             prompt = "Check."
-        "#})
+        "#
+        })
         .expect("valid config");
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
@@ -763,7 +767,8 @@ mod tests {
             [auto_classifier]
             enabled = true
             profile = "fast"
-        "#})
+        "#
+        })
         .expect("valid config");
 
         let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);

@@ -19,8 +19,8 @@ use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
 use ox_core::session::{SessionStore, generate_session_id};
 use ox_core::tools::ToolRegistry;
 use ox_jsonrpc::{
-    CANCEL_REQUEST_METHOD, JSONRPC_VERSION, LineReader, Notification as RpcNotification,
-    Request as RpcRequest, Response as RpcResponse, RpcError,
+    CANCEL_REQUEST_METHOD, LineReader, Notification as RpcNotification, Request as RpcRequest,
+    Response as RpcResponse, RpcError,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -1187,33 +1187,14 @@ where
     }
 
     async fn parse_request_value(&mut self, value: Value) -> Result<Option<RpcRequest>> {
-        let req = match serde_json::from_value::<RpcRequest>(value) {
-            Ok(req) => req,
+        match ox_jsonrpc::parse_request_value(value) {
+            Ok(req) => Ok(Some(req)),
 
-            Err(err) => {
-                let err_resp = RpcResponse::err(
-                    Value::Null,
-                    RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
-                );
+            Err(err_resp) => {
                 _ = self.write_wire_message(&err_resp).await?;
-                return Ok(None);
+                Ok(None)
             }
-        };
-
-        if !req.is_valid_version() {
-            let id = req.id.unwrap_or(Value::Null);
-            let version = &req.jsonrpc;
-            let err_resp = RpcResponse::err(
-                id,
-                RpcError::invalid_request(format!(
-                    "unsupported jsonrpc version: expected {JSONRPC_VERSION:?}, got {version:?}"
-                )),
-            );
-            _ = self.write_wire_message(&err_resp).await?;
-            return Ok(None);
         }
-
-        Ok(Some(req))
     }
 
     async fn parse_params<T: DeserializeOwned>(
@@ -1921,6 +1902,28 @@ mod tests {
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["id"], Value::Null);
         assert_eq!(lines[0]["error"]["code"], json!(-32700));
+    }
+
+    #[tokio::test]
+    async fn handle_in_flight_line_returns_invalid_request_preserving_id() {
+        let mut server = test_server(None, false);
+        let mut pending = HashMap::new();
+
+        let action = server
+            .handle_in_flight_line(
+                r#"{"jsonrpc":"2.0","id":42,"method":123}"#,
+                "s-1",
+                Some(&json!(1)),
+                &mut pending,
+            )
+            .await
+            .expect("handle_in_flight_line should succeed");
+
+        assert!(matches!(action, InFlightAction::Continue));
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(42));
+        assert_eq!(lines[0]["error"]["code"], json!(-32600));
     }
 
     #[tokio::test]
