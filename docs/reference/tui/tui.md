@@ -156,19 +156,25 @@ Press `Esc` while idle with no overlay or popup open to dismiss the current tip 
 
 ### `[tui.tasks]`
 
-Controls the optional metadata segments rendered in the bottom background task strip after each task's fixed status icon and name.
+Controls the vertical background task list rendered below the composer, including how many rows stay visible at once and which optional metadata segments appear after each task's fixed status icon and name.
 
 ```toml
 [tui.tasks]
-# Default segment order
+# Default segment order and visible row limit
 segments = ["model", "elapsed", "summary"]
+max_visible = 5
 ```
 
-| Segment   | Description                                                                                                       |
-| --------- | ----------------------------------------------------------------------------------------------------------------- |
-| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)             |
-| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state         |
-| `summary` | Live activity or latest non-empty output line filling remaining strip width (gracefully truncated on narrow view) |
+| Field         | Type       | Default                           | Description                                                                                                |
+| ------------- | ---------- | --------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `segments`    | `string[]` | `["model", "elapsed", "summary"]` | Ordered metadata segments appended to each task row                                                        |
+| `max_visible` | `integer`  | `5`                               | Maximum task rows shown at once before scrolling with `↑ N more` / `↓ N more` overflow hints (minimum `1`) |
+
+| Segment   | Description                                                                                                      |
+| --------- | ---------------------------------------------------------------------------------------------------------------- |
+| `model`   | Resolved model display name for subagents and teammates (omitted for plugin tasks that have no model)            |
+| `elapsed` | Compact elapsed duration since task start (`14s`, `2m15s`), frozen when the task reaches a terminal state        |
+| `summary` | Live activity or latest non-empty output line filling the remaining row width (gracefully truncated when narrow) |
 
 ## Mouse Interaction
 

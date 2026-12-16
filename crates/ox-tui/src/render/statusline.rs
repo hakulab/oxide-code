@@ -62,8 +62,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
     let display_name =
         (!app.model_display_name().is_empty()).then(|| app.model_display_name().to_owned());
     let active_count = app.active_task_count();
-    let active_subagents =
-        (active_count > 0).then(|| u32::try_from(active_count).unwrap_or(u32::MAX));
+    let active_tasks = (active_count > 0).then(|| u32::try_from(active_count).unwrap_or(u32::MAX));
     let reasoning_effort = app.reasoning_effort().map(|effort| effort.to_string());
     let config = serde_json::to_value(&app.statusline().options).unwrap_or(Value::Null);
 
@@ -81,7 +80,7 @@ pub fn statusline_input_from_app(app: &App, width: u16) -> StatusLineInput {
         cost_usd: app.session_cost_usd(),
         output_tokens_per_sec: app.output_tokens_per_sec(),
         status,
-        active_subagents,
+        active_tasks,
         width,
         expanded: app.expanded(),
         theme: theme_input_from_theme(app.theme()),

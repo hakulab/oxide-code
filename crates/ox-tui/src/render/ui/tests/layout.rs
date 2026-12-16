@@ -593,6 +593,194 @@ fn background_task_strip_respects_segments_config_and_omits_model_for_plugin_tas
 }
 
 #[test]
+fn background_task_strip_windows_rows_with_overflow_and_focus_hints() {
+    let mut cfg = TuiConfig::default();
+    cfg.tasks.max_visible = 2;
+    let mut app = test_app().with_tui_config(cfg);
+    for idx in 1..=4 {
+        app.apply_team_event(spawn_subagent_event(
+            &format!("worker-{idx}"),
+            &format!("step {idx}"),
+            TeammateState::Running,
+        ));
+    }
+
+    let unfocused = render_to_string(&app, 80, 14);
+    assert!(unfocused.contains("  ⣾ worker-1 0s: step 1"), "{unfocused}");
+    assert!(unfocused.contains("  ⣾ worker-2 0s: step 2"), "{unfocused}");
+    assert!(!unfocused.contains("worker-3"), "{unfocused}");
+    assert!(!unfocused.contains("↑ "), "{unfocused}");
+    assert!(
+        unfocused.contains("  ↓ 2 more · ↓ to focus"),
+        "expected unfocused overflow footer in:\n{unfocused}"
+    );
+
+    assert!(app.focus_task_strip());
+    let focused_top = render_to_string(&app, 80, 14);
+    assert!(
+        focused_top.contains("› ⣾ worker-1 0s: step 1"),
+        "expected selected first row in:\n{focused_top}"
+    );
+    assert!(
+        focused_top
+            .contains("  ↓ 2 more · ↑/↓ select · Enter open · k cancel · x dismiss · Esc back"),
+        "expected focused footer with bottom overflow in:\n{focused_top}"
+    );
+
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Down));
+    let focused_mid = render_to_string(&app, 80, 14);
+    assert!(focused_mid.contains("  ↑ 1 more"), "{focused_mid}");
+    assert!(
+        focused_mid.contains("  ⣾ worker-2 0s: step 2"),
+        "{focused_mid}"
+    );
+    assert!(
+        focused_mid.contains("› ⣾ worker-3 0s: step 3"),
+        "{focused_mid}"
+    );
+    assert!(
+        focused_mid
+            .contains("  ↓ 1 more · ↑/↓ select · Enter open · k cancel · x dismiss · Esc back"),
+        "expected middle window overflow footer in:\n{focused_mid}"
+    );
+
+    let hits = app.take_hit_map();
+    let row_y = focused_mid
+        .lines()
+        .position(|line| line.contains("worker-3"))
+        .expect("worker-3 row");
+    assert_eq!(
+        hits.hit_test(5, u16::try_from(row_y).expect("row fits u16")),
+        Some(HitTarget::TaskChip(2))
+    );
+    app.set_hit_map(hits);
+
+    app.handle_key(key(KeyCode::Down));
+    let focused_bottom = render_to_string(&app, 80, 14);
+    assert!(focused_bottom.contains("  ↑ 2 more"), "{focused_bottom}");
+    assert!(
+        focused_bottom.contains("› ⣾ worker-4 0s: step 4"),
+        "{focused_bottom}"
+    );
+    assert!(!focused_bottom.contains("  ↓ "), "{focused_bottom}");
+    assert!(
+        focused_bottom.contains("  ↑/↓ select · Enter open · k cancel · x dismiss · Esc back"),
+        "expected focused footer without bottom overflow in:\n{focused_bottom}"
+    );
+}
+
+#[test]
+fn background_task_strip_focused_degrades_cleanly_on_narrow_and_ascii_terminals() {
+    let ascii_preset = load_builtin_tui_preset("ascii").expect("ascii preset");
+    let mut cfg =
+        resolve_tui_config(None, Some(&ascii_preset), &toml::Table::new()).expect("resolve ascii");
+    cfg.tasks.max_visible = 1;
+    let mut app = test_app().with_tui_config(cfg);
+    app.apply_team_event(spawn_subagent_event(
+        "reviewer",
+        "checking long summary text",
+        TeammateState::Running,
+    ));
+    app.apply_team_event(spawn_subagent_event(
+        "tester",
+        "waiting for tests",
+        TeammateState::Running,
+    ));
+
+    let unfocused = render_to_string(&app, 60, 12);
+    assert!(
+        unfocused.contains("  v 1 more | Down to focus"),
+        "{unfocused}"
+    );
+
+    assert!(app.focus_task_strip());
+    app.handle_key(key(KeyCode::Down));
+    let focused = render_to_string(&app, 80, 12);
+    assert!(focused.contains("  ^ 1 more"), "{focused}");
+    assert!(focused.contains("> "), "{focused}");
+    assert!(
+        focused.contains("Up/Down select | Enter open | k cancel | x dismiss | Esc back"),
+        "{focused}"
+    );
+
+    let narrow = render_to_string(&app, 30, 12);
+    assert!(narrow.contains("Enter open"), "{narrow}");
+    assert!(narrow.contains("Esc back"), "{narrow}");
+    assert!(!narrow.contains("x dismiss"), "{narrow}");
+
+    for tiny in [0_u16, 1, 2, 5, 10] {
+        _ = render_to_string(&app, tiny, 12);
+    }
+}
+
+#[test]
+fn background_task_strip_clamps_height_to_viewport_preserving_transcript_and_selection() {
+    let mut cfg = TuiConfig::default();
+    cfg.tasks.max_visible = 20;
+    let mut app = test_app().with_tui_config(cfg);
+    app.submit_user_message("keep transcript visible".into(), Vec::new());
+    app.apply_agent_event(AgentEvent::Done {
+        reason: AgentStopReason::Completed(StopReason::EndTurn),
+        turns: 1,
+        messages: Vec::new(),
+    });
+    for idx in 1..=12 {
+        app.apply_team_event(spawn_subagent_event(
+            &format!("worker-{idx}"),
+            &format!("job {idx}"),
+            TeammateState::Running,
+        ));
+    }
+
+    assert!(app.focus_task_strip());
+    for _ in 0..8 {
+        app.handle_key(key(KeyCode::Down));
+    }
+    assert_eq!(app.selected_task_index(), Some(8));
+
+    let medium = render_to_string(&app, 80, 16);
+    assert!(medium.contains("keep transcript visible"), "{medium}");
+    assert!(medium.contains("› ⣾ worker-9 0s: job 9"), "{medium}");
+    assert!(medium.contains("  ↓ 3 more · "), "{medium}");
+
+    let short = render_to_string(&app, 80, 10);
+    assert!(short.contains("keep transcript visible"), "{short}");
+    assert!(short.contains("  ↑ 7 more"), "{short}");
+    assert!(short.contains("› ⣾ worker-9 0s: job 9"), "{short}");
+    assert!(short.contains("  ↓ 3 more · "), "{short}");
+
+    let two_row_budget = render_to_string(&app, 80, 8);
+    assert!(
+        two_row_budget.contains("keep transcript visible"),
+        "{two_row_budget}"
+    );
+    assert!(
+        two_row_budget.contains("› ⣾ worker-9 0s: job 9"),
+        "{two_row_budget}"
+    );
+    assert!(two_row_budget.contains("  ↓ 3 more · "), "{two_row_budget}");
+
+    let one_row_budget = render_to_string(&app, 80, 7);
+    assert!(
+        one_row_budget.contains("keep transcript visible"),
+        "{one_row_budget}"
+    );
+    assert!(
+        one_row_budget.contains("› ⣾ worker-9 0s: job 9"),
+        "{one_row_budget}"
+    );
+    assert!(!one_row_budget.contains("  ↓ "), "{one_row_budget}");
+
+    let zero_budget = render_to_string(&app, 80, 6);
+    assert!(
+        zero_budget.contains("keep transcript visible"),
+        "{zero_budget}"
+    );
+    assert!(!zero_budget.contains("worker-9"), "{zero_budget}");
+}
+
+#[test]
 fn render_pending_steering_strip_above_input() {
     let png = attachment_from_bytes(
         b"\x89PNG\r\n\x1a\nfake",

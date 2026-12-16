@@ -37,7 +37,7 @@ fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
         cost_usd: None,
         output_tokens_per_sec: None,
         status: "idle".into(),
-        active_subagents: None,
+        active_tasks: None,
         width: 80,
         expanded: false,
         theme: ThemeInput::default(),
@@ -125,7 +125,7 @@ fn run_statusline_command_passes_json_and_reads_stdout() {
         cost_usd: Some(0.0125),
         output_tokens_per_sec: Some(48.0),
         status: "idle".into(),
-        active_subagents: Some(1),
+        active_tasks: Some(1),
         width: 100,
         expanded: true,
         theme: theme_input_from_theme(&Theme::default()),
@@ -278,7 +278,7 @@ fn statusline_input_from_app_populates_telemetry_fields() {
     let initial = app.statusline_input(100);
     assert_eq!(initial.cost_usd, None);
     assert_eq!(initial.output_tokens_per_sec, None);
-    assert_eq!(initial.active_subagents, None);
+    assert_eq!(initial.active_tasks, None);
     assert_eq!(initial.reasoning_effort.as_deref(), Some("xhigh"));
 
     let ignored_samples = [
@@ -313,6 +313,6 @@ fn statusline_input_from_app_populates_telemetry_fields() {
     let updated = app.statusline_input(100);
     assert_eq!(updated.cost_usd, Some(0.006));
     assert_eq!(updated.output_tokens_per_sec, Some(100.0));
-    assert_eq!(updated.active_subagents, Some(1));
+    assert_eq!(updated.active_tasks, Some(1));
     assert_eq!(updated.reasoning_effort.as_deref(), Some("xhigh"));
 }

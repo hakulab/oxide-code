@@ -488,6 +488,7 @@ pub enum TaskStripSegment {
 #[serde(deny_unknown_fields)]
 pub struct TuiTasksConfig {
     pub segments: Vec<TaskStripSegment>,
+    pub max_visible: usize,
 }
 
 impl Default for TuiTasksConfig {
@@ -596,6 +597,7 @@ pub fn resolve_tui_config(
         .context("invalid TUI configuration")?;
     config.input.chord_timeout_ms = config.input.chord_timeout_ms.max(50);
     config.input.mouse.scroll_lines = config.input.mouse.scroll_lines.max(1);
+    config.tasks.max_visible = config.tasks.max_visible.max(1);
     let mut seen = Vec::with_capacity(config.tasks.segments.len());
     config.tasks.segments.retain(|seg| {
         if seen.contains(seg) {

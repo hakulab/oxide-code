@@ -93,15 +93,15 @@ The command palette and text input overlays support standard readline editing ch
 
 ## Background Task Strip
 
-When background subagents, persistent teammates, or plugin background tasks are active, a chip strip renders below the composer showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and `summary`, see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the strip.
+When background subagents, persistent teammates, or plugin background tasks are active, a vertical task list renders below the composer (up to `max_visible` rows, default `5`) showing each task's status icon, name, and configured metadata segments (`model`, `elapsed`, and `summary`, see [`[tui.tasks]`][tui-tasks]). Press `Down` from the bottom line of the composer to focus the first row.
 
-| Key              | Behavior                                               |
-| ---------------- | ------------------------------------------------------ |
-| `Left` / `Right` | Move selection between background task chips           |
-| `Enter`          | Open the fullscreen live preview for the selected task |
-| `k`              | Cancel the selected active subagent or plugin task     |
-| `x`              | Dismiss the selected finished task chip                |
-| `Up` / `Esc`     | Return keyboard focus to the composer                  |
+| Key           | Behavior                                                                                |
+| ------------- | --------------------------------------------------------------------------------------- |
+| `Up` / `Down` | Move selection between background task rows (`Up` on the first row returns to composer) |
+| `Enter`       | Open the fullscreen live preview for the selected task                                  |
+| `k`           | Cancel the selected active background task                                              |
+| `x`           | Dismiss the selected finished task row                                                  |
+| `Esc`         | Return keyboard focus to the composer                                                   |
 
 ## Diff Side Pane
 
@@ -154,7 +154,7 @@ Opened with `/resume`.
 
 ### Task Preview
 
-Open this overlay by clicking a background task chip or pressing `Enter` on a focused chip. It shows live streamed output (128 KiB bounded buffer) alongside state, elapsed duration, description, and kind-specific metadata (profile, model, and turn count for subagents, or task kind and exit code for plugin tasks).
+Open this overlay by clicking a background task row or pressing `Enter` on a focused row. It shows live streamed output (128 KiB bounded buffer) alongside state, elapsed duration, description, and kind-specific metadata (profile, model, and turn count for subagents, or task kind and exit code for plugin tasks).
 
 Incoming permission confirmation prompts close the preview automatically so approval dialogs stay visible.
 
@@ -166,7 +166,7 @@ Incoming permission confirmation prompts close the preview automatically so appr
 | `Home` / `End`        | Jump to the top or bottom (live tail) of the preview output                                           |
 | `Ctrl+O`              | Toggle expanded thinking blocks, tool call details, and shell output                                  |
 | `m`                   | Open inline follow-up message input for an active subagent (`Enter` sends via mailbox, `Esc` cancels) |
-| `k`                   | Cancel the viewed active subagent or plugin task                                                      |
+| `k`                   | Cancel the viewed active background task                                                              |
 | `Esc` / `q`           | Close the fullscreen preview                                                                          |
 
 ## Mouse
@@ -182,7 +182,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                         |
 | Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
 | Diff side pane        | Click file, scope badge, or wheel     | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff  |
-| Background task strip | Click task chip                       | Open the fullscreen live preview for that background task                                             |
+| Background task strip | Click task row                        | Open the fullscreen live preview for that background task                                             |
 | Notice bar            | Click notice pill                     | Open the inline `/plugin` status overlay                                                              |
 | Task preview          | Scroll wheel or click controls        | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |
 

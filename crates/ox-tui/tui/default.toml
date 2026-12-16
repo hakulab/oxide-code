@@ -55,3 +55,4 @@ min_interval_secs = 300
 
 [tasks]
 segments = ["model", "elapsed", "summary"]
+max_visible = 5

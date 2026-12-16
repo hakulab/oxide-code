@@ -62,7 +62,7 @@ command = ["my-statusline", "--compact"]
   "reasoning_effort": "high",
   "cost_usd": 0.0425, // omitted when model pricing is unset or no turn cost is estimated
   "output_tokens_per_sec": 64.5, // omitted until a turn completes with positive output tokens and duration
-  "active_subagents": 1, // omitted when zero
+  "active_tasks": 1, // omitted when zero
   "expanded": true, // omitted when false
 }
 ```

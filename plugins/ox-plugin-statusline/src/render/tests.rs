@@ -26,7 +26,7 @@ pub(super) fn sample_input() -> StatusLineInput {
         cost_usd: None,
         output_tokens_per_sec: None,
         status: "idle".to_owned(),
-        active_subagents: None,
+        active_tasks: None,
         width: 50,
         expanded: true,
         theme: ThemeInput::default(),
