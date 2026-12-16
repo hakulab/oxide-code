@@ -74,15 +74,14 @@ fn format_cache_hit(
     cache_read_tokens: u64,
     cache_write_tokens: u64,
 ) -> String {
-    if cache_read_tokens == 0 {
+    let denom = input_tokens
+        .saturating_add(cache_read_tokens)
+        .saturating_add(cache_write_tokens);
+    if denom == 0 {
         return "--".to_owned();
     }
-    let pct = explicit_pct.unwrap_or_else(|| {
-        let denom = input_tokens
-            .saturating_add(cache_read_tokens)
-            .saturating_add(cache_write_tokens);
-        (u64_to_f64(cache_read_tokens) / u64_to_f64(denom)) * 100.0
-    });
+    let pct =
+        explicit_pct.unwrap_or_else(|| (u64_to_f64(cache_read_tokens) / u64_to_f64(denom)) * 100.0);
     format_pct(pct)
 }
 
@@ -186,7 +185,7 @@ mod tests {
         | Model | Turns | Input | Output | Cache Read | Cache Write | Cache Hit | Est. Cost |
         | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
         | `test-model` | 2 | 1000 | 500 | 3000 | 200 | 71.4% | $0.0125 |
-        | `test-model-alt` | 1 | 500 | 250 | 0 | 0 | -- | -- |
+        | `test-model-alt` | 1 | 500 | 250 | 0 | 0 | 0.0% | -- |
         | **Total** | **3** | **1500** | **750** | **3000** | **200** | **63.8%** | **$0.0125** |
         "
         );

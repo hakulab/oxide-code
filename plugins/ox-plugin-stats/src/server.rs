@@ -120,7 +120,7 @@ fn plugin_manifest() -> PluginManifest {
         ],
         hints: vec![PluginHint {
             id: "stats_command".to_owned(),
-            text: "Run /stats [7d|30d|all] [--plain] to inspect usage, models, tools, and session context."
+            text: "Run /stats [24h|7d|30d|all] [--plain] to inspect usage, models, tools, and session context."
                 .to_owned(),
             priority: 0,
         }],
@@ -137,7 +137,7 @@ fn stats_command() -> PluginCommand {
         arguments: vec![PluginCommandArg {
             name: "range".to_owned(),
             description: Some(
-                "Time window: 7d, 30d, or all (default: 30d, supports --plain)".to_owned(),
+                "Time window: 24h, 7d, 30d, or all (default: 30d, supports --plain)".to_owned(),
             ),
             required: false,
         }],

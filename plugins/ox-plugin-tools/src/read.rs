@@ -1,7 +1,7 @@
 //! `read` tool for reading line-numbered file contents.
 
 use std::fmt::Write as _;
-use std::io::Cursor;
+use std::io::{self, Cursor};
 
 use ox_protocol::plugin::ToolDefinition;
 use serde::Deserialize;
@@ -10,11 +10,12 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader
 
 use crate::{
     BINARY_SNIFF_BYTES, DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
-    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path,
+    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path, parse_args,
     resolve_non_empty_path, truncate_display_text,
 };
 
 const DEFAULT_MAX_LINES: usize = 2000;
+const LINE_READ_CAP_BYTES: usize = MAX_OUTPUT_BYTES + 64;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -58,8 +59,7 @@ pub(crate) fn spec() -> ToolDefinition {
 
 /// Executes the `read` tool with the given context and JSON arguments.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: ReadArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: ReadArgs = parse_args(args)?;
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
     if args.offset == Some(0) {
@@ -99,8 +99,8 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
     mut reader: R,
     start_idx: usize,
     max_lines: usize,
-) -> Result<ReadSlice, std::io::Error> {
-    let mut raw_line = String::new();
+) -> Result<ReadSlice, io::Error> {
+    let mut raw_buf = Vec::new();
     let mut output = String::new();
     let mut raw_text = String::new();
     let mut line_idx = 0usize;
@@ -110,11 +110,14 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
     let mut single_line_truncated = false;
 
     loop {
-        raw_line.clear();
-        let bytes_read = reader.read_line(&mut raw_line).await?;
-        if bytes_read == 0 {
+        let cap = if line_idx < start_idx || collected >= max_lines {
+            0
+        } else {
+            LINE_READ_CAP_BYTES
+        };
+        let Some(line_truncated) = read_line_capped(&mut reader, &mut raw_buf, cap).await? else {
             break;
-        }
+        };
 
         if line_idx < start_idx {
             line_idx += 1;
@@ -127,7 +130,8 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
             break;
         }
 
-        let line = raw_line.strip_suffix('\n').unwrap_or(&raw_line);
+        let raw_line = decode_line_utf8(&mut raw_buf, line_truncated)?;
+        let line = raw_line.strip_suffix('\n').unwrap_or(raw_line);
         let line = line.strip_suffix('\r').unwrap_or(line);
         let line = if line_idx == 0 {
             line.strip_prefix('\u{FEFF}').unwrap_or(line)
@@ -138,16 +142,19 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
         let line_no = line_idx + 1;
         let formatted = format!("{line_no}\t{line}");
         let separator_len = usize::from(!output.is_empty());
+        let exceeds_budget = line_truncated || formatted.len() > MAX_OUTPUT_BYTES;
 
-        if !output.is_empty() && output.len() + separator_len + formatted.len() > MAX_OUTPUT_BYTES {
+        if !output.is_empty()
+            && (line_truncated || output.len() + separator_len + formatted.len() > MAX_OUTPUT_BYTES)
+        {
             total_lines = line_idx + 1 + count_remaining_lines(&mut reader).await?;
             stopped_early = true;
             break;
         }
-        if output.is_empty() && formatted.len() > MAX_OUTPUT_BYTES {
-            let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES);
+        if output.is_empty() && exceeds_budget {
+            let end = formatted.floor_char_boundary(MAX_OUTPUT_BYTES.min(formatted.len()));
             output.push_str(&formatted[..end]);
-            let raw_end = line.floor_char_boundary(MAX_OUTPUT_BYTES);
+            let raw_end = line.floor_char_boundary(MAX_OUTPUT_BYTES.min(line.len()));
             raw_text.push_str(&line[..raw_end]);
             line_idx += 1;
             collected += 1;
@@ -184,6 +191,12 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
                 "\n[Showing lines {start_line}-{end_line} of {total_lines}. Use offset={next_offset} to continue.]"
             );
         }
+    } else if collected == 0 && total_lines > 0 && start_idx >= total_lines {
+        let start_line = start_idx + 1;
+        _ = write!(
+            output,
+            "[offset {start_line} exceeds file length ({total_lines} lines)]"
+        );
     }
 
     Ok(ReadSlice {
@@ -194,6 +207,60 @@ async fn read_lines_bounded<R: AsyncBufRead + Unpin>(
         stopped_early,
         single_line_truncated,
     })
+}
+
+async fn read_line_capped<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    out: &mut Vec<u8>,
+    max_bytes: usize,
+) -> Result<Option<bool>, io::Error> {
+    out.clear();
+    let mut saw_any = false;
+    let mut truncated = false;
+
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            break;
+        }
+        saw_any = true;
+
+        let (slice, found_newline) = match chunk.iter().position(|&b| b == b'\n') {
+            Some(pos) => (&chunk[..=pos], true),
+            None => (chunk, false),
+        };
+
+        if max_bytes > 0 {
+            let remaining = max_bytes.saturating_sub(out.len());
+            if remaining > 0 {
+                let to_copy = slice.len().min(remaining);
+                out.extend_from_slice(&slice[..to_copy]);
+                if to_copy < slice.len() {
+                    truncated = true;
+                }
+            } else {
+                truncated = true;
+            }
+        }
+
+        let consumed = slice.len();
+        reader.consume(consumed);
+        if found_newline {
+            break;
+        }
+    }
+
+    Ok(saw_any.then_some(truncated))
+}
+
+fn decode_line_utf8(buf: &mut Vec<u8>, truncated: bool) -> Result<&str, io::Error> {
+    if truncated
+        && let Err(err) = std::str::from_utf8(buf)
+        && err.error_len().is_none()
+    {
+        buf.truncate(err.valid_up_to());
+    }
+    std::str::from_utf8(buf).map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))
 }
 
 fn build_read_display(path: &str, start_idx: usize, read: &ReadSlice) -> ToolDisplay {
@@ -374,6 +441,38 @@ mod tests {
                 ..
             }]
         ));
+    }
+
+    #[tokio::test]
+    async fn read_caps_buffer_for_giant_single_line_and_reports_out_of_range_offset() {
+        let dir = tempdir().expect("tempdir");
+        let giant_line = format!("{}\nnext\n", "z".repeat(MAX_OUTPUT_BYTES * 8));
+        fs::write(dir.path().join("giant.txt"), giant_line).expect("write giant");
+
+        let mut buf = Vec::new();
+        let mut cursor = Cursor::new("é".repeat(MAX_OUTPUT_BYTES).into_bytes());
+        let truncated = read_line_capped(&mut cursor, &mut buf, LINE_READ_CAP_BYTES)
+            .await
+            .expect("capped read")
+            .expect("non-empty line");
+        assert!(truncated);
+        assert!(buf.len() <= LINE_READ_CAP_BYTES);
+        assert!(decode_line_utf8(&mut buf, truncated).is_ok());
+
+        let ctx = ToolContext::new(dir.path());
+        let out = execute(&ctx, json!({ "path": "giant.txt" }))
+            .await
+            .expect("read giant");
+        assert!(out.content.contains(TRUNCATION_NOTICE));
+        assert!(
+            out.content
+                .ends_with("\n[Showing lines 1-1 of 2. Use offset=2 to continue.]")
+        );
+
+        let beyond = execute(&ctx, json!({ "path": "giant.txt", "offset": 10 }))
+            .await
+            .expect("offset beyond eof");
+        assert_eq!(beyond.content, "[offset 10 exceeds file length (2 lines)]");
     }
 
     #[tokio::test]

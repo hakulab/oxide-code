@@ -15,7 +15,7 @@ use crate::display::clamped_text_block;
 use crate::{
     MAX_OUTPUT_BYTES, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay, ToolError, ToolOutput,
     build_file_walker, compile_glob_pattern, format_relative_display_path, format_search_summary,
-    resolve_optional_path,
+    parse_args, resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 200;
@@ -67,8 +67,7 @@ pub(crate) fn spec() -> ToolDefinition {
 
 /// Executes the `glob` tool with the given context and JSON arguments.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: GlobArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: GlobArgs = parse_args(args)?;
 
     if args.limit == Some(0) {
         return Err(ToolError::InvalidArgs("limit must be >= 1".into()));
@@ -233,7 +232,8 @@ mod tests {
             indoc! {"
                 ignored_dir/
                 *.log
-            "},
+            "
+            },
         )
         .expect("write .gitignore");
         fs::write(dir.path().join(".ignore"), "skip.txt\n").expect("write .ignore");

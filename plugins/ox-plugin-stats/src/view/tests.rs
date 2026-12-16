@@ -1,0 +1,474 @@
+use ox_protocol::plugin::SessionContextSnapshot;
+use ox_protocol::tui::{GlyphsInput, ThemeStyle};
+use ox_tui_ansi::render_widget_to_ansi;
+use ratatui::style::{Color, Modifier};
+use ratatui::widgets::Paragraph;
+use serde_json::json;
+use unicode_width::UnicodeWidthStr as _;
+
+use super::context::meter_threshold_line;
+use super::theme::{
+    ASCII_GLYPHS, Breakpoint, DrawCtx, RenderContext, StatsTheme, UNICODE_GLYPHS,
+    resolve_theme_style,
+};
+use super::{StatsView, build_stats_view, rounded_share_cells};
+use crate::db::{
+    DailyActivity, ModelUsageSummary, StatsRange, StatsReport, ToolUsageSummary, UsageSummary,
+};
+
+fn strip_ansi(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut chars = input.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' && chars.peek() == Some(&'[') {
+            _ = chars.next();
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn tab_plain(view: &StatsView, tab_idx: usize) -> String {
+    view.tabs[tab_idx]
+        .lines
+        .iter()
+        .map(|l| strip_ansi(l))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn sample_report() -> StatsReport {
+    StatsReport {
+        usage: UsageSummary {
+            sessions: 4,
+            turns: 12,
+            error_turns: 1,
+            input_tokens: 120_000,
+            output_tokens: 30_000,
+            cache_read_tokens: 80_000,
+            cache_write_tokens: 10_000,
+            cache_hit_pct: Some(38.1),
+            avg_duration_ms: Some(1_850.0),
+            avg_ttft_ms: Some(320.0),
+            output_tps: Some(45.2),
+            cost_micros: Some(1_250_000),
+            by_model: vec![ModelUsageSummary {
+                model: "test-model".to_owned(),
+                turns: 12,
+                share_pct: 100.0,
+                input_tokens: 120_000,
+                output_tokens: 30_000,
+                cache_read_tokens: 80_000,
+                cache_write_tokens: 10_000,
+                cache_hit_pct: Some(38.1),
+                output_tps: Some(45.2),
+                cost_micros: Some(1_250_000),
+            }],
+        },
+        tools: vec![ToolUsageSummary {
+            tool_name: "read".to_owned(),
+            calls: 9,
+            share_pct: 100.0,
+            error_count: 0,
+            error_pct: 0.0,
+            avg_duration_ms: Some(14.0),
+            avg_output_bytes: Some(2_048.0),
+        }],
+        heatmap: vec![DailyActivity {
+            date: "2026-12-01".to_owned(),
+            value: 15_000,
+            level: 3,
+        }],
+        current_streak_days: 3,
+        longest_streak_days: 5,
+        peak_day: Some(("2026-12-01".to_owned(), 15_000)),
+        favorite_model: Some(("test-model".to_owned(), 100.0)),
+    }
+}
+
+fn sample_session_context(used: u64, window: u64) -> SessionContextSnapshot {
+    SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        provider: Some("test-provider".to_owned()),
+        context_window: Some(window),
+        latest_context_tokens: used,
+        auto_compact_threshold_pct: Some(80),
+        system_tokens: 4_000,
+        tool_schema_tokens: 6_000,
+        user_tokens: 10_000,
+        assistant_tokens: 15_000,
+        tool_output_tokens: 12_000,
+        reasoning_tokens: 3_000,
+        user_turns: 4,
+        assistant_messages: 5,
+        tool_count: 10,
+        tool_result_count: 7,
+        ..SessionContextSnapshot::default()
+    }
+}
+
+#[test]
+fn render_context_parses_theme_and_falls_back_on_missing_fields() {
+    let ctx = RenderContext::from_value(Some(&json!({
+        "width": 84,
+        "glyphs": { "ascii": true, "nerd": false },
+        "theme": {
+            "ok": { "fg": "green", "bold": true },
+            "error": { "fg": "#ff0000" },
+        },
+    })));
+    assert_eq!(ctx.width, 84);
+    assert!(ctx.glyphs.ascii);
+    assert_eq!(ctx.theme.ok.fg, Some(Color::Green));
+    assert!(ctx.theme.ok.add_modifier.contains(Modifier::BOLD));
+    assert_eq!(ctx.theme.error.fg, Some(Color::Rgb(255, 0, 0)));
+    assert_eq!(ctx.theme.title, StatsTheme::default().title);
+}
+
+#[test]
+fn resolve_theme_style_patches_fallback_without_dropping_colors() {
+    let fallback = StatsTheme::default().title;
+    let patched = resolve_theme_style(
+        &ThemeStyle {
+            bold: Some(false),
+            italic: Some(true),
+            ..ThemeStyle::default()
+        },
+        fallback,
+    );
+    assert_eq!(patched.fg, fallback.fg);
+    assert!(!patched.add_modifier.contains(Modifier::BOLD));
+    assert!(patched.add_modifier.contains(Modifier::ITALIC));
+}
+
+#[test]
+fn build_stats_view_emits_four_tabs_and_all_four_timeframe_filters() {
+    let report = sample_report();
+    let snapshot = sample_session_context(50_000, 200_000);
+    let view = build_stats_view(
+        StatsRange::Month,
+        &report,
+        Some(&snapshot),
+        &RenderContext::default(),
+    );
+    assert_eq!(view.title, "Stats");
+    assert_eq!(view.active_filter.as_deref(), Some("30d"));
+    let filter_ids: Vec<&str> = view.filters.iter().map(|f| f.id.as_str()).collect();
+    assert_eq!(filter_ids, vec!["24h", "7d", "30d", "all"]);
+    assert_eq!(view.tabs.len(), 4);
+
+    let overview = tab_plain(&view, 0);
+    assert!(overview.contains("Sessions"));
+    assert!(overview.contains("Highlights"));
+    assert!(overview.contains("Top Models"));
+
+    let context = tab_plain(&view, 3);
+    assert!(context.contains("Context Window"));
+    assert!(context.contains("[Healthy]"));
+    assert!(context.contains("Context Breakdown"));
+    assert!(context.contains(&format!("{} Free space", UNICODE_GLYPHS.meter_empty)));
+}
+
+#[test]
+fn build_stats_view_adapts_to_narrow_ascii_viewport() {
+    let report = sample_report();
+    let narrow = RenderContext {
+        width: 60,
+        glyphs: GlyphsInput {
+            ascii: true,
+            nerd: false,
+            ..GlyphsInput::default()
+        },
+        theme: StatsTheme::default(),
+    };
+    let view = build_stats_view(StatsRange::Day, &report, None, &narrow);
+    assert_eq!(view.active_filter.as_deref(), Some("24h"));
+    let models = tab_plain(&view, 1);
+    assert!(!models.contains("TPS"));
+    assert!(!models.contains('█'));
+}
+
+#[test]
+fn ascii_mode_emits_zero_unicode_middle_dots_across_all_tabs() {
+    let report = sample_report();
+    let mut snapshot = sample_session_context(50_000, 200_000);
+    snapshot.compaction_threshold_tokens = Some(160_000);
+    snapshot.instructions_tokens = 2_000;
+    snapshot.skills_tokens = 1_000;
+    snapshot.mcp_index_tokens = 1_000;
+    snapshot.compaction_summary_tokens = 500;
+    snapshot.largest_tool_output = Some(("read".to_owned(), 2_500));
+    snapshot.session_input_tokens = 20_000;
+    snapshot.session_cache_read_tokens = 60_000;
+    snapshot.session_cache_write_tokens = 10_000;
+
+    let ascii_ctx = RenderContext {
+        width: 102,
+        glyphs: GlyphsInput {
+            ascii: true,
+            nerd: false,
+            ..GlyphsInput::default()
+        },
+        theme: StatsTheme::default(),
+    };
+    let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ascii_ctx);
+    for idx in 0..view.tabs.len() {
+        let plain = tab_plain(&view, idx);
+        assert!(
+            !plain.contains('·'),
+            "tab `{}` emitted Unicode middle dot in ASCII mode:\n{plain}",
+            view.tabs[idx].label
+        );
+    }
+    let context = tab_plain(&view, 3);
+    assert!(context.contains(&format!("{} Free space", ASCII_GLYPHS.meter_empty)));
+    assert!(context.contains(ASCII_GLYPHS.meter_empty));
+}
+
+#[test]
+fn overview_swaps_fourth_kpi_to_output_tps_when_unpriced() {
+    let mut report = sample_report();
+    report.usage.cost_micros = None;
+    let view = build_stats_view(StatsRange::Month, &report, None, &RenderContext::default());
+    let overview = tab_plain(&view, 0);
+    assert!(overview.contains("Output TPS"));
+    assert!(overview.contains("45.2 tok/s"));
+    assert!(!overview.contains("Est. Cost"));
+}
+
+#[test]
+fn overview_keeps_populated_heatmap_when_timeframe_is_empty() {
+    let report = StatsReport {
+        heatmap: vec![
+            DailyActivity {
+                date: "2026-06-09".to_owned(),
+                value: 0,
+                level: 0,
+            },
+            DailyActivity {
+                date: "2026-06-10".to_owned(),
+                value: 25_000,
+                level: 4,
+            },
+        ],
+        ..StatsReport::default()
+    };
+    let view = build_stats_view(StatsRange::Day, &report, None, &RenderContext::default());
+    let overview = tab_plain(&view, 0);
+    assert!(overview.contains("No usage events recorded"));
+    assert!(overview.contains("Activity (last 24 weeks)"));
+    assert!(overview.contains("1 active day"));
+    assert!(!overview.contains("1 active days"));
+}
+
+#[test]
+fn build_stats_view_handles_empty_report_and_missing_context() {
+    let view = build_stats_view(
+        StatsRange::Week,
+        &StatsReport::default(),
+        None,
+        &RenderContext::default(),
+    );
+    assert_eq!(view.active_filter.as_deref(), Some("7d"));
+    assert!(tab_plain(&view, 0).contains("No usage events recorded"));
+    assert!(tab_plain(&view, 1).contains("No model usage recorded"));
+    assert!(tab_plain(&view, 2).contains("No tool calls recorded"));
+    assert!(tab_plain(&view, 3).contains("No active session context snapshot"));
+}
+
+#[test]
+fn context_meter_status_transitions_across_thresholds() {
+    for (name, used, expected_badge) in [
+        ("59_pct", 59_000, "[Healthy]"),
+        ("60_pct", 60_000, "[Caution]"),
+        ("80_pct", 80_000, "[Caution]"),
+        ("81_pct", 81_000, "[Near limit]"),
+    ] {
+        let view = build_stats_view(
+            StatsRange::All,
+            &StatsReport::default(),
+            Some(&sample_session_context(used, 100_000)),
+            &RenderContext::default(),
+        );
+        let context = tab_plain(&view, 3);
+        assert!(
+            context.contains(expected_badge),
+            "case `{name}` expected `{expected_badge}` in:\n{context}"
+        );
+    }
+}
+
+#[test]
+fn context_window_unknown_stays_healthy_without_false_near_limit_or_threshold() {
+    let mut ctx = sample_session_context(42_000, 200_000);
+    ctx.context_window = None;
+    ctx.provider = None;
+
+    let view = build_stats_view(
+        StatsRange::Month,
+        &StatsReport::default(),
+        Some(&ctx),
+        &RenderContext::default(),
+    );
+    let context = tab_plain(&view, 3);
+    assert!(context.contains("[Healthy]"));
+    assert!(context.contains("42.0K used (window unknown)"));
+    assert!(context.contains("Window size unknown"));
+    assert!(!context.contains("Free space"));
+    assert!(!context.contains("auto-compact"));
+    assert!(context.contains("Context usage is healthy"));
+}
+
+#[test]
+fn context_tab_estimates_pre_turn_totals_and_shares_before_first_turn() {
+    let mut pre_turn = SessionContextSnapshot {
+        model: "test-model".to_owned(),
+        provider: Some("test-provider".to_owned()),
+        latest_context_tokens: 0,
+        context_window: None,
+        system_tokens: 0,
+        instructions_tokens: 2_000,
+        skills_tokens: 1_000,
+        mcp_index_tokens: 1_000,
+        tool_schema_tokens: 6_000,
+        tool_count: 8,
+        ..SessionContextSnapshot::default()
+    };
+
+    let unknown_window_view = build_stats_view(
+        StatsRange::Month,
+        &StatsReport::default(),
+        Some(&pre_turn),
+        &RenderContext::default(),
+    );
+    let unknown_window = tab_plain(&unknown_window_view, 3);
+    assert!(unknown_window.contains("10.0K used (window unknown)"));
+    assert!(unknown_window.contains("4.0K"));
+    assert!(unknown_window.contains("40.0%"));
+    assert!(unknown_window.contains("6.0K"));
+    assert!(unknown_window.contains("60.0%"));
+    assert!(unknown_window.contains("Total Used"));
+    assert!(!unknown_window.contains("Free space"));
+
+    pre_turn.context_window = Some(100_000);
+    let known_window_view = build_stats_view(
+        StatsRange::Month,
+        &StatsReport::default(),
+        Some(&pre_turn),
+        &RenderContext::default(),
+    );
+    let known_window = tab_plain(&known_window_view, 3);
+    assert!(known_window.contains("10.0% (10.0K / 100.0K)"));
+    assert!(known_window.contains("4.0%"));
+    assert!(known_window.contains("6.0%"));
+    assert!(known_window.contains("Free space"));
+    assert!(known_window.contains("90.0K"));
+    assert!(known_window.contains("90.0%"));
+}
+
+#[test]
+fn context_tab_renders_session_prompt_cache_hit_ratio_only_when_nonzero() {
+    let no_cache = sample_session_context(40_000, 200_000);
+    let view_without_cache = build_stats_view(
+        StatsRange::Month,
+        &StatsReport::default(),
+        Some(&no_cache),
+        &RenderContext::default(),
+    );
+    let plain_without_cache = tab_plain(&view_without_cache, 3);
+    assert!(
+        !plain_without_cache.contains("Prompt cache"),
+        "expected Prompt cache line to be omitted when cache tokens are 0:\n{plain_without_cache}"
+    );
+
+    let mut with_cache = sample_session_context(40_000, 200_000);
+    with_cache.session_input_tokens = 20_000;
+    with_cache.session_cache_read_tokens = 70_000;
+    with_cache.session_cache_write_tokens = 10_000;
+    let view_with_cache = build_stats_view(
+        StatsRange::Month,
+        &StatsReport::default(),
+        Some(&with_cache),
+        &RenderContext::default(),
+    );
+    let plain_with_cache = tab_plain(&view_with_cache, 3);
+    assert!(
+        plain_with_cache.contains("Prompt cache"),
+        "expected Prompt cache line:\n{plain_with_cache}"
+    );
+    assert!(
+        plain_with_cache.contains("70.0% hit (70.0K read · 10.0K write)"),
+        "expected 70.0% session cache hit ratio:\n{plain_with_cache}"
+    );
+}
+
+#[test]
+fn meter_threshold_pins_pointer_and_flips_label_at_right_edge() {
+    let ctx = DrawCtx {
+        theme: StatsTheme::default(),
+        glyphs: &UNICODE_GLYPHS,
+        breakpoint: Breakpoint::Wide,
+    };
+    for (name, pct, width, expect_right_label) in [
+        ("10_pct_wide", 10.0, 102u16, true),
+        ("80_pct_wide", 80.0, 102u16, true),
+        ("90_pct_wide", 90.0, 102u16, false),
+        ("100_pct_wide", 100.0, 102u16, false),
+        ("80_pct_narrow", 80.0, 30u16, false),
+        ("50_pct_tiny", 50.0, 10u16, false),
+    ] {
+        let rendered = render_widget_to_ansi(width, 1, |f| {
+            f.render_widget(
+                Paragraph::new(meter_threshold_line(pct, None, width, ctx)),
+                f.area(),
+            );
+        });
+        let plain = strip_ansi(&rendered[0]);
+        assert!(
+            plain.width() <= usize::from(width),
+            "case `{name}` overflowed width {width}: `{plain}`"
+        );
+        let expected_col = rounded_share_cells(pct / 100.0, width - 1);
+        let pointer_byte = plain
+            .find('▾')
+            .unwrap_or_else(|| panic!("case `{name}` missing pointer in `{plain}`"));
+        assert_eq!(plain[..pointer_byte].width(), expected_col, "case `{name}`");
+        if expect_right_label {
+            assert!(plain.contains(&format!("▾ auto-compact {pct:.0}%")));
+        } else if width >= 20 {
+            assert!(plain.contains(&format!("auto-compact {pct:.0}% ▾")));
+        }
+    }
+}
+
+#[test]
+fn build_stats_view_never_overflows_viewport_width_including_narrow_widths() {
+    let report = sample_report();
+    let snapshot = sample_session_context(42_000, 200_000);
+    for width in [1u16, 12, 15, 30, 60, 102] {
+        let ctx = RenderContext {
+            width,
+            glyphs: GlyphsInput::default(),
+            theme: StatsTheme::default(),
+        };
+        let view = build_stats_view(StatsRange::Month, &report, Some(&snapshot), &ctx);
+        assert_eq!(view.tabs.len(), 4);
+        for tab in &view.tabs {
+            for (row_idx, line) in tab.lines.iter().enumerate() {
+                let plain = strip_ansi(line);
+                assert!(
+                    plain.width() <= usize::from(width),
+                    "tab `{}` row {row_idx} at width {width} overflowed ({}): `{plain}`",
+                    tab.label,
+                    plain.width()
+                );
+            }
+        }
+    }
+}

@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
@@ -24,9 +25,9 @@ use tokio::process::Command;
 
 use crate::config::{HttpServerConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
-    CommandInvokeResult, DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, PluginCommand,
-    PluginCommandArg, ToolCallResult, ToolDefinition, ToolDisplay, qualify_command_name,
-    qualify_tool_name, truncate_display_text,
+    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, PluginCommand, PluginCommandArg,
+    PluginCommandOutput, PluginCommandOutputMode, ToolCallResult, ToolDefinition, ToolDisplay,
+    qualify_command_name, qualify_tool_name, truncate_display_text,
 };
 
 const PROXY_ENV_VARS: [&str; 8] = [
@@ -285,7 +286,7 @@ impl McpClient {
         &self,
         name: &str,
         arguments: &BTreeMap<String, String>,
-    ) -> Result<CommandInvokeResult, McpError> {
+    ) -> Result<PluginCommandOutput, McpError> {
         let args: Map<String, Value> = arguments
             .iter()
             .map(|(k, v)| (k.clone(), Value::String(v.clone())))
@@ -300,6 +301,14 @@ impl McpClient {
     /// Shuts down the underlying transport cleanly.
     pub(crate) async fn shutdown(self) {
         _ = with_timeout(self.timeout, "shutdown", self.service.cancel()).await;
+    }
+
+    /// Shuts down a shared [`Arc<McpClient>`], cancelling immediately if other clones exist.
+    pub(crate) async fn shutdown_shared(self: Arc<Self>) {
+        match Arc::try_unwrap(self) {
+            Ok(client) => client.shutdown().await,
+            Err(shared) => shared.service.cancellation_token().cancel(),
+        }
     }
 
     fn supports_prompts(&self) -> bool {
@@ -542,15 +551,17 @@ fn convert_call_tool_result(result: CallToolResult) -> ToolCallResult {
     }
 }
 
-fn convert_get_prompt_result(result: GetPromptResult) -> CommandInvokeResult {
+fn convert_get_prompt_result(result: GetPromptResult) -> PluginCommandOutput {
     let parts: Vec<String> = result
         .messages
         .into_iter()
         .map(|msg| content_block_into_text(msg.content))
         .collect();
-    CommandInvokeResult {
+    PluginCommandOutput {
         content: parts.join("\n"),
         description: result.description,
+        mode: PluginCommandOutputMode::Prompt,
+        view: None,
     }
 }
 
@@ -657,7 +668,8 @@ mod tests {
         dKd6+x5RFdCAUF0uIIyrVQxyxQIgKORyLumyytOzXJGaeF1A36OjB5pON7CIWxdm
         Gbktu40=
         -----END CERTIFICATE-----
-    "};
+    "
+    };
 
     fn test_http_config(url: impl Into<String>) -> HttpServerConfig {
         HttpServerConfig {
@@ -826,7 +838,8 @@ mod tests {
                     -----BEGIN CERTIFICATE-----
                     !!!not-base64!!!
                     -----END CERTIFICATE-----
-                "}
+                "
+                }
                 .as_bytes(),
             )
             .expect("write invalid pem");

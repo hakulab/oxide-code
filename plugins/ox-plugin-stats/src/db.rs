@@ -23,9 +23,6 @@ pub const HEATMAP_DAYS: usize = 168;
 /// Errors produced while opening or writing to a [`StatsStore`].
 #[derive(Debug, Error)]
 pub enum StatsDbError {
-    /// Could not resolve an XDG state directory from environment variables.
-    #[error("could not resolve XDG state directory (neither XDG_STATE_HOME nor HOME is set)")]
-    NoStateDir,
     /// Failed to prepare the database directory or file permissions.
     #[error("failed to prepare store path {path}: {source}")]
     Io {
@@ -99,7 +96,6 @@ pub struct ToolEvent {
 #[derive(Debug)]
 pub struct StatsStore {
     conn: Connection,
-    path: Option<PathBuf>,
 }
 
 impl StatsStore {
@@ -135,19 +131,7 @@ impl StatsStore {
             }
         }
 
-        Self::initialize(conn, Some(path.to_path_buf()))
-    }
-
-    /// Opens an ephemeral in-memory SQLite stats store.
-    pub fn open_in_memory() -> Result<Self, StatsDbError> {
-        let conn = Connection::open_in_memory()?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        Self::initialize(conn, None)
-    }
-
-    /// Returns the filesystem path backing this store, or `None` for an in-memory store.
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+        Self::initialize(conn)
     }
 
     /// Records a single usage event and returns its inserted row identifier.
@@ -209,7 +193,7 @@ impl StatsStore {
         Ok(self.conn.last_insert_rowid())
     }
 
-    fn initialize(mut conn: Connection, path: Option<PathBuf>) -> Result<Self, StatsDbError> {
+    fn initialize(mut conn: Connection) -> Result<Self, StatsDbError> {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: u32 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if version > CURRENT_SCHEMA_VERSION {
@@ -259,7 +243,7 @@ impl StatsStore {
         }
 
         tx.commit()?;
-        Ok(Self { conn, path })
+        Ok(Self { conn })
     }
 }
 
@@ -279,8 +263,8 @@ pub enum StatsRange {
 impl StatsRange {
     /// Parses a `/stats` range token into a [`StatsRange`].
     ///
-    /// An empty string defaults to [`StatsRange::Month`] (`30d`). Accepts `7d`, `30d`, `all`, and
-    /// shortcuts (`day`, `today`, `1d`, `24h`, `week`, `month`).
+    /// An empty string defaults to [`StatsRange::Month`] (`30d`). Accepts `24h`, `7d`, `30d`,
+    /// `all`, and shortcuts (`day`, `today`, `1d`, `week`, `month`).
     pub fn parse(raw: &str) -> Result<Self, String> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "day" | "today" | "1d" | "24h" => Ok(Self::Day),
@@ -288,7 +272,7 @@ impl StatsRange {
             "" | "month" | "30d" => Ok(Self::Month),
             "all" => Ok(Self::All),
             other => Err(format!(
-                "invalid range {other:?}: expected one of 7d, 30d, all (or day, today, 1d, 24h, week, month)"
+                "invalid range {other:?}: expected one of 24h, 7d, 30d, all (or day, today, 1d, week, month)"
             )),
         }
     }
@@ -468,12 +452,13 @@ pub fn default_stats_db_path() -> Option<PathBuf> {
 
 /// Queries the SQLite stats database at `db_path` for a complete [`StatsReport`] over `range`.
 ///
-/// Missing database files return an empty [`StatsReport`] without mutating the filesystem.
+/// Missing or uninitialized (`user_version == 0`) database files return an empty [`StatsReport`]
+/// without mutating the filesystem.
 pub fn query_stats_report(
     db_path: &Path,
     range: StatsRange,
     now_ms: i64,
-) -> Result<StatsReport, rusqlite::Error> {
+) -> Result<StatsReport, StatsDbError> {
     if !db_path.exists() {
         return Ok(StatsReport::default());
     }
@@ -483,6 +468,17 @@ pub fn query_stats_report(
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
+
+    let version: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == 0 {
+        return Ok(StatsReport::default());
+    }
+    if version > CURRENT_SCHEMA_VERSION {
+        return Err(StatsDbError::UnsupportedSchemaVersion {
+            version,
+            max_supported: CURRENT_SCHEMA_VERSION,
+        });
+    }
 
     let since_ms = range.since_ms(now_ms);
     let usage = query_usage_summary(&conn, since_ms)?;
@@ -988,6 +984,20 @@ mod tests {
             err,
             StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
         ));
+
+        let query_err = query_stats_report(&db_path, StatsRange::All, 0)
+            .expect_err("query_stats_report should reject future schema version");
+        assert!(matches!(
+            query_err,
+            StatsDbError::UnsupportedSchemaVersion { version: 99, .. }
+        ));
+
+        let uninit_path = dir.path().join("uninitialized.db");
+        let conn = rusqlite::Connection::open(&uninit_path).expect("open empty sqlite");
+        drop(conn);
+        let empty = query_stats_report(&uninit_path, StatsRange::All, 0)
+            .expect("uninitialized db should return default report");
+        assert_eq!(empty, StatsReport::default());
     }
 
     #[test]

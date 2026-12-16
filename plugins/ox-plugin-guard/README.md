@@ -81,7 +81,7 @@ Declare rules in `guard.toml` as `[[rules]]` entries (or inline under `[[plugins
 
 ### Template Placeholders
 
-`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `session_id`, `prompt`, `tool_name`, `tool_input`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, and `wait_kind`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
+`prompt` and `system` support single-pass `{{field}}` expansion from the `HookInput` JSON payload (`event`, `cwd`, `trusted`, `session_id`, `prompt`, `tool_name`, `tool_input`, `tool_output`, `tool_is_error`, `reason`, `trigger`, `custom_instructions`, `turn`, `last_assistant_message`, `stop_block_count`, `wait_kind`, `model`, `provider`, `usage`, `duration_ms`, `ttft_ms`, and `is_error`). Missing recognized fields expand to an empty string, while unrecognized `{{...}}` sequences remain literal.
 
 ### Prompt Rule Example
 

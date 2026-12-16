@@ -125,16 +125,17 @@ pub(crate) fn sanitize_model_summary(raw: &str) -> String {
 
 fn strip_echoed_metadata_blocks(text: &str) -> String {
     let mut cleaned = text.trim().to_owned();
-    for (open, close) in [
-        ("<modified-files>", "</modified-files>"),
-        ("<read-files>", "</read-files>"),
-        ("<active-skills>", "</active-skills>"),
-        ("<subagent-outputs>", "</subagent-outputs>"),
-        ("<archived-transcript", "/>"),
+    for tag in [
+        MODIFIED_FILES_TAG,
+        READ_FILES_TAG,
+        "active-skills",
+        "subagent-outputs",
     ] {
-        cleaned = strip_delimited_blocks(&cleaned, open, close);
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        cleaned = strip_delimited_blocks(&cleaned, &open, &close);
     }
-    cleaned
+    strip_delimited_blocks(&cleaned, "<archived-transcript", "/>")
 }
 
 fn strip_delimited_blocks(text: &str, open: &str, close: &str) -> String {
@@ -306,12 +307,8 @@ pub(crate) fn extract_files(
 fn extract_xml_block<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let close = format!("</{tag}>");
-    extract_tag_inner(text, &open, &close)
-}
-
-fn extract_tag_inner<'a>(text: &'a str, open: &str, close: &str) -> Option<&'a str> {
-    let start = text.find(open)? + open.len();
-    let end = text[start..].find(close)? + start;
+    let start = text.find(&open)? + open.len();
+    let end = text[start..].find(&close)? + start;
     Some(text[start..end].trim())
 }
 
@@ -560,7 +557,8 @@ mod tests {
             src/old_read.rs
             src/promoted.rs
             </read-files>
-        "};
+        "
+        };
         let messages = vec![
             WireMessage {
                 role: WireRole::Assistant,

@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use ox_sys::process::{ProcessGroupChild, ProcessOutput};
 use tokio::process::Command;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -23,12 +23,15 @@ struct CachedOutput {
     fetched_at: Instant,
 }
 
+type CacheKey = (String, Vec<String>);
 type CacheEntries = HashMap<String, HashMap<Vec<String>, CachedOutput>>;
+type InFlightMap = HashMap<CacheKey, watch::Receiver<Option<Option<String>>>>;
 
 /// Concurrent TTL cache mapping `(cwd, argv)` pairs to command stdout.
 #[derive(Debug, Clone)]
 pub struct CommandCache {
     entries: Arc<RwLock<CacheEntries>>,
+    in_flight: Arc<Mutex<InFlightMap>>,
     ttl: Duration,
     timeout: Duration,
 }
@@ -44,6 +47,7 @@ impl CommandCache {
     pub fn new() -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
             ttl: DEFAULT_COMMAND_CACHE_TTL,
             timeout: DEFAULT_COMMAND_TIMEOUT,
         }
@@ -54,13 +58,14 @@ impl CommandCache {
     pub(crate) fn with_ttl_and_timeout(ttl: Duration, timeout: Duration) -> Self {
         Self {
             entries: Arc::new(RwLock::new(HashMap::new())),
+            in_flight: Arc::new(Mutex::new(HashMap::new())),
             ttl,
             timeout,
         }
     }
 
-    /// Resolves stdout for all `commands` in `cwd`, returning cached values within TTL and
-    /// executing stale or missing commands concurrently.
+    /// Resolves stdout for all `commands` in `cwd`, returning cached values within TTL, coalescing
+    /// concurrent refreshes per `(cwd, argv)`, and evicting expired cache entries.
     pub async fn resolve_commands(
         &self,
         cwd: &str,
@@ -102,33 +107,81 @@ impl CommandCache {
 
         let mut tasks = JoinSet::new();
         for cmd in pending {
-            let cwd_owned = cwd.to_owned();
-            let cmd_timeout = self.timeout;
+            let rx = self.start_or_join_refresh(cwd, &cmd).await;
             tasks.spawn(async move {
-                let output = run_command(&cwd_owned, &cmd, cmd_timeout).await;
+                let mut rx = rx;
+                let output = rx
+                    .wait_for(Option::is_some)
+                    .await
+                    .ok()
+                    .and_then(|val| val.clone().flatten());
                 (cmd, output)
             });
         }
 
-        let mut fresh = Vec::new();
         while let Some(joined) = tasks.join_next().await {
-            if let Ok((cmd, output)) = joined {
-                fresh.push((cmd, output));
+            if let Ok((cmd, Some(text))) = joined {
+                results.insert(cmd, text);
             }
-        }
-
-        let fetched_at = Instant::now();
-        let mut guard = self.entries.write().await;
-        let cwd_entries = guard.entry(cwd.to_owned()).or_default();
-        for (cmd, output) in fresh {
-            if let Some(text) = &output {
-                results.insert(cmd.clone(), text.clone());
-            }
-            cwd_entries.insert(cmd, CachedOutput { output, fetched_at });
         }
 
         results
     }
+
+    async fn start_or_join_refresh(
+        &self,
+        cwd: &str,
+        cmd: &[String],
+    ) -> watch::Receiver<Option<Option<String>>> {
+        let key = (cwd.to_owned(), cmd.to_vec());
+        let mut in_flight = self.in_flight.lock().await;
+        if let Some(existing) = in_flight.get(&key) {
+            return existing.clone();
+        }
+
+        let (tx, rx) = watch::channel(None);
+        in_flight.insert(key.clone(), rx.clone());
+        drop(in_flight);
+
+        let entries = Arc::clone(&self.entries);
+        let in_flight_map = Arc::clone(&self.in_flight);
+        let ttl = self.ttl;
+        let timeout = self.timeout;
+
+        tokio::spawn(async move {
+            let (work_dir, argv) = &key;
+            let output = run_command(work_dir, argv, timeout).await;
+            let fetched_at = Instant::now();
+
+            {
+                let mut guard = entries.write().await;
+                evict_expired(&mut guard, fetched_at, ttl);
+                guard.entry(work_dir.clone()).or_default().insert(
+                    argv.clone(),
+                    CachedOutput {
+                        output: output.clone(),
+                        fetched_at,
+                    },
+                );
+            }
+
+            {
+                let mut guard = in_flight_map.lock().await;
+                guard.remove(&key);
+            }
+
+            _ = tx.send(Some(output));
+        });
+
+        rx
+    }
+}
+
+fn evict_expired(entries: &mut CacheEntries, now: Instant, ttl: Duration) {
+    entries.retain(|_, cwd_entries| {
+        cwd_entries.retain(|_, cached| now.duration_since(cached.fetched_at) < ttl);
+        !cwd_entries.is_empty()
+    });
 }
 
 async fn run_command(cwd: &str, cmd: &[String], cmd_timeout: Duration) -> Option<String> {
@@ -196,6 +249,47 @@ mod tests {
 
         let third = cache.resolve_commands(&cwd, &[cmd.as_slice()]).await;
         assert_eq!(third.get(&cmd).map(String::as_str), Some("run-2"));
+    }
+
+    #[tokio::test]
+    async fn cache_coalesces_in_flight_refreshes_and_evicts_expired_entries() {
+        let dir = tempdir().expect("tempdir");
+        let counter_file = dir.path().join("count.txt");
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/counter.sh");
+        let cmd = vec![
+            "sh".to_owned(),
+            "-c".to_owned(),
+            format!(
+                "sleep 0.05; sh '{}' '{}' coalesced",
+                fixture.display(),
+                counter_file.display()
+            ),
+        ];
+        let cache =
+            CommandCache::with_ttl_and_timeout(Duration::from_millis(200), Duration::from_secs(5));
+        let cwd = dir.path().to_string_lossy().into_owned();
+
+        let cmds = [cmd.as_slice()];
+        let (first, second) = tokio::join!(
+            cache.resolve_commands(&cwd, &cmds),
+            cache.resolve_commands(&cwd, &cmds),
+        );
+        assert_eq!(first.get(&cmd).map(String::as_str), Some("coalesced-1"));
+        assert_eq!(second.get(&cmd).map(String::as_str), Some("coalesced-1"));
+
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_millis(250)).await;
+        tokio::time::resume();
+
+        let other = vec!["sh".to_owned(), "-c".to_owned(), "echo fresh".to_owned()];
+        let out = cache.resolve_commands(&cwd, &[other.as_slice()]).await;
+        assert_eq!(out.get(&other).map(String::as_str), Some("fresh"));
+        let entries = cache.entries.read().await;
+        assert!(
+            entries
+                .get(&cwd)
+                .is_some_and(|map| !map.contains_key(&cmd) && map.contains_key(&other))
+        );
     }
 
     #[tokio::test]

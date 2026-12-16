@@ -5,7 +5,7 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex, PoisonError};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
 use indoc::formatdoc;
@@ -22,11 +22,14 @@ use tokio::sync::{Mutex as AsyncMutex, watch};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::bash::{DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, signal_name};
+use crate::bash::{
+    DRAIN_TIMEOUT, MAX_SPILL_BYTES, Termination, build_shell_command, format_signal_summary,
+    truncate_utf8, truncate_utf8_tail,
+};
 use crate::display::clamped_text_block;
 use crate::{
-    BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
-    ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
+    BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, ToolContext, ToolDisplay,
+    ToolError, ToolOutput, lock_unpoisoned, parse_args, sanitize_single_line,
 };
 
 /// Maximum number of concurrently running background bash tasks.
@@ -196,7 +199,7 @@ impl BackgroundTaskStore {
         };
 
         {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = lock_unpoisoned(&self.inner);
             inner.tasks.insert(task_id.clone(), entry);
             emit_notification(
                 req.notifications.as_ref(),
@@ -218,7 +221,7 @@ impl BackgroundTaskStore {
     /// Cancels a running background task and waits for its process group to terminate.
     pub(crate) async fn cancel_task(&self, task_id: &str) -> CancelTaskOutcome {
         let entry = {
-            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let inner = lock_unpoisoned(&self.inner);
             inner.tasks.get(task_id).cloned()
         };
 
@@ -227,7 +230,7 @@ impl BackgroundTaskStore {
         };
 
         let already_finished = {
-            let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let state = lock_unpoisoned(&entry.state);
             match &state.status {
                 TaskRunStatus::Running => None,
                 TaskRunStatus::Finished { summary, .. } => Some(summary.clone()),
@@ -241,7 +244,7 @@ impl BackgroundTaskStore {
         let mut done_rx = entry.done_rx.clone();
         _ = done_rx.wait_for(|done| *done).await;
 
-        let state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = lock_unpoisoned(&entry.state);
         match &state.status {
             TaskRunStatus::Finished {
                 state: TaskFinalState::Cancelled,
@@ -257,7 +260,7 @@ impl BackgroundTaskStore {
     /// Signals cancellation to all currently running background tasks without blocking.
     pub(crate) fn cancel_all(&self) {
         let tokens: Vec<CancellationToken> = {
-            let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let inner = lock_unpoisoned(&self.inner);
             inner
                 .tasks
                 .values()
@@ -275,7 +278,7 @@ impl BackgroundTaskStore {
         self.cancel_all();
 
         let handles: Vec<JoinHandle<()>> = {
-            let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            let mut inner = lock_unpoisoned(&self.inner);
             inner.handles.drain().map(|(_, handle)| handle).collect()
         };
 
@@ -299,7 +302,7 @@ impl BackgroundTaskStore {
     }
 
     fn reserve_slot(&self) -> Result<ActiveSlotGuard<'_>, ToolError> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         if inner.running_count >= MAX_CONCURRENT_TASKS {
             return Err(ToolError::PreconditionFailed(format!(
                 "maximum concurrent background tasks ({MAX_CONCURRENT_TASKS}) reached. Stop an existing task with `bash_stop` before starting another"
@@ -313,7 +316,7 @@ impl BackgroundTaskStore {
     }
 
     fn mark_finished(&self, task_id: &str) {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut inner = lock_unpoisoned(&self.inner);
         inner.running_count = inner.running_count.saturating_sub(1);
         _ = inner.handles.remove(task_id);
         inner.finished_order.push_back(task_id.to_owned());
@@ -326,7 +329,7 @@ impl BackgroundTaskStore {
     }
 
     fn get_entry(&self, task_id: &str) -> Option<Arc<TaskEntry>> {
-        let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let inner = lock_unpoisoned(&self.inner);
         inner.tasks.get(task_id).cloned()
     }
 }
@@ -345,11 +348,7 @@ impl ActiveSlotGuard<'_> {
 impl Drop for ActiveSlotGuard<'_> {
     fn drop(&mut self) {
         if self.armed {
-            let mut inner = self
-                .store
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
+            let mut inner = lock_unpoisoned(&self.store.inner);
             inner.running_count = inner.running_count.saturating_sub(1);
         }
     }
@@ -357,7 +356,7 @@ impl Drop for ActiveSlotGuard<'_> {
 
 impl TaskEntry {
     fn snapshot(&self) -> TaskSnapshot {
-        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = lock_unpoisoned(&self.state);
         let elapsed = state
             .finished_at
             .unwrap_or_else(Instant::now)
@@ -530,7 +529,7 @@ async fn run_background_task(run: BackgroundTaskRun) {
 
     let (final_state, exit_code, summary) = classify_termination(termination);
     {
-        let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = lock_unpoisoned(&entry.state);
         state.status = TaskRunStatus::Finished {
             state: final_state,
             exit_code,
@@ -589,7 +588,7 @@ async fn read_background_stream<R: AsyncRead + Unpin>(
                         let slice = &chunk[..n];
                         let capped = log_writer.lock().await.write_chunk(slice).await;
                         {
-                            let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
+                            let mut state = lock_unpoisoned(&entry.state);
                             match stream {
                                 TaskOutputStream::Stdout => state.stdout_tail.push(slice),
                                 TaskOutputStream::Stderr => state.stderr_tail.push(slice),
@@ -706,14 +705,7 @@ fn classify_termination(termination: Termination) -> (TaskFinalState, Option<i32
     match termination {
         Termination::Exited(0) => (TaskFinalState::Completed, Some(0), "exit 0".to_owned()),
         Termination::Exited(code) => (TaskFinalState::Failed, Some(code), format!("exit {code}")),
-        Termination::Signaled(sig) => {
-            let summary = match signal_name(sig) {
-                Some(name) => name.to_owned(),
-                None if sig > 0 => format!("signal {sig}"),
-                None => "signaled".to_owned(),
-            };
-            (TaskFinalState::Failed, None, summary)
-        }
+        Termination::Signaled(sig) => (TaskFinalState::Failed, None, format_signal_summary(sig)),
         Termination::TimedOut(secs) => (
             TaskFinalState::Failed,
             None,
@@ -798,8 +790,7 @@ pub(crate) async fn execute_output(
     ctx: &ToolContext,
     args: Value,
 ) -> Result<ToolOutput, ToolError> {
-    let args: BashOutputArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: BashOutputArgs = parse_args(args)?;
 
     let task_id = args.task_id.trim();
     if task_id.is_empty() {
@@ -840,8 +831,7 @@ pub(crate) async fn execute_output(
 
 /// Executes the `bash_stop` tool.
 pub(crate) async fn execute_stop(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: BashStopArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: BashStopArgs = parse_args(args)?;
 
     let task_id = args.task_id.trim();
     if task_id.is_empty() {
@@ -905,41 +895,33 @@ fn format_task_output(
 
     let path_str = snapshot.output_path.display().to_string();
     let elapsed_secs = snapshot.elapsed.as_secs();
-    let mut content = formatdoc! {"
+    let mut header = formatdoc! {"
         task_id: {task_id}
         status: {status_line}"
     };
     if let Some(code) = exit_code {
-        _ = write!(content, "\nexit_code: {code}");
+        _ = write!(header, "\nexit_code: {code}");
     }
     _ = write!(
-        content,
+        header,
         "\nelapsed: {elapsed_secs}s\noutput_path: {path_str}"
     );
 
-    if !stdout_view.is_empty() {
-        _ = write!(content, "\n\nstdout:\n{stdout_view}");
-    }
-    if !stderr_view.is_empty() {
-        _ = write!(content, "\n\nstderr:\n{stderr_view}");
-    }
-    if stdout_truncated || stderr_truncated {
-        let cap_note = if snapshot.log_capped {
-            " (log capped at 10 MiB)"
-        } else {
-            ""
-        };
-        _ = write!(
-            content,
-            "\n\n[output truncated. Full log at {path_str}{cap_note}]"
-        );
-    }
-
-    if content.len() > MAX_OUTPUT_BYTES {
-        let end = content.floor_char_boundary(MAX_OUTPUT_BYTES);
-        content.truncate(end);
-        content.push_str(TRUNCATION_NOTICE);
-    }
+    let cap_note = if snapshot.log_capped {
+        " (log capped at 10 MiB)"
+    } else {
+        ""
+    };
+    let truncation_footer = format!("\n\n[output truncated. Full log at {path_str}{cap_note}]");
+    let content = format_bounded_task_content(
+        &header,
+        stdout_view,
+        stderr_view,
+        stdout_truncated,
+        stderr_truncated,
+        &truncation_footer,
+        MAX_OUTPUT_BYTES,
+    );
 
     let mut display = ToolDisplay::default()
         .with_summary(task_id.to_owned())
@@ -970,6 +952,82 @@ fn format_task_output(
     });
 
     ToolOutput::ok(content).with_display(display)
+}
+
+fn format_bounded_task_content(
+    header: &str,
+    stdout_view: &str,
+    stderr_view: &str,
+    stdout_truncated: bool,
+    stderr_truncated: bool,
+    truncation_footer: &str,
+    max_bytes: usize,
+) -> String {
+    let stdout_overhead = if stdout_view.is_empty() {
+        0
+    } else {
+        "\n\nstdout:\n".len()
+    };
+    let stderr_overhead = if stderr_view.is_empty() {
+        0
+    } else {
+        "\n\nstderr:\n".len()
+    };
+    let already_truncated = stdout_truncated || stderr_truncated;
+    let raw_len = header.len()
+        + stdout_overhead
+        + stdout_view.len()
+        + stderr_overhead
+        + stderr_view.len()
+        + if already_truncated {
+            truncation_footer.len()
+        } else {
+            0
+        };
+
+    let mut content = String::from(header);
+    if raw_len <= max_bytes {
+        if !stdout_view.is_empty() {
+            _ = write!(content, "\n\nstdout:\n{stdout_view}");
+        }
+        if !stderr_view.is_empty() {
+            _ = write!(content, "\n\nstderr:\n{stderr_view}");
+        }
+        if already_truncated {
+            content.push_str(truncation_footer);
+        }
+        return content;
+    }
+
+    let body_budget = max_bytes.saturating_sub(header.len() + truncation_footer.len());
+    match (stdout_view.is_empty(), stderr_view.is_empty()) {
+        (false, false) => {
+            let content_budget = body_budget.saturating_sub(stdout_overhead + stderr_overhead);
+            let stderr_cap =
+                (content_budget / 2).max(content_budget.saturating_sub(stdout_view.len()));
+            let stderr_part = truncate_utf8_tail(stderr_view, stderr_cap, stderr_truncated);
+            let stdout_cap = content_budget.saturating_sub(stderr_part.len());
+            let stdout_part = truncate_utf8(stdout_view, stdout_cap);
+            _ = write!(
+                content,
+                "\n\nstdout:\n{stdout_part}\n\nstderr:\n{stderr_part}"
+            );
+        }
+        (false, true) => {
+            let stdout_cap = body_budget.saturating_sub(stdout_overhead);
+            let stdout_part = truncate_utf8(stdout_view, stdout_cap);
+            _ = write!(content, "\n\nstdout:\n{stdout_part}");
+        }
+        (true, false) => {
+            let stderr_cap = body_budget.saturating_sub(stderr_overhead);
+            let stderr_part = truncate_utf8_tail(stderr_view, stderr_cap, stderr_truncated);
+            _ = write!(content, "\n\nstderr:\n{stderr_part}");
+        }
+        (true, true) => {}
+    }
+
+    content.push_str(truncation_footer);
+    content
 }
 
 fn slice_tail_lines(text: &str, tail_lines: Option<usize>) -> (&str, bool) {
@@ -1171,5 +1229,30 @@ mod tests {
         if let Some(entry) = ctx.tasks.get_entry(&task_id) {
             _ = fs::remove_file(&entry.output_path);
         }
+    }
+
+    #[test]
+    fn format_task_output_preserves_stderr_and_spill_log_footer_when_stdout_is_huge() {
+        let snapshot = TaskSnapshot {
+            status: TaskRunStatus::Finished {
+                state: TaskFinalState::Failed,
+                exit_code: Some(1),
+                summary: "exit 1".to_owned(),
+            },
+            elapsed: Duration::from_secs(2),
+            output_path: PathBuf::from("/tmp/ox-bg-test.log"),
+            stdout: "a".repeat(MAX_OUTPUT_BYTES),
+            stdout_truncated: true,
+            stderr: "important error detail\n".to_owned(),
+            stderr_truncated: false,
+            log_capped: false,
+        };
+
+        let out = format_task_output("bash-1", &snapshot, None);
+        assert!(out.content.contains("stderr:\nimportant error detail"));
+        assert!(
+            out.content
+                .ends_with("\n\n[output truncated. Full log at /tmp/ox-bg-test.log]")
+        );
     }
 }

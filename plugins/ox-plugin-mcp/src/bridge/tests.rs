@@ -7,16 +7,37 @@ use indoc::indoc;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
-use tokio::sync::oneshot;
+use tokio::sync::{Mutex, oneshot};
 use wiremock::MockServer;
 
 use super::server::serve_with_ready;
-use super::{McpBridge, serve};
+use super::{McpBridge, parse_command_args, serve};
 use crate::config::{CommandSpec, HttpServerConfig, McpConfig, McpServerConfig, StdioServerConfig};
 use crate::protocol::{
-    METHOD_SERVICE_RESTART, PluginManifest, PluginServiceState, RpcRequest, ServiceRestartResult,
+    METHOD_SERVICE_RESTART, PluginCommandArg, PluginManifest, PluginServiceState, RpcRequest,
+    RpcResponse, ServiceRestartResult,
 };
 use crate::test_support::MockMcpServerBuilder;
+
+struct TestBridge(Mutex<McpBridge>);
+
+impl TestBridge {
+    fn new(config: McpConfig) -> Self {
+        Self(Mutex::new(McpBridge::new(config)))
+    }
+
+    async fn handle_request(&self, req: RpcRequest) -> (Option<RpcResponse>, bool) {
+        McpBridge::dispatch_request(&self.0, req).await
+    }
+
+    async fn shutdown(&self) {
+        McpBridge::shutdown_shared(&self.0).await;
+    }
+
+    async fn lock(&self) -> tokio::sync::MutexGuard<'_, McpBridge> {
+        self.0.lock().await
+    }
+}
 
 #[tokio::test]
 async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers() {
@@ -51,7 +72,7 @@ async fn initialize_defers_tools_and_builds_prompt_section_for_deferred_servers(
     mixed_servers.insert("eager_srv".to_owned(), make_server("/ping", Some(false)));
     mixed_servers.insert("lazy_srv".to_owned(), make_server("/search", None));
 
-    let mut bridge = McpBridge::new(McpConfig {
+    let bridge = TestBridge::new(McpConfig {
         defer_tools: true,
         servers: mixed_servers,
     });
@@ -110,7 +131,7 @@ async fn initialize_omits_prompt_section_when_all_servers_are_eager() {
         }),
     );
 
-    let mut eager_bridge = McpBridge::new(McpConfig {
+    let eager_bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers: eager_servers,
     });
@@ -165,7 +186,7 @@ async fn initialize_merges_inline_params_config_servers() {
         }),
     );
 
-    let mut bridge = McpBridge::new(McpConfig {
+    let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers: base_servers,
     });
@@ -205,7 +226,7 @@ async fn initialize_merges_inline_params_config_servers() {
 
 #[tokio::test]
 async fn initialize_rejects_invalid_inline_config() {
-    let mut bridge = McpBridge::new(McpConfig::default());
+    let bridge = TestBridge::new(McpConfig::default());
 
     let cases = [
         (
@@ -273,7 +294,7 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
         }),
     );
 
-    let mut bridge = McpBridge::new(McpConfig {
+    let bridge = TestBridge::new(McpConfig {
         servers,
         ..McpConfig::default()
     });
@@ -303,9 +324,12 @@ async fn initialize_isolates_failed_server_and_serves_healthy_server_tools() {
         !bad_error.contains("b_bad"),
         "service error should not repeat server name: {bad_error}"
     );
-    assert!(bridge.initialized);
-    assert!(bridge.clients.contains_key("a_good"));
-    assert!(bridge.failed_servers.contains_key("b_bad"));
+    {
+        let guard = bridge.lock().await;
+        assert!(guard.initialized);
+        assert!(guard.clients.contains_key("a_good"));
+        assert!(guard.failed_servers.contains_key("b_bad"));
+    }
 
     let (call_resp, _) = bridge
         .handle_request(RpcRequest::new(
@@ -366,7 +390,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
         }),
     );
 
-    let mut bridge = McpBridge::new(McpConfig {
+    let bridge = TestBridge::new(McpConfig {
         servers,
         ..McpConfig::default()
     });
@@ -388,8 +412,11 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
     assert_eq!(manifest.services[1].state, PluginServiceState::Failed);
     assert_eq!(manifest.services[2].name, "slow_b");
     assert_eq!(manifest.services[2].state, PluginServiceState::Failed);
-    assert!(bridge.failed_servers.contains_key("slow_a"));
-    assert!(bridge.failed_servers.contains_key("slow_b"));
+    {
+        let guard = bridge.lock().await;
+        assert!(guard.failed_servers.contains_key("slow_a"));
+        assert!(guard.failed_servers.contains_key("slow_b"));
+    }
     assert!(
         elapsed < Duration::from_secs(2),
         "expected parallel startup timeouts to finish quickly, took {elapsed:?}"
@@ -400,7 +427,7 @@ async fn initialize_connects_in_parallel_and_bounds_stalled_server_by_startup_ti
 
 #[tokio::test]
 async fn handle_request_covers_notifications_invalid_params_and_unknown_command_server() {
-    let mut bridge = McpBridge::new(McpConfig::default());
+    let bridge = TestBridge::new(McpConfig::default());
 
     let (resp, should_exit) = bridge
         .handle_request(RpcRequest::notification(
@@ -427,7 +454,7 @@ async fn handle_request_covers_notifications_invalid_params_and_unknown_command_
         (
             3,
             "command/invoke",
-            json!({"name": "missing:prompt", "arguments": {}}),
+            json!({"name": "missing:prompt", "args": ""}),
             "unknown MCP server",
         ),
     ];
@@ -496,9 +523,9 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
     let input = indoc! {r#"
         {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
         {"jsonrpc":"2.0","id":2,"method":"command/list","params":{}}
-        {"jsonrpc":"2.0","id":3,"method":"command/invoke","params":{"name":"gh:review","arguments":{}}}
-        {"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"gh:review","arguments":{"pr":"42"}}}
-        {"jsonrpc":"2.0","id":5,"method":"command/invoke","params":{"name":"bad_name","arguments":{}}}
+        {"jsonrpc":"2.0","id":3,"method":"command/invoke","params":{"name":"gh:review","args":""}}
+        {"jsonrpc":"2.0","id":4,"method":"command/invoke","params":{"name":"gh:review","args":"pr=42"}}
+        {"jsonrpc":"2.0","id":5,"method":"command/invoke","params":{"name":"bad_name","args":""}}
         {"jsonrpc":"2.0","id":6,"method":"shutdown","params":{}}
     "#};
     let mut output = Vec::new();
@@ -528,6 +555,7 @@ async fn serve_exposes_mcp_prompts_via_command_list_and_command_invoke() {
             .contains("pr")
     );
     assert_eq!(lines[3]["result"]["content"], json!("Please review PR #42"));
+    assert_eq!(lines[3]["result"]["mode"], json!("prompt"));
     assert_eq!(lines[4]["error"]["code"], json!(ox_jsonrpc::INVALID_PARAMS));
     assert_eq!(lines[5]["result"], json!({}));
 }
@@ -726,7 +754,7 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
         http_server_config(format!("{}/flaky", flaky_server.uri())),
     );
 
-    let mut bridge = McpBridge::new(McpConfig {
+    let bridge = TestBridge::new(McpConfig {
         defer_tools: false,
         servers,
     });
@@ -770,8 +798,7 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
 
     let updated = restart_result.manifest.expect("updated manifest");
     let tool_names: Vec<&str> = updated.tools.iter().map(|t| t.name.as_str()).collect();
-    assert!(tool_names.contains(&"healthy__ping"));
-    assert!(tool_names.contains(&"flaky__recover"));
+    assert_eq!(tool_names, vec!["flaky__recover", "healthy__ping"]);
     assert!(
         updated
             .services
@@ -802,6 +829,164 @@ async fn service_restart_reconnects_single_server_without_disturbing_siblings() 
             .expect("failed ServiceRestartResult");
     assert_eq!(failed_result.service.state, PluginServiceState::Failed);
     assert!(failed_result.service.error.is_some());
+
+    bridge.shutdown().await;
+}
+
+#[tokio::test]
+async fn serve_with_socket_rejects_initialize_on_socket() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock_path = dir.path().join("mcp.sock");
+    let (mut stdio_client, server_task) = start_test_socket_server(sock_path.clone()).await;
+
+    let stream = UnixStream::connect(&sock_path)
+        .await
+        .expect("connect to Unix socket");
+    let (read_half, mut write_half) = stream.into_split();
+    let mut reader = BufReader::new(read_half);
+
+    write_half
+        .write_all(
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol_version":1}}
+            "#
+            }
+            .as_bytes(),
+        )
+        .await
+        .expect("write socket initialize");
+    write_half.flush().await.expect("flush");
+
+    let mut line = String::new();
+    reader.read_line(&mut line).await.expect("read error");
+    let resp: Value = serde_json::from_str(line.trim()).expect("parse error response");
+    assert_eq!(resp["error"]["code"], json!(ox_jsonrpc::INVALID_REQUEST));
+
+    stdio_client
+        .write_all(
+            indoc! {r#"
+                {"jsonrpc":"2.0","id":2,"method":"shutdown","params":{}}
+            "#
+            }
+            .as_bytes(),
+        )
+        .await
+        .expect("write stdio shutdown");
+    drop(stdio_client);
+
+    server_task
+        .await
+        .expect("server task")
+        .expect("serve_with_ready succeeds");
+}
+
+#[test]
+fn parse_command_args_handles_named_quoted_and_positional_fallback() {
+    let declared = vec![
+        PluginCommandArg {
+            name: "pr".to_owned(),
+            description: None,
+            required: true,
+        },
+        PluginCommandArg {
+            name: "focus".to_owned(),
+            description: None,
+            required: false,
+        },
+    ];
+
+    assert_eq!(
+        parse_command_args(r#"pr=42 focus="error handling""#, &declared),
+        BTreeMap::from([
+            ("focus".to_owned(), "error handling".to_owned()),
+            ("pr".to_owned(), "42".to_owned()),
+        ])
+    );
+    assert_eq!(
+        parse_command_args("42 'edge cases'", &declared),
+        BTreeMap::from([
+            ("focus".to_owned(), "edge cases".to_owned()),
+            ("pr".to_owned(), "42".to_owned()),
+        ])
+    );
+    assert_eq!(
+        parse_command_args(r#"focus="a \"b\" \\ c" 99"#, &declared),
+        BTreeMap::from([
+            ("focus".to_owned(), r#"a "b" \ c"#.to_owned()),
+            ("pr".to_owned(), "99".to_owned()),
+        ])
+    );
+    assert_eq!(
+        parse_command_args(r#""a=b""#, &declared),
+        BTreeMap::from([("pr".to_owned(), "a=b".to_owned())])
+    );
+}
+
+#[tokio::test]
+async fn refresh_commands_retains_prior_commands_when_server_list_prompts_fails() {
+    let server = MockServer::start().await;
+    wiremock::Mock::given(wiremock::matchers::method("POST"))
+        .respond_with(|req: &wiremock::Request| {
+            let body: Value = serde_json::from_slice(&req.body).expect("parse body");
+            let method = body["method"].as_str().unwrap_or("");
+            let id = body.get("id").cloned().unwrap_or(Value::Null);
+            match method {
+                "initialize" => wiremock::ResponseTemplate::new(200)
+                    .insert_header("mcp-session-id", "session-1")
+                    .set_body_json(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": { "prompts": {} },
+                            "serverInfo": { "name": "mock-mcp", "version": "1.0.0" }
+                        }
+                    })),
+                "notifications/initialized" => wiremock::ResponseTemplate::new(202),
+                "tools/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "tools": [] }
+                })),
+                "prompts/list" => wiremock::ResponseTemplate::new(200).set_body_json(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": {
+                        "prompts": [{ "name": "review", "description": "Review PR" }]
+                    }
+                })),
+                _ => wiremock::ResponseTemplate::new(400),
+            }
+        })
+        .mount(&server)
+        .await;
+
+    let mut servers = BTreeMap::new();
+    servers.insert("gh".to_owned(), http_server_config(server.uri()));
+    let bridge = TestBridge::new(McpConfig {
+        defer_tools: false,
+        servers,
+    });
+
+    let (init_resp, _) = bridge
+        .handle_request(RpcRequest::new(1, "initialize", json!({})))
+        .await;
+    let init_manifest: PluginManifest =
+        serde_json::from_value(init_resp.expect("init").result.expect("manifest"))
+            .expect("manifest");
+    assert_eq!(init_manifest.commands.len(), 1);
+    assert_eq!(init_manifest.commands[0].name, "gh:review");
+
+    server.reset().await;
+    let (list_resp, _) = bridge
+        .handle_request(RpcRequest::new(2, "command/list", json!({})))
+        .await;
+    let commands = list_resp.expect("list").result.expect("result")["commands"]
+        .as_array()
+        .expect("commands array")
+        .clone();
+    assert_eq!(commands.len(), 1);
+    assert_eq!(commands[0]["name"], json!("gh:review"));
 
     bridge.shutdown().await;
 }

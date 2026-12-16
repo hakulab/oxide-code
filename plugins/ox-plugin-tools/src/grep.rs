@@ -20,7 +20,7 @@ use crate::display::clamped_text_block;
 use crate::{
     BINARY_SNIFF_BYTES, MAX_OUTPUT_BYTES, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay,
     ToolError, ToolOutput, build_file_walker, compile_glob_pattern, format_relative_display_path,
-    format_search_summary, resolve_optional_path,
+    format_search_summary, parse_args, resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 100;
@@ -106,8 +106,7 @@ pub(crate) fn spec() -> ToolDefinition {
 
 /// Executes the `grep` tool with the given context and JSON arguments.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: GrepArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: GrepArgs = parse_args(args)?;
 
     if args.pattern.is_empty() {
         return Err(ToolError::InvalidArgs("pattern must not be empty".into()));
@@ -568,7 +567,8 @@ mod tests {
             indoc! {"
                 fn Greeting() {}
                 let expr = a + b;
-            "},
+            "
+            },
         )
         .expect("write top.rs");
         fs::write(
@@ -576,7 +576,8 @@ mod tests {
             indoc! {"
                 fn helper_one() {}
                 fn helper_two() {}
-            "},
+            "
+            },
         )
         .expect("write lib.rs");
         fs::write(dir.path().join("notes.md"), "fn helper_doc() {}\n").expect("write notes.md");
@@ -639,7 +640,8 @@ mod tests {
                 line 5
                 match beta
                 line 7
-            "},
+            "
+            },
         )
         .expect("write a.txt");
         fs::write(dir.path().join("b.txt"), "match gamma\n").expect("write b.txt");
@@ -691,7 +693,8 @@ mod tests {
                 middle
                 match two
                 after
-            "},
+            "
+            },
         )
         .expect("write adj.txt");
         let overlapping = execute(
@@ -852,7 +855,8 @@ mod tests {
                     let target = "two";
                     target
                 }
-            "#},
+            "#
+            },
         )
         .expect("write src/lib.rs");
         fs::write(

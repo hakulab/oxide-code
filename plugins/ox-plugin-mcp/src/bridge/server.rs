@@ -6,13 +6,14 @@ use std::sync::Arc;
 use ox_jsonrpc::unix::{
     SocketGuard, bind_private_unix_listener, reject_socket_shutdown, serve_unix_socket,
 };
-use ox_jsonrpc::{DispatchAction, serve_ndjson};
+use ox_jsonrpc::{DispatchAction, RpcError, serve_ndjson};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::McpBridge;
 use crate::config::McpConfig;
+use crate::protocol::RpcResponse;
 
 /// Runs the NDJSON JSON-RPC 2.0 plugin loop on stdio and an optional Unix domain socket.
 ///
@@ -69,7 +70,7 @@ where
     if let Some(server) = socket_server {
         server.shutdown().await;
     }
-    bridge.lock().await.shutdown().await;
+    McpBridge::shutdown_shared(&bridge).await;
 
     stdio_result
 }
@@ -89,8 +90,15 @@ where
             let id = req.id.expect("serve_ndjson filters notifications");
             return DispatchAction::Reply(reject_socket_shutdown(id));
         }
+        if !allow_shutdown && req.method == "initialize" {
+            let id = req.id.expect("serve_ndjson filters notifications");
+            return DispatchAction::Reply(RpcResponse::err(
+                id,
+                RpcError::invalid_request("initialize is not permitted on socket connections"),
+            ));
+        }
 
-        match bridge.lock().await.handle_request(req).await {
+        match McpBridge::dispatch_request(&bridge, req).await {
             (Some(resp), true) if allow_shutdown => DispatchAction::Shutdown(resp),
             (Some(resp), _) => DispatchAction::Reply(resp),
             (None, _) => DispatchAction::Ignore,

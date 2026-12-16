@@ -14,6 +14,7 @@ pub const DEFAULT_SYSTEM_PROMPT: &str = indoc! {r#"
 const SUPPORTED_FIELDS: &[&str] = &[
     "event",
     "cwd",
+    "trusted",
     "session_id",
     "prompt",
     "tool_name",
@@ -27,6 +28,12 @@ const SUPPORTED_FIELDS: &[&str] = &[
     "last_assistant_message",
     "stop_block_count",
     "wait_kind",
+    "model",
+    "provider",
+    "usage",
+    "duration_ms",
+    "ttft_ms",
+    "is_error",
 ];
 
 /// Renders `template` by replacing `{{field}}` placeholders with values from `hook_input`.
@@ -80,10 +87,13 @@ fn format_json_field(value: &Value, out: &mut String) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use indoc::indoc;
+    use ox_protocol::plugin::{HookEvent, HookInput, HookUsage, PromptWaitKind};
     use serde_json::json;
 
-    use super::render_template;
+    use super::{SUPPORTED_FIELDS, render_template};
 
     #[test]
     fn interpolates_hook_input_fields_without_re_expanding_substituted_values() {
@@ -135,5 +145,51 @@ mod tests {
             render_template("prefix {{event}} trailing {{unclosed", &input),
             "prefix Stop trailing {{unclosed"
         );
+    }
+
+    #[test]
+    fn supported_fields_covers_every_hook_input_key() {
+        let full_input = HookInput {
+            event: HookEvent::TurnEnd,
+            cwd: PathBuf::from("/home/u/src/app"),
+            trusted: Some(true),
+            session_id: Some("session-1".to_owned()),
+            prompt: Some("run tests".to_owned()),
+            tool_name: Some("bash".to_owned()),
+            tool_input: Some(json!({ "command": "cargo test" })),
+            tool_output: Some("ok".to_owned()),
+            tool_is_error: Some(false),
+            reason: Some("policy".to_owned()),
+            trigger: Some("auto".to_owned()),
+            custom_instructions: Some("focus on diff".to_owned()),
+            turn: Some(3),
+            last_assistant_message: Some("done".to_owned()),
+            stop_block_count: Some(1),
+            wait_kind: Some(PromptWaitKind::IdlePrompt),
+            model: Some("test-model".to_owned()),
+            provider: Some("test-provider".to_owned()),
+            usage: Some(HookUsage {
+                input_tokens: 10,
+                output_tokens: 5,
+                cache_read_tokens: 2,
+                cache_write_tokens: 1,
+                reasoning_tokens: 3,
+                cost_usd: Some(0.01),
+            }),
+            duration_ms: Some(420),
+            ttft_ms: Some(120),
+            is_error: Some(false),
+        };
+
+        let encoded = serde_json::to_value(&full_input).expect("serialize HookInput");
+        let object = encoded.as_object().expect("HookInput JSON object");
+
+        for key in object.keys() {
+            assert!(
+                SUPPORTED_FIELDS.contains(&key.as_str()),
+                "HookInput key `{key}` missing from SUPPORTED_FIELDS"
+            );
+        }
+        assert_eq!(object.len(), SUPPORTED_FIELDS.len());
     }
 }

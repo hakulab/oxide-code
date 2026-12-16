@@ -128,6 +128,7 @@ async fn dispatch_request(
 
 #[cfg(test)]
 mod tests {
+    use std::io;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::Path;
     use std::sync::Arc;
@@ -143,8 +144,9 @@ mod tests {
     use tokio::net::UnixStream;
     use tokio::sync::oneshot;
 
-    use super::*;
+    use super::{serve_socket, serve_socket_with_ready, serve_stdio};
     use crate::commands::CommandCache;
+    use crate::render::StatuslineEngine;
 
     #[tokio::test]
     async fn stdio_serves_render_unknown_method_and_shutdown() {
@@ -163,7 +165,8 @@ mod tests {
             {render_req}
             {unknown_req}
             {shutdown_req}
-        "};
+        "
+        };
 
         let mut output = Vec::new();
         serve_stdio(input.as_bytes(), &mut output, engine)
