@@ -475,8 +475,7 @@ mod tests {
             allowed_tools = ["read", "bash"]
             max_turns = 4
             prompt = "Verify work: {{last_assistant_message}}"
-        "#
-        };
+        "#};
 
         let cfg = GuardConfig::from_toml_str(toml).expect("valid guard config");
         assert_eq!(cfg.rules.len(), 2);
@@ -516,8 +515,7 @@ mod tests {
                     name = "blank"
                     event = "Stop"
                     prompt = "   "
-                "#
-                },
+                "#},
                 "prompt must not be empty",
             ),
             (
@@ -529,8 +527,7 @@ mod tests {
                     kind = "agent"
                     max_turns = 0
                     prompt = "Check."
-                "#
-                },
+                "#},
                 "max_turns must be at least 1",
             ),
             (
@@ -542,8 +539,7 @@ mod tests {
                     profile = "fast"
                     model = "test-model"
                     prompt = "Check."
-                "#
-                },
+                "#},
                 "cannot specify both `profile` and `model`",
             ),
             (
@@ -554,8 +550,7 @@ mod tests {
                     event = "PreToolUse"
                     matchers = ["[unclosed"]
                     prompt = "Check."
-                "#
-                },
+                "#},
                 "invalid matcher glob",
             ),
         ];
@@ -582,8 +577,7 @@ mod tests {
                     kind = "prompt"
                     allowed_tools = ["read"]
                     prompt = "Check."
-                "#
-                },
+                "#},
                 "cannot set `allowed_tools` on a `prompt` rule",
             ),
             (
@@ -595,8 +589,7 @@ mod tests {
                     kind = "prompt"
                     max_turns = 2
                     prompt = "Check."
-                "#
-                },
+                "#},
                 "cannot set `max_turns` on a `prompt` rule",
             ),
             (
@@ -608,8 +601,7 @@ mod tests {
                     kind = "agent"
                     max_tokens = 256
                     prompt = "Check."
-                "#
-                },
+                "#},
                 "cannot set `max_tokens` on an `agent` rule",
             ),
             (
@@ -624,8 +616,7 @@ mod tests {
                     event = "Stop"
                     prompt = "Check."
                     unknown_field = 1
-                "#
-                },
+                "#},
                 "invalid TOML guard configuration",
             ),
         ];
@@ -668,8 +659,7 @@ mod tests {
             event = "PostToolUse"
             matchers = ["*"]
             prompt = "Rule 5"
-        "#
-        };
+        "#};
 
         let cfg = GuardConfig::from_toml_str(toml).expect("valid config");
         let subs = cfg.subscriptions();
@@ -696,8 +686,7 @@ mod tests {
             event = "PreToolUse"
             matchers = ["write", "mcp__*"]
             prompt = "Check."
-        "#
-        };
+        "#};
 
         let compiled = GuardConfig::from_toml_str(toml)
             .expect("valid config")
@@ -722,8 +711,7 @@ mod tests {
             mutating_only = true
             on_error = "ask"
             prompt = "Classify {{tool_name}}"
-        "#
-        };
+        "#};
 
         let compiled = GuardConfig::from_toml_str(toml)
             .expect("valid config")
@@ -777,8 +765,7 @@ mod tests {
             [auto_classifier]
             enabled = true
             profile = "fast"
-        "#
-        };
+        "#};
 
         let compiled = GuardConfig::from_toml_str(toml)
             .expect("valid config")
@@ -819,8 +806,7 @@ mod tests {
             event = "Stop"
             on_error = "ask"
             prompt = "Check."
-        "#
-        })
+        "#})
         .expect_err("ask on_error on non-PermissionRequest should fail");
         assert!(invalid_on_error.to_string().contains("PermissionRequest"));
 
@@ -829,8 +815,7 @@ mod tests {
             enabled = true
             profile = "fast"
             model = "small-model"
-        "#
-        })
+        "#})
         .expect_err("both profile and model should fail");
         assert!(
             conflict

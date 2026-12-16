@@ -1092,23 +1092,20 @@ fn fork_before_compaction_excludes_boundary_compaction_and_preserves_earlier_epo
 const EPOCH_SUMMARY_ONE: &str = indoc! {"
     <compaction-summary>
     Summary one
-    </compaction-summary>
-"}
-.trim_ascii_end();
+    </compaction-summary>"
+};
 
 const EPOCH_SUMMARY_TWO: &str = indoc! {"
     <compaction-summary>
     Summary two
-    </compaction-summary>
-"}
-.trim_ascii_end();
+    </compaction-summary>"
+};
 
 const EPOCH_SUMMARY_TWO_REVISED: &str = indoc! {"
     <compaction-summary>
     Summary two revised
-    </compaction-summary>
-"}
-.trim_ascii_end();
+    </compaction-summary>"
+};
 
 #[test]
 fn list_session_epochs_tracks_initial_single_and_multiple_compactions() {

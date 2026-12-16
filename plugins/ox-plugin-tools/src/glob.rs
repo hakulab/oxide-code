@@ -232,8 +232,7 @@ mod tests {
             indoc! {"
                 ignored_dir/
                 *.log
-            "
-            },
+            "},
         )
         .expect("write .gitignore");
         fs::write(dir.path().join(".ignore"), "skip.txt\n").expect("write .ignore");

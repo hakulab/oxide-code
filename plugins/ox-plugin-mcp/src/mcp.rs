@@ -668,8 +668,7 @@ mod tests {
         dKd6+x5RFdCAUF0uIIyrVQxyxQIgKORyLumyytOzXJGaeF1A36OjB5pON7CIWxdm
         Gbktu40=
         -----END CERTIFICATE-----
-    "
-    };
+    "};
 
     fn test_http_config(url: impl Into<String>) -> HttpServerConfig {
         HttpServerConfig {
@@ -838,8 +837,7 @@ mod tests {
                     -----BEGIN CERTIFICATE-----
                     !!!not-base64!!!
                     -----END CERTIFICATE-----
-                "
-                }
+                "}
                 .as_bytes(),
             )
             .expect("write invalid pem");

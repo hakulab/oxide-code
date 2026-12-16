@@ -31,10 +31,8 @@ pub fn format_skill_block(name: &str, body: &str) -> String {
     formatdoc! {r#"
         <skill name="{name}">
         {body}
-        </skill>
-    "#}
-    .trim_end_matches('\n')
-    .to_owned()
+        </skill>"#
+    }
 }
 
 /// Formats a user-invoked skill prompt with trimmed [`format_skill_block`] and optional `args`.

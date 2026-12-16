@@ -300,9 +300,8 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
             indoc! {"
                 <compaction-summary>
                 First summary
-                </compaction-summary>
-            "}
-            .trim_end_matches('\n'),
+                </compaction-summary>"
+            },
             "manual",
         )
         .into_shared_store();
@@ -931,9 +930,8 @@ fn compacted_session_fixture() -> SessionStore {
             indoc! {"
                 <compaction-summary>
                 Compacted u0..a1
-                </compaction-summary>
-            "}
-            .trim_end_matches('\n'),
+                </compaction-summary>"
+            },
             "manual",
         )
         .into_store();
