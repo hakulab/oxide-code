@@ -91,7 +91,7 @@ impl HitMap {
         self.regions.clear();
     }
 
-    /// Returns `true` when no regions have been recorded (for example before the first frame).
+    /// Returns `true` when no regions have been recorded.
     pub(crate) fn is_empty(&self) -> bool {
         self.regions.is_empty()
     }

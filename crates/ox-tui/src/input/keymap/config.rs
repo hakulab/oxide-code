@@ -4,20 +4,20 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-/// One or more key chord strings bound to a single TUI action.
+/// Zero or more key sequence strings bound to a single TUI action.
 ///
 /// An empty list (`[]`) unbinds the action completely.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum KeyBindingValue {
-    /// A single key chord string (for example `"Ctrl+Q"`).
+    /// A single key sequence string (for example `"Ctrl+Q"`).
     Single(String),
-    /// Zero or more key chord strings (for example `["Ctrl+Shift+P", "Cmd+Shift+P"]`).
+    /// Zero or more key sequence strings (for example `["Ctrl+Shift+P", "Cmd+Shift+P"]`).
     Multiple(Vec<String>),
 }
 
 impl KeyBindingValue {
-    /// Returns the configured key chord strings in declaration order.
+    /// Returns the configured key sequence strings in declaration order.
     #[must_use]
     pub fn chords(&self) -> Vec<&str> {
         match self {
@@ -27,7 +27,7 @@ impl KeyBindingValue {
     }
 }
 
-/// Mapping from kebab-case TUI action names to one or more key chord strings.
+/// Mapping from kebab-case TUI action names to key sequence strings.
 pub type KeybindingsConfig = BTreeMap<String, KeyBindingValue>;
 
 /// Deserializes a [`KeybindingsConfig`] from a merged `[keybindings]` TOML table.

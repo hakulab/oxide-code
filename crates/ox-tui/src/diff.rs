@@ -76,13 +76,14 @@ impl DiffFileStatus {
 pub struct DiffFile {
     /// Repository-relative file path.
     pub path: String,
-    /// Change kind (`M`, `A`, `D`, `R`, `?`).
+    /// File change status.
     pub status: DiffFileStatus,
     /// Added line count in this file's patch.
     pub additions: usize,
     /// Removed line count in this file's patch.
     pub deletions: usize,
-    /// Unified diff body lines (starting from `@@` / header lines), or empty for binary/mode-only.
+    /// Unified diff hunks starting from the first `@@` header, or empty for binary / mode-only
+    /// changes.
     pub patch: String,
 }
 

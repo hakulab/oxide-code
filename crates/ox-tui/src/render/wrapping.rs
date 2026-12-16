@@ -17,7 +17,7 @@ pub(crate) struct WrapOptions<'a> {
 }
 
 impl<'a> WrapOptions<'a> {
-    /// Creates wrapping options for `width` columns with word breaking enabled.
+    /// Creates wrapping options for `width` display columns.
     pub(crate) fn new(width: usize) -> Self {
         Self {
             width,
@@ -54,8 +54,8 @@ pub(crate) const fn ellipsis_for_width(max_width: usize, ascii: bool) -> &'stati
     }
 }
 
-/// Truncates `text` to at most `max_width` display columns, appending an ellipsis (`…` or `...`
-/// when `ascii` is true) if truncation occurs.
+/// Truncates `text` to at most `max_width` display columns, appending an ellipsis from
+/// [`ellipsis_for_width`] when truncation occurs.
 pub(crate) fn truncate_to_width(text: &str, max_width: usize, ascii: bool) -> String {
     if text.width() <= max_width {
         return text.to_owned();

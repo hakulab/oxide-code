@@ -573,31 +573,25 @@ mod tests {
         std::fs::write(&audio, b"RIFF\x00\x00\x00\x00WAVE").expect("write wav");
         std::fs::write(&txt, b"plain text").expect("write txt");
 
-        // Single plain path
         assert_eq!(
             parse_pasted_file_paths(&png.display().to_string()),
             vec![png.clone()]
         );
 
-        // Quoted path with space + newline-separated second path
         let multi = format!("'{}'\n\"{}\"", pdf.display(), audio.display());
         assert_eq!(parse_pasted_file_paths(&multi), vec![pdf.clone(), audio]);
 
-        // Backslash-escaped space
         let escaped = pdf.display().to_string().replace(' ', "\\ ");
         assert_eq!(parse_pasted_file_paths(&escaped), vec![pdf.clone()]);
 
-        // file:// URI with percent-encoded space
         let uri = format!("file://{}", pdf.display().to_string().replace(' ', "%20"));
         assert_eq!(parse_pasted_file_paths(&uri), vec![pdf]);
 
-        // Text files remain normal text paste
         assert_eq!(
             parse_pasted_file_paths(&txt.display().to_string()),
             Vec::<PathBuf>::new()
         );
 
-        // Mixed media + non-media or nonexistent path returns empty
         let mixed = format!("{} {}", png.display(), txt.display());
         assert_eq!(parse_pasted_file_paths(&mixed), Vec::<PathBuf>::new());
         assert_eq!(

@@ -29,7 +29,8 @@ pub enum TriggerSource {
 /// Positional scope where a trigger provider is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerScope {
-    /// Active only when the token starts at the beginning of the input (ignoring leading spaces).
+    /// Active only when the token starts at the beginning of the input (ignoring leading
+    /// whitespace).
     LineStart,
     /// Active anywhere a token starts at the beginning of input or after whitespace.
     Inline,
@@ -423,8 +424,6 @@ mod tests {
             cached_files: None,
         };
 
-        // At line start, `/rev` matches the skill `[skill]`, while `/` merges `[cmd]` + `[skill]`
-        // and deduplicates `help` in favor of `[cmd]` (priority 0 < priority 1).
         let at_start = router.detect("/", 1, &ctx).expect("trigger at line start");
         let help_entry = at_start
             .candidates
@@ -448,7 +447,6 @@ mod tests {
         assert_eq!(review_entry.source_tag, "[skill]");
         assert_eq!(review_entry.insert_text, "/review");
 
-        // Mid-prompt `please /rev` shows only `[skill]` and never `[cmd]`.
         let text = "please /rev";
         let inline = router
             .detect(text, text.len(), &ctx)

@@ -1,4 +1,4 @@
-//! Rendering for the right-hand narrow `/diff` git inspector sidebar.
+//! Rendering for the `/diff` git inspector pane.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};

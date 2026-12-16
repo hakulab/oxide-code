@@ -1,6 +1,15 @@
+use std::sync::Arc;
+
 use crossterm::event::KeyCode;
+use futures_util::StreamExt as _;
 use insta::assert_snapshot;
-use ox_core::test_support::{TEST_MODEL, TEST_MODEL_ALT};
+use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
+use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
+use ox_core::message::Message;
+use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn, tool_call_turn};
+use ox_core::tools::{ToolContext, ToolRegistry};
+use serde_json::json;
+use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::{
@@ -10,6 +19,7 @@ use super::{
 use crate::app::App;
 use crate::input::overlay::Overlay;
 use crate::input::trigger::{ActiveTrigger, TriggerCandidate};
+use crate::permissions::permission_channel;
 use crate::style::config::{TuiConfig, load_builtin_tui_preset, resolve_tui_config};
 
 #[test]
@@ -428,19 +438,6 @@ fn render_completion_popup_renders_top_divider_above_candidates() {
 
 #[tokio::test]
 async fn permission_overlay_displays_post_pre_tool_use_rewritten_arguments() {
-    use std::sync::Arc;
-
-    use futures_util::StreamExt as _;
-    use ox_core::agent::{Agent, AgentConfig, AgentEvent, RunOptions};
-    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
-    use ox_core::message::Message;
-    use ox_core::test_support::{ScriptedWire, text_turn, tool_call_turn};
-    use ox_core::tools::{ToolContext, ToolRegistry};
-    use serde_json::json;
-    use tempfile::TempDir;
-
-    use crate::permissions::permission_channel;
-
     let dir = TempDir::new().expect("create temp dir");
     let mut tools = ToolRegistry::new();
     tools.register(Arc::new(EchoBashTool));

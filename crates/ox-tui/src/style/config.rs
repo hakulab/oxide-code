@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 
 use anyhow::{Context as _, Result};
 use ox_core::config::deep_merge_table;
+use serde::ser::SerializeMap as _;
 use serde::{Deserialize, Serialize};
 use unicode_width::UnicodeWidthStr as _;
 
@@ -405,8 +406,6 @@ impl TuiPrefixesConfig {
 
 impl Serialize for TuiPrefixesConfig {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeMap as _;
-
         let entries = [
             ("user", &self.user),
             ("thinking", &self.thinking),

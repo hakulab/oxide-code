@@ -42,9 +42,11 @@ enum ChordDispatch {
 impl App {
     /// Handles a terminal bracketed-paste event, folding long pastes into placeholder chips.
     ///
-    /// When composing an inline follow-up message in `TaskPreview`, pasted text is flattened onto
-    /// one line and inserted at the cursor. Paste events are ignored in other fullscreen modes,
-    /// inline overlays, and while the background task strip is focused.
+    /// When composing an inline follow-up message in `FullscreenMode::TaskPreview`, pasted text
+    /// is flattened onto one line and inserted at the cursor. When [`NormalFocus::SideChat`] is
+    /// focused, pasted text is inserted directly into the side composer. Paste events are ignored
+    /// in other fullscreen modes, inline overlays, [`NormalFocus::TaskStrip`], and
+    /// [`NormalFocus::DiffPane`].
     pub fn handle_paste(&mut self, text: String) {
         self.handle_paste_with_remote(text, is_remote_session());
     }
@@ -111,7 +113,7 @@ impl App {
         self.evaluate_hints();
     }
 
-    /// Stages raw bytes as a pending attachment (for example from a pasted data URI or clipboard).
+    /// Stages raw bytes as a pending attachment.
     pub fn attach_bytes(
         &mut self,
         bytes: &[u8],

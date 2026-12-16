@@ -31,7 +31,7 @@ pub(super) const fn hint_separator(ascii: bool) -> &'static str {
 /// Fits an optional leading prefix span and as many prioritized hint items as cleanly fit within
 /// `max_width` display columns.
 ///
-/// The prefix is always shown (truncated with `…` or `...` if it alone exceeds `max_width`).
+/// The prefix is always shown and truncated with [`truncate_to_width`] when it exceeds `max_width`.
 /// Remaining items are selected in ascending `priority` order (ties broken by slice order) and
 /// emitted in their original slice order, separated by [`hint_separator`].
 pub(super) fn fit_hint_bar(

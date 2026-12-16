@@ -394,7 +394,6 @@ fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
     );
     assert!(!app.is_busy());
 
-    // Rewind picker sees both the initial and steered turns and rewinds cleanly.
     type_text(&mut app, "/rewind");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     match app.fullscreen() {

@@ -24,7 +24,7 @@ pub enum CommandSource {
     BuiltIn,
     /// User-invocable skill discovered from the workspace or user config.
     Skill,
-    /// Slash command advertised by an active plugin (carries the plugin name).
+    /// Slash command advertised by an active plugin, carrying the plugin name.
     Plugin(String),
 }
 
@@ -105,7 +105,7 @@ pub enum CommandEffect {
     ListPeers,
     /// Open the fullscreen searchable session picker, or switch directly to `Some(session_id)`.
     OpenResume(Option<String>),
-    /// Open the interactive rewind picker overlay.
+    /// Open the fullscreen interactive rewind picker.
     OpenRewind {
         /// Whether to prefill the input composer with the rewound turn's prompt.
         prefill: bool,
@@ -116,7 +116,7 @@ pub enum CommandEffect {
     MarkdownMessage(String),
     /// Open an inline [`Overlay`] primitive.
     OpenOverlay(Overlay),
-    /// Submit a prompt to the agent (for example, from a user-invocable skill slash command).
+    /// Submit a prompt to the agent, such as from a user-invocable skill slash command.
     SubmitPrompt(String),
     /// Ask an ephemeral read-only side question without modifying conversation history.
     AskSideQuestion(String),
@@ -136,7 +136,7 @@ pub enum CommandEffect {
     Model(Option<String>),
     /// Set reasoning effort directly (`Some(level)`) or open the effort picker (`None`).
     Effort(Option<ReasoningEffort>),
-    /// Switch the active [`SessionMode`] directly (`/mode <auto|plan|manual|yolo>`).
+    /// Switch the active [`SessionMode`] directly (`/mode <mode>`).
     SetSessionMode(SessionMode),
     /// Open the interactive [`Overlay::Select`] mode picker showing active hooks and guard rules.
     OpenModePicker,

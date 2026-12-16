@@ -1,4 +1,4 @@
-//! Data-driven keymap resolving terminal key chords to semantic command IDs.
+//! Data-driven keymap resolving terminal key sequences to semantic command IDs.
 
 mod config;
 
@@ -41,7 +41,8 @@ pub struct KeyChord {
 impl KeyChord {
     /// Creates a key chord with explicit code and modifiers.
     ///
-    /// ASCII alphabetic character keys are normalized to lowercase when modifiers are non-empty.
+    /// Normalizes `BackTab` to `Shift+Tab` and lowercases ASCII letters when modifiers are
+    /// non-empty.
     pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         let (code, modifiers) = match code {
             KeyCode::BackTab => (KeyCode::Tab, modifiers.union(KeyModifiers::SHIFT)),
@@ -332,7 +333,7 @@ pub enum KeyMatch {
     None,
 }
 
-/// Semantic TUI command triggered by a [`KeyChord`].
+/// Semantic TUI command triggered by a [`KeySequence`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CommandId {
     /// Move the input cursor one character left.
@@ -409,7 +410,7 @@ pub enum CommandId {
     SelectModel,
     /// Cycle through the active model's supported reasoning effort levels.
     CycleEffort,
-    /// Cycle the active session mode (`Auto -> Plan -> Manual -> YOLO -> Auto`).
+    /// Cycle the active [`ox_core::permissions::SessionMode`].
     CycleSessionMode,
     /// Dismiss an active overlay.
     DismissOverlay,

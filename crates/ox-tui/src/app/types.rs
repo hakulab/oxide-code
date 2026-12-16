@@ -124,11 +124,11 @@ pub enum TaskId {
     },
 }
 
-/// Execution state of a background task (subagent, teammate, or plugin task) shown in the live
-/// status strip.
+/// Execution state of a background task shown in the live status strip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TaskState {
-    /// Task is actively working (with optional current tool or activity label for subagents).
+    /// Task is actively working, carrying an optional current tool or activity label for
+    /// subagents.
     Running(String),
     /// Persistent teammate is idle and waiting for input or a peer response.
     Waiting,
@@ -215,7 +215,7 @@ pub enum AppAction {
     Steer {
         /// Steering payload (text, attachments, or both) submitted by the user.
         message: SteeringMessage,
-        /// Delivery mode (`Queue` or `Interrupt`).
+        /// Delivery [`SteeringMode`].
         mode: SteeringMode,
     },
     /// Ask an ephemeral read-only side question over the current conversation snapshot.
@@ -255,10 +255,10 @@ pub enum AppAction {
         scope: DiffScope,
         /// Monotonic request generation for stale-result filtering.
         generation: u64,
-        /// Whether the user explicitly triggered this refresh (`r` or `/diff refresh`).
+        /// Whether the user explicitly triggered this refresh, which surfaces errors as a notice.
         manual: bool,
     },
-    /// Cancel a running background task (subagent, teammate, or plugin task).
+    /// Cancel a running background task.
     CancelTask(TaskId),
     /// Send a follow-up message to an active background subagent or teammate via the mailbox.
     SendSubagentMessage {
@@ -273,7 +273,7 @@ pub enum AppAction {
     ListPeers,
     /// Switch the active session to `session_id` and reload its transcript.
     SwitchSession(String),
-    /// Fork `session_id` at `at` (optionally overriding the title) and switch to the fork.
+    /// Fork `session_id` at `at` and switch to the fork, optionally overriding the title.
     ForkSession {
         /// Source session identifier to fork from.
         session_id: String,
@@ -408,7 +408,8 @@ pub struct ResumeState {
     pub selected: usize,
     /// Whether to show sessions across all projects (`true`) or only the current folder (`false`).
     pub all_projects: bool,
-    /// Whether the preview pane is toggled on for narrow terminals (`< 100` cols).
+    /// Whether the preview pane is toggled on when the terminal is too narrow for a side-by-side
+    /// split.
     pub show_preview: bool,
     /// Session identifiers currently expanded in the collapsible history tree.
     pub expanded_sessions: HashSet<String>,
@@ -428,7 +429,7 @@ pub struct ResumeState {
     pub renaming: Option<(String, String)>,
     /// Cursor byte offset within the active inline rename draft.
     pub rename_cursor: usize,
-    /// Transient footer notice (for example when blocking active-session delete).
+    /// Transient footer notice.
     pub notice: Option<String>,
 }
 
@@ -460,9 +461,9 @@ pub struct PluginViewState {
 /// Active right-hand side pane kind sharing the split-pane layout infrastructure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidePane {
-    /// Concurrent multi-turn Side Chat pane (~42% width on wide terminals).
+    /// Concurrent multi-turn Side Chat pane.
     Chat,
-    /// Narrow in-TUI git diff inspector sidebar (~33% width, bounded by min/max columns).
+    /// In-TUI Git diff inspector sidebar.
     Diff,
 }
 
@@ -483,7 +484,7 @@ pub enum NormalFocus {
 /// Active keyboard focus target resolved by precedence (`Fullscreen > Overlay > Normal`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusTarget {
-    /// Active fullscreen mode (`Rewind`, `Resume`, `PluginView`, or `TaskPreview`).
+    /// Active fullscreen mode.
     Fullscreen,
     /// Active inline overlay above the composer.
     Overlay,
@@ -506,7 +507,7 @@ pub struct TaskPreviewState {
     pub message_draft: Option<String>,
     /// Cursor byte offset within [`Self::message_draft`].
     pub message_cursor: usize,
-    /// Transient footer notice (for example delivery confirmation or error).
+    /// Transient footer notice.
     pub notice: Option<String>,
 }
 

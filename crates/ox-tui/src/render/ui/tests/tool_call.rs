@@ -27,7 +27,6 @@ const ALL_BLOCKS_DIFF: &str = indoc! {"
 fn render_tool_display_all_blocks_collapsed_and_expanded() {
     let mut app = test_app();
 
-    // Code block with lang, title, start_line, and truncation
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_code".into(),
         name: "inspect".into(),
@@ -52,7 +51,6 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         .ok(),
     });
 
-    // Diff block with path, +add / -del, hunks, header, + / - / context lines
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_diff".into(),
         name: "patch".into(),
@@ -78,7 +76,6 @@ fn render_tool_display_all_blocks_collapsed_and_expanded() {
         .ok(),
     });
 
-    // Markdown + Fields + Text (normal + error) in a single multi-block tool result
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c_multi".into(),
         name: "analyze".into(),

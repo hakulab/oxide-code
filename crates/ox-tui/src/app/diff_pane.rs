@@ -17,7 +17,7 @@ const DEFAULT_DIFF_PAGE_STEP: u16 = 10;
 /// State of the right-hand `/diff` git inspector sidebar.
 #[derive(Debug, Default)]
 pub struct DiffPaneState {
-    /// Active comparison scope (`WorkingTree` or `BranchVsMain`).
+    /// Active comparison [`DiffScope`].
     pub scope: DiffScope,
     /// Most recently loaded Git diff snapshot, if any.
     pub snapshot: Option<DiffSnapshot>,
@@ -232,10 +232,10 @@ impl App {
         self.unfocus_diff_pane();
     }
 
-    /// Toggles the `/diff` side pane open (and focused) or closed.
+    /// Toggles the `/diff` side pane open and focused, or closed.
     ///
-    /// On narrow terminals where the pane was hidden via `Esc` while remaining open, re-focuses
-    /// and refreshes the fullscreen view on the first toggle instead of silently closing it.
+    /// On narrow terminals where the pane was unfocused via `Esc` while remaining open, the first
+    /// toggle refocuses and refreshes the fullscreen view before a subsequent toggle closes it.
     pub fn toggle_diff_pane(&mut self) -> Option<AppAction> {
         if self.diff_pane.visible {
             if !self.diff_pane.last_render_wide.get() && !self.is_diff_pane_focused() {
@@ -249,7 +249,7 @@ impl App {
         }
     }
 
-    /// Switches between [`DiffScope::WorkingTree`] and [`DiffScope::BranchVsMain`] and refreshes.
+    /// Toggles the active [`DiffScope`] and triggers a manual refresh.
     pub fn toggle_diff_scope(&mut self) -> AppAction {
         self.diff_pane.scope = self.diff_pane.scope.toggled();
         self.diff_pane.selected_file = 0;

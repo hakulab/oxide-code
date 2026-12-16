@@ -297,7 +297,7 @@ fn metadata_only_display_and_empty_blocks_fall_back_when_expanded() {
     assert_eq!(line_text(&err_out[1]), "   │ permission denied");
     assert_eq!(err_out[1].spans[1].style, theme.tool.error);
 
-    // Running with explicit summary omits redundant body lines; overflow args still render.
+    // Running call with overflow arguments still renders the overflow block.
     let running_status = ToolCallStatus::Running;
     let mut run_out = Vec::new();
     render_tool_call(
@@ -338,7 +338,7 @@ fn whitespace_only_markdown_block_is_treated_as_empty() {
         ascii: false,
     };
 
-    // Alone: triggers metadata-only fallback instead of emitting a blank body.
+    // Alone: falls back to raw output when no non-empty blocks remain.
     let solo = ToolDisplay::default().with_block(DisplayBlock::Markdown {
         title: None,
         content: "   \n\t  \n".into(),
@@ -1106,7 +1106,7 @@ fn collapsed_error_excerpt_prefers_error_block_and_suppresses_badge_duplicates()
     assert_eq!(line_text(&bash_out[0]), "▸  ✗ bash git status  exit 128");
     assert_eq!(line_text(&bash_out[1]), "   └ fatal: not a git repo");
 
-    // Tautological "error" preview is suppressed; duplicate excerpt equal to badge is suppressed.
+    // Tautological "error" preview and excerpts matching the badge are suppressed.
     let mcp_status = ToolCallStatus::Error("timeout".into());
     let mcp_display = ToolDisplay::default().with_preview("error");
     let mut mcp_out = Vec::new();
@@ -1165,7 +1165,7 @@ fn badge_suppresses_tautological_previews_and_counts_ok_lines() {
         ascii: false,
     };
 
-    // Tautological "ok" preview falls back to line count; empty Ok omits badge.
+    // Tautological "ok" preview falls back to line count, and empty Ok omits the badge.
     let ok_status = ToolCallStatus::Ok("first\nsecond".into());
     let ok_display = ToolDisplay::default().with_preview("ok");
     let mut ok_out = Vec::new();

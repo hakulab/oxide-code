@@ -37,7 +37,7 @@ use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
 
-/// Maximum bytes retained from a local `!` / `!!` shell command output (64 KiB).
+/// Maximum bytes retained from a local `!` / `!!` shell command output.
 pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 
 /// Display duration for transient clipboard copy feedback notices.

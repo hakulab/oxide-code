@@ -170,7 +170,7 @@ impl App {
         self.focus_target() == FocusTarget::Normal(NormalFocus::SideChat)
     }
 
-    /// Opens (or replaces) the concurrent Side Chat pane and focuses it.
+    /// Opens or replaces the concurrent Side Chat pane and focuses it.
     pub fn open_side_chat(
         &mut self,
         session_id: Option<String>,
@@ -206,7 +206,7 @@ impl App {
         }
     }
 
-    /// Closes and clears the Side Chat pane (persisted SQLite history remains intact).
+    /// Closes and clears the Side Chat pane while keeping persisted SQLite history intact.
     pub fn close_side_chat(&mut self) {
         self.side_chat = None;
         self.unfocus_side_chat();
@@ -370,9 +370,10 @@ mod tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ox_core::agent::{AgentEvent, AgentStopReason};
     use ox_core::message::Message;
+    use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
     use serde_json::json;
 
-    use crate::app::{AppAction, ToolCallStatus, TranscriptEntry};
+    use crate::app::{AppAction, FocusTarget, NormalFocus, ToolCallStatus, TranscriptEntry};
     use crate::test_support::{alt, ctrl, key, shift, test_app, type_text};
 
     #[test]
@@ -557,10 +558,6 @@ mod tests {
 
     #[test]
     fn opening_or_toggling_side_chat_transfers_focus_from_task_strip_and_accepts_paste() {
-        use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
-
-        use crate::app::{FocusTarget, NormalFocus};
-
         let mut app = test_app();
         app.apply_team_event(TeamEvent::Spawned(TeammateSnapshot {
             name: "worker-1".into(),

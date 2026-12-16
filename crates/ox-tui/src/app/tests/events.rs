@@ -11,12 +11,15 @@ use ox_core::plugin::{
 use ox_core::subagent::{SpawnLifecycle, TeamEvent, TeammateSnapshot, TeammateState};
 use ox_core::test_support::TEST_MODEL;
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
+use ratatui::Terminal;
+use ratatui::backend::TestBackend;
 
 use super::super::{
     AppAction, AppStatus, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
     TaskId, TaskKind, TaskState, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 use super::{ctrl, key, test_app, type_text};
+use crate::notices::NoticeSeverity;
 use crate::test_support::plugin_task_started;
 
 #[test]
@@ -210,7 +213,6 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
         });
     }
 
-    // Scroll up, then trigger Ctrl+L.
     app.handle_key(key(KeyCode::PageUp));
     assert!(app.scroll() > 0);
 
@@ -229,7 +231,6 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
         ]
     );
 
-    // /clear-screen 1 keeps only the latest turn.
     type_text(&mut app, "/clear-screen 1");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
@@ -244,7 +245,6 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
         ]
     );
 
-    // /clear-screen 0 hides all turns while keeping history intact.
     type_text(&mut app, "/clear-screen 0");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
@@ -254,7 +254,6 @@ fn clear_screen_hides_earlier_turns_without_mutating_history() {
     assert_eq!(app.visible_entries(), []);
     assert_eq!(app.messages().len(), 8);
 
-    // Keeping more turns than exist shows everything.
     app.clear_screen(Some(10));
     assert_eq!(app.hidden_turns(), 0);
     assert_eq!(app.visible_entries().len(), 8);
@@ -803,9 +802,6 @@ fn compacted_event_and_clear_transcript_reset_latest_context_tokens() {
 
 #[test]
 fn apply_agent_event_compaction_spinner_failure_and_warning() {
-    use ratatui::Terminal;
-    use ratatui::backend::TestBackend;
-
     let mut app = test_app();
     app.submit_user_message("long task".into(), Vec::new());
 
@@ -863,7 +859,6 @@ fn apply_agent_event_compaction_spinner_failure_and_warning() {
 fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
     let mut app = test_app();
 
-    // ToolCallStart records summary. ToolResult attaches non-empty display while keeping it.
     let display = ToolDisplay::default()
         .with_preview("42 lines")
         .with_block(DisplayBlock::Text {
@@ -887,7 +882,6 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         display: serde_json::to_value(&display).ok(),
     });
 
-    // Empty ToolDisplay is normalized to None, preserving start summary.
     app.apply_agent_event(AgentEvent::ToolCallStart {
         id: "c2".into(),
         name: "check".into(),
@@ -902,7 +896,6 @@ fn apply_agent_event_preserves_tool_summary_and_normalizes_display() {
         display: serde_json::to_value(ToolDisplay::default()).ok(),
     });
 
-    // Orphan ToolResult carries non-empty display and None start summary.
     let orphan_display = ToolDisplay::default().with_summary("orphan.rs");
     app.apply_agent_event(AgentEvent::ToolResult {
         call_id: "orphan".into(),
@@ -985,8 +978,6 @@ fn apply_agent_event_ignores_invalid_tool_display_payload() {
 
 #[test]
 fn report_task_cancel_error_surfaces_in_notice_center_or_task_preview() {
-    use crate::notices::NoticeSeverity;
-
     let mut app = test_app();
     app.report_task_cancel_error("team unavailable");
     let primary = app

@@ -180,13 +180,11 @@ const MAX_HINT_ROWS: u16 = 2;
 /// Maximum visual rows allocated to the queued steering strip above the input box.
 const MAX_PENDING_STEERING_ROWS: usize = 3;
 
-/// Minimum horizontal gap (in columns) between a co-located left-aligned activity indicator and a
+/// Minimum horizontal gap in columns between a co-located left-aligned activity indicator and a
 /// right-aligned notice pill on the same row.
 const ACTIVITY_NOTICE_GAP: usize = 2;
 
-/// Resolved vertical slot entry, including optional inline overlay, completion popup, background
-/// task strip, transient contextual hint, live activity indicator, queued steering strip, and
-/// unified notice bar.
+/// Resolved vertical slot entry combining configured [`LayoutSlot`]s with transient UI rows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedSlot {
     Configured(LayoutSlot),
@@ -223,7 +221,7 @@ struct LayoutPlanInputs<'a> {
     statusline_height: u16,
 }
 
-/// Renders the configured TUI layout slots and optional inline overlay into `frame`.
+/// Renders `app` into `frame`, dispatching fullscreen modes, side panes, or the main slot layout.
 pub fn render(app: &App, frame: &mut Frame) {
     let mut hits = app.take_hit_map();
     hits.clear();

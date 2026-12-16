@@ -29,7 +29,7 @@ const TASK_CANCEL_ERROR_TTL: Duration = Duration::from_secs(5);
 /// Maximum number of transcript entries retained in a background task's live preview buffer.
 pub const MAX_TASK_PREVIEW_ENTRIES: usize = 128;
 
-/// Maximum approximate byte budget retained in a background task's live preview buffer (128 KiB).
+/// Maximum approximate byte budget retained in a background task's live preview buffer.
 pub const MAX_TASK_PREVIEW_BYTES: usize = 128 * 1024;
 
 /// Maximum finished background tasks retained in the bottom strip before evicting the oldest.
@@ -42,18 +42,18 @@ pub enum TaskKind {
     Subagent {
         /// Optional named profile used to spawn the agent.
         profile: Option<String>,
-        /// Resolved human-friendly model display name (falling back to wire model identifier).
+        /// Resolved human-friendly model display name, falling back to the wire model identifier.
         model: String,
-        /// Lifecycle policy (`OneShot` or `Persistent`).
+        /// Subagent [`SpawnLifecycle`] policy.
         lifecycle: SpawnLifecycle,
         /// Cumulative number of model turns executed.
         turns: usize,
         /// Persisted session identifier when backed by a session store.
         session_id: Option<String>,
     },
-    /// Background task driven by [`PluginTaskEvent`] (for example background `bash`).
+    /// Background task driven by [`PluginTaskEvent`].
     PluginTask {
-        /// Short task kind identifier reported by the plugin (for example `"bash"`).
+        /// Short task kind identifier reported by the plugin (such as `"bash"`).
         kind: String,
         /// Optional path to the task's log or output file on disk.
         output_path: Option<PathBuf>,
@@ -74,7 +74,7 @@ pub struct BackgroundTaskRecord {
     pub name: String,
     /// Short human-readable task description for status surfaces.
     pub description: String,
-    /// Kind-specific metadata (subagent or plugin task).
+    /// Kind-specific [`TaskKind`] metadata.
     pub kind: TaskKind,
     /// Current execution state.
     pub state: TaskState,
@@ -209,7 +209,7 @@ impl BackgroundTaskRecord {
     ///
     /// Precedence for active subagents: active tool call > latest non-empty streamed assistant
     /// text line > initial `description`.
-    /// Precedence for active plugin tasks: latest non-empty stdout/stderr line > `description`.
+    /// Precedence for active plugin tasks: latest non-empty stdout / stderr line > `description`.
     #[must_use]
     pub fn live_summary(&self) -> Option<String> {
         match (&self.kind, &self.state) {
@@ -666,8 +666,7 @@ impl TaskPreviewState {
 }
 
 impl App {
-    /// Returns all background task records (subagents, teammates, and plugin tasks) displayed in
-    /// the bottom strip.
+    /// Returns all [`BackgroundTaskRecord`] entries displayed in the bottom strip.
     #[must_use]
     pub fn background_tasks(&self) -> &[BackgroundTaskRecord] {
         self.tasks.records()
@@ -690,7 +689,7 @@ impl App {
             .find(|(_, record)| record.id == state.task_id)
     }
 
-    /// Returns the number of currently active (`Running` or `Waiting`) background tasks.
+    /// Returns the number of currently active background tasks (see [`TaskState::is_active`]).
     #[must_use]
     pub fn active_task_count(&self) -> usize {
         self.tasks.active_count()

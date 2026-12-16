@@ -49,10 +49,8 @@ fn render_fullscreen_resume_wide_split_and_narrow_layouts() {
     type_text(&mut app, "/resume");
     app.handle_key(key(KeyCode::Enter));
 
-    // Wide terminal (>= 100 cols): shows both list and preview side by side.
     let wide_split = render_snapshot(&app, 110, 16);
 
-    // Narrow terminal (< 100 cols): list-only until Ctrl+E toggles preview.
     let narrow_list = render_snapshot(&app, 80, 16);
 
     app.handle_key(ctrl('e'));

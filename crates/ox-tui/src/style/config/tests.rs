@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use indoc::{formatdoc, indoc};
 
 use super::{
-    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TuiConfig,
+    Density, GlyphFrames, InputBorderStyle, LayoutSlot, MessagePrefix, TaskStripSegment, TuiConfig,
     builtin_tui_preset_names, load_builtin_tui_preset, load_tui_preset_file,
     load_tui_preset_from_toml, resolve_tui_config,
 };
@@ -456,8 +456,6 @@ fn prefix_table_override_replaces_role_atomically() {
 
 #[test]
 fn resolve_tui_config_deduplicates_task_segments_preserving_order() {
-    use super::TaskStripSegment;
-
     let user: toml::Table = toml::from_str(indoc! {r#"
         [tasks]
         segments = ["summary", "elapsed", "summary", "model", "elapsed"]

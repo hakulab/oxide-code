@@ -225,8 +225,8 @@ fn cursor_none_emits_no_cursor_rect() {
 fn cursor_some_emits_beam_rect_at_cell_origin_with_canvas_fg() {
     let buf = Buffer::empty(Rect::new(0, 0, 10, 3));
 
-    // col = 4 -> x = 4 * 8.0 + 16 = 48.0
-    // row = 2 -> y = 34 + 12 + 2 * 18 + 1.0 = 83.0
+    // col = 4 → x = 4 * 8.0 + 16 = 48.0
+    // row = 2 → y = 34 + 12 + 2 * 18 + 1.0 = 83.0
     // height = 18 - 2.0 = 16.0
     let svg = render_with_cursor(&buf, "with-cursor", Some((4, 2)));
 

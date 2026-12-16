@@ -87,7 +87,7 @@ pub const PLUGIN_HINT_MAX_CHARS: usize = 120;
 /// Maximum priority allowed for a plugin hint so built-in high-priority hints stay ahead.
 pub const PLUGIN_HINT_MAX_PRIORITY: i32 = 20;
 
-/// Strips ANSI CSI/OSC escape sequences and control characters and collapses whitespace into a
+/// Strips ANSI CSI / OSC escape sequences and control characters and collapses whitespace into a
 /// single line.
 ///
 /// Returns `None` when no printable text remains after sanitization.

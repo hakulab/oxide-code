@@ -157,8 +157,9 @@ impl App {
 
     /// Cancels the active agent turn in UI state without exiting the TUI.
     ///
-    /// Transitions activity back to idle, marks any in-flight tool calls as cancelled so spinners
-    /// stop cleanly, appends an `"Interrupted."` system notice, and re-evaluates contextual hints.
+    /// Transitions activity back to idle, denies any pending permission prompts, marks in-flight
+    /// tool calls as cancelled so spinners stop cleanly, appends an `"Interrupted."` system
+    /// notice, and re-evaluates contextual hints.
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
         self.cancel_pending_permissions();

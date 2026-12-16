@@ -101,7 +101,7 @@ fn reenter_screen(
     }
     if keyboard_enhancement {
         // Pop before pushing so repeated resumes (such as `Ctrl+Z` followed by
-        // `SIGCONT`, or external `SIGSTOP` -> `SIGCONT`) keep the Kitty keyboard
+        // `SIGCONT`, or external `SIGSTOP` → `SIGCONT`) keep the Kitty keyboard
         // stack depth at 1. Popping an empty stack is a protocol no-op.
         execute!(
             writer,
@@ -243,7 +243,6 @@ mod tests {
     fn open_in_external_editor_with_round_trips_strips_newline_and_reports_errors() {
         let temp = tempfile::TempDir::new().expect("create tempdir");
 
-        // Script appends " updated\n" to the file passed as $1.
         let lf_script = temp.path().join("edit_lf.sh");
         fs::write(
             &lf_script,
@@ -257,7 +256,6 @@ mod tests {
             .expect("LF editor round-trip should succeed");
         assert_eq!(edited, "draft updated");
 
-        // Script writes CRLF trailing newline.
         let crlf_script = temp.path().join("edit_crlf.sh");
         fs::write(
             &crlf_script,
@@ -271,14 +269,12 @@ mod tests {
                 .expect("CRLF editor round-trip should succeed");
         assert_eq!(edited_crlf, "hello");
 
-        // Non-zero exit status returns an error.
         let fail_script = temp.path().join("edit_fail.sh");
         fs::write(&fail_script, "exit 1\n").expect("write fail script");
         let err = open_in_external_editor_with(&format!("sh {}", fail_script.display()), "draft")
             .expect_err("non-zero editor exit should error");
         assert!(err.to_string().contains("exited with status"));
 
-        // Empty editor command returns an error.
         let empty_err =
             open_in_external_editor_with("   ", "draft").expect_err("empty command should error");
         assert!(empty_err.to_string().contains("empty"));

@@ -217,8 +217,8 @@ impl App {
     /// Reserves a fresh monotonic generation for an outgoing resize refresh when an active plugin
     /// view's cached viewport differs from `viewport`.
     ///
-    /// Advancing `state.generation` at spawn time ensures overlapping resizes drop older in-flight
-    /// responses instead of letting an earlier response invalidate a newer one.
+    /// Advancing `state.generation` at spawn time causes overlapping resizes to drop older
+    /// in-flight responses.
     pub(crate) fn begin_plugin_view_resize(
         &mut self,
         viewport: (u16, u16),

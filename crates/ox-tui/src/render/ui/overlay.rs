@@ -20,7 +20,7 @@ use crate::render::markdown::{MarkdownOptions, render_markdown};
 use crate::render::wrapping::{clamp_wrapped_lines, truncate_to_width, wrap_lines};
 use crate::style::theme::RenderCtx;
 
-/// Maximum visible rows inside a select overlay.
+/// Maximum visible rows inside a searchable list overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
 
 /// Maximum visible read-only detail rows rendered below a select overlay's items.
@@ -29,7 +29,7 @@ const MAX_OVERLAY_DETAIL_LINES: usize = 6;
 /// Maximum visible wrapped message rows inside a confirm overlay.
 const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
 
-/// Minimum visible wrapped body rows inside an info overlay when the viewport is short.
+/// Minimum visible wrapped body rows inside a scrollable overlay when the viewport is short.
 const MIN_INFO_BODY_LINES: u16 = 4;
 
 const OVERLAY_HORIZONTAL_PADDING: u16 = 1;
@@ -1302,16 +1302,20 @@ fn overlay_block<'a>(title: String, border_style: Style, ascii: bool) -> Block<'
 
 #[cfg(test)]
 mod tests {
+    use ox_core::plugin::{PluginLifecycleEvent, ToolDefinition};
+    use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use ratatui::layout::Rect;
     use ratatui::style::Style;
+    use serde_json::json;
     use unicode_width::UnicodeWidthStr as _;
 
     use super::{OverlayChrome, fit_palette_row, overlay_height, render_overlay};
-    use crate::app::App;
+    use crate::app::{App, PluginLoadKind};
     use crate::input::overlay::{Overlay, PaletteEntry, PaletteTarget};
     use crate::render::hit_map::{HitMap, HitTarget};
+    use crate::render::statusline::parse_ansi_lines;
     use crate::style::theme::{RenderCtx, Theme};
     use crate::test_support::{buffer_text, line_text};
 
@@ -1553,13 +1557,6 @@ mod tests {
 
     #[tokio::test]
     async fn plugin_status_overlay_renders_loading_plugins_services_statusline_and_scrolls() {
-        use ox_core::plugin::{PluginLifecycleEvent, ToolDefinition};
-        use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
-        use serde_json::json;
-
-        use crate::app::PluginLoadKind;
-        use crate::render::statusline::parse_ansi_lines;
-
         let tools_plugin = connect_test_plugin(
             "tools",
             "1.2.0",

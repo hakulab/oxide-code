@@ -75,7 +75,7 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// Debounce delay before re-invoking an active plugin view after terminal resize events.
 const PLUGIN_VIEW_RESIZE_DEBOUNCE: Duration = Duration::from_millis(60);
 
-/// Maximum number of additional immediately-ready agent events drained per tick.
+/// Maximum number of additional immediately-ready events drained per tick.
 const MAX_DRAIN_AGENT_EVENTS: usize = 256;
 
 /// Backend extension for DEC Mode 2026 synchronized terminal output.
@@ -157,8 +157,8 @@ pub trait PluginReloader: Send + Sync {
     /// [`Agent`].
     async fn prepare(&self) -> Result<PreparedPlugins>;
 
-    /// Synchronously swaps `prepared` plugins onto `agent` (tools, hooks, prompts, attachments)
-    /// and returns the new active clients together with any per-plugin failures.
+    /// Synchronously swaps `prepared` plugins onto `agent` and returns the new active clients
+    /// together with any per-plugin failures.
     fn apply(&self, agent: &mut Agent, prepared: PreparedPlugins) -> PluginReloadOutcome;
 }
 
@@ -1266,8 +1266,7 @@ async fn next_agent_event(stream: &mut Option<AgentEventStream>) -> Option<Agent
 
 /// Applies `first` and drains any additional immediately-ready agent events from the stream.
 ///
-/// Returns `true` if any applied event requires an immediate redraw (turn completion, error, or
-/// stream EOF).
+/// Returns `true` if any applied event requires an immediate redraw.
 fn drain_agent_events<B: Backend, H: RunnerHost<B>>(
     first: Option<AgentEvent>,
     app: &mut App,

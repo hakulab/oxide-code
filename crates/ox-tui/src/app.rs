@@ -832,7 +832,7 @@ impl App {
         self.session.session_id.as_deref()
     }
 
-    /// Updates the active session identifier (for example after `/fork`).
+    /// Updates the active session identifier.
     pub fn set_session_id(&mut self, session_id: impl Into<String>) {
         self.session.session_id = Some(session_id.into());
     }
@@ -1169,7 +1169,7 @@ impl App {
         }
     }
 
-    /// Returns the active keyboard focus target (`Fullscreen > Overlay > NormalFocus`).
+    /// Returns the active keyboard [`FocusTarget`].
     #[must_use]
     pub fn focus_target(&self) -> FocusTarget {
         if self.fullscreen.is_some() {

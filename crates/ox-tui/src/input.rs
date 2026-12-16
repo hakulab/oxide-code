@@ -9,8 +9,7 @@ pub(crate) mod paste;
 pub(crate) mod text_input;
 pub(crate) mod trigger;
 
-/// Returns the character for a plain printable key press (allowing `Shift`, excluding `Ctrl`,
-/// `Alt`, and `Super`).
+/// Returns the character for a printable key press without `Ctrl`, `Alt`, or `Super` modifiers.
 pub(crate) fn plain_char(key: KeyEvent) -> Option<char> {
     match key.code {
         KeyCode::Char(ch)

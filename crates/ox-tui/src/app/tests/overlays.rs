@@ -2,10 +2,15 @@ use std::sync::Arc;
 
 use crossterm::event::KeyCode;
 use indoc::indoc;
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, PermissionHandler};
 use ox_core::client::StopReason;
+use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
 use ox_core::message::Message;
+use ox_core::permissions::{
+    PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
+};
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
+use serde_json::json;
 use tempfile::TempDir;
 
 use super::super::{AppAction, TranscriptEntry};
@@ -13,6 +18,7 @@ use super::{ctrl, key, shift, test_app, type_text};
 use crate::input::command::CommandEffect;
 use crate::input::keymap::{CommandId, KeyChord};
 use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::permissions::permission_channel;
 
 #[test]
 fn handle_key_routes_slash_commands_and_overlays() {
@@ -24,7 +30,6 @@ fn handle_key_routes_slash_commands_and_overlays() {
         messages: vec![Message::user("hello")],
     });
 
-    // /help adds Markdown message
     type_text(&mut app, "/help");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(
@@ -32,13 +37,11 @@ fn handle_key_routes_slash_commands_and_overlays() {
         Some(TranscriptEntry::Markdown(msg)) if msg.contains("`/clear`")
     ));
 
-    // /clear resets transcript and messages
     type_text(&mut app, "/clear");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(app.entries(), []);
     assert_eq!(app.messages(), []);
 
-    // Custom command opens overlay and Esc dismisses it
     app.commands_mut().register("pick", "Pick an option", |_| {
         CommandEffect::OpenOverlay(Overlay::select(
             "Options",
@@ -53,7 +56,6 @@ fn handle_key_routes_slash_commands_and_overlays() {
     assert!(app.overlay().is_none());
     assert_eq!(app.last_overlay_outcome(), Some(&OverlayOutcome::Dismissed));
 
-    // Open overlay directly and select an item
     app.open_overlay(Overlay::select("Pick", vec!["one".into(), "two".into()]));
     app.handle_key(key(KeyCode::Down));
     app.handle_key(key(KeyCode::Enter));
@@ -66,7 +68,6 @@ fn handle_key_routes_slash_commands_and_overlays() {
         })
     );
 
-    // /quit exits cleanly
     type_text(&mut app, "/quit");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
     assert!(app.should_quit());
@@ -84,7 +85,6 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
         [KeyChord::ctrl('q')]
     );
 
-    // Open via Ctrl+Shift+P, filter to /help, and execute SlashCommand target.
     assert_eq!(app.handle_key(ctrl(shift('P'))), None);
     assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
 
@@ -96,7 +96,6 @@ fn command_palette_opens_filters_and_executes_slash_and_key_actions() {
         Some(TranscriptEntry::Markdown(md)) if md.contains("| `quit` | `Ctrl+Q` | Quit |")
     ));
 
-    // Open via /palette, filter to open-editor key action, and execute KeyAction target.
     type_text(&mut app, "/palette");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(app.overlay(), Some(Overlay::Palette { .. })));
@@ -175,15 +174,6 @@ fn completion_popup_navigates_inserts_and_expands_inline_skills_on_submit() {
 
 #[tokio::test]
 async fn permission_overlay_allows_and_denies_without_caching_allowlists() {
-    use ox_core::agent::PermissionHandler;
-    use ox_core::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner, PermissionDecision};
-    use ox_core::permissions::{
-        PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
-    };
-    use serde_json::json;
-
-    use crate::permissions::permission_channel;
-
     let temp = TempDir::new().expect("create temp dir");
     let (handler, mut perm_rx) = permission_channel();
     let handler_ref: Arc<dyn PermissionHandler> = handler;

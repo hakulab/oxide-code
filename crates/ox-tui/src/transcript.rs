@@ -66,9 +66,10 @@ pub fn default_export_filename(session_id: Option<&str>, now_secs: u64) -> Strin
 
 /// Formats exportable transcript entries as a GitHub Flavored Markdown document.
 ///
-/// Includes `User`, `Assistant`, `ToolCall` (as collapsible `<details>` blocks), and `Shell`
-/// entries. Skips `Thinking`, `System`, and `Markdown` entries. Returns `None` when no exportable
-/// entries are present.
+/// Includes [`TranscriptEntry::User`], [`TranscriptEntry::Assistant`],
+/// [`TranscriptEntry::ToolCall`] (as collapsible `<details>` blocks), and
+/// [`TranscriptEntry::Shell`] entries, skipping other [`TranscriptEntry`] variants. Returns
+/// `None` when no exportable entries are present.
 #[must_use]
 pub fn format_transcript_markdown(
     entries: &[TranscriptEntry],
