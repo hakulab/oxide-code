@@ -137,9 +137,7 @@ impl ScrubbingLineWriter {
 
         let mut first_err = None;
         if let Some(file) = &self.file {
-            let mut guard = file
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut guard = crate::lock_unpoisoned(file);
             if let Err(err) = guard.write_all(bytes) {
                 first_err = Some(err);
             }

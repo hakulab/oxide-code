@@ -26,7 +26,8 @@ use ox_core::tools::{ToolContext, ToolRegistry};
 use ox_core::trust::{TrustDecision, TrustStore};
 use tokio::sync::mpsc;
 
-pub(crate) use self::callback::WorkspaceHostCallback;
+use self::callback::ReloadedRuntimeUpdate;
+pub(crate) use self::callback::{SessionContextUpdate, WorkspaceHostCallback};
 use self::plugins::{
     PluginSpawnInputs, attach_optional_plugins, build_attachment_resolver, find_plugin_config,
     spawn_plugins_and_hooks, spawn_plugins_best_effort, spawn_single_plugin,
@@ -437,7 +438,7 @@ impl WorkspaceRuntime {
                 max_stop_blocks: agent.config().max_stop_blocks,
                 trusted: Some(self.trust == TrustDecision::Allowed),
                 hooks: &hook_runner,
-                model_resolver,
+                model_resolver: Arc::clone(&model_resolver),
                 profiles,
                 permission_handler: inputs.permission_handler,
                 session_mode: Some(inputs.host_callback.session_mode_handle()),
@@ -446,13 +447,18 @@ impl WorkspaceRuntime {
                 team: inputs.team.clone(),
             },
         );
-        inputs.host_callback.update_reloaded_runtime(
-            hook_runner.clone(),
-            Arc::clone(&tools),
-            spawner,
-            inputs.team,
-            Some(self.trust == TrustDecision::Allowed),
-        );
+        inputs
+            .host_callback
+            .update_reloaded_runtime(ReloadedRuntimeUpdate {
+                hooks: hook_runner.clone(),
+                tools: Arc::clone(&tools),
+                base_spawner: spawner,
+                team: inputs.team,
+                trusted: Some(self.trust == TrustDecision::Allowed),
+                wire: live_wire,
+                model: agent.config().model.clone(),
+                model_resolver: Some(model_resolver),
+            });
 
         let (system, system_breakdown, system_refresher) =
             build_system_prompt_and_refresher(SystemPromptInputs {

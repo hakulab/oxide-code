@@ -215,13 +215,13 @@ pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) ->
     let tree = build_session_tree(&sessions);
     let id_width = sessions
         .iter()
-        .map(|session| session.id.len())
+        .map(|session| session.id.chars().count())
         .max()
         .unwrap_or(0)
         .max("ID".len());
     let model_width = sessions
         .iter()
-        .map(|session| session.model.len())
+        .map(|session| session.model.chars().count())
         .max()
         .unwrap_or(0)
         .max("MODEL".len());
@@ -452,7 +452,7 @@ async fn run_sessions_live_in(
 
     let peer_width = live
         .iter()
-        .map(|record| record.peer_id().len())
+        .map(|record| record.peer_id().chars().count())
         .max()
         .unwrap_or(0)
         .max("PEER".len());
@@ -468,7 +468,7 @@ async fn run_sessions_live_in(
         .collect();
     let repo_width = repo_names
         .iter()
-        .map(|name| name.len())
+        .map(|name| name.chars().count())
         .max()
         .unwrap_or(0)
         .max("REPO".len());
@@ -1236,6 +1236,59 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&json_out).expect("valid JSON array");
         assert_eq!(parsed.as_array().map(Vec::len), Some(1));
         assert_eq!(parsed[0]["session_id"], "live-1");
+
+        handle.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn run_sessions_live_aligns_non_ascii_repo_column_by_char_width() {
+        let dir = TempDir::new().expect("tempdir");
+        let registry = PeerRegistry::new(dir.path().join("peers"));
+        let repo_dir = dir.path().join("café");
+        std::fs::create_dir_all(&repo_dir).expect("create non-ascii repo dir");
+
+        let mailbox = Arc::new(AgentMailbox::new());
+        let (tx, _rx) = steering_channel();
+        _ = mailbox.register(ROOT_PEER_ID, tx);
+        let handle = PeerSessionHandle::start(
+            registry.clone(),
+            mailbox,
+            ROOT_PEER_ID,
+            "live-utf8",
+            repo_dir.clone(),
+            None,
+        )
+        .expect("start live peer handle");
+
+        let mut table_out = Vec::new();
+        run_sessions_live_in(&registry, false, &mut table_out)
+            .await
+            .expect("table live sessions");
+        let table = String::from_utf8(table_out).expect("utf8");
+        let lines: Vec<&str> = table.lines().collect();
+        assert_eq!(lines.len(), 2);
+        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns
+        // at the same character column.
+        let header_cwd_col = lines[0]
+            .split_once("CWD")
+            .expect("header has CWD")
+            .0
+            .chars()
+            .count();
+        let row_cwd_col = lines[1]
+            .split_once(&repo_dir.display().to_string())
+            .expect("row has cwd")
+            .0
+            .chars()
+            .count();
+        assert_eq!(
+            header_cwd_col, row_cwd_col,
+            "non-ASCII repo name must align CWD column with header:\n{table}"
+        );
+        assert!(
+            lines[0].contains("REPO  CWD"),
+            "4-char repo name should not inflate REPO column width:\n{table}"
+        );
 
         handle.shutdown().await;
     }

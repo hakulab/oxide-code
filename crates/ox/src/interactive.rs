@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
@@ -37,11 +37,12 @@ use crate::sessions::{
 };
 use crate::workspace::{
     AssembleAgentInputs, BuildAgentInputs, PluginApplyInputs, PluginChannels, PreparedSinglePlugin,
-    PreparedWorkspacePlugins, ResolveWorkspaceOptions, SubagentWiring, WorkspaceHostCallback,
-    WorkspacePlugins, WorkspaceRuntime, build_tool_registry, collect_plugin_prompt_sections,
-    discover_skills, resolve_workspace_trust, shutdown_plugins, start_peer_session_handle,
+    PreparedWorkspacePlugins, ResolveWorkspaceOptions, SessionContextUpdate, SubagentWiring,
+    WorkspaceHostCallback, WorkspacePlugins, WorkspaceRuntime, build_tool_registry,
+    collect_plugin_prompt_sections, discover_skills, resolve_workspace_trust, shutdown_plugins,
+    start_peer_session_handle,
 };
-use crate::{AcpArgs, ChatArgs};
+use crate::{AcpArgs, ChatArgs, lock_unpoisoned};
 
 pub(crate) async fn run_acp(acp: AcpArgs) -> Result<()> {
     let ws = WorkspaceRuntime::resolve(
@@ -118,12 +119,16 @@ impl AcpSessionFactory {
             reasoning_effort,
             profiles.clone(),
         );
+        let default_mode = ox_core::permissions::SessionMode::default_for_classifier(
+            self.plugins.hook_runner.has_permission_classifier(),
+        );
+        let session_mode = Arc::new(RwLock::new(default_mode));
         let mut agent_cfg = self
             .ws
             .runtime
             .agent_config(self.explicit_system.clone(), self.max_turns);
         agent_cfg.reasoning_effort = reasoning_effort;
-        agent_cfg.session_mode = self.sync_default_session_mode();
+        agent_cfg.session_mode = default_mode;
         let prompt_sections =
             collect_plugin_prompt_sections(&self.plugins.clients, &workdir, trust_decision).await;
         let permission_handler = req.permission_handler;
@@ -138,64 +143,53 @@ impl AcpSessionFactory {
                 max_stop_blocks: agent_cfg.max_stop_blocks,
                 trusted: Some(is_trusted),
                 hooks: &self.plugins.hook_runner,
-                model_resolver,
+                model_resolver: Arc::clone(&model_resolver),
                 profiles: Arc::new(profiles),
                 permission_handler: Some(Arc::clone(&permission_handler)),
-                session_mode: Some(self.plugins.host_callback.session_mode_handle()),
+                session_mode: Some(Arc::clone(&session_mode)),
                 mailbox: None,
                 session_store: self.session_store.clone(),
                 team: None,
             },
         );
-        self.plugins.host_callback.update_session_context(
-            workdir.clone(),
-            Some(is_trusted),
-            Arc::clone(&tools),
-            spawner.clone(),
-        );
+        let session_context = SessionContextUpdate {
+            workdir: workdir.clone(),
+            trusted: Some(is_trusted),
+            tools: Arc::clone(&tools),
+            base_spawner: spawner,
+            session_mode: Arc::clone(&session_mode),
+            wire: Arc::clone(&self.ws.wire),
+            model: self.ws.runtime.model.wire_model.clone(),
+            model_resolver: Some(model_resolver),
+        };
+        self.plugins
+            .host_callback
+            .update_session_context(session_context.clone());
         self.plugins
             .host_callback
             .set_permission_handler(Arc::clone(&permission_handler));
         let mut agent = self
             .ws
             .build_agent(BuildAgentInputs {
-                workdir: workdir.clone(),
+                workdir,
                 trust: trust_decision,
                 agent_cfg,
-                tools: Arc::clone(&tools),
+                tools,
                 skills,
                 plugins: &self.plugins,
                 prompt_sections,
             })
             .with_shared_session_id(self.plugins.host_callback.session_id_handle())
-            .with_session_mode_handle(self.plugins.host_callback.session_mode_handle())
+            .with_session_mode_handle(session_mode)
             .with_permission_handler(Arc::clone(&permission_handler));
         let session_id = req.session_id;
         agent.set_session_id(&session_id);
         let host_callback = Arc::clone(&self.plugins.host_callback);
         Ok(AcpSession::new(agent).with_on_prompt(move || {
-            host_callback.update_session_context(
-                workdir.clone(),
-                Some(is_trusted),
-                Arc::clone(&tools),
-                spawner.clone(),
-            );
+            host_callback.update_session_context(session_context.clone());
             host_callback.set_permission_handler(Arc::clone(&permission_handler));
             host_callback.set_session_id(Some(session_id.clone()));
         }))
-    }
-
-    fn sync_default_session_mode(&self) -> ox_core::permissions::SessionMode {
-        let mode = ox_core::permissions::SessionMode::default_for_classifier(
-            self.plugins.hook_runner.has_permission_classifier(),
-        );
-        *self
-            .plugins
-            .host_callback
-            .session_mode_handle()
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = mode;
-        mode
     }
 }
 
@@ -727,12 +721,6 @@ fn attach_chat_session(
     Ok((app, agent, Some(active.title)))
 }
 
-fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
 struct WorkspacePluginReloader {
     ws: Arc<WorkspaceRuntime>,
     host_callback: Arc<WorkspaceHostCallback>,
@@ -956,7 +944,10 @@ mod tests {
     use ox_core::config::{ProviderConfig, ProviderWire};
     use ox_core::hooks::HookRunner;
     use ox_core::message::Message;
-    use ox_core::plugin::{HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostInvokeToolResult};
+    use ox_core::plugin::{
+        HOST_METHOD_COMPLETE, HOST_METHOD_INVOKE_TOOL, HostCallback as _, HostCompleteResult,
+        HostInvokeToolResult,
+    };
     use ox_core::session::SessionStore;
     use ox_core::subagent::{INVOKE_SUBAGENT_TOOL_NAME, ModelResolver as _};
     use ox_core::test_support::{
@@ -1300,6 +1291,108 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts() {
+        let dir_a = TempDir::new().expect("dir a");
+        let dir_b = TempDir::new().expect("dir b");
+        let db_dir = TempDir::new().expect("db dir");
+        let store = Arc::new(std::sync::Mutex::new(
+            SessionStore::open(db_dir.path().join("sessions.db")).expect("open store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session("loaded-session", "Loaded", TEST_MODEL, "/tmp")
+            .expect("create persisted session");
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("reply-a"),
+            text_turn("reply-b"),
+            text_turn("reply-loaded"),
+        ]));
+        let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir_a.path().to_path_buf(),
+            Arc::clone(&wire_dyn),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir_a.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                runtime: test_resolved_runtime(),
+                wire: wire_dyn,
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&host_callback),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            session_store: Some(store),
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: Some(DEFAULT_MAX_TURNS),
+            trust_flag: true,
+        };
+
+        let read_mode = |cb: &WorkspaceHostCallback| *cb.session_mode_handle().read().unwrap();
+        let mut client = AcpTestClient::spawn(factory);
+        let session_a = client.new_session(1, dir_a.path()).await;
+        let mode_a_handle = host_callback.session_mode_handle();
+        *mode_a_handle.write().unwrap() = ox_core::permissions::SessionMode::Plan;
+
+        let session_b = client.new_session(2, dir_b.path()).await;
+        assert_eq!(
+            *mode_a_handle.read().unwrap(),
+            ox_core::permissions::SessionMode::Plan,
+            "creating session B must not wipe session A's Plan mode"
+        );
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual,
+            "session B should start in default Manual mode"
+        );
+
+        client.load_session(3, "loaded-session", dir_b.path()).await;
+        assert_eq!(
+            *mode_a_handle.read().unwrap(),
+            ox_core::permissions::SessionMode::Plan,
+            "loading another session must not wipe session A's Plan mode"
+        );
+
+        client.prompt(4, &session_a, "from A").await;
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Plan,
+            "prompting session A must restore session A's Plan mode on host_callback"
+        );
+
+        client.prompt(5, &session_b, "from B").await;
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual,
+            "prompting session B must use session B's Manual mode without leaking Plan mode"
+        );
+
+        client.prompt(6, "loaded-session", "from loaded").await;
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual,
+            "loaded session should maintain its own independent mode"
+        );
+        assert_eq!(
+            *mode_a_handle.read().unwrap(),
+            ox_core::permissions::SessionMode::Plan,
+            "session A's mode must remain Plan throughout"
+        );
+
+        client.finish().await;
+    }
+
     struct AllowAllPermissionHandler;
 
     #[async_trait::async_trait]
@@ -1378,6 +1471,27 @@ mod tests {
             while let Some(line) = ox_jsonrpc::read_line(&mut self.rx).await.expect("read") {
                 let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
                 if msg.get("id") == Some(&serde_json::json!(id)) {
+                    break;
+                }
+            }
+        }
+
+        async fn load_session(&mut self, id: u64, session_id: &str, cwd: &Path) {
+            ox_jsonrpc::write_message(
+                &mut self.tx,
+                &serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "session/load",
+                    "params": { "sessionId": session_id, "cwd": cwd },
+                }),
+            )
+            .await
+            .expect("send session/load");
+            while let Some(line) = ox_jsonrpc::read_line(&mut self.rx).await.expect("read") {
+                let msg: serde_json::Value = serde_json::from_str(&line).expect("json");
+                if msg.get("id") == Some(&serde_json::json!(id)) {
+                    assert!(msg.get("error").is_none(), "session/load failed: {msg}");
                     break;
                 }
             }
@@ -2006,7 +2120,10 @@ mod tests {
     async fn rebuild_agent_plugins_preserves_live_wire_and_catalog_model_after_model_switch() {
         let dir = TempDir::new().expect("tempdir");
         let wire_a = Arc::new(ScriptedWire::from_turns([]));
-        let wire_b = Arc::new(ScriptedWire::from_turns([text_turn("subagent-on-wire-b")]));
+        let wire_b = Arc::new(ScriptedWire::from_turns([
+            text_turn("subagent-on-wire-b"),
+            text_turn("complete-on-wire-b"),
+        ]));
 
         let model_a = test_catalog_model(TEST_MODEL, ProviderWire::OpenAi, false);
         let model_b = test_catalog_model(TEST_MODEL_ALT, ProviderWire::Anthropic, true);
@@ -2085,6 +2202,14 @@ mod tests {
         let requests_b = wire_b.recorded_requests();
         assert_eq!(requests_b.len(), 1);
         assert_eq!(requests_b[0].model, TEST_MODEL_ALT);
+
+        let complete_val = host_callback
+            .handle_request(HOST_METHOD_COMPLETE, serde_json::json!({ "prompt": "hi" }))
+            .await
+            .expect("host/complete after rebuild");
+        let complete_res: HostCompleteResult = serde_json::from_value(complete_val).unwrap();
+        assert_eq!(complete_res.content, "complete-on-wire-b");
+        assert_eq!(wire_b.recorded_requests()[1].model, TEST_MODEL_ALT);
 
         let custom_target = ox_core::subagent::ResolvedModelTarget {
             model: "custom-uncataloged".to_owned(),

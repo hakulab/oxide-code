@@ -48,16 +48,39 @@ struct WorkspaceState {
     team: Option<Arc<TeamHandle>>,
     mailbox: Option<Arc<AgentMailbox>>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    session_mode: Arc<RwLock<SessionMode>>,
+    wire: Arc<dyn Wire>,
+    model: String,
+    model_resolver: Option<Arc<dyn ModelResolver>>,
     active_tasks: BTreeMap<(String, String), ActivePluginTask>,
+}
+
+#[derive(Clone)]
+pub(crate) struct SessionContextUpdate {
+    pub(crate) workdir: PathBuf,
+    pub(crate) trusted: Option<bool>,
+    pub(crate) tools: Arc<ToolRegistry>,
+    pub(crate) base_spawner: AgentSpawner,
+    pub(crate) session_mode: Arc<RwLock<SessionMode>>,
+    pub(crate) wire: Arc<dyn Wire>,
+    pub(crate) model: String,
+    pub(crate) model_resolver: Option<Arc<dyn ModelResolver>>,
+}
+
+pub(super) struct ReloadedRuntimeUpdate {
+    pub(super) hooks: HookRunner,
+    pub(super) tools: Arc<ToolRegistry>,
+    pub(super) base_spawner: AgentSpawner,
+    pub(super) team: Option<Arc<TeamHandle>>,
+    pub(super) trusted: Option<bool>,
+    pub(super) wire: Arc<dyn Wire>,
+    pub(super) model: String,
+    pub(super) model_resolver: Option<Arc<dyn ModelResolver>>,
 }
 
 pub(crate) struct WorkspaceHostCallback {
     state: RwLock<WorkspaceState>,
     session_id: Arc<RwLock<Option<String>>>,
-    session_mode: Arc<RwLock<SessionMode>>,
-    wire: Arc<dyn Wire>,
-    model: String,
-    model_resolver: Option<Arc<dyn ModelResolver>>,
     hint_tx: Option<mpsc::UnboundedSender<(String, PluginHint)>>,
     task_event_tx: Option<mpsc::UnboundedSender<PluginTaskEvent>>,
 }
@@ -80,13 +103,13 @@ impl WorkspaceHostCallback {
                 team: None,
                 mailbox: None,
                 permission_handler: None,
+                session_mode: Arc::new(RwLock::new(SessionMode::default())),
+                wire,
+                model,
+                model_resolver,
                 active_tasks: BTreeMap::new(),
             }),
             session_id: Arc::new(RwLock::new(None)),
-            session_mode: Arc::new(RwLock::new(SessionMode::default())),
-            wire,
-            model,
-            model_resolver,
             hint_tx,
             task_event_tx: None,
         }
@@ -137,45 +160,37 @@ impl WorkspaceHostCallback {
         self.write_state().permission_handler = Some(handler);
     }
 
-    pub(crate) fn update_session_context(
-        &self,
-        workdir: PathBuf,
-        trusted: Option<bool>,
-        tools: Arc<ToolRegistry>,
-        base_spawner: AgentSpawner,
-    ) {
+    pub(crate) fn update_session_context(&self, update: SessionContextUpdate) {
         let mut state = self.write_state();
-        state.workdir = workdir;
-        state.trusted = trusted;
-        state.tools = Some(tools);
-        state.base_spawner = Some(base_spawner);
+        state.workdir = update.workdir;
+        state.trusted = update.trusted;
+        state.tools = Some(update.tools);
+        state.base_spawner = Some(update.base_spawner);
+        state.session_mode = update.session_mode;
+        state.wire = update.wire;
+        state.model = update.model;
+        state.model_resolver = update.model_resolver;
     }
 
-    pub(super) fn update_reloaded_runtime(
-        &self,
-        hooks: HookRunner,
-        tools: Arc<ToolRegistry>,
-        base_spawner: AgentSpawner,
-        team: Option<Arc<TeamHandle>>,
-        trusted: Option<bool>,
-    ) {
+    pub(super) fn update_reloaded_runtime(&self, update: ReloadedRuntimeUpdate) {
         let mut state = self.write_state();
-        state.hooks = Some(hooks);
-        state.tools = Some(tools);
-        state.base_spawner = Some(base_spawner);
-        state.team = team;
-        state.trusted = trusted;
+        state.hooks = Some(update.hooks);
+        state.tools = Some(update.tools);
+        state.base_spawner = Some(update.base_spawner);
+        state.team = update.team;
+        state.trusted = update.trusted;
+        state.wire = update.wire;
+        state.model = update.model;
+        state.model_resolver = update.model_resolver;
     }
 
     pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
-        Arc::clone(&self.session_mode)
+        Arc::clone(&self.read_state().session_mode)
     }
 
     fn current_session_mode(&self) -> SessionMode {
-        *self
-            .session_mode
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        let handle = self.session_mode_handle();
+        *handle.read().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn session_id_handle(&self) -> Arc<RwLock<Option<String>>> {
@@ -548,9 +563,17 @@ impl WorkspaceHostCallback {
             ));
         }
 
+        let (state_wire, state_model, state_resolver) = {
+            let state = self.read_state();
+            (
+                Arc::clone(&state.wire),
+                state.model.clone(),
+                state.model_resolver.clone(),
+            )
+        };
         let has_target = complete.profile.is_some() || complete.model.is_some();
         let (wire, model, max_output_tokens, reasoning_effort) = if let Some(resolver) =
-            &self.model_resolver
+            &state_resolver
             && (has_target || complete.reasoning_effort.is_some())
         {
             let target = resolver
@@ -582,8 +605,8 @@ impl WorkspaceHostCallback {
             )));
         } else {
             (
-                Arc::clone(&self.wire),
-                complete.model.unwrap_or_else(|| self.model.clone()),
+                state_wire,
+                complete.model.unwrap_or(state_model),
                 complete.max_tokens,
                 complete.reasoning_effort,
             )
@@ -861,8 +884,8 @@ fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, RwLock};
     use std::time::Duration;
 
     use async_trait::async_trait;
@@ -870,6 +893,7 @@ mod tests {
     use ox_core::agent::{SteeringMode, steering_channel};
     use ox_core::catalog::ModelCatalog;
     use ox_core::client::{ClientError, ReasoningEffort, ResponseEvent, StopReason, Wire};
+    use ox_core::config::AgentProfile;
     use ox_core::hooks::{
         HookConfig, HookErrorPolicy, HookEvent, HookInput, HookRunner, PermissionDecision,
     };
@@ -888,19 +912,21 @@ mod tests {
         TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
     };
     use ox_core::subagent::{
-        AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, ResolvedModelTarget,
-        TeamEvent, TeamHandle, TeammateState,
+        AgentSpawner, ConfigModelResolver, INVOKE_SUBAGENT_TOOL_NAME, ModelResolver,
+        ResolvedModelTarget, TeamEvent, TeamHandle, TeammateState,
     };
     use ox_core::test_support::{
-        ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, error_turn, events_turn,
-        stream_events_turn, text_turn,
+        ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, error_turn,
+        events_turn, stream_events_turn, text_turn,
     };
     use ox_core::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
     use ox_jsonrpc::INTERNAL_ERROR;
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{ScopedHostCallback, WorkspaceHostCallback};
+    use super::{
+        ReloadedRuntimeUpdate, ScopedHostCallback, SessionContextUpdate, WorkspaceHostCallback,
+    };
 
     #[tokio::test]
     async fn workspace_host_callback_handles_log_requests_for_all_levels() {
@@ -1561,6 +1587,143 @@ mod tests {
             Some(ReasoningEffort::High)
         );
         assert_eq!(resolved_requests[1].max_output_tokens, None);
+    }
+
+    #[tokio::test]
+    async fn host_complete_uses_updated_wire_model_and_resolver() {
+        let dir = TempDir::new().expect("create temp dir");
+        let wire_a = Arc::new(ScriptedWire::from_turns([text_turn("from-wire-a")]));
+        let wire_b = Arc::new(ScriptedWire::from_turns([
+            text_turn("from-wire-b-default"),
+            text_turn("from-wire-b-profile"),
+        ]));
+        let wire_c = Arc::new(ScriptedWire::from_turns([
+            text_turn("from-wire-c-default"),
+            text_turn("from-wire-c-profile"),
+        ]));
+
+        let callback = WorkspaceHostCallback::new(
+            dir.path().to_path_buf(),
+            Arc::clone(&wire_a) as Arc<dyn Wire>,
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        );
+        assert_eq!(
+            complete_prompt(&callback, json!({ "prompt": "step 1" })).await,
+            "from-wire-a"
+        );
+        assert_eq!(wire_a.recorded_requests()[0].model, TEST_MODEL);
+
+        let empty_tools = Arc::new(ToolRegistry::new());
+        callback.update_reloaded_runtime(ReloadedRuntimeUpdate {
+            hooks: HookRunner::new(Vec::new()),
+            tools: Arc::clone(&empty_tools),
+            base_spawner: AgentSpawner::new(
+                Arc::clone(&wire_b) as Arc<dyn Wire>,
+                Arc::clone(&empty_tools),
+                TEST_MODEL_ALT.to_owned(),
+            ),
+            team: None,
+            trusted: Some(true),
+            wire: Arc::clone(&wire_b) as Arc<dyn Wire>,
+            model: TEST_MODEL_ALT.to_owned(),
+            model_resolver: Some(test_profile_resolver(
+                &wire_b,
+                TEST_MODEL_ALT,
+                "fast",
+                "fast-b-model",
+            )),
+        });
+        assert_eq!(
+            complete_prompt(&callback, json!({ "prompt": "step 2" })).await,
+            "from-wire-b-default"
+        );
+        assert_eq!(
+            complete_prompt(&callback, json!({ "prompt": "step 3", "profile": "fast" })).await,
+            "from-wire-b-profile"
+        );
+        let requests_b = wire_b.recorded_requests();
+        assert_eq!(requests_b.len(), 2);
+        assert_eq!(requests_b[0].model, TEST_MODEL_ALT);
+        assert_eq!(requests_b[1].model, "fast-b-model");
+
+        callback.update_session_context(SessionContextUpdate {
+            workdir: dir.path().to_path_buf(),
+            trusted: Some(true),
+            tools: Arc::clone(&empty_tools),
+            base_spawner: AgentSpawner::new(
+                Arc::clone(&wire_c) as Arc<dyn Wire>,
+                empty_tools,
+                "switched-c-model".to_owned(),
+            ),
+            session_mode: Arc::new(RwLock::new(SessionMode::Plan)),
+            wire: Arc::clone(&wire_c) as Arc<dyn Wire>,
+            model: "switched-c-model".to_owned(),
+            model_resolver: Some(test_profile_resolver(
+                &wire_c,
+                "switched-c-model",
+                "session-prof",
+                "session-c-model",
+            )),
+        });
+        assert_eq!(
+            complete_prompt(&callback, json!({ "prompt": "step 4" })).await,
+            "from-wire-c-default"
+        );
+        assert_eq!(
+            complete_prompt(
+                &callback,
+                json!({ "prompt": "step 5", "profile": "session-prof" }),
+            )
+            .await,
+            "from-wire-c-profile"
+        );
+        let requests_c = wire_c.recorded_requests();
+        assert_eq!(requests_c.len(), 2);
+        assert_eq!(requests_c[0].model, "switched-c-model");
+        assert_eq!(requests_c[1].model, "session-c-model");
+        assert_eq!(wire_a.recorded_requests().len(), 1);
+    }
+
+    fn test_profile_resolver(
+        wire: &Arc<ScriptedWire>,
+        default_model: &str,
+        profile_name: &str,
+        profile_model: &str,
+    ) -> Arc<dyn ModelResolver> {
+        let profile = AgentProfile {
+            model: Some(profile_model.to_owned()),
+            ..Default::default()
+        };
+        Arc::new(ConfigModelResolver::new(
+            Arc::clone(wire) as Arc<dyn Wire>,
+            None,
+            ResolvedModelTarget {
+                wire: Arc::clone(wire) as Arc<dyn Wire>,
+                model: default_model.to_owned(),
+                provider: None,
+                pricing: None,
+                display_name: None,
+                context_window: None,
+                max_output_tokens: None,
+                reasoning_effort: None,
+            },
+            BTreeMap::new(),
+            BTreeMap::new(),
+            BTreeMap::from([(profile_name.to_owned(), profile)]),
+            ModelCatalog::default(),
+        ))
+    }
+
+    async fn complete_prompt(callback: &WorkspaceHostCallback, params: Value) -> String {
+        let val = callback
+            .handle_request(HOST_METHOD_COMPLETE, params)
+            .await
+            .expect("host/complete should succeed");
+        serde_json::from_value::<HostCompleteResult>(val)
+            .expect("deserialize HostCompleteResult")
+            .content
     }
 
     #[tokio::test]
