@@ -85,6 +85,16 @@ pub struct ResolvedCredential {
 }
 
 impl ResolvedCredential {
+    /// Creates a token-only credential with no extra headers or expiration.
+    #[must_use]
+    pub fn from_token(token: impl Into<String>) -> Self {
+        Self {
+            token: Some(token.into()),
+            headers: BTreeMap::new(),
+            expires_at: None,
+        }
+    }
+
     /// Returns `true` if this credential is still fresh at `now`, accounting for an
     /// `early_refresh` margin before [`Self::expires_at`].
     ///
@@ -115,21 +125,6 @@ impl fmt::Debug for ResolvedCredential {
 }
 
 impl ProviderConfig {
-    /// Resolves the provider's API key or token from `api_key`, `api_key_file`, or `auth_command`,
-    /// trimming surrounding whitespace.
-    pub async fn resolve_api_key(&self) -> Result<Option<String>, ConfigError> {
-        Ok(self.resolve_credential().await?.and_then(|cred| cred.token))
-    }
-
-    /// Resolves the provider's credential (optional token, extra headers, and expiration) from
-    /// `api_key`, `api_key_file`, or `auth_command`.
-    pub async fn resolve_credential(&self) -> Result<Option<ResolvedCredential>, ConfigError> {
-        Ok(self
-            .resolve_credential_with_source()
-            .await?
-            .map(|(credential, _)| credential))
-    }
-
     /// Resolves the provider's credential along with whether it was produced by `auth_command`.
     pub(crate) async fn resolve_credential_with_source(
         &self,
@@ -137,14 +132,7 @@ impl ProviderConfig {
         if let Some(key) = &self.api_key {
             let trimmed = key.trim();
             if !trimmed.is_empty() {
-                return Ok(Some((
-                    ResolvedCredential {
-                        token: Some(trimmed.to_owned()),
-                        headers: BTreeMap::new(),
-                        expires_at: None,
-                    },
-                    false,
-                )));
+                return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
             }
         }
 
@@ -158,14 +146,7 @@ impl ProviderConfig {
                     })?;
             let trimmed = raw.trim();
             if !trimmed.is_empty() {
-                return Ok(Some((
-                    ResolvedCredential {
-                        token: Some(trimmed.to_owned()),
-                        headers: BTreeMap::new(),
-                        expires_at: None,
-                    },
-                    false,
-                )));
+                return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
             }
         }
 
@@ -434,7 +415,7 @@ mod tests {
             ..test_provider_config(ProviderWire::Google)
         };
         assert_eq!(
-            all_set.resolve_api_key().await.unwrap().as_deref(),
+            resolve_token(&all_set).await.unwrap().as_deref(),
             Some("inline-key")
         );
 
@@ -444,7 +425,7 @@ mod tests {
             ..all_set
         };
         assert_eq!(
-            blank_inline.resolve_api_key().await.unwrap().as_deref(),
+            resolve_token(&blank_inline).await.unwrap().as_deref(),
             Some("file-key")
         );
 
@@ -454,7 +435,7 @@ mod tests {
             ..blank_inline
         };
         assert_eq!(
-            blank_file_cfg.resolve_api_key().await.unwrap().as_deref(),
+            resolve_token(&blank_file_cfg).await.unwrap().as_deref(),
             Some("cmd-token")
         );
 
@@ -463,7 +444,14 @@ mod tests {
             auth_command: Some(blank_cmd),
             ..blank_file_cfg
         };
-        assert_eq!(all_blank.resolve_api_key().await.unwrap(), None);
+        assert_eq!(resolve_token(&all_blank).await.unwrap(), None);
+    }
+
+    async fn resolve_token(cfg: &ProviderConfig) -> Result<Option<String>, ConfigError> {
+        Ok(cfg
+            .resolve_credential_with_source()
+            .await?
+            .and_then(|(cred, _)| cred.token))
     }
 
     #[tokio::test]
@@ -472,7 +460,7 @@ mod tests {
             api_key_file: Some(PathBuf::from("/nonexistent/path/to/api.key")),
             ..test_provider_config(ProviderWire::Google)
         };
-        let err = cfg.resolve_api_key().await.unwrap_err();
+        let err = cfg.resolve_credential_with_source().await.unwrap_err();
         assert!(matches!(err, ConfigError::KeyFile { .. }));
     }
 
@@ -525,7 +513,7 @@ mod tests {
                 timeout_ms,
                 ..base.clone()
             };
-            let err = cfg.resolve_api_key().await.expect_err(label);
+            let err = cfg.resolve_credential_with_source().await.expect_err(label);
             assert!(predicate(&err), "case `{label}` got unexpected {err:?}");
         }
     }
@@ -546,7 +534,7 @@ mod tests {
             ..test_provider_config(ProviderWire::Google)
         };
         assert!(matches!(
-            cfg.resolve_api_key().await.unwrap_err(),
+            cfg.resolve_credential_with_source().await.unwrap_err(),
             ConfigError::AuthCommandTimeout {
                 timeout_ms: 2_000,
                 ..

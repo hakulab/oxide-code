@@ -6,7 +6,7 @@ pub mod team;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
@@ -14,8 +14,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use thiserror::Error;
 
-pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
-pub use self::team::{TeamEvent, TeamHandle, TeamSpawnOptions, TeammateSnapshot, TeammateState};
 use crate::agent::{
     Agent, AgentConfig, AgentEvent, AgentEventStream, AgentStopReason, DEFAULT_MAX_STOP_BLOCKS,
     DEFAULT_MAX_TURNS, PermissionHandler, ROOT_AGENT_ID, RunOptions,
@@ -24,13 +22,16 @@ use crate::attachments::AttachmentResolver;
 use crate::client::{ReasoningEffort, Usage, Wire};
 use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookInput, HookRunner};
-use crate::mailbox::ROOT_PEER_ID;
+use crate::mailbox::{ROOT_PEER_ID, SEND_MESSAGE_TOOL_NAME};
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
 use crate::permissions::SessionMode;
 use crate::plugin::PluginManager;
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+
+pub use self::resolver::{ConfigModelResolver, ModelResolver, ResolvedModelTarget};
+pub use self::team::{TeamEvent, TeamHandle, TeamSpawnOptions, TeammateSnapshot, TeammateState};
 
 const MAX_SPAWN_TITLE_CHARS: usize = 80;
 
@@ -655,11 +656,15 @@ impl AgentSpawner {
             .session_mode
             .as_ref()
             .map_or_else(SessionMode::default, |handle| {
-                *handle.read().unwrap_or_else(PoisonError::into_inner)
+                *crate::read_unpoisoned(handle)
             });
         let child_read_only = spec.read_only || effective_mode == SessionMode::Plan;
-        let child_tools =
-            self.build_child_registry(spec.allowed_tools.as_deref(), child_read_only, max_depth);
+        let child_tools = self.build_child_registry(
+            spec.allowed_tools.as_deref(),
+            child_read_only,
+            spec.lifecycle == SpawnLifecycle::Persistent,
+            max_depth,
+        );
         let mut tool_ctx = ToolContext::new(spec.cwd).with_agent_id(agent_id);
         let effective_trust = spec.trusted.or(self.trusted);
         if let Some(trusted) = effective_trust {
@@ -727,17 +732,6 @@ impl AgentSpawner {
             .load_hydrated_active_messages(&record.id)
             .map_err(|err| SpawnError::SessionError(err.to_string()))?;
         Ok(ForkedSession { record, messages })
-    }
-
-    /// Persists messages produced after `prefix_len` into `session_id` when a [`SessionStore`] is
-    /// attached to this spawner.
-    pub fn persist_spawn_messages(
-        &self,
-        session_id: Option<&str>,
-        messages: &[Message],
-        prefix_len: usize,
-    ) -> Result<(), SpawnError> {
-        self.persist_spawn_messages_with_compaction(session_id, messages, prefix_len, false)
     }
 
     /// Persists new messages from a completed spawn run into `session_id`.
@@ -900,9 +894,19 @@ impl AgentSpawner {
         &self,
         allowed_tools: Option<&[String]>,
         read_only: bool,
+        keep_send_message: bool,
         max_depth: usize,
     ) -> Arc<ToolRegistry> {
         let mut child = filter_tool_registry(&self.tools, allowed_tools, read_only);
+
+        if keep_send_message
+            && child.get(SEND_MESSAGE_TOOL_NAME).is_none()
+            && allowed_tools
+                .is_none_or(|list| list.iter().any(|name| name == SEND_MESSAGE_TOOL_NAME))
+            && let Some(tool) = self.tools.get(SEND_MESSAGE_TOOL_NAME)
+        {
+            child.register(tool);
+        }
 
         if child.get(INVOKE_SUBAGENT_TOOL_NAME).is_some() {
             let mut child_spawner = self

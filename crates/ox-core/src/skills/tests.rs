@@ -197,8 +197,9 @@ fn format_skill_prompt_handles_empty_and_non_empty_args() {
             indoc! {r#"
                 <skill name="review">
                 Check edge cases.
-                </skill>"#
-            },
+                </skill>
+            "#}
+            .trim_end_matches('\n'),
         ),
         (
             "non-empty args",
@@ -208,8 +209,9 @@ fn format_skill_prompt_handles_empty_and_non_empty_args() {
                 Check edge cases.
                 </skill>
 
-                focus on auth"#
-            },
+                focus on auth
+            "#}
+            .trim_end_matches('\n'),
         ),
     ];
 
@@ -573,15 +575,18 @@ fn always_active_prompt_returns_none_without_always_skills_and_renders_determini
     let registry = SkillRegistry::discover(&[temp.path().to_path_buf()]);
     assert_eq!(
         registry.always_active_prompt().as_deref(),
-        Some(indoc! {r#"
-            <skill name="always-a">
-            Always A body.
-            </skill>
+        Some(
+            indoc! {r#"
+                <skill name="always-a">
+                Always A body.
+                </skill>
 
-            <skill name="always-z">
-            Always Z body.
-            </skill>"#
-        })
+                <skill name="always-z">
+                Always Z body.
+                </skill>
+            "#}
+            .trim_end_matches('\n'),
+        )
     );
 }
 

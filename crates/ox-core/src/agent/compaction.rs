@@ -101,7 +101,7 @@ impl Agent {
         }
 
         *messages = next_messages;
-        refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
+        _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
 
         Ok(outcome)
     }
@@ -110,7 +110,7 @@ impl Agent {
     /// and clears any cached [`AgentConfig::system_breakdown`] so metadata callers re-estimate
     /// from the refreshed prompt.
     pub fn refresh_system_prompt(&mut self) {
-        refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
+        _ = refresh_system_prompt(self.runtime.system_refresher.as_ref(), &mut self.config);
     }
 }
 
@@ -226,15 +226,23 @@ impl LoopState {
             &self.ctx.runtime.tools,
             MAX_PRESERVED_DEFERRED_TOOL_SCHEMA_CHARS,
         );
-        refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config);
-        inject_pinned_skills(
-            &self.ctx.runtime.skills,
-            &self.config.pinned_skills,
-            &mut self.config.system,
-            &mut self.loaded_skills,
-        );
-        if let Some(session_ctx) = self.session_start_context.as_deref() {
-            append_system_context(&mut self.config.system, session_ctx);
+        if refresh_system_prompt(self.ctx.runtime.system_refresher.as_ref(), &mut self.config) {
+            inject_pinned_skills(
+                &self.ctx.runtime.skills,
+                &self.config.pinned_skills,
+                &mut self.config.system,
+                &mut self.loaded_skills,
+            );
+            if let Some(session_ctx) = self.session_start_context.as_deref() {
+                append_system_context(&mut self.config.system, session_ctx);
+            }
+        } else {
+            for raw_name in &self.config.pinned_skills {
+                let name = raw_name.trim();
+                if !name.is_empty() && self.ctx.runtime.skills.get(name).is_some() {
+                    self.loaded_skills.insert(name.to_owned());
+                }
+            }
         }
         self.last_context_fill = 0;
         self.auto_compaction_guard.record_compacted();
@@ -301,10 +309,16 @@ async fn run_compaction(
     compact_messages(&req, messages).await
 }
 
-fn refresh_system_prompt(refresher: Option<&SystemPromptRefresher>, config: &mut AgentConfig) {
+fn refresh_system_prompt(
+    refresher: Option<&SystemPromptRefresher>,
+    config: &mut AgentConfig,
+) -> bool {
     if let Some(refresher) = refresher {
         config.system = refresher();
         config.system_breakdown = None;
+        true
+    } else {
+        false
     }
 }
 

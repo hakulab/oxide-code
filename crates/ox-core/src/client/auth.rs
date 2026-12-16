@@ -1,6 +1,5 @@
 //! Provider credential caching, header merging, and single-flight refresh.
 
-use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
@@ -127,7 +126,10 @@ impl CredentialCache {
         failed_generation: Option<u64>,
     ) -> Result<ResolvedRequestAuth, ClientError> {
         let mut guard = self.state.lock().await;
-        let now = self.current_time();
+        #[cfg(test)]
+        let now = (self.now)();
+        #[cfg(not(test))]
+        let now = SystemTime::now();
         if failed_generation != Some(guard.generation)
             && let Some(cached) = &guard.entry
             && cached.is_fresh_at(now, EARLY_REFRESH_WINDOW)
@@ -175,20 +177,6 @@ impl CredentialCache {
                 generation: guard.generation,
             })
         }
-    }
-
-    #[cfg(test)]
-    fn current_time(&self) -> SystemTime {
-        (self.now)()
-    }
-
-    #[cfg(not(test))]
-    #[expect(
-        clippy::unused_self,
-        reason = "method signature matches the test clock implementation"
-    )]
-    fn current_time(&self) -> SystemTime {
-        SystemTime::now()
     }
 }
 
@@ -258,14 +246,7 @@ pub(crate) async fn resolve_with_env_fallback(
     if let Ok(env_key) = std::env::var(env_var) {
         let trimmed = env_key.trim();
         if !trimmed.is_empty() {
-            return Ok(Some((
-                ResolvedCredential {
-                    token: Some(trimmed.to_owned()),
-                    headers: BTreeMap::new(),
-                    expires_at: None,
-                },
-                false,
-            )));
+            return Ok(Some((ResolvedCredential::from_token(trimmed), false)));
         }
     }
 
@@ -282,6 +263,7 @@ pub(super) fn read_counter(path: &std::path::Path) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::path::Path;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::UNIX_EPOCH;

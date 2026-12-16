@@ -14,7 +14,7 @@ use ox_sys::xdg;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::frontmatter::{self, Frontmatter, FrontmatterError};
+use crate::frontmatter::{self, FrontmatterError};
 use crate::hooks::glob_matches;
 use crate::message::ToolSpec;
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput};
@@ -31,8 +31,10 @@ pub fn format_skill_block(name: &str, body: &str) -> String {
     formatdoc! {r#"
         <skill name="{name}">
         {body}
-        </skill>"#
-    }
+        </skill>
+    "#}
+    .trim_end_matches('\n')
+    .to_owned()
 }
 
 /// Formats a user-invoked skill prompt with trimmed [`format_skill_block`] and optional `args`.
@@ -531,7 +533,7 @@ fn collect_skill_files_in_root(root: &Path, diagnostics: &mut Vec<SkillError>) -
         let skill_file = entry_path.join(SKILL_FILENAME);
         match std::fs::symlink_metadata(&skill_file) {
             Ok(meta) => {
-                if meta.file_type().is_symlink() || skill_file.is_file() {
+                if meta.file_type().is_symlink() || meta.is_file() {
                     skill_files.push(skill_file);
                 }
             }
@@ -612,8 +614,8 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         }
     };
 
-    let on_files = parse_list_field(&parsed, "on-files");
-    let on_tools = parse_list_field(&parsed, "on-tools");
+    let on_files = parsed.get_string_list("on-files").unwrap_or_default();
+    let on_tools = parsed.get_string_list("on-tools").unwrap_or_default();
 
     let body = parsed.body.replace("\r\n", "\n");
     let skill = Skill {
@@ -626,10 +628,6 @@ fn parse_skill_content(path: &Path, content: &str) -> Result<(Skill, String), Sk
         on_tools,
     };
     Ok((skill, body))
-}
-
-fn parse_list_field(parsed: &Frontmatter<'_>, key: &str) -> Vec<String> {
-    parsed.get_string_list(key).unwrap_or_default()
 }
 
 #[cfg(test)]

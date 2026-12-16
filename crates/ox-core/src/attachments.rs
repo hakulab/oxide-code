@@ -524,8 +524,13 @@ fn decode_text_or_passthrough(
     if !is_text_media_type(media_type) {
         return Ok(vec![block.clone()]);
     }
-    let AttachmentSource::Base64 { data } = source else {
-        return Ok(vec![block.clone()]);
+    let data = match source {
+        AttachmentSource::Base64 { data } => data,
+        AttachmentSource::BlobRef { sha256, .. } => {
+            return Err(AttachmentError::BlobRefUnresolved {
+                sha256: sha256.clone(),
+            });
+        }
     };
     let bytes =
         BASE64_STANDARD

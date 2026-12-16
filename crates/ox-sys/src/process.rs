@@ -95,13 +95,13 @@ impl ProcessGroupGuard {
 
     /// Creates a guard from an already-resolved [`Pid`].
     #[must_use]
-    pub const fn from_pid(pgid: Option<Pid>) -> Self {
+    const fn from_pid(pgid: Option<Pid>) -> Self {
         Self { pgid }
     }
 
     /// Returns the armed process group ID, if any.
     #[must_use]
-    pub const fn pgid(&self) -> Option<Pid> {
+    const fn pgid(&self) -> Option<Pid> {
         self.pgid
     }
 
@@ -151,8 +151,9 @@ impl ProcessGroupChild {
     }
 
     /// Returns the armed process group ID, or `None` once the child has been reaped or terminated.
+    #[cfg(test)]
     #[must_use]
-    pub const fn pgid(&self) -> Option<Pid> {
+    const fn pgid(&self) -> Option<Pid> {
         self.guard.pgid()
     }
 

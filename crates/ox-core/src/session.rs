@@ -15,13 +15,14 @@ use indoc::indoc;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, TransactionBehavior, params};
 use thiserror::Error;
 
+use self::schema::{migrate, store_message_blobs};
+use crate::message::{AttachmentSource, ContentBlock, Message, Role};
+use crate::sqlite::{self, now_millis};
+
 pub use self::branch::{ForkPoint, RewindTarget};
 pub use self::schema::CURRENT_SCHEMA_VERSION;
-use self::schema::{migrate, store_message_blobs};
 pub use self::tree::{SessionTreeNode, build_session_tree};
-use crate::message::{AttachmentSource, ContentBlock, Message, Role};
 pub use crate::sqlite::SqliteInspection;
-use crate::sqlite::{self, now_millis};
 
 static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
 

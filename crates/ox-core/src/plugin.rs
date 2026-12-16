@@ -14,39 +14,41 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-pub use ox_jsonrpc::{
-    INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
-};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex as TokioMutex, mpsc};
 use tokio_util::sync::CancellationToken;
 
-pub use self::protocol::{
-    AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
-    CommandInvokeParams, CommandListResult, CompactionRpcParams, CompactionRpcResult,
-    DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE,
-    HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG,
-    HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams, HostAskPermissionResult, HostCapabilities,
-    HostCompleteParams, HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult,
-    HostListPeersParams, HostListPeersResult, HostLogLevel, HostLogParams, HostRequest,
-    HostSendMessageParams, HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART,
-    METHOD_TASK_CANCEL, METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED,
-    NegotiatedProtocol, PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand,
-    PluginCommandArg, PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode,
-    PluginConfig, PluginError, PluginHint, PluginHookResult, PluginHookSubscription,
-    PluginManifest, PromptSectionsParams, PromptSectionsResult, ProtocolVersionMismatch,
-    REQUEST_CANCELLED, ReasoningEffort, SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams,
-    ServiceRestartResult, SessionContextSnapshot, TaskCancelParams, TaskCancelResult,
-    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
-    ToolCallParams, ToolCallResult, ToolDefinition, negotiate_protocol,
-};
 use self::transport::{PluginTransport, RpcCall};
 use crate::hooks::HookInput;
 use crate::message::{ContentBlock, ToolSpec};
 use crate::prompt::PromptSection;
 use crate::retry::{DEFAULT_RETRY_ATTEMPTS, exponential_backoff_schedule};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+
+pub use self::protocol::{CompactionRpcParams, PluginError};
+pub use ox_jsonrpc::{
+    INVALID_PARAMS as RPC_INVALID_PARAMS, METHOD_NOT_FOUND as RPC_METHOD_NOT_FOUND, RpcError,
+};
+pub use ox_protocol::plugin::{
+    AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
+    CommandInvokeParams, CommandListResult, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
+    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
+    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
+    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
+    HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
+    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
+    HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART, METHOD_TASK_CANCEL,
+    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
+    PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg,
+    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
+    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
+    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
+    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
+    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams,
+    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
+    ToolDefinition, negotiate_protocol,
+};
 
 /// Host-side handler for bidirectional JSON-RPC requests initiated by a plugin.
 #[async_trait]

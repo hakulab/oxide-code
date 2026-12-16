@@ -1189,7 +1189,7 @@ fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
 
     let detached = AgentSpawner::new(wire.clone(), tools.clone(), TEST_MODEL);
     detached
-        .persist_spawn_messages(Some("s-1"), &messages, 1)
+        .persist_spawn_messages_with_compaction(Some("s-1"), &messages, 1, false)
         .expect("detached spawner is a no-op");
 
     let store = SessionSeed::new("s-1")
@@ -1199,10 +1199,10 @@ fn persist_spawn_messages_appends_suffix_and_ignores_detached_spawner() {
         AgentSpawner::new(wire, tools, TEST_MODEL).with_session_store(Arc::clone(&store));
 
     attached
-        .persist_spawn_messages(None, &messages, 1)
+        .persist_spawn_messages_with_compaction(None, &messages, 1, false)
         .expect("None session id is a no-op");
     attached
-        .persist_spawn_messages(Some("s-1"), &messages, 1)
+        .persist_spawn_messages_with_compaction(Some("s-1"), &messages, 1, false)
         .expect("persist suffix");
 
     let stored = store

@@ -1,8 +1,9 @@
 //! Wire-neutral conversation messages, content blocks, and tool specifications.
 
-pub use ox_protocol::plugin::ToolDefinition as ToolSpec;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use ox_protocol::plugin::ToolDefinition as ToolSpec;
 
 /// Participant role in a conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

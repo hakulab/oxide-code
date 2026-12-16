@@ -28,10 +28,16 @@ pub const SHUTDOWN_OVER_SOCKET_MESSAGE: &str = "shutdown is not permitted over U
 #[derive(Debug)]
 struct LockGuard(File);
 
-impl Drop for LockGuard {
-    fn drop(&mut self) {
+impl LockGuard {
+    fn unlock(&self) {
         // Unlock before close: concurrent `posix_spawn` briefly refs the open file description.
         _ = self.0.unlock();
+    }
+}
+
+impl Drop for LockGuard {
+    fn drop(&mut self) {
+        self.unlock();
     }
 }
 
@@ -39,7 +45,7 @@ impl Drop for LockGuard {
 #[derive(Debug)]
 pub struct SocketGuard {
     socket_path: PathBuf,
-    _lock_file: LockGuard,
+    lock_file: LockGuard,
 }
 
 impl SocketGuard {
@@ -52,6 +58,7 @@ impl SocketGuard {
 impl Drop for SocketGuard {
     fn drop(&mut self) {
         _ = std::fs::remove_file(&self.socket_path);
+        self.lock_file.unlock();
     }
 }
 
@@ -76,7 +83,6 @@ pub fn lock_path_for(socket_path: &Path) -> PathBuf {
 pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, SocketGuard)> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
-        && !parent.exists()
     {
         DirBuilder::new()
             .recursive(true)
@@ -129,7 +135,7 @@ pub fn bind_private_unix_listener(path: &Path) -> io::Result<(UnixListener, Sock
     let listener = UnixListener::bind(path)?;
     let guard = SocketGuard {
         socket_path: path.to_path_buf(),
-        _lock_file: lock_file,
+        lock_file,
     };
     std::fs::set_permissions(guard.path(), Permissions::from_mode(0o600))?;
     Ok((listener, guard))
@@ -162,7 +168,9 @@ fn verify_peer_uid_expected(stream: &UnixStream, expected_uid: u32) -> io::Resul
 ///
 /// Verifies every accepted peer with [`verify_peer_uid`] before spawning `on_connection` onto an
 /// internal [`JoinSet`]. Transient accept errors are retried after a brief backoff instead of
-/// terminating the loop.
+/// terminating the loop. When the accept loop exits (on `shutdown`, `idle_timeout`, or a
+/// non-transient accept error), [`JoinSet::shutdown`] aborts all active connection tasks and awaits
+/// their termination before returning.
 pub async fn serve_unix_socket<F, Fut>(
     listener: UnixListener,
     idle_timeout: Option<Duration>,
@@ -267,15 +275,25 @@ impl Drop for ClientGuard {
 
 #[cfg(test)]
 mod tests {
-    use std::io::ErrorKind;
-    use std::os::unix::fs::symlink;
+    use std::fs::{OpenOptions, Permissions};
+    use std::io::{self, ErrorKind};
+    use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _, symlink};
+    use std::path::{Path, PathBuf};
     use std::sync::{Arc, Barrier};
+    use std::time::Duration;
 
+    use rustix::io::Errno;
     use serde_json::json;
     use tempfile::tempdir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    use tokio::net::{UnixListener, UnixStream};
+    use tokio_util::sync::CancellationToken;
 
-    use super::*;
+    use super::{
+        SHUTDOWN_OVER_SOCKET_MESSAGE, bind_private_unix_listener, is_transient_accept_error,
+        lock_path_for, reject_socket_shutdown, serve_unix_socket, verify_peer_uid,
+        verify_peer_uid_expected,
+    };
     use crate::INVALID_REQUEST;
 
     #[test]
@@ -331,11 +349,7 @@ mod tests {
 
         let (listener, guard) =
             bind_private_unix_listener(&sock_path).expect("bind initial listener");
-        #[expect(
-            clippy::used_underscore_binding,
-            reason = "test clones the companion lock fd held only for Drop"
-        )]
-        let cloned_lock_fd = guard._lock_file.0.try_clone().expect("clone lock fd");
+        let cloned_lock_fd = guard.lock_file.0.try_clone().expect("clone lock fd");
 
         drop(listener);
         drop(guard);

@@ -8,16 +8,18 @@ use std::time::{Duration, Instant};
 
 use globset::Glob;
 use ox_protocol::plugin::PluginHookSubscription;
-pub use ox_protocol::plugin::{
-    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionDecision,
-    PromptWaitKind,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
 use self::exec::{ExecutedHook, execute_hook, executed_hook_from_plugin};
+use crate::budget::truncate_chars_with_marker;
 use crate::plugin::PluginClient;
+
+pub use ox_protocol::plugin::{
+    HookErrorPolicy, HookEvent, HookInput, HookSpecificOutput, HookUsage, PermissionDecision,
+    PromptWaitKind,
+};
 
 /// Maximum number of characters logged for a command hook's `source`.
 const MAX_LOG_SOURCE_CHARS: usize = 256;
@@ -646,14 +648,7 @@ fn join_matchers(matchers: &[String]) -> Option<String> {
 }
 
 fn format_command_source(command: &[String]) -> String {
-    let joined = command.join(" ");
-    let mut chars = joined.chars();
-    let truncated: String = chars.by_ref().take(MAX_LOG_SOURCE_CHARS).collect();
-    if chars.next().is_some() {
-        truncated
-    } else {
-        joined
-    }
+    truncate_chars_with_marker(&command.join(" "), MAX_LOG_SOURCE_CHARS, "")
 }
 
 #[cfg(test)]

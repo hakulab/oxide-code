@@ -300,8 +300,9 @@ async fn incremental_compact_with_prefix_len_one_preserves_kept_messages_on_relo
             indoc! {"
                 <compaction-summary>
                 First summary
-                </compaction-summary>"
-            },
+                </compaction-summary>
+            "}
+            .trim_end_matches('\n'),
             "manual",
         )
         .into_shared_store();
@@ -828,6 +829,82 @@ async fn session_start_context_persists_across_auto_compaction_without_duplicati
     }
 }
 
+#[tokio::test]
+async fn auto_compact_without_system_refresher_does_not_duplicate_pinned_skills_or_session_context()
+{
+    let dir = tempdir().expect("create tempdir");
+    let skill_dir = dir.path().join("skills").join("pinned-skill");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        indoc! {"
+            ---
+            name: pinned-skill
+            description: Pinned skill for compaction regression test
+            ---
+            PINNED_SKILL_BODY_MARKER
+        "},
+    )
+    .expect("write skill");
+    let skills = Arc::new(SkillRegistry::discover(&[dir.path().join("skills")]));
+
+    let wire = Arc::new(ScriptedWire::from_turns([
+        high_usage_write_turn("startup.txt"),
+        text_turn("Finished."),
+    ]));
+    let hooks = HookRunner::new(vec![sh_hook(
+        HookEvent::SessionStart,
+        None,
+        r#"printf '{"systemMessage":"STARTUP_PACKET_MARKER"}'"#,
+    )]);
+
+    let mut cfg = auto_compact_config(true, 80);
+    cfg.system = Some("STATIC_BASE_SYSTEM".into());
+    cfg.pinned_skills = vec!["pinned-skill".into()];
+
+    let agent = AgentTestBuilder::new(dir.path())
+        .wire(Arc::clone(&wire) as Arc<dyn Wire>)
+        .tools(stub_file_tools_registry())
+        .config(cfg)
+        .build()
+        .with_skills(skills)
+        .with_hooks(hooks)
+        .with_plugins(compactor_plugin("## Goal\nCompacted summary").await);
+
+    let events: Vec<AgentEvent> = agent
+        .run(
+            vec![
+                Message::user("earlier"),
+                Message::assistant("reply"),
+                Message::user("write startup.txt"),
+            ],
+            RunOptions::default(),
+        )
+        .collect()
+        .await;
+
+    assert!(
+        events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::Compacted { .. }))
+    );
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 2);
+    let turn2_sys = requests[1].system.as_deref().expect("turn 2 system");
+    assert!(turn2_sys.contains("STATIC_BASE_SYSTEM"));
+    assert_eq!(
+        turn2_sys.matches("PINNED_SKILL_BODY_MARKER").count(),
+        1,
+        "pinned skill must not be duplicated when system_refresher is None"
+    );
+    assert_eq!(
+        turn2_sys.matches("STARTUP_PACKET_MARKER").count(),
+        1,
+        "session_start_context must not be duplicated when system_refresher is None"
+    );
+}
+
 fn auto_compact_config(enabled: bool, auto_compact_pct: u8) -> AgentConfig {
     let mut cfg = AgentConfig::new(TEST_MODEL);
     cfg.context_window = Some(10_000);
@@ -854,8 +931,9 @@ fn compacted_session_fixture() -> SessionStore {
             indoc! {"
                 <compaction-summary>
                 Compacted u0..a1
-                </compaction-summary>"
-            },
+                </compaction-summary>
+            "}
+            .trim_end_matches('\n'),
             "manual",
         )
         .into_store();

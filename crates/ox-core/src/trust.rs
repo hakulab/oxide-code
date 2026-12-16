@@ -169,24 +169,6 @@ impl TrustStore {
             Ok(TrustDecision::Untrusted)
         }
     }
-
-    /// Runs `action` only when `root` is trusted.
-    ///
-    /// Returns `Ok(Some(value))` when `root` is trusted and `Ok(None)` without invoking `action`
-    /// when `root` is untrusted.
-    pub fn guard_project<T, F>(
-        &self,
-        root: impl AsRef<Path>,
-        action: F,
-    ) -> Result<Option<T>, TrustError>
-    where
-        F: FnOnce() -> T,
-    {
-        match self.gate_project(root)? {
-            TrustDecision::Allowed => Ok(Some(action())),
-            TrustDecision::Untrusted => Ok(None),
-        }
-    }
 }
 
 fn canonicalize_path(path: &Path) -> Result<PathBuf, TrustError> {
@@ -355,29 +337,10 @@ mod tests {
             TrustDecision::Untrusted
         );
 
-        let mut ran = false;
-        let blocked = store
-            .guard_project(&project, || {
-                ran = true;
-                42
-            })
-            .unwrap();
-        assert_eq!(blocked, None);
-        assert!(!ran);
-
         store.trust(&project).unwrap();
         assert_eq!(
             store.gate_project(&project).unwrap(),
             TrustDecision::Allowed
         );
-
-        let allowed = store
-            .guard_project(&project, || {
-                ran = true;
-                42
-            })
-            .unwrap();
-        assert_eq!(allowed, Some(42));
-        assert!(ran);
     }
 }

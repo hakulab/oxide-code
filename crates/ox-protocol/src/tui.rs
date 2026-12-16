@@ -453,7 +453,9 @@ fn color_to_sgr(color: &str, is_bg: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use serde_json::Value;
+
+    use super::{ContextInput, GlyphsInput, ModelInput, StatusLineInput, ThemeInput, ThemeStyle};
 
     #[test]
     fn theme_style_to_ansi_sgr_formats_rgb_named_reset_and_modifiers() {

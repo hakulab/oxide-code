@@ -447,13 +447,20 @@ mod tests {
     use indoc::indoc;
     use serde_json::json;
 
-    use super::*;
+    use super::{
+        DisplayBlock, DisplayField, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_SUMMARY_CHARS,
+        ToolDisplay, extract_display_summary, lang_from_path, sanitize_single_line,
+        sanitize_single_line_checked, truncate_display_text,
+    };
 
     #[test]
     fn tool_display_round_trips_all_block_variants_and_omits_defaults() {
         let empty = ToolDisplay::default();
         assert!(empty.is_empty());
-        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({}));
+        assert_eq!(
+            serde_json::to_value(&empty).expect("serialize empty display"),
+            json!({})
+        );
 
         let display = ToolDisplay::default()
             .with_summary("src/lib.rs")
@@ -504,7 +511,7 @@ mod tests {
 
         assert!(!display.is_empty());
 
-        let encoded = serde_json::to_value(&display).unwrap();
+        let encoded = serde_json::to_value(&display).expect("serialize display");
         assert_eq!(encoded["blocks"][0]["type"], "code");
         assert!(encoded["blocks"][0].get("title").is_none());
         assert!(encoded["blocks"][0].get("truncated").is_none());
@@ -517,7 +524,7 @@ mod tests {
         assert_eq!(encoded["blocks"][4]["type"], "text");
         assert_eq!(encoded["blocks"][4]["is_error"], true);
 
-        let decoded: ToolDisplay = serde_json::from_value(encoded).unwrap();
+        let decoded: ToolDisplay = serde_json::from_value(encoded).expect("deserialize display");
         assert_eq!(decoded, display);
     }
 
@@ -531,7 +538,7 @@ mod tests {
             "summary": "  hello\nworld  ",
             "blocks": [{ "type": "text", "content": oversized }]
         }))
-        .unwrap();
+        .expect("parse and clamp ToolDisplay");
         assert_eq!(parsed.summary.as_deref(), Some("hello world"));
         assert!(matches!(
             &parsed.blocks[0],
@@ -555,7 +562,8 @@ mod tests {
             ]
         });
 
-        let decoded: ToolDisplay = serde_json::from_value(legacy).unwrap();
+        let decoded: ToolDisplay =
+            serde_json::from_value(legacy).expect("deserialize legacy ToolDisplay");
         assert_eq!(
             decoded.blocks,
             vec![
@@ -607,7 +615,7 @@ mod tests {
         assert_eq!(sanitize_single_line(&format!("{exact}   ")), Some(exact));
 
         let multibyte = "🦀".repeat(MAX_SUMMARY_CHARS + 5);
-        let clamped = sanitize_single_line(&multibyte).unwrap();
+        let clamped = sanitize_single_line(&multibyte).expect("sanitize multibyte line");
         assert_eq!(clamped.chars().count(), MAX_SUMMARY_CHARS);
         assert!(clamped.ends_with("..."));
         assert!(clamped.starts_with(&"🦀".repeat(MAX_SUMMARY_CHARS - 3)));

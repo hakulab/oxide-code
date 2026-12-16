@@ -22,7 +22,7 @@ pub const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com/v1
 
 /// Authentication header style used by [`GoogleWire`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GoogleAuthStyle {
+enum GoogleAuthStyle {
     /// Send the resolved credential in the `x-goog-api-key` header.
     ApiKeyHeader,
     /// Send the resolved credential as `Authorization: Bearer <token>`.
@@ -61,13 +61,6 @@ impl GoogleWire {
             credentials: CredentialCache::new(),
             auth_style,
         })
-    }
-
-    /// Overrides the authentication header style.
-    #[must_use]
-    pub fn with_auth_style(mut self, auth_style: GoogleAuthStyle) -> Self {
-        self.auth_style = auth_style;
-        self
     }
 
     fn endpoint(&self, model: &str) -> String {
@@ -412,7 +405,7 @@ impl<'a> GeminiPart<'a> {
             } => Ok(Some(Self {
                 thought_signature: thought_signature.as_deref(),
                 function_call: Some(GeminiFunctionCallOut {
-                    id: Some(id.as_str()),
+                    id: id.as_str(),
                     name: name.as_str(),
                     args: arguments,
                 }),
@@ -439,7 +432,7 @@ impl<'a> GeminiPart<'a> {
                 };
                 Ok(Some(Self {
                     function_response: Some(GeminiFunctionResponseOut {
-                        id: Some(call_id.as_str()),
+                        id: call_id.as_str(),
                         name,
                         response,
                     }),
@@ -452,16 +445,14 @@ impl<'a> GeminiPart<'a> {
 
 #[derive(Debug, Serialize)]
 struct GeminiFunctionCallOut<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<&'a str>,
+    id: &'a str,
     name: &'a str,
     args: &'a Value,
 }
 
 #[derive(Debug, Serialize)]
 struct GeminiFunctionResponseOut<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    id: Option<&'a str>,
+    id: &'a str,
     name: &'a str,
     response: GeminiToolResponsePayload<'a>,
 }

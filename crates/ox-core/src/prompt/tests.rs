@@ -79,8 +79,9 @@ fn apply_override_supports_replace_append_prepend_and_remove() {
 
         Priority rule.
 
-        Follow conventions."
-    };
+        Follow conventions.
+    "}
+    .trim_end_matches('\n');
 
     assert_eq!(builder.render(), expected);
 }
@@ -124,16 +125,18 @@ fn add_section_and_extend_sections_compose_with_dir_overrides() {
         ]
     );
 
-    let applied = builder.apply_overrides_from_dir(dir.path(), &[]).unwrap();
-    assert_eq!(applied, 1);
+    let outcome = builder.apply_overrides_from_dir_fault_isolated(dir.path(), &[]);
+    assert_eq!(outcome.applied, 1);
+    assert!(outcome.errors.is_empty());
 
     let expected = indoc! {"
         Replaced identity.
 
         Overridden plugin context.
 
-        Extra section."
-    };
+        Extra section.
+    "}
+    .trim_end_matches('\n');
 
     assert_eq!(builder.render(), expected);
 }
@@ -157,10 +160,12 @@ fn apply_overrides_from_dir_updates_existing_and_registers_unknown_sections() {
         .with_section("tools", "Default tools.")
         .with_section("instructions", "Default instructions.");
 
-    let applied = builder
-        .apply_overrides_from_dir(dir.path(), &[("cwd", "/repo"), ("model", TEST_MODEL)])
-        .unwrap();
-    assert_eq!(applied, 3);
+    let outcome = builder.apply_overrides_from_dir_fault_isolated(
+        dir.path(),
+        &[("cwd", "/repo"), ("model", TEST_MODEL)],
+    );
+    assert_eq!(outcome.applied, 3);
+    assert!(outcome.errors.is_empty());
     assert_eq!(builder.get_section("blank_unknown"), None);
     assert_eq!(
         builder.get_section("custom"),
@@ -175,10 +180,10 @@ fn apply_overrides_from_dir_updates_existing_and_registers_unknown_sections() {
 
         Default instructions.
 
-        Custom for /repo ({TEST_MODEL})."
-    };
+        Custom for /repo ({TEST_MODEL}).
+    "};
 
-    assert_eq!(builder.render(), expected);
+    assert_eq!(builder.render(), expected.trim_end_matches('\n'));
 }
 
 #[test]
@@ -190,25 +195,29 @@ fn apply_overrides_from_dir_with_vars_renders_default_and_extra_vars() {
             {{default}}
 
             Workspace: {{cwd}}
-            Model: {{model}}"
-        },
+            Model: {{model}}
+        "}
+        .trim_end_matches('\n'),
     )
     .unwrap();
 
     let mut builder = SystemPromptBuilder::new().with_section("instructions", "Base rules.");
-    let applied = builder
-        .apply_overrides_from_dir(dir.path(), &[("cwd", "/work/app"), ("model", "ox-model")])
-        .unwrap();
+    let outcome = builder.apply_overrides_from_dir_fault_isolated(
+        dir.path(),
+        &[("cwd", "/work/app"), ("model", "ox-model")],
+    );
 
-    assert_eq!(applied, 1);
+    assert_eq!(outcome.applied, 1);
+    assert!(outcome.errors.is_empty());
     assert_eq!(
         builder.render(),
         indoc! {"
             Base rules.
 
             Workspace: /work/app
-            Model: ox-model"
-        }
+            Model: ox-model
+        "}
+        .trim_end_matches('\n')
     );
 }
 
@@ -218,21 +227,27 @@ fn apply_overrides_from_dir_handles_missing_dir_and_read_errors() {
     let missing = dir.path().join("does-not-exist");
 
     let mut builder = SystemPromptBuilder::new().with_section("identity", "Default.");
-    assert_eq!(builder.apply_overrides_from_dir(&missing, &[]).unwrap(), 0);
+    let missing_outcome = builder.apply_overrides_from_dir_fault_isolated(&missing, &[]);
+    assert_eq!(missing_outcome.applied, 0);
+    assert!(missing_outcome.errors.is_empty());
 
     let file_path = dir.path().join("not-a-dir");
     fs::write(&file_path, "x").unwrap();
-    let err = builder
-        .apply_overrides_from_dir(&file_path, &[])
-        .unwrap_err();
-    assert!(matches!(err, PromptError::ReadDir { .. }));
+    let dir_outcome = builder.apply_overrides_from_dir_fault_isolated(&file_path, &[]);
+    assert_eq!(dir_outcome.applied, 0);
+    assert!(matches!(
+        dir_outcome.errors.as_slice(),
+        [PromptError::ReadDir { .. }]
+    ));
 
     let bad_dir = TempDir::new().unwrap();
     fs::write(bad_dir.path().join("identity.md"), [0xff, 0xfe]).unwrap();
-    let err = builder
-        .apply_overrides_from_dir(bad_dir.path(), &[])
-        .unwrap_err();
-    assert!(matches!(err, PromptError::ReadFile { .. }));
+    let file_outcome = builder.apply_overrides_from_dir_fault_isolated(bad_dir.path(), &[]);
+    assert_eq!(file_outcome.applied, 0);
+    assert!(matches!(
+        file_outcome.errors.as_slice(),
+        [PromptError::ReadFile { .. }]
+    ));
 }
 
 #[test]
@@ -245,8 +260,9 @@ fn render_skips_blank_sections_and_trims_outer_whitespace() {
     let expected = indoc! {"
         You are ox.
 
-        Be concise."
-    };
+        Be concise.
+    "}
+    .trim_end_matches('\n');
 
     assert_eq!(builder.render(), expected);
 }

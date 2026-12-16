@@ -9,7 +9,9 @@ use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, RpcError};
 use ox_sys::process::{ProcessGroupChild, TERM_GRACE_PERIOD};
 use serde::Serialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
+use tokio::io::{
+    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
+};
 use tokio::process::Command;
 use tokio::sync::{Mutex as TokioMutex, mpsc, oneshot};
 use tokio::task::JoinHandle;
@@ -19,6 +21,7 @@ use super::{HostCallback, PluginConfig, PluginError};
 use crate::cancelled_or_pending;
 
 const MAX_CANCELLED_IDS: usize = 1024;
+const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
 
 type WriterTx = Arc<StdMutex<Option<mpsc::UnboundedSender<Vec<u8>>>>>;
 
@@ -394,10 +397,10 @@ fn dispatch_response(pending: &StdMutex<PendingState>, mut msg: Value) -> Result
         )));
     };
 
-    let waiter = {
+    let tx = {
         let mut state = crate::lock_unpoisoned(pending);
         if let Some(tx) = state.requests.remove(&id) {
-            Some(tx)
+            tx
         } else if state.take_cancelled(id) {
             tracing::debug!(
                 request_id = id,
@@ -412,9 +415,7 @@ fn dispatch_response(pending: &StdMutex<PendingState>, mut msg: Value) -> Result
     };
 
     let outcome = parse_response_payload(&mut msg);
-    if let Some(tx) = waiter {
-        _ = tx.send(outcome);
-    }
+    _ = tx.send(outcome);
     Ok(())
 }
 
@@ -486,10 +487,15 @@ where
     let mut buf = Vec::new();
     loop {
         buf.clear();
-        match reader.read_until(b'\n', &mut buf).await {
+        match (&mut reader)
+            .take(MAX_STDERR_LINE_BYTES as u64)
+            .read_until(b'\n', &mut buf)
+            .await
+        {
             Ok(0) => break,
 
             Ok(_) => {
+                let hit_limit = buf.len() == MAX_STDERR_LINE_BYTES && !buf.ends_with(b"\n");
                 if buf.ends_with(b"\n") {
                     buf.pop();
                     if buf.ends_with(b"\r") {
@@ -497,7 +503,24 @@ where
                     }
                 }
                 let line = String::from_utf8_lossy(&buf);
-                tracing::warn!(plugin = %name, stderr = %line, "plugin stderr");
+                if hit_limit {
+                    tracing::warn!(
+                        plugin = %name,
+                        stderr = %line,
+                        max_bytes = MAX_STDERR_LINE_BYTES,
+                        "plugin stderr (truncated)"
+                    );
+                    if let Err(err) = discard_until_newline(&mut reader).await {
+                        tracing::debug!(
+                            plugin = %name,
+                            error = %err,
+                            "failed draining oversized plugin stderr line"
+                        );
+                        break;
+                    }
+                } else {
+                    tracing::warn!(plugin = %name, stderr = %line, "plugin stderr");
+                }
             }
 
             Err(err) => {
@@ -505,6 +528,24 @@ where
                 break;
             }
         }
+    }
+}
+
+async fn discard_until_newline<R>(reader: &mut BufReader<R>) -> std::io::Result<()>
+where
+    R: AsyncRead + Unpin,
+{
+    loop {
+        let chunk = reader.fill_buf().await?;
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        if let Some(pos) = chunk.iter().position(|&b| b == b'\n') {
+            reader.consume(pos + 1);
+            return Ok(());
+        }
+        let len = chunk.len();
+        reader.consume(len);
     }
 }
 
@@ -522,9 +563,47 @@ mod tests {
 
     use super::super::NoopHostCallback;
     use super::{
-        MAX_CANCELLED_IDS, PendingState, PluginConfig, PluginError, PluginTransport, RpcCall,
-        forward_stderr_lines,
+        MAX_CANCELLED_IDS, MAX_STDERR_LINE_BYTES, PendingState, PluginConfig, PluginError,
+        PluginTransport, RpcCall, forward_stderr_lines,
     };
+
+    #[tokio::test]
+    async fn forward_stderr_lines_caps_oversized_lines_and_resumes_after_newline() {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let subscriber = CaptureSubscriber {
+            events: Arc::clone(&events),
+        };
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let oversized = format!(
+            "{}{}\nafter\n",
+            "a".repeat(MAX_STDERR_LINE_BYTES),
+            "b".repeat(128)
+        );
+        let (mut writer, reader) = tokio::io::duplex(MAX_STDERR_LINE_BYTES * 2);
+        let write_task = tokio::spawn(async move {
+            writer
+                .write_all(oversized.as_bytes())
+                .await
+                .expect("write oversized stderr");
+        });
+
+        forward_stderr_lines(reader, "noisy-plugin".to_owned()).await;
+        write_task.await.expect("writer task");
+
+        let recorded = events.lock().expect("lock events");
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(
+            recorded[0].message.as_deref(),
+            Some("plugin stderr (truncated)")
+        );
+        assert_eq!(
+            recorded[0].stderr.as_deref().map(str::len),
+            Some(MAX_STDERR_LINE_BYTES)
+        );
+        assert_eq!(recorded[1].message.as_deref(), Some("plugin stderr"));
+        assert_eq!(recorded[1].stderr.as_deref(), Some("after"));
+    }
 
     #[tokio::test]
     async fn forward_stderr_lines_emits_warn_events_and_survives_invalid_utf8() {
