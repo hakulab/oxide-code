@@ -440,7 +440,7 @@ where
                 saw_assistant_output,
             } => {
                 if compacted {
-                    self.reload_session_messages(&session_id);
+                    self.reload_session_messages(&session_id, user_message);
                 } else if saw_assistant_output {
                     self.persist_submitted_user_message(&session_id, user_message);
                 }
@@ -506,7 +506,7 @@ where
                 session.messages = updated;
             }
         } else if compacted {
-            self.reload_session_messages(session_id);
+            self.reload_session_messages(session_id, user_message);
         } else {
             self.persist_submitted_user_message(session_id, user_message);
         }
@@ -583,12 +583,33 @@ where
         }
     }
 
-    fn reload_session_messages(&mut self, session_id: &str) {
-        if let Some(store) = &self.session_store
-            && let Ok(reloaded) = lock_unpoisoned(store).load_hydrated_active_messages(session_id)
-            && let Some(session) = self.sessions.get_mut(session_id)
-        {
-            session.messages = reloaded;
+    fn reload_session_messages(&mut self, session_id: &str, user_message: Message) {
+        let reloaded = self
+            .session_store
+            .as_ref()
+            .map(|store| lock_unpoisoned(store).load_hydrated_active_messages(session_id));
+        match reloaded {
+            Some(Ok(messages)) => {
+                self.maybe_update_session_title(session_id, &user_message);
+                if let Some(session) = self.sessions.get_mut(session_id) {
+                    session.messages = messages;
+                }
+                return;
+            }
+
+            Some(Err(err)) => {
+                tracing::warn!(
+                    session_id = %session_id,
+                    error = %err,
+                    "failed to reload ACP session messages after compaction"
+                );
+            }
+
+            None => {}
+        }
+        self.maybe_update_session_title(session_id, &user_message);
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.messages.push(user_message);
         }
     }
 
@@ -797,11 +818,12 @@ where
                 "mimeType": media_type,
             })
         } else {
-            let name = filename.unwrap_or("attachment");
+            let name = filename.unwrap_or("attachment").trim_start_matches('/');
+            let encoded = percent_encode_uri_path(name);
             json!({
                 "type": "resource",
                 "resource": {
-                    "uri": format!("file:///{name}"),
+                    "uri": format!("file:///{encoded}"),
                     "mimeType": media_type,
                     "blob": data,
                 },
@@ -1109,7 +1131,10 @@ where
             }
         };
 
-        if value.get("method").is_none() && value.get("id").is_some() {
+        if value.get("method").is_none()
+            && value.get("id").is_some()
+            && (value.get("result").is_some() || value.get("error").is_some())
+        {
             match serde_json::from_value::<RpcResponse>(value) {
                 Ok(resp) => {
                     if let Some(id_str) = resp.id.as_str()
@@ -1598,6 +1623,20 @@ fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+fn percent_encode_uri_path(path: &str) -> String {
+    use std::fmt::Write as _;
+
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            encoded.push(char::from(byte));
+        } else {
+            _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    encoded
+}
+
 fn deny_all_pending(pending_permissions: &mut HashMap<String, PendingAcpPermission>) {
     for (_, pending) in pending_permissions.drain() {
         pending.respond(PermissionDecision::Deny);
@@ -1867,7 +1906,7 @@ mod tests {
         let mut server = test_server(Some(store), false);
         insert_test_session(&mut server, dir.path(), "s-1", vec![Message::user("stale")]);
 
-        server.reload_session_messages("s-1");
+        server.reload_session_messages("s-1", Message::user("fallback"));
 
         assert_eq!(
             server.sessions["s-1"].messages,
@@ -2032,6 +2071,103 @@ mod tests {
             .expect("thought text");
         assert!(text.contains("3 attempt(s)"));
         assert!(text.contains("upstream timeout"));
+    }
+
+    #[tokio::test]
+    async fn handle_in_flight_line_rejects_malformed_request_missing_method() {
+        let mut server = test_server(None, false);
+        let mut pending = HashMap::new();
+        let action = server
+            .handle_in_flight_line(
+                r#"{"jsonrpc":"2.0","id":42}"#,
+                "s-1",
+                Some(&json!(1)),
+                &mut pending,
+            )
+            .await
+            .expect("handle in-flight line");
+        assert!(matches!(action, InFlightAction::Continue));
+
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0]["id"], json!(42));
+        assert_eq!(lines[0]["error"]["code"], json!(-32600));
+    }
+
+    #[test]
+    fn reload_session_messages_preserves_user_message_for_ephemeral_and_store_errors() {
+        let dir = TempDir::new().expect("tempdir");
+
+        let mut ephemeral = test_server(None, false);
+        insert_test_session(
+            &mut ephemeral,
+            dir.path(),
+            "s-ephemeral",
+            vec![Message::user("earlier")],
+        );
+        ephemeral.reload_session_messages("s-ephemeral", Message::user("prompt after compaction"));
+        let session = ephemeral.sessions.get("s-ephemeral").expect("session");
+        assert_eq!(
+            session.messages,
+            vec![
+                Message::user("earlier"),
+                Message::user("prompt after compaction")
+            ]
+        );
+        assert!(!session.needs_title_update);
+
+        let store = Arc::new(Mutex::new(
+            SessionStore::open(dir.path().join("sessions.db")).expect("open store"),
+        ));
+        {
+            let guard = store.lock().expect("lock store");
+            guard
+                .create_session("s-corrupt", "Corrupt", TEST_MODEL, "/tmp")
+                .expect("create session");
+            let dangling = Message {
+                role: ox_core::message::Role::User,
+                content: vec![ox_core::message::ContentBlock::Attachment {
+                    media_type: "text/plain".to_owned(),
+                    filename: None,
+                    source: ox_core::message::AttachmentSource::BlobRef {
+                        sha256: "missing-blob-hash".to_owned(),
+                        size_bytes: 1,
+                    },
+                }],
+            };
+            guard
+                .append_message("s-corrupt", &dangling)
+                .expect("append dangling attachment message");
+        }
+        let mut backed = test_server(Some(store), false);
+        insert_test_session(&mut backed, dir.path(), "s-corrupt", Vec::new());
+        backed.reload_session_messages("s-corrupt", Message::user("preserved on error"));
+        let corrupt = backed.sessions.get("s-corrupt").expect("session");
+        assert_eq!(corrupt.messages, vec![Message::user("preserved on error")]);
+    }
+
+    #[tokio::test]
+    async fn replay_attachment_percent_encodes_resource_uri() {
+        let mut server = test_server(None, false);
+        let status = server
+            .write_user_attachment_chunk(
+                "s-1",
+                "application/pdf",
+                Some("dir/my report 100% #1?v=2.pdf"),
+                &ox_core::message::AttachmentSource::Base64 {
+                    data: "AAAA".to_owned(),
+                },
+            )
+            .await
+            .expect("replay attachment");
+        assert_eq!(status, WriteStatus::Written);
+
+        let lines = parse_output_lines(&server.writer);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(
+            lines[0]["params"]["update"]["content"]["resource"]["uri"],
+            json!("file:///dir/my%20report%20100%25%20%231%3Fv%3D2.pdf")
+        );
     }
 
     type DummyFactory = fn(AcpSessionRequest) -> std::future::Ready<anyhow::Result<AcpSession>>;

@@ -264,9 +264,7 @@ fn prepare_headless_session(
     let Some((store, session_mode)) = session else {
         return Ok(PreparedHeadlessSession::empty());
     };
-    let guard = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = crate::lock_unpoisoned(store);
     let session = prepare_session(&guard, session_mode, ctx, stderr)?;
     let prior_count = session.prior_messages.len();
     Ok(PreparedHeadlessSession {
@@ -278,9 +276,7 @@ fn prepare_headless_session(
 }
 
 fn cleanup_empty_new_session(store: &Arc<Mutex<SessionStore>>, session_id: &str) {
-    let guard = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = crate::lock_unpoisoned(store);
     let has_messages = guard
         .load_messages(session_id)
         .map_or(true, |msgs| !msgs.is_empty());
@@ -299,9 +295,7 @@ fn persist_run_messages(
     prior_count: usize,
     compacted: bool,
 ) -> Result<()> {
-    let guard = store
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let guard = crate::lock_unpoisoned(store);
     guard
         .append_turn_messages(session_id, final_messages, prior_count, compacted)
         .with_context(|| format!("failed to persist messages to session {session_id}"))
