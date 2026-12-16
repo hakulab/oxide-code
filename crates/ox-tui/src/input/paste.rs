@@ -111,7 +111,7 @@ impl PasteStore {
     }
 }
 
-fn normalize_line_endings(text: String) -> String {
+pub(crate) fn normalize_line_endings(text: String) -> String {
     if !text.contains('\r') {
         return text;
     }

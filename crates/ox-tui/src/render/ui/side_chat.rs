@@ -7,7 +7,8 @@ use ratatui::widgets::Paragraph;
 use unicode_width::UnicodeWidthStr as _;
 
 use super::input::{
-    CursorLayout, build_prompted_input_lines, count_prompted_visual_lines, place_input_cursor,
+    CursorLayout, build_prompted_input_lines, compute_input_cursor, compute_vertical_scroll,
+    count_prompted_visual_lines, place_input_cursor,
 };
 use super::render_divider;
 use super::side_pane::{begin_side_pane_header, push_right_aligned_span, render_side_pane_frame};
@@ -230,19 +231,31 @@ fn render_side_composer(
         ctx.theme.chrome.muted,
     );
 
+    let layout = CursorLayout {
+        input: side.input(),
+        raw_cursor: side.cursor(),
+        prompt,
+        continuation_pad: &continuation_pad,
+        prompt_width,
+        chip_rows: 0,
+        content_area: area,
+    };
+    let (cursor_row, cursor_col) = compute_input_cursor(&layout);
+    let scroll_y = if area.width > 0 && area.height > 0 {
+        compute_vertical_scroll(cursor_row, area.height)
+    } else {
+        0
+    };
+
     let wrapped = wrap_lines(&raw_lines, usize::from(area.width));
-    frame.render_widget(Paragraph::new(wrapped), area);
+    let visible: Vec<Line<'static>> = wrapped
+        .into_iter()
+        .skip(scroll_y)
+        .take(usize::from(area.height))
+        .collect();
+    frame.render_widget(Paragraph::new(visible), area);
 
     if focused && area.width > 0 && area.height > 0 {
-        let layout = CursorLayout {
-            input: side.input(),
-            raw_cursor: side.cursor(),
-            prompt,
-            continuation_pad: &continuation_pad,
-            prompt_width,
-            chip_rows: 0,
-            content_area: area,
-        };
-        place_input_cursor(&layout, frame);
+        place_input_cursor(area, cursor_row, cursor_col, scroll_y, frame);
     }
 }

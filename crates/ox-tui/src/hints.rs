@@ -87,31 +87,7 @@ pub(crate) fn sanitize_single_line_text(raw: &str) -> Option<String> {
 
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
-            match chars.peek().copied() {
-                Some('[') => {
-                    _ = chars.next();
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
-                    }
-                }
-
-                Some(']') => {
-                    _ = chars.next();
-                    while let Some(c) = chars.next() {
-                        if c == '\x07' {
-                            break;
-                        }
-                        if c == '\x1b' && chars.peek() == Some(&'\\') {
-                            _ = chars.next();
-                            break;
-                        }
-                    }
-                }
-
-                _ => {}
-            }
+            crate::skip_ansi_escape(&mut chars);
             continue;
         }
 

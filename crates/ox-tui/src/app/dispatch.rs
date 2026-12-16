@@ -41,6 +41,7 @@ pub(super) enum ChordStep {
     Prefix,
     None {
         had_pending: bool,
+        fallback: Option<CommandId>,
     },
 }
 
@@ -162,9 +163,14 @@ impl App {
         }
         self.last_click = None;
 
-        self.expire_pending_chord(now);
+        let expired_action = self.expire_pending_chord(now);
         self.expire_pending_quit(now);
 
+        let key_action = self.handle_key_after_expiry(key, now);
+        expired_action.or(key_action)
+    }
+
+    fn handle_key_after_expiry(&mut self, key: KeyEvent, now: Instant) -> Option<AppAction> {
         match self.keymap.resolve(&key) {
             Some(CommandId::Quit) => {
                 self.pending_chord = None;
@@ -325,13 +331,20 @@ impl App {
         None
     }
 
-    fn expire_pending_chord(&mut self, now: Instant) {
+    fn expire_pending_chord(&mut self, now: Instant) -> Option<AppAction> {
         let timeout = Duration::from_millis(self.tui_config.input.chord_timeout_ms);
-        if let Some(pending) = &self.pending_chord
-            && now.saturating_duration_since(pending.started_at) >= timeout
-        {
-            self.pending_chord = None;
+        let expired = self
+            .pending_chord
+            .as_ref()
+            .is_some_and(|pending| now.saturating_duration_since(pending.started_at) >= timeout);
+        if !expired {
+            return None;
         }
+        let pending = self.pending_chord.take()?;
+        let fallback = pending.fallback?;
+        let action = self.execute_command_id(fallback, now);
+        self.refresh_trigger();
+        action
     }
 
     fn handle_fullscreen_key(&mut self, key: KeyEvent) -> Option<AppAction> {
@@ -700,14 +713,16 @@ impl App {
                 self.pending_chord = Some(PendingChord {
                     chords,
                     started_at: now,
+                    fallback: None,
                 });
                 ChordDispatch::Handled(None)
             }
-            ChordStep::ExactAndPrefix { chords, .. } => {
+            ChordStep::ExactAndPrefix { command, chords } => {
                 self.clear_pending_quit();
                 self.pending_chord = Some(PendingChord {
                     chords,
                     started_at: now,
+                    fallback: Some(command),
                 });
                 ChordDispatch::Handled(None)
             }
@@ -715,21 +730,31 @@ impl App {
                 self.clear_pending_quit();
                 ChordDispatch::Handled(None)
             }
-            ChordStep::None { had_pending: true } => {
+            ChordStep::None {
+                had_pending: true,
+                fallback,
+            } => {
                 self.clear_pending_quit();
-                ChordDispatch::Handled(self.handle_key_at(key, now))
+                let fallback_action = fallback.and_then(|command| {
+                    let action = self.execute_command_id(command, now);
+                    self.refresh_trigger();
+                    action
+                });
+                let replay_action = self.handle_key_at(key, now);
+                ChordDispatch::Handled(fallback_action.or(replay_action))
             }
-            ChordStep::None { had_pending: false } => ChordDispatch::Unmatched,
+            ChordStep::None {
+                had_pending: false, ..
+            } => ChordDispatch::Unmatched,
         }
     }
 
     pub(super) fn resolve_chord_step(&mut self, key: KeyEvent, now: Instant) -> ChordStep {
         let chord = KeyChord::from(&key);
-        let had_pending = self.pending_chord.is_some();
-        let mut candidate = self
-            .pending_chord
-            .take()
-            .map_or_else(Vec::new, |pending| pending.chords);
+        let (had_pending, fallback, mut candidate) = match self.pending_chord.take() {
+            Some(pending) => (true, pending.fallback, pending.chords),
+            None => (false, None, Vec::new()),
+        };
         candidate.push(chord);
 
         match self.keymap.resolve_sequence(&candidate) {
@@ -742,10 +767,14 @@ impl App {
                 self.pending_chord = Some(PendingChord {
                     chords: candidate,
                     started_at: now,
+                    fallback: None,
                 });
                 ChordStep::Prefix
             }
-            KeyMatch::None => ChordStep::None { had_pending },
+            KeyMatch::None => ChordStep::None {
+                had_pending,
+                fallback,
+            },
         }
     }
 

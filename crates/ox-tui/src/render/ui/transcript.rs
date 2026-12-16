@@ -254,7 +254,6 @@ fn finish_transcript_render(
     frame: &mut Frame,
     hits: &mut HitMap,
 ) {
-    let scroll_y = u16::try_from(start).unwrap_or(u16::MAX);
     record_visible_entry_hits(
         raw_spans,
         raw_to_wrapped,
@@ -264,8 +263,12 @@ fn finish_transcript_render(
         hits,
     );
 
-    let widget = Paragraph::new(lines).scroll((scroll_y, 0));
-    frame.render_widget(widget, prepared.area);
+    let visible: Vec<Line<'static>> = lines
+        .into_iter()
+        .skip(start)
+        .take(prepared.inner_height)
+        .collect();
+    frame.render_widget(Paragraph::new(visible), prepared.area);
 }
 
 fn record_visible_entry_hits(
@@ -766,5 +769,70 @@ fn push_prefixed_wrapped_lines<'a>(
             &rest_options
         };
         out.extend(wrap_line(&line, options));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+    use ratatui::layout::Rect;
+    use ratatui::text::Line;
+
+    use super::{PreparedTranscript, TranscriptCtx, finish_transcript_render};
+    use crate::render::hit_map::HitMap;
+    use crate::style::config::TuiConfig;
+    use crate::style::theme::{RenderCtx, Theme};
+    use crate::test_support::buffer_text;
+
+    #[test]
+    fn finish_transcript_render_slices_past_u16_max_without_clamping() {
+        let total = usize::from(u16::MAX) + 50;
+        let lines: Vec<Line<'static>> = (0..total)
+            .map(|idx| Line::raw(format!("transcript-row-{idx}")))
+            .collect();
+        let start = total - 5;
+        assert!(start > usize::from(u16::MAX));
+
+        let theme = Theme::default();
+        let config = TuiConfig::default();
+        let mut terminal = Terminal::new(TestBackend::new(40, 5)).expect("test terminal");
+        let mut hits = HitMap::default();
+        let area = Rect::new(0, 0, 40, 5);
+
+        terminal
+            .draw(|frame| {
+                let prepared = PreparedTranscript {
+                    area,
+                    inner_height: 5,
+                    ctx: TranscriptCtx {
+                        render: RenderCtx {
+                            width: 40,
+                            theme: &theme,
+                            expanded: false,
+                        },
+                        config: &config,
+                        running_glyph: "*",
+                        inner_width: 40,
+                        ascii: false,
+                    },
+                };
+                finish_transcript_render(prepared, lines, &[], &[0], start, frame, &mut hits);
+            })
+            .expect("draw transcript tail");
+
+        let rendered = buffer_text(terminal.backend().buffer());
+        assert!(
+            rendered.contains(&format!("transcript-row-{}", total - 1)),
+            "tail row past u16::MAX must render cleanly:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("transcript-row-{start}")),
+            "first visible row at start={start} must render cleanly:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains(&format!("transcript-row-{}", u16::MAX)),
+            "output must not clamp to u16::MAX:\n{rendered}"
+        );
     }
 }

@@ -1550,3 +1550,75 @@ fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_pick
     assert!(picker_screen.contains("Active hooks: PermissionRequest [bash]"));
     assert!(picker_screen.contains("Guard rules (1): block-rm (PreToolUse)"));
 }
+
+#[test]
+fn render_main_composer_scrolls_vertically_past_max_height_and_adjusts_cursor_and_chips() {
+    let mut cfg = TuiConfig::default();
+    cfg.input.max_height = 3;
+    let mut app = test_app().with_tui_config(cfg);
+    app.attach_bytes(b"img", "image/png", Some("shot.png".into()));
+    let lines = (0..8)
+        .map(|idx| format!("composer-line-{idx}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.set_input(lines);
+
+    let (buf, cursor) = super::render_frame(&app, 80, 16);
+    let screen = crate::test_support::buffer_text(&buf);
+    assert!(
+        screen.contains("composer-line-7"),
+        "cursor's tail line must be visible in:\n{screen}"
+    );
+    assert!(
+        !screen.contains("composer-line-0"),
+        "top line must scroll out of view in:\n{screen}"
+    );
+    let cursor_row_text = crate::test_support::row_text(&buf, cursor.y);
+    assert!(
+        cursor_row_text.contains("composer-line-7"),
+        "cursor y={} should land on the active line, got row {cursor_row_text:?}",
+        cursor.y
+    );
+
+    let chip_hits_when_scrolled = (0..16u16)
+        .flat_map(|y| (0..80u16).map(move |x| (x, y)))
+        .any(|(x, y)| {
+            matches!(
+                app.hit_map().borrow().hit_test(x, y),
+                Some(HitTarget::AttachmentChip(_))
+            )
+        });
+    assert!(
+        !chip_hits_when_scrolled,
+        "attachment chip hits must not be recorded when scrolled off the top"
+    );
+
+    for _ in 0..app.input().len() {
+        app.handle_key(key(KeyCode::Left));
+    }
+    assert_eq!(app.cursor(), 0);
+    let (buf_top, cursor_top) = super::render_frame(&app, 80, 16);
+    let screen_top = crate::test_support::buffer_text(&buf_top);
+    assert!(
+        screen_top.contains("composer-line-0"),
+        "moving cursor back to start must show top line in:\n{screen_top}"
+    );
+    let top_cursor_row_text = crate::test_support::row_text(&buf_top, cursor_top.y);
+    assert!(
+        top_cursor_row_text.contains("composer-line-0"),
+        "cursor y={} should land on line 0, got row {top_cursor_row_text:?}",
+        cursor_top.y
+    );
+    let chip_hits_at_top = (0..16u16)
+        .flat_map(|y| (0..80u16).map(move |x| (x, y)))
+        .any(|(x, y)| {
+            matches!(
+                app.hit_map().borrow().hit_test(x, y),
+                Some(HitTarget::AttachmentChip(0))
+            )
+        });
+    assert!(
+        chip_hits_at_top,
+        "attachment chip hit must be recorded once scrolled back into view"
+    );
+}

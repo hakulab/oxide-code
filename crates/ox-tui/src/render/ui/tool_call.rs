@@ -233,38 +233,7 @@ fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     let mut chars = line.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
-            match chars.peek().copied() {
-                // CSI sequence: ESC '[' parameter / intermediate bytes until 0x40..=0x7E
-                Some('[') => {
-                    _ = chars.next();
-                    for next in chars.by_ref() {
-                        if ('@'..='~').contains(&next) {
-                            break;
-                        }
-                    }
-                }
-                // OSC sequence: ESC ']' payload terminated by BEL or ST (ESC '\')
-                Some(']') => {
-                    _ = chars.next();
-                    let mut prev_esc = false;
-                    for next in chars.by_ref() {
-                        if next == '\x07' || (prev_esc && next == '\\') {
-                            break;
-                        }
-                        prev_esc = next == '\x1b';
-                    }
-                }
-                // Character set designation: ESC ( / ) / * / + followed by one byte
-                Some('(' | ')' | '*' | '+') => {
-                    _ = chars.next();
-                    _ = chars.next();
-                }
-                // Standard two-byte escape sequence
-                Some(_) => {
-                    _ = chars.next();
-                }
-                None => {}
-            }
+            crate::skip_ansi_escape(&mut chars);
             continue;
         }
         if ch == '\t' || !ch.is_control() {

@@ -383,12 +383,48 @@ fn open_plugin_view_preserves_active_permission_overlay() {
         "week".into(),
         (104, 25),
     );
-    assert!(app.fullscreen().is_some());
+    assert!(
+        app.fullscreen().is_none(),
+        "open_plugin_view must not bury an active permission prompt behind fullscreen"
+    );
     assert!(app.active_permission_prompt().is_some());
     assert!(app.overlay().is_some());
 
-    assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
-    assert!(app.fullscreen().is_none());
+    assert_eq!(app.handle_key(key('y')), None);
+    assert!(app.active_permission_prompt().is_none());
+    assert!(app.overlay().is_none());
+    assert_eq!(
+        rx.try_recv().expect("permission decision sent"),
+        ox_core::hooks::PermissionDecision::Allow
+    );
+}
+
+#[test]
+fn permission_request_closes_active_plugin_view() {
+    let mut app = App::new(TEST_MODEL);
+    app.open_plugin_view(
+        "ox-stats".into(),
+        "stats".into(),
+        sample_view(Some("week"), 2),
+        "week".into(),
+        (104, 25),
+    );
+    assert!(matches!(
+        app.fullscreen(),
+        Some(FullscreenMode::PluginView(_))
+    ));
+
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(crate::permissions::PendingPermissionRequest::new(
+        "bash",
+        serde_json::json!({ "command": "rm -rf /tmp/x" }),
+        Some("dangerous".into()),
+        tx,
+    ));
+    assert!(
+        app.fullscreen().is_none(),
+        "arriving permission request must close fullscreen PluginView"
+    );
     assert!(app.active_permission_prompt().is_some());
     assert!(app.overlay().is_some());
 
