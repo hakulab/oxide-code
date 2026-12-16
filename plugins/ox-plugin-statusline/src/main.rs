@@ -6,21 +6,22 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
+use indoc::indoc;
 use ox_plugin_statusline::protocol::StatusLineInput;
 use ox_plugin_statusline::render::StatuslineEngine;
 use ox_plugin_statusline::server::{DEFAULT_IDLE_TIMEOUT, serve_socket, serve_stdio};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 
-const USAGE: &str = "\
-Usage: ox-plugin-statusline [OPTIONS]
+const USAGE: &str = indoc! {"
+    Usage: ox-plugin-statusline [OPTIONS]
 
-Options:
-      --once                    Render one StatusLineInput JSON object from stdin and exit
-      --socket <PATH>           Serve JSON-RPC requests over a Unix domain socket
-      --idle-timeout <SECONDS>  Exit socket server after inactivity (requires --socket)
-  -h, --help                    Print help
-  -V, --version                 Print version
-";
+    Options:
+          --once                    Render one StatusLineInput JSON object from stdin and exit
+          --socket <PATH>           Serve JSON-RPC requests over a Unix domain socket
+          --idle-timeout <SECONDS>  Exit socket server after inactivity (requires --socket)
+      -h, --help                    Print help
+      -V, --version                 Print version
+"};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {

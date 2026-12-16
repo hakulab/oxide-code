@@ -2,7 +2,7 @@
 
 pub(crate) use ox_protocol::plugin::{
     CompactionRpcParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
+    HostCompleteResult, PluginManifest,
 };
 use serde::Deserialize;
 use serde_json::Value;

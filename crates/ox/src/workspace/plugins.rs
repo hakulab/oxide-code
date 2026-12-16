@@ -1270,19 +1270,8 @@ mod tests {
 
         let dyn_client = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "dyn".into(),
-                version: "0.1.0".into(),
                 protocol_version: None,
-                supported_protocol_versions: Vec::new(),
-                capabilities: ox_core::plugin::PluginCapabilities::default(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
-                prompt_sections: Vec::new(),
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-                services: Vec::new(),
+                ..PluginManifest::new("dyn", "0.1.0")
             })
             .with_callback(Arc::clone(&callback))
             .on_request("prompt/sections", move |params| {
@@ -1306,22 +1295,12 @@ mod tests {
 
         let static_client = Arc::new(
             ScriptedPlugin::new(PluginManifest {
-                name: "static".into(),
-                version: "0.1.0".into(),
                 protocol_version: None,
-                supported_protocol_versions: Vec::new(),
-                capabilities: ox_core::plugin::PluginCapabilities::default(),
-                tools: Vec::new(),
-                commands: Vec::new(),
-                hooks: Vec::new(),
                 prompt_sections: vec![PromptSection::new(
                     "static_sec",
                     "Manifest fallback section",
                 )],
-                attachment_converters: Vec::new(),
-                hints: Vec::new(),
-                compaction: false,
-                services: Vec::new(),
+                ..PluginManifest::new("static", "0.1.0")
             })
             .with_callback(callback)
             .connect()

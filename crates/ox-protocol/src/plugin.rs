@@ -1267,6 +1267,29 @@ pub struct PluginManifest {
     pub services: Vec<PluginServiceStatus>,
 }
 
+impl PluginManifest {
+    /// Creates a minimal [`PluginManifest`] for `name` and `version` targeting [`PROTOCOL_VERSION`]
+    /// with empty capability and extension lists.
+    #[must_use]
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            protocol_version: Some(PROTOCOL_VERSION),
+            supported_protocol_versions: Vec::new(),
+            capabilities: PluginCapabilities::default(),
+            tools: Vec::new(),
+            commands: Vec::new(),
+            hooks: Vec::new(),
+            prompt_sections: Vec::new(),
+            attachment_converters: Vec::new(),
+            hints: Vec::new(),
+            compaction: false,
+            services: Vec::new(),
+        }
+    }
+}
+
 /// Protocol version and capability set agreed upon during `initialize`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NegotiatedProtocol {

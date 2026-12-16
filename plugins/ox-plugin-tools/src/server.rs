@@ -9,8 +9,8 @@ use ox_jsonrpc::{
     serve_ndjson_concurrent,
 };
 use ox_protocol::plugin::{
-    METHOD_TASK_CANCEL, PROTOCOL_VERSION, PluginCapabilities, PluginManifest, TaskCancelParams,
-    TaskCancelResult, ToolCallParams,
+    METHOD_TASK_CANCEL, PluginCapabilities, PluginManifest, TaskCancelParams, TaskCancelResult,
+    ToolCallParams,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -86,6 +86,27 @@ fn dispatch_request(
         }
 
         other => ConcurrentAction::Reply(Response::err(id, RpcError::method_not_found(other))),
+    }
+}
+
+fn plugin_manifest() -> PluginManifest {
+    PluginManifest {
+        capabilities: PluginCapabilities {
+            cancellation: true,
+            background_tasks: true,
+            ..PluginCapabilities::default()
+        },
+        tools: vec![
+            read::spec(),
+            write::spec(),
+            edit::spec(),
+            glob::spec(),
+            grep::spec(),
+            bash::spec(),
+            tasks::output_spec(),
+            tasks::stop_spec(),
+        ],
+        ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     }
 }
 
@@ -179,37 +200,6 @@ fn dispatch_task_cancel(
         );
         Response::ok_serialize(id, &TaskCancelResult { cancelled })
     }))
-}
-
-fn plugin_manifest() -> PluginManifest {
-    PluginManifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        protocol_version: Some(PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
-        capabilities: PluginCapabilities {
-            cancellation: true,
-            background_tasks: true,
-            ..PluginCapabilities::default()
-        },
-        tools: vec![
-            read::spec(),
-            write::spec(),
-            edit::spec(),
-            glob::spec(),
-            grep::spec(),
-            bash::spec(),
-            tasks::output_spec(),
-            tasks::stop_spec(),
-        ],
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
-    }
 }
 
 fn is_known_tool(name: &str) -> bool {

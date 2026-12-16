@@ -853,8 +853,8 @@ mod tests {
     use ox_core::plugin::{
         HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
         HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
-        HostCallback as _, PluginCapabilities, PluginCommand, PluginHookSubscription,
-        PluginManifest, RPC_METHOD_NOT_FOUND, RpcError, ToolCallResult, ToolDefinition,
+        HostCallback as _, PluginCommand, PluginHookSubscription, PluginManifest,
+        RPC_METHOD_NOT_FOUND, RpcError, ToolCallResult, ToolDefinition,
     };
     use ox_core::prompt::PromptSection;
     use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
@@ -1499,20 +1499,6 @@ mod tests {
     }
 
     fn base_manifest() -> PluginManifest {
-        PluginManifest {
-            name: "demo".into(),
-            version: "1.0.0".into(),
-            protocol_version: Some(1),
-            supported_protocol_versions: Vec::new(),
-            capabilities: PluginCapabilities::default(),
-            tools: Vec::new(),
-            commands: Vec::new(),
-            hooks: Vec::new(),
-            prompt_sections: Vec::new(),
-            attachment_converters: Vec::new(),
-            hints: Vec::new(),
-            compaction: false,
-            services: Vec::new(),
-        }
+        PluginManifest::new("demo", "1.0.0")
     }
 }

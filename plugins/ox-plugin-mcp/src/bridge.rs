@@ -251,24 +251,16 @@ impl McpBridge {
         self.initialized = true;
 
         PluginManifest {
-            name: env!("CARGO_PKG_NAME").to_owned(),
-            version: env!("CARGO_PKG_VERSION").to_owned(),
-            protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
-            supported_protocol_versions: Vec::new(),
             capabilities: ox_protocol::plugin::PluginCapabilities {
-                cancellation: false,
                 dynamic_commands: true,
                 dynamic_prompt_sections: true,
-                background_tasks: false,
+                ..ox_protocol::plugin::PluginCapabilities::default()
             },
             tools,
             commands,
-            hooks: Vec::new(),
             prompt_sections,
-            attachment_converters: Vec::new(),
-            hints: Vec::new(),
-            compaction: false,
             services,
+            ..PluginManifest::new(env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"))
         }
     }
 

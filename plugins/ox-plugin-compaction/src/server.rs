@@ -4,13 +4,13 @@ use anyhow::{Context as _, Result};
 use ox_jsonrpc::{
     DispatchAction, LineReader, Response, RpcError, call_peer, parse_optional_params, serve_ndjson,
 };
-use serde_json::{Map, Value};
+use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 use crate::prompt::resolve_compaction_prompt;
 use crate::protocol::{
     CompactionParams, CompactionRpcResult, HOST_METHOD_COMPLETE, HostCompleteParams,
-    HostCompleteResult, InitializeParams, PROTOCOL_VERSION, PluginCapabilities, PluginManifest,
+    HostCompleteResult, InitializeParams, PluginManifest,
 };
 use crate::transcript::{extract_files, format_summary, format_transcript, sanitize_model_summary};
 
@@ -50,7 +50,7 @@ where
                 }
             }
 
-            "shutdown" => DispatchAction::Shutdown(Response::ok(id, Value::Object(Map::new()))),
+            "shutdown" => DispatchAction::Shutdown(Response::ok(id, json!({}))),
 
             other => DispatchAction::Reply(Response::err(id, RpcError::method_not_found(other))),
         }
@@ -61,19 +61,8 @@ where
 
 fn plugin_manifest() -> PluginManifest {
     PluginManifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        protocol_version: Some(PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
-        capabilities: PluginCapabilities::default(),
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
         compaction: true,
-        services: Vec::new(),
+        ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     }
 }
 

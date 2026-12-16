@@ -5,6 +5,7 @@ pub mod tools;
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
@@ -50,18 +51,8 @@ impl PeerMessage {
     #[must_use]
     pub fn format_for_agent(&self) -> String {
         if let Some(meta) = &self.sender_meta {
-            let mut details = Vec::with_capacity(3);
-            if let Some(name) = meta.repo_name() {
-                details.push(format!("repo: {name}"));
-            }
-            details.push(format!("cwd: {}", meta.cwd.display()));
-            details.push(format!("pid: {}", meta.pid));
-            format!(
-                "[Message from {} ({})]: {}",
-                self.from,
-                details.join(", "),
-                self.body
-            )
+            let details = format_peer_details(meta.repo_name(), &meta.cwd, meta.pid, None);
+            format!("[Message from {} ({details})]: {}", self.from, self.body)
         } else {
             format!("[Message from {}]: {}", self.from, self.body)
         }
@@ -76,6 +67,25 @@ impl PeerMessage {
             .collect::<Vec<_>>()
             .join("\n\n")
     }
+}
+
+/// Formats cross-process peer metadata into a comma-separated summary.
+pub(crate) fn format_peer_details(
+    repo_name: Option<&str>,
+    cwd: &Path,
+    pid: u32,
+    title: Option<&str>,
+) -> String {
+    let mut details = Vec::with_capacity(4);
+    if let Some(name) = repo_name {
+        details.push(format!("repo: {name}"));
+    }
+    details.push(format!("cwd: {}", cwd.display()));
+    details.push(format!("pid: {pid}"));
+    if let Some(title) = title {
+        details.push(format!("title: {title}"));
+    }
+    details.join(", ")
 }
 
 /// Errors returned when delivering a peer message through an [`AgentMailbox`].
@@ -117,7 +127,7 @@ struct MailboxInner {
 /// Direct sends and broadcasts store messages in each recipient's inbox, enqueue them on the
 /// recipient's [`SteeringSender`] with [`SteeringMode::Queue`] for mid-turn delivery, and notify
 /// the recipient's [`Notify`] handle to wake idle peers.
-#[derive(Clone, Default)]
+#[derive(Default, Clone)]
 pub struct AgentMailbox {
     inner: Arc<Mutex<MailboxInner>>,
 }

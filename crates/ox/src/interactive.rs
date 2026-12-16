@@ -692,8 +692,8 @@ mod tests {
             indoc! {"
                 {{default}}
 
-                TRUSTED_ACP_OVERRIDE"
-            },
+                TRUSTED_ACP_OVERRIDE
+            "},
         )
         .expect("write prompt override");
         std::fs::write(session_dir.path().join("AGENTS.md"), "PROJECT_ACP_AGENTS")
@@ -1553,8 +1553,8 @@ mod tests {
             command = ["sh", "{script_path_display}", "chat_prompt_shutdown", "{prompt_path}", "{shutdown_path}"]
             timeout_ms = 5000
 
-            {DISABLE_OFFICIAL_PLUGINS_TOML}"#
-        };
+            {DISABLE_OFFICIAL_PLUGINS_TOML}
+        "#};
         tokio::fs::write(cfg_file.path(), cfg_toml)
             .await
             .expect("write config");
@@ -1587,8 +1587,8 @@ mod tests {
             model = "{TEST_MODEL_ALT}"
             reasoning_effort = "high"
 
-            {DISABLE_OFFICIAL_PLUGINS_TOML}"#
-        };
+            {DISABLE_OFFICIAL_PLUGINS_TOML}
+        "#};
         tokio::fs::write(&cfg_path, &original_toml)
             .await
             .expect("write config.toml");

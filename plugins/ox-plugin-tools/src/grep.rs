@@ -18,9 +18,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::display::clamped_text_block;
 use crate::{
-    MAX_OUTPUT_BYTES, ToolContext, ToolDisplay, ToolError, ToolOutput, build_file_walker,
-    compile_glob_pattern, format_relative_display_path, format_search_summary,
-    resolve_optional_path,
+    BINARY_SNIFF_BYTES, MAX_OUTPUT_BYTES, TRUNCATION_FOOTER_RESERVE, ToolContext, ToolDisplay,
+    ToolError, ToolOutput, build_file_walker, compile_glob_pattern, format_relative_display_path,
+    format_search_summary, resolve_optional_path,
 };
 
 const DEFAULT_LIMIT: usize = 100;
@@ -29,8 +29,6 @@ const MAX_MATCHES_PER_FILE: usize = 20;
 const MAX_CONTEXT: usize = 10;
 const MAX_LINE_BYTES: usize = 512;
 const MAX_WALK_FILE_SIZE: u64 = 4 * 1024 * 1024;
-const BINARY_SNIFF_BYTES: usize = 8 * 1024;
-const TRUNCATION_FOOTER_RESERVE: usize = 128;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -63,11 +61,11 @@ pub(crate) fn spec() -> ToolDefinition {
                 },
                 "path": {
                     "type": "string",
-                    "description": "Optional file or directory to search (relative to cwd or absolute, defaults to \".\")."
+                    "description": r#"Optional file or directory to search (relative to cwd or absolute, defaults to ".")."#
                 },
                 "glob": {
                     "type": "string",
-                    "description": "Optional relative glob pattern to filter searched files (for example, \"*.rs\" or \"src/**/*.toml\")."
+                    "description": r#"Optional relative glob pattern to filter searched files (for example, "*.rs" or "src/**/*.toml")."#
                 },
                 "case_insensitive": {
                     "type": "boolean",

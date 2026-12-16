@@ -7,7 +7,7 @@ const DEFAULT_WIDTH: u16 = 80;
 const DEFAULT_STATUS_SEPARATOR: &str = " · ";
 
 /// Serializable style slot passed to plugins in render and statusline contexts.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ThemeStyle {
     /// Foreground color (`#RRGGBB` hex or ANSI color name).
@@ -86,7 +86,7 @@ impl Default for GlyphsInput {
 }
 
 /// Semantic theme slots serialized to plugins inside [`RenderContextInput`].
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct PluginThemeInput {
     /// Primary body foreground style.
@@ -303,7 +303,7 @@ pub struct ContextInput {
 }
 
 /// Semantic theme slots sent to `ox-plugin-statusline` and custom statusline commands.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 pub struct ThemeInput {
     /// Status bar background and default foreground.

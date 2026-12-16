@@ -152,7 +152,7 @@ impl Tool for ListPeersTool {
 
     async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
         if !args.is_null() {
-            let _: ListPeersArgs = serde_json::from_value(args)
+            _ = serde_json::from_value::<ListPeersArgs>(args)
                 .map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
         }
 
@@ -163,16 +163,13 @@ impl Tool for ListPeersTool {
         let mut lines = Vec::with_capacity(peer_list.local.len() + peer_list.sessions.len());
         lines.extend(peer_list.local);
         for session in peer_list.sessions {
-            let mut details = Vec::with_capacity(4);
-            if let Some(name) = session.repo_name() {
-                details.push(format!("repo: {name}"));
-            }
-            details.push(format!("cwd: {}", session.cwd.display()));
-            details.push(format!("pid: {}", session.pid));
-            if let Some(title) = session.title.as_deref() {
-                details.push(format!("title: {title}"));
-            }
-            lines.push(format!("{} ({})", session.peer_id(), details.join(", ")));
+            let details = super::format_peer_details(
+                session.repo_name(),
+                &session.cwd,
+                session.pid,
+                session.title.as_deref(),
+            );
+            lines.push(format!("{} ({details})", session.peer_id()));
         }
         Ok(ToolOutput::ok(lines.join("\n")))
     }

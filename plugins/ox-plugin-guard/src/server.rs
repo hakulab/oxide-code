@@ -91,19 +91,8 @@ fn handle_initialize(
         .map_err(|err| RpcError::invalid_params(err.to_string()))?;
 
     Ok(PluginManifest {
-        name: PLUGIN_NAME.to_owned(),
-        version: env!("CARGO_PKG_VERSION").to_owned(),
-        protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
-        supported_protocol_versions: Vec::new(),
-        capabilities: ox_protocol::plugin::PluginCapabilities::default(),
-        tools: Vec::new(),
-        commands: Vec::new(),
         hooks: active_config.subscriptions(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
+        ..PluginManifest::new(PLUGIN_NAME, env!("CARGO_PKG_VERSION"))
     })
 }
 

@@ -133,6 +133,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
+    use indoc::formatdoc;
     use ox_jsonrpc::{
         INVALID_PARAMS, INVALID_REQUEST, METHOD_NOT_FOUND, Request, Response, send_request,
     };
@@ -148,19 +149,21 @@ mod tests {
     #[tokio::test]
     async fn stdio_serves_render_unknown_method_and_shutdown() {
         let engine = Arc::new(StatuslineEngine::new());
-        let input = format!(
-            "{}\n{}\n{}\n",
-            serde_json::to_string(&Request::new(
-                1,
-                "render",
-                sample_render_params("", &Value::Null)
-            ))
-            .expect("serialize render"),
-            serde_json::to_string(&Request::new(2, "unknown", json!({})))
-                .expect("serialize unknown"),
-            serde_json::to_string(&Request::new(3, "shutdown", json!({})))
-                .expect("serialize shutdown"),
-        );
+        let render_req = serde_json::to_string(&Request::new(
+            1,
+            "render",
+            sample_render_params("", &Value::Null),
+        ))
+        .expect("serialize render");
+        let unknown_req = serde_json::to_string(&Request::new(2, "unknown", json!({})))
+            .expect("serialize unknown");
+        let shutdown_req = serde_json::to_string(&Request::new(3, "shutdown", json!({})))
+            .expect("serialize shutdown");
+        let input = formatdoc! {"
+            {render_req}
+            {unknown_req}
+            {shutdown_req}
+        "};
 
         let mut output = Vec::new();
         serve_stdio(input.as_bytes(), &mut output, engine)

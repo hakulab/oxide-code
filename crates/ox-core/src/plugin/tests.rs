@@ -1212,7 +1212,6 @@ async fn pre_cancelled_token_returns_immediately_without_writing() {
             )
             .await;
 
-            // The only tool/call written to the peer must be "real_call", never "skipped".
             let call = peer.read_message().await.unwrap();
             assert_eq!(call["method"], "tool/call");
             assert_eq!(call["params"]["name"], "real_call");

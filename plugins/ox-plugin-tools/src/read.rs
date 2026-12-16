@@ -9,15 +9,12 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
 
 use crate::{
-    DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE,
-    ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path, resolve_non_empty_path,
-    truncate_display_text,
+    BINARY_SNIFF_BYTES, DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, MAX_OUTPUT_BYTES,
+    TRUNCATION_NOTICE, ToolContext, ToolDisplay, ToolError, ToolOutput, lang_from_path,
+    resolve_non_empty_path, truncate_display_text,
 };
 
 const DEFAULT_MAX_LINES: usize = 2000;
-
-/// Maximum prefix size inspected for NUL bytes to reject binary files.
-const BINARY_SNIFF_BYTES: usize = 8 * 1024;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

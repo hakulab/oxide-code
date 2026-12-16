@@ -87,24 +87,14 @@ fn wire_schema_matches_golden() {
 #[test]
 fn negotiate_protocol_handles_explicit_supported_legacy_and_mismatches() {
     let base_manifest = |protocol_version: Option<u32>, supported: Vec<u32>| PluginManifest {
-        name: "demo".into(),
-        version: "0.1.0".into(),
         protocol_version,
         supported_protocol_versions: supported,
         capabilities: PluginCapabilities {
             cancellation: true,
-            dynamic_commands: false,
             dynamic_prompt_sections: true,
-            background_tasks: false,
+            ..PluginCapabilities::default()
         },
-        tools: Vec::new(),
-        commands: Vec::new(),
-        hooks: Vec::new(),
-        prompt_sections: Vec::new(),
-        attachment_converters: Vec::new(),
-        hints: Vec::new(),
-        compaction: false,
-        services: Vec::new(),
+        ..PluginManifest::new("demo", "0.1.0")
     };
 
     let explicit_ok = base_manifest(Some(1), vec![1, 2]);
