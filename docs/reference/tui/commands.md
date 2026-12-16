@@ -17,6 +17,7 @@ Built-in interactive TUI slash commands and input triggers. See [Keybindings] fo
 | `/compact [focus]`                 | Compact older conversation history into a summary, optionally focusing on specific details (see [Compaction])                                     |
 | `/context`                         | Open an overlay showing the active context window token breakdown by source, compaction headroom, and session prompt-cache hit ratio              |
 | `/copy [code [n]]`                 | Copy the last assistant message or a fenced code block to the system clipboard via OSC 52[^osc52]                                                 |
+| `/diff [close \| refresh]`         | Toggle, refresh, or close the right-hand Git diff sidebar (working tree vs `Branch vs main`, auto-refreshes after `write`, `edit`, and `bash`)    |
 | `/effort [level]`                  | Select or set the session reasoning effort level (clamped to the active model's supported levels)                                                 |
 | `/export [path]`                   | Export the conversation transcript to a Markdown file (defaults to `ox-export-<session-or-timestamp>.md`)[^export]                                |
 | `/fork [turn]`                     | Fork the active session, optionally up to a zero-based user turn index                                                                            |

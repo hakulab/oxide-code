@@ -2,6 +2,7 @@
 
 [layout]
 slots = ["transcript", "input", "statusline"]
+diff_pane = false
 
 [input]
 border = "top_bottom"

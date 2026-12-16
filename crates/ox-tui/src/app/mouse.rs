@@ -483,11 +483,16 @@ impl App {
         match mouse.kind {
             MouseEventKind::ScrollUp | MouseEventKind::ScrollDown => {
                 let up = matches!(mouse.kind, MouseEventKind::ScrollUp);
-                let (over_side, over_transcript) = {
+                let (over_side, over_diff, over_transcript) = {
                     let hits = self.hit_map().borrow();
                     let side = hits
                         .hit_test_matching(mouse.column, mouse.row, |t| {
                             matches!(t, HitTarget::SideChatPane)
+                        })
+                        .is_some();
+                    let diff = hits
+                        .hit_test_matching(mouse.column, mouse.row, |t| {
+                            matches!(t, HitTarget::DiffPane)
                         })
                         .is_some();
                     let main = hits.is_empty()
@@ -496,10 +501,12 @@ impl App {
                                 matches!(t, HitTarget::TranscriptPane)
                             })
                             .is_some();
-                    (side, main)
+                    (side, diff, main)
                 };
                 if over_side {
                     self.scroll_side_chat(step, up);
+                } else if over_diff {
+                    self.scroll_diff_pane(step, up);
                 } else if over_transcript {
                     self.transcript.scroll_by(step, up);
                 }
@@ -508,12 +515,16 @@ impl App {
 
             MouseEventKind::Down(MouseButton::Left) => {
                 self.last_click = None;
-                let (hit, inside_side) = {
+                let (hit, inside_side, inside_diff) = {
                     let hits = self.hit_map().borrow();
                     (
                         hits.hit_test(mouse.column, mouse.row),
                         hits.hit_test_matching(mouse.column, mouse.row, |t| {
                             matches!(t, HitTarget::SideChatPane)
+                        })
+                        .is_some(),
+                        hits.hit_test_matching(mouse.column, mouse.row, |t| {
+                            matches!(t, HitTarget::DiffPane)
                         })
                         .is_some(),
                     )
@@ -524,6 +535,17 @@ impl App {
                         self.transcript.expanded = !self.transcript.expanded;
                     }
                     return None;
+                }
+                if inside_diff {
+                    _ = self.focus_diff_pane();
+                    return match hit {
+                        Some(HitTarget::DiffFileRow(idx)) => {
+                            self.select_diff_file(idx);
+                            None
+                        }
+                        Some(HitTarget::DiffScopeToggle) => Some(self.toggle_diff_scope()),
+                        _ => None,
+                    };
                 }
                 self.focus_composer();
                 match hit {

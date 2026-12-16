@@ -403,6 +403,8 @@ pub enum CommandId {
     ToggleExpand,
     /// Toggle or switch focus to the concurrent side-chat pane.
     ToggleSideChat,
+    /// Toggle the right-hand git diff side pane.
+    ToggleDiffPane,
     /// Open the interactive model selector overlay.
     SelectModel,
     /// Cycle through the active model's supported reasoning effort levels.
@@ -458,6 +460,7 @@ impl CommandId {
         Self::ClearScreen,
         Self::ToggleExpand,
         Self::ToggleSideChat,
+        Self::ToggleDiffPane,
         Self::SelectModel,
         Self::CycleEffort,
         Self::CycleSessionMode,
@@ -506,6 +509,7 @@ impl CommandId {
             Self::ClearScreen => "clear-screen",
             Self::ToggleExpand => "toggle-expand",
             Self::ToggleSideChat => "toggle-side-chat",
+            Self::ToggleDiffPane => "toggle-diff-pane",
             Self::SelectModel => "select-model",
             Self::CycleEffort => "cycle-effort",
             Self::CycleSessionMode => "cycle-session-mode",
@@ -561,6 +565,7 @@ impl CommandId {
             Self::ClearScreen => "Clear screen (keep recent turns)",
             Self::ToggleExpand => "Toggle expanded thinking and tool output",
             Self::ToggleSideChat => "Toggle or switch focus to the side-chat pane",
+            Self::ToggleDiffPane => "Toggle the git diff side pane",
             Self::SelectModel => "Switch active model",
             Self::CycleEffort => "Cycle reasoning effort level",
             Self::CycleSessionMode => "Cycle session mode (Auto -> Plan -> Manual -> YOLO)",
@@ -631,6 +636,7 @@ const DEFAULT_BINDINGS: &[(CommandId, &[&str])] = &[
     (CommandId::ClearScreen, &["ctrl+l"]),
     (CommandId::ToggleExpand, &["ctrl+o"]),
     (CommandId::ToggleSideChat, &["alt+s"]),
+    (CommandId::ToggleDiffPane, &["ctrl+x ctrl+d"]),
     (CommandId::SelectModel, &["alt+m"]),
     (CommandId::CycleEffort, &["alt+t"]),
     (CommandId::CycleSessionMode, &["shift+tab"]),

@@ -12,6 +12,7 @@ use crate::test_support::{
     type_text,
 };
 
+mod diff_pane;
 mod fullscreen;
 mod layout;
 mod mouse;

@@ -1,12 +1,14 @@
 //! Pure Ratatui rendering for [`App`].
 
 mod completion;
+mod diff_pane;
 mod hint_bar;
 mod input;
 mod overlay;
 mod plugin_view;
 mod resume;
 mod side_chat;
+mod side_pane;
 mod task_preview;
 mod tool_call;
 mod transcript;
@@ -27,8 +29,8 @@ use unicode_width::UnicodeWidthStr;
 use self::completion::{MAX_COMPLETION_ROWS, render_completion_popup};
 use self::hint_bar::{HintItem, fit_hint_bar, render_interactive_hint_bar};
 use crate::app::{
-    App, AppStatus, BackgroundTaskRecord, FocusTarget, FullscreenMode, NormalFocus, RewindState,
-    TaskState, YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
+    App, AppStatus, BackgroundTaskRecord, FullscreenMode, RewindState, TaskState,
+    YOLO_MODE_NOTICE_KEY, format_attachment_label, format_elapsed_compact,
 };
 use crate::input::trigger::ActiveTrigger;
 use crate::notices::NoticeSeverity;
@@ -41,8 +43,7 @@ use crate::render::wrapping::{
 use crate::style::config::{LayoutSlot, TaskStripSegment, TuiConfig};
 use crate::style::theme::RenderCtx;
 
-pub(super) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
-const NARROW_SPLIT_MIN_HEIGHT: u16 = 20;
+pub(crate) const WIDE_SPLIT_MIN_WIDTH: u16 = 100;
 
 /// Pure 7-bit ASCII border set used when the active TUI glyph preset is ASCII.
 const ASCII_BORDER_SET: symbols::border::Set = symbols::border::Set {
@@ -240,56 +241,12 @@ pub fn render(app: &App, frame: &mut Frame) {
         return;
     }
 
-    if let Some(side) = app.side_chat() {
-        let is_wide = frame_area.width >= WIDE_SPLIT_MIN_WIDTH;
-        let side_view = side_chat::SideChatRenderCtx {
-            app,
-            side,
-            render: ctx,
-            config,
-            wide: is_wide,
-        };
-        if is_wide && side.visible {
-            let [main_area, side_area] =
-                Layout::horizontal([Constraint::Percentage(58), Constraint::Percentage(42)])
-                    .areas(frame_area);
-            render_main_layout(app, config, frame, main_area, &mut hits, false);
-            side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
-            app.set_hit_map(hits);
-            return;
-        }
-        if !is_wide
-            && side.visible
-            && app.focus_target() == FocusTarget::Normal(NormalFocus::SideChat)
-        {
-            if frame_area.height >= NARROW_SPLIT_MIN_HEIGHT {
-                let [main_area, side_area] =
-                    Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)])
-                        .areas(frame_area);
-                render_main_layout(app, config, frame, main_area, &mut hits, false);
-                side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
-            } else {
-                let sl_h = if config.layout.slots.contains(&LayoutSlot::Statusline) {
-                    statusline_height(app)
-                } else {
-                    0
-                };
-                if sl_h > 0 && frame_area.height > sl_h {
-                    let [side_area, sl_area] =
-                        Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)])
-                            .areas(frame_area);
-                    side_chat::render_side_chat(side_view, frame, side_area, &mut hits);
-                    render_statusline(app, frame, sl_area);
-                } else {
-                    side_chat::render_side_chat(side_view, frame, frame_area, &mut hits);
-                }
-            }
-            app.set_hit_map(hits);
-            return;
-        }
+    if side_pane::render_side_pane_layout(app, ctx, config, frame, frame_area, &mut hits) {
+        app.set_hit_map(hits);
+        return;
     }
 
-    let show_side_badge = app.side_chat().is_some();
+    let show_side_badge = app.side_chat().is_some() || app.is_diff_pane_open();
     render_main_layout(app, config, frame, frame_area, &mut hits, show_side_badge);
     app.set_hit_map(hits);
 }
@@ -708,17 +665,27 @@ fn render_header(
     let ox_w = "ox".width();
 
     let side_badge = show_side_badge
-        .then(|| app.side_chat())
-        .flatten()
-        .map(|side| {
+        .then(|| {
             let bullet = if ascii { " * " } else { " • " };
-            if side.streaming {
-                let spinner = config.glyphs.spinner_frame(app.spinner_tick());
-                format!("{bullet}{spinner} Side")
+            if let Some(diff) = app.diff_pane() {
+                if diff.loading {
+                    let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                    Some(format!("{bullet}{spinner} Diff"))
+                } else {
+                    Some(format!("{bullet}Diff"))
+                }
             } else {
-                format!("{bullet}Side")
+                app.side_chat().map(|side| {
+                    if side.streaming {
+                        let spinner = config.glyphs.spinner_frame(app.spinner_tick());
+                        format!("{bullet}{spinner} Side")
+                    } else {
+                        format!("{bullet}Side")
+                    }
+                })
             }
-        });
+        })
+        .flatten();
     let mode_badge = format_session_mode_badge(app.session_mode(), ctx, ascii);
     let mode_badge_w = mode_badge.as_ref().map_or(0, |(text, _)| 1 + text.width());
     let side_badge_w = side_badge.as_deref().map_or(0, UnicodeWidthStr::width);

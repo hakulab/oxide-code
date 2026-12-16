@@ -22,15 +22,17 @@ use tokio::sync::mpsc;
 
 use super::{
     ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
-    EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome,
-    PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ShellCommandOutcome,
-    cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
+    DiffRefreshOutcome, EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome,
+    PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
+    RunnerHost, ShellCommandOutcome, cancel_all_active, prune_injected_peer_mail,
+    reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
     PluginLoadKind, TaskId,
 };
 use crate::clipboard::{ClipboardContent, copy_to_clipboard, read_clipboard};
+use crate::diff::{DiffScope, load_diff_snapshot};
 use crate::notices::{Notice, NoticeSeverity};
 use crate::render::plugin_view_types::CachedPluginView;
 use crate::transcript::text_line_and_byte_counts;
@@ -42,6 +44,10 @@ pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const CLIPBOARD_NOTICE_TTL: Duration = Duration::from_secs(4);
 const CLIPBOARD_COPY_NOTICE_KEY: &str = "clipboard.copy";
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "central exhaustive AppAction dispatch table routing each variant to a dedicated helper"
+)]
 pub(super) async fn handle_app_action<B, H>(
     action: AppAction,
     ctx: &mut LoopContext<'_, B, H>,
@@ -87,6 +93,17 @@ where
             start_side_chat_turn(ctx.app, prompt, ctx.active_side, ctx.host);
         }
         AppAction::CancelSideChat => ctx.active_side.cancel_and_clear(),
+        AppAction::RefreshDiff {
+            scope,
+            generation,
+            manual,
+        } => spawn_diff_refresh(
+            ctx.app,
+            scope,
+            generation,
+            manual,
+            &ctx.background_tx.diff_refresh,
+        ),
         AppAction::CancelTask(task_id) => {
             handle_cancel_task(ctx.app, task_id, &ctx.background_tx.task_cancel_notice);
         }
@@ -1317,4 +1334,29 @@ fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: P
             }
         }
     }
+}
+
+pub(super) fn spawn_diff_refresh(
+    app: &App,
+    scope: DiffScope,
+    generation: u64,
+    manual: bool,
+    tx: &mpsc::UnboundedSender<DiffRefreshOutcome>,
+) {
+    let cwd = app
+        .cwd()
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::current_dir().ok());
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let result = match cwd {
+            Some(dir) => load_diff_snapshot(&dir, scope).await,
+            None => Err("working directory is unavailable".to_owned()),
+        };
+        _ = tx.send(DiffRefreshOutcome {
+            generation,
+            manual,
+            result,
+        });
+    });
 }

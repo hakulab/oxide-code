@@ -70,6 +70,17 @@ pub enum SideChatCmd {
     Close,
 }
 
+/// Subcommand parsed from `/diff [close | refresh]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiffPaneCmd {
+    /// Toggle the right-hand git diff side pane.
+    Toggle,
+    /// Close the git diff side pane.
+    Close,
+    /// Refresh the git diff side pane immediately.
+    Refresh,
+}
+
 /// Subcommand parsed from `/plugin [reload]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCmd {
@@ -113,6 +124,8 @@ pub enum CommandEffect {
     Fork(Option<usize>),
     /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
+    /// Toggle, refresh, or close the git diff side pane (`/diff [close | refresh]`).
+    DiffPane(DiffPaneCmd),
     /// Inspect or reload active plugins (`/plugin [reload]`).
     Plugin(PluginCmd),
     /// Compact conversation history, with an optional focus instruction.

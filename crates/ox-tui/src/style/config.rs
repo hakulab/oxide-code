@@ -271,12 +271,15 @@ impl From<Vec<String>> for GlyphFrames {
     }
 }
 
-/// Resolved vertical layout settings for the TUI.
+/// Resolved layout settings for the TUI (`[layout]`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TuiLayoutConfig {
     /// Ordered list of vertical slots to render.
     pub slots: Vec<LayoutSlot>,
+    /// Whether to open the right-hand `/diff` side pane by default on wide terminals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub diff_pane: bool,
 }
 
 impl Default for TuiLayoutConfig {

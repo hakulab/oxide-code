@@ -21,6 +21,7 @@ Default keyboard shortcuts for the interactive TUI, inline overlays, fullscreen 
 | `Ctrl+L`                      | `clear-screen`       | Redraw the terminal and hide earlier turns while keeping recent turns and history (same as `/clear-screen`)                      |
 | `Ctrl+O`                      | `toggle-expand`      | Toggle expanded thinking blocks and tool call details                                                                            |
 | `Alt+S`                       | `toggle-side-chat`   | Open the concurrent side-chat pane or switch focus between it and main                                                           |
+| `Ctrl+X Ctrl+D`               | `toggle-diff-pane`   | Toggle the right-hand Git diff side pane (same as `/diff`)                                                                       |
 | `Alt+M`                       | `select-model`       | Open the filterable model picker to switch the active model for the current session (same as `/model`)                           |
 | `Alt+T`                       | `cycle-effort`       | Cycle through the active model's supported reasoning effort levels for the current session                                       |
 | `Shift+Tab`                   | `cycle-session-mode` | Cycle the active session mode (`Auto → Plan → Manual → YOLO → Auto`)                                                             |
@@ -102,6 +103,22 @@ When background subagents, persistent teammates, or plugin background tasks (suc
 | `x`              | Dismiss the selected finished task chip                |
 | `Up` / `Esc`     | Return keyboard focus to the composer                  |
 
+## Diff Side Pane
+
+Opened with `/diff` or `Ctrl+X Ctrl+D` (or automatically on wide terminals when `[tui.layout] diff_pane = true`).
+
+| Key                         | Behavior                                                                         |
+| --------------------------- | -------------------------------------------------------------------------------- |
+| `Left` / `Right`, `h` / `l` | Select the previous or next changed file                                         |
+| `Up` / `Down`, `j` / `k`    | Scroll the unified diff body up or down by 1 line (`Shift+Up`/`Shift+Down` too)  |
+| `PageUp` / `PageDown`       | Scroll the unified diff body up or down by one page                              |
+| `Home` / `g`, `End` / `G`   | Jump to the top or bottom of the selected file's diff                            |
+| `Tab` / `Shift+Tab`         | Toggle between working-tree changes and `Branch vs main`                         |
+| `r`                         | Trigger an asynchronous Git diff refresh immediately                             |
+| `Esc`                       | Return focus to the main composer (hiding the fullscreen view on narrow screens) |
+| `q` / `Ctrl+X Ctrl+D`       | Close the diff side pane                                                         |
+| `Alt+S`                     | Switch to the Side Chat pane                                                     |
+
 ## Fullscreen Modes
 
 ### Rewind Mode
@@ -162,6 +179,7 @@ When mouse capture is enabled (the default), scrolling, clicking controls (butto
 | `/resume`             | Click fold chevron                    | Expand or collapse a session's child branches and archived epochs                                     |
 | `/resume`             | Click scope badge                     | Toggle between the current working directory and all projects                                         |
 | Side Chat pane        | Click pane or scroll wheel            | Focus the side-chat pane on click (click main to return focus) or scroll its transcript independently |
+| Diff side pane        | Click file, scope badge, or wheel     | Focus the diff pane, select a file, toggle `Working` vs `Branch vs main`, or scroll the unified diff  |
 | Background task strip | Click task chip                       | Open the fullscreen live preview for that background task                                             |
 | Notice bar            | Click notice pill                     | Open the inline `/plugin` status overlay                                                              |
 | Task preview          | Scroll wheel or click controls        | Scroll the preview output, toggle expanded blocks, or trigger footer actions                          |

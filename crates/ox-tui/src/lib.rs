@@ -2,6 +2,7 @@
 
 mod app;
 mod clipboard;
+mod diff;
 mod hints;
 mod input;
 mod notices;
@@ -14,16 +15,19 @@ pub(crate) mod test_support;
 pub mod transcript;
 
 pub use app::{
-    App, AppAction, AppStatus, BackgroundTaskRecord, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget,
-    MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES, ModePolicySummary,
-    NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, QUIT_CONFIRM_WINDOW,
-    ScrollState, SideChatState, TaskId, TaskKind, TaskPreviewState, TaskState, ToolCallStatus,
-    TranscriptEntry, format_elapsed_compact,
+    App, AppAction, AppStatus, BackgroundTaskRecord, DEFAULT_CLEAR_KEEP_TURNS, DiffPaneState,
+    FocusTarget, MAX_FINISHED_TASKS, MAX_TASK_PREVIEW_BYTES, MAX_TASK_PREVIEW_ENTRIES,
+    ModePolicySummary, NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus,
+    QUIT_CONFIRM_WINDOW, ScrollState, SideChatState, SidePane, TaskId, TaskKind, TaskPreviewState,
+    TaskState, ToolCallStatus, TranscriptEntry, format_elapsed_compact,
 };
 pub use clipboard::{
     ClipboardContent, CopySummary, OSC52_LARGE_PAYLOAD_BYTES, TerminalMultiplexer,
     copy_to_clipboard, detect_multiplexer, format_osc52, is_remote_session, is_ssh_session,
     read_clipboard, read_local_clipboard,
+};
+pub use diff::{
+    DiffFile, DiffFileStatus, DiffScope, DiffSnapshot, load_diff_snapshot, parse_unified_diff,
 };
 pub use hints::{
     ActiveHint, HintContext, HintEngine, HintRecord, HintSpec, HintStore, HintTrigger,
@@ -31,8 +35,8 @@ pub use hints::{
     sanitize_plugin_hint_text,
 };
 pub use input::command::{
-    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PluginCmd,
-    SideChatCmd,
+    CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, DiffPaneCmd,
+    PluginCmd, SideChatCmd,
 };
 pub use input::keymap::{
     CommandId, KeyBindingValue, KeyChord, KeyMatch, KeySequence, KeybindingsConfig, Keymap,

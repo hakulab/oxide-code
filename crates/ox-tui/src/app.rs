@@ -1,5 +1,6 @@
 //! Pure Elm / TEA-style state machine for the terminal UI.
 
+mod diff_pane;
 mod dispatch;
 mod events;
 mod mouse;
@@ -41,6 +42,7 @@ use ratatui::text::Line;
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc};
 
+pub use self::diff_pane::DiffPaneState;
 pub(crate) use self::events::format_attachment_label;
 use self::events::message_text;
 pub use self::resume::ResumeRow;
@@ -61,8 +63,8 @@ use self::types::{
 pub use self::types::{
     AppAction, AppStatus, DEFAULT_CLEAR_KEEP_TURNS, FocusTarget, FullscreenMode, ModePolicySummary,
     NormalFocus, PendingAttachment, PendingSubmit, PluginRestartStatus, PluginViewState,
-    QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, TaskId, TaskPreviewState,
-    TaskState, ToolCallStatus, TranscriptEntry,
+    QUIT_CONFIRM_WINDOW, ResumePreviewTarget, ResumeState, RewindState, SidePane, TaskId,
+    TaskPreviewState, TaskState, ToolCallStatus, TranscriptEntry,
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
@@ -137,6 +139,7 @@ pub struct App {
     overlay: Option<ActiveOverlay>,
     fullscreen: Option<FullscreenMode>,
     side_chat: Option<SideChatState>,
+    diff_pane: DiffPaneState,
     normal_focus: NormalFocus,
     plugin_view_generation: u64,
     last_overlay_outcome: Option<OverlayOutcome>,
@@ -189,6 +192,7 @@ impl App {
             overlay: None,
             fullscreen: None,
             side_chat: None,
+            diff_pane: DiffPaneState::default(),
             normal_focus: NormalFocus::Composer,
             plugin_view_generation: 0,
             last_overlay_outcome: None,
@@ -1153,6 +1157,18 @@ impl App {
         &self.transcript.messages
     }
 
+    /// Returns the currently visible right-hand [`SidePane`], if any.
+    #[must_use]
+    pub fn active_side_pane(&self) -> Option<SidePane> {
+        if self.diff_pane.visible {
+            Some(SidePane::Diff)
+        } else if self.side_chat.as_ref().is_some_and(|side| side.visible) {
+            Some(SidePane::Chat)
+        } else {
+            None
+        }
+    }
+
     /// Returns the active keyboard focus target (`Fullscreen > Overlay > NormalFocus`).
     #[must_use]
     pub fn focus_target(&self) -> FocusTarget {
@@ -1167,12 +1183,14 @@ impl App {
                 {
                     NormalFocus::SideChat
                 }
+                NormalFocus::DiffPane if self.diff_pane.visible => NormalFocus::DiffPane,
                 NormalFocus::TaskStrip if !self.tasks.records().is_empty() => {
                     NormalFocus::TaskStrip
                 }
-                NormalFocus::Composer | NormalFocus::SideChat | NormalFocus::TaskStrip => {
-                    NormalFocus::Composer
-                }
+                NormalFocus::Composer
+                | NormalFocus::SideChat
+                | NormalFocus::DiffPane
+                | NormalFocus::TaskStrip => NormalFocus::Composer,
             };
             FocusTarget::Normal(normal)
         }
@@ -1476,6 +1494,7 @@ impl App {
                 })
             )
             || self.side_chat.as_ref().is_some_and(|side| side.streaming)
+            || (self.diff_pane.visible && self.diff_pane.loading)
     }
 
     /// Returns the timestamp when the active agent turn started, if any.
