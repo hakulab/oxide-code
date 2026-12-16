@@ -153,10 +153,17 @@ pub(super) fn render_side_pane_layout(
     };
 
     let is_wide = frame_area.width >= WIDE_SPLIT_MIN_WIDTH;
+    let pane_ctx = PaneContentCtx {
+        pane,
+        app,
+        render: ctx,
+        config,
+        wide: is_wide,
+    };
     if is_wide {
         let [main_area, side_area] = split_wide(pane, frame_area);
         render_main_layout(app, config, frame, main_area, hits, false);
-        render_pane_content(pane, app, ctx, config, true, frame, side_area, hits);
+        render_pane_content(pane_ctx, frame, side_area, hits);
         return true;
     }
 
@@ -167,68 +174,61 @@ pub(super) fn render_side_pane_layout(
                     Layout::vertical([Constraint::Percentage(35), Constraint::Percentage(65)])
                         .areas(frame_area);
                 render_main_layout(app, config, frame, main_area, hits, false);
-                render_pane_content(pane, app, ctx, config, false, frame, side_area, hits);
+                render_pane_content(pane_ctx, frame, side_area, hits);
             } else {
-                render_narrow_fullscreen(pane, app, ctx, config, frame, frame_area, hits);
+                render_narrow_fullscreen(pane_ctx, frame, frame_area, hits);
             }
             true
         }
         SidePane::Diff if app.focus_target() == FocusTarget::Normal(NormalFocus::DiffPane) => {
-            render_narrow_fullscreen(pane, app, ctx, config, frame, frame_area, hits);
+            render_narrow_fullscreen(pane_ctx, frame, frame_area, hits);
             true
         }
         SidePane::Chat | SidePane::Diff => false,
     }
 }
 
-fn render_narrow_fullscreen(
+#[derive(Clone, Copy)]
+struct PaneContentCtx<'a> {
     pane: SidePane,
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
+    app: &'a App,
+    render: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    wide: bool,
+}
+
+fn render_narrow_fullscreen(
+    ctx: PaneContentCtx<'_>,
     frame: &mut Frame,
     frame_area: Rect,
     hits: &mut HitMap,
 ) {
-    let sl_h = if config.layout.slots.contains(&LayoutSlot::Statusline) {
-        statusline_height(app)
+    let sl_h = if ctx.config.layout.slots.contains(&LayoutSlot::Statusline) {
+        statusline_height(ctx.app)
     } else {
         0
     };
     if sl_h > 0 && frame_area.height > sl_h {
         let [side_area, sl_area] =
             Layout::vertical([Constraint::Min(1), Constraint::Length(sl_h)]).areas(frame_area);
-        render_pane_content(pane, app, ctx, config, false, frame, side_area, hits);
-        render_statusline(app, frame, sl_area);
+        render_pane_content(ctx, frame, side_area, hits);
+        render_statusline(ctx.app, frame, sl_area);
     } else {
-        render_pane_content(pane, app, ctx, config, false, frame, frame_area, hits);
+        render_pane_content(ctx, frame, frame_area, hits);
     }
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal render helper threading frame, layout area, hit map, and shared theme context"
-)]
-fn render_pane_content(
-    pane: SidePane,
-    app: &App,
-    ctx: RenderCtx<'_>,
-    config: &TuiConfig,
-    wide: bool,
-    frame: &mut Frame,
-    area: Rect,
-    hits: &mut HitMap,
-) {
-    match pane {
+fn render_pane_content(ctx: PaneContentCtx<'_>, frame: &mut Frame, area: Rect, hits: &mut HitMap) {
+    match ctx.pane {
         SidePane::Chat => {
-            if let Some(side) = app.side_chat() {
+            if let Some(side) = ctx.app.side_chat() {
                 render_side_chat(
                     SideChatRenderCtx {
-                        app,
+                        app: ctx.app,
                         side,
-                        render: ctx,
-                        config,
-                        wide,
+                        render: ctx.render,
+                        config: ctx.config,
+                        wide: ctx.wide,
                     },
                     frame,
                     area,
@@ -237,14 +237,14 @@ fn render_pane_content(
             }
         }
         SidePane::Diff => {
-            if let Some(diff) = app.diff_pane() {
+            if let Some(diff) = ctx.app.diff_pane() {
                 render_diff_pane(
                     DiffPaneRenderCtx {
-                        app,
+                        app: ctx.app,
                         diff,
-                        render: ctx,
-                        config,
-                        wide,
+                        render: ctx.render,
+                        config: ctx.config,
+                        wide: ctx.wide,
                     },
                     frame,
                     area,
