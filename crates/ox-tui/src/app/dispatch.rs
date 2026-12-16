@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ox_core::agent::{SteeringMessage, SteeringMode};
 use ox_core::attachments::{attachment_from_bytes, load_attachment_from_path};
 use ox_core::message::ContentBlock;
+use ox_core::permissions::SessionMode;
 
 use super::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, FocusTarget, FullscreenMode, MODEL_NOTICE_TTL,
@@ -414,6 +415,12 @@ impl App {
                     .copied()
                     .map(AppAction::SetReasoningEffort)
             }
+            (OverlayKind::SessionModeSelect, OverlayOutcome::Selected { index, .. }) => {
+                SessionMode::ALL
+                    .get(*index)
+                    .copied()
+                    .map(|mode| self.select_session_mode(mode))
+            }
             (OverlayKind::PermissionConfirm, outcome) => {
                 let allowed = matches!(outcome, OverlayOutcome::Confirmed(true));
                 self.resolve_active_permission(allowed);
@@ -662,6 +669,11 @@ impl App {
                 None
             }
             CommandId::CycleEffort => self.cycle_reasoning_effort(),
+            CommandId::CycleSessionMode => {
+                let next = self.session.session_mode.next();
+                self.set_session_mode(next);
+                Some(AppAction::SetSessionMode(next))
+            }
             other => {
                 self.execute_input_command(other);
                 None
@@ -939,19 +951,16 @@ impl App {
                 None
             }
 
-            CommandEffect::Model(None) => {
-                self.open_model_picker();
+            CommandEffect::Model(target) => self.apply_model_command(target),
+
+            CommandEffect::Effort(level) => self.apply_effort_command(level),
+
+            CommandEffect::SetSessionMode(mode) => Some(self.select_session_mode(mode)),
+
+            CommandEffect::OpenModePicker => {
+                self.open_mode_picker();
                 None
             }
-
-            CommandEffect::Model(Some(target)) => Some(AppAction::SwitchModel(target)),
-
-            CommandEffect::Effort(None) => {
-                self.open_effort_picker();
-                None
-            }
-
-            CommandEffect::Effort(Some(level)) => Some(AppAction::SetReasoningEffort(level)),
 
             CommandEffect::CopyToClipboard(text) => Some(AppAction::CopyToClipboard(text)),
 
@@ -974,6 +983,33 @@ impl App {
                 args,
             }),
         }
+    }
+
+    fn apply_model_command(&mut self, target: Option<String>) -> Option<AppAction> {
+        if let Some(target) = target {
+            Some(AppAction::SwitchModel(target))
+        } else {
+            self.open_model_picker();
+            None
+        }
+    }
+
+    fn apply_effort_command(
+        &mut self,
+        level: Option<ox_core::client::ReasoningEffort>,
+    ) -> Option<AppAction> {
+        if let Some(level) = level {
+            Some(AppAction::SetReasoningEffort(level))
+        } else {
+            self.open_effort_picker();
+            None
+        }
+    }
+
+    fn select_session_mode(&mut self, mode: SessionMode) -> AppAction {
+        self.set_session_mode(mode);
+        self.push_system_message(format!("Session mode: {}", mode.display_name()));
+        AppAction::SetSessionMode(mode)
     }
 
     fn apply_side_chat_command(&mut self, cmd: SideChatCmd) -> Option<AppAction> {

@@ -23,6 +23,9 @@ use crate::style::theme::RenderCtx;
 /// Maximum visible rows inside a select overlay.
 const MAX_OVERLAY_ITEMS: u16 = 6;
 
+/// Maximum visible read-only detail rows rendered below a select overlay's items.
+const MAX_OVERLAY_DETAIL_LINES: usize = 6;
+
 /// Maximum visible wrapped message rows inside a confirm overlay.
 const MAX_CONFIRM_MESSAGE_LINES: usize = 4;
 
@@ -45,7 +48,9 @@ pub(super) fn overlay_height(
     ascii: bool,
 ) -> u16 {
     match overlay {
-        Overlay::Select { .. } => searchable_list_height(overlay.filtered_items().len()),
+        Overlay::Select { details, .. } => {
+            searchable_list_height(overlay.filtered_items().len(), details.len())
+        }
 
         Overlay::Confirm {
             message,
@@ -66,7 +71,9 @@ pub(super) fn overlay_height(
 
         Overlay::Input { .. } => 3,
 
-        Overlay::Palette { .. } => searchable_list_height(overlay.filtered_palette_entries().len()),
+        Overlay::Palette { .. } => {
+            searchable_list_height(overlay.filtered_palette_entries().len(), 0)
+        }
 
         Overlay::Info {
             body, streaming, ..
@@ -99,11 +106,16 @@ pub(super) struct OverlayChrome<'a> {
     pub(super) ascii: bool,
 }
 
-fn searchable_list_height(count: usize) -> u16 {
+fn searchable_list_height(count: usize, detail_count: usize) -> u16 {
     let rows = u16::try_from(count)
         .unwrap_or(MAX_OVERLAY_ITEMS)
         .clamp(1, MAX_OVERLAY_ITEMS);
-    rows.saturating_add(4)
+    let detail_rows = if detail_count == 0 {
+        0
+    } else {
+        u16::try_from(detail_count.min(MAX_OVERLAY_DETAIL_LINES) + 1).unwrap_or(u16::MAX)
+    };
+    rows.saturating_add(4).saturating_add(detail_rows)
 }
 
 pub(super) fn render_overlay(
@@ -117,13 +129,18 @@ pub(super) fn render_overlay(
 ) {
     hits.push(area, HitTarget::OverlaySurface);
     match overlay {
-        Overlay::Select { title, list } => {
+        Overlay::Select {
+            title,
+            list,
+            details,
+        } => {
             let items = overlay.filtered_items();
             let view = ListView {
                 title,
                 query: &list.query,
                 selected: list.selected,
                 items: &items,
+                details,
             };
             render_select_overlay(view, ctx, chrome, frame, area, hits);
         }
@@ -156,6 +173,7 @@ pub(super) fn render_overlay(
                 query: &list.query,
                 selected: list.selected,
                 items: &entries,
+                details: &[],
             };
             render_palette_overlay(view, ctx, chrome, frame, area, hits);
         }
@@ -188,6 +206,7 @@ struct ListView<'a, T> {
     query: &'a str,
     selected: usize,
     items: &'a [T],
+    details: &'a [String],
 }
 
 fn render_select_overlay(
@@ -206,6 +225,7 @@ fn render_select_overlay(
             empty_label: "(no matches)",
             selected: view.selected,
             items: view.items,
+            details: view.details,
             search_icon: chrome.search_icon,
             ascii: chrome.ascii,
         },
@@ -408,6 +428,7 @@ fn render_palette_overlay(
             empty_label: "(no matching commands)",
             selected: view.selected,
             items: view.items,
+            details: &[],
             search_icon: chrome.search_icon,
             ascii: chrome.ascii,
         },
@@ -1141,6 +1162,7 @@ struct SearchableListSpec<'a, T> {
     empty_label: &'a str,
     selected: usize,
     items: &'a [T],
+    details: &'a [String],
     search_icon: &'a str,
     ascii: bool,
 }
@@ -1197,6 +1219,19 @@ fn render_searchable_list_overlay<T>(
                 usize::from(inner.width),
                 HitTarget::OverlayListRow(start + offset),
             );
+        }
+    }
+    if !spec.details.is_empty() && inner_width > 0 {
+        let rule = if spec.ascii { "-" } else { "─" };
+        lines.push(Line::from(Span::styled(
+            rule.repeat(inner_width),
+            ctx.theme.chrome.border,
+        )));
+        for detail in spec.details.iter().take(MAX_OVERLAY_DETAIL_LINES) {
+            lines.push(Line::from(Span::styled(
+                truncate_to_width(detail, inner_width, spec.ascii),
+                ctx.theme.chrome.muted,
+            )));
         }
     }
     let widget = Paragraph::new(lines).block(block);

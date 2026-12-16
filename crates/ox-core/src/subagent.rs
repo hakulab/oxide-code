@@ -6,7 +6,7 @@ pub mod team;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, PoisonError, RwLock, Weak};
 
 use async_trait::async_trait;
 use futures_util::StreamExt as _;
@@ -26,6 +26,7 @@ use crate::config::{AgentProfile, CompactionConfig};
 use crate::hooks::{HookInput, HookRunner};
 use crate::mailbox::ROOT_PEER_ID;
 use crate::message::{ContentBlock, Message, Role, ToolSpec};
+use crate::permissions::SessionMode;
 use crate::plugin::PluginManager;
 use crate::session::{ForkPoint, SessionError, SessionRecord, SessionStore, generate_session_id};
 use crate::skills::SkillRegistry;
@@ -308,6 +309,7 @@ pub struct AgentSpawner {
     plugins: Option<Arc<PluginManager>>,
     attachment_resolver: Option<Arc<AttachmentResolver>>,
     permission_handler: Option<Arc<dyn PermissionHandler>>,
+    session_mode: Option<Arc<RwLock<SessionMode>>>,
     session_store: Option<Arc<Mutex<SessionStore>>>,
     session_id: Option<String>,
     trusted: Option<bool>,
@@ -341,6 +343,7 @@ impl AgentSpawner {
             plugins: None,
             attachment_resolver: None,
             permission_handler: None,
+            session_mode: None,
             session_store: None,
             session_id: None,
             trusted: None,
@@ -372,6 +375,7 @@ impl AgentSpawner {
         spawner.plugins = agent.plugins().cloned();
         spawner.attachment_resolver = agent.attachment_resolver().cloned();
         spawner.permission_handler = agent.permission_handler().cloned();
+        spawner.session_mode = Some(agent.session_mode_handle());
         spawner.session_store = agent.session().map(|(store, _)| Arc::clone(store));
         spawner.session_id = agent
             .session()
@@ -379,6 +383,13 @@ impl AgentSpawner {
             .or_else(|| agent.tool_ctx().session_id.clone());
         spawner.trusted = agent.tool_ctx().trusted;
         spawner
+    }
+
+    /// Attaches a shared [`SessionMode`] handle propagated into spawned subagents.
+    #[must_use]
+    pub fn with_session_mode_handle(mut self, handle: Arc<RwLock<SessionMode>>) -> Self {
+        self.session_mode = Some(handle);
+        self
     }
 
     /// Sets the default system prompt inherited by forked spawns when `system_prompt` is `None`.
@@ -585,7 +596,8 @@ impl AgentSpawner {
                 | AgentEvent::SteeringInjected { .. }
                 | AgentEvent::Compacting { .. }
                 | AgentEvent::CompactionFailed { .. }
-                | AgentEvent::CompactionWarning(_) => {}
+                | AgentEvent::CompactionWarning(_)
+                | AgentEvent::SessionModeChanged(_) => {}
             }
         }
 
@@ -639,8 +651,15 @@ impl AgentSpawner {
             .or_else(|| self.session_id.clone());
         let agent_id = spec.agent_id.unwrap_or_else(generate_subagent_id);
 
+        let effective_mode = self
+            .session_mode
+            .as_ref()
+            .map_or_else(SessionMode::default, |handle| {
+                *handle.read().unwrap_or_else(PoisonError::into_inner)
+            });
+        let child_read_only = spec.read_only || effective_mode == SessionMode::Plan;
         let child_tools =
-            self.build_child_registry(spec.allowed_tools.as_deref(), spec.read_only, max_depth);
+            self.build_child_registry(spec.allowed_tools.as_deref(), child_read_only, max_depth);
         let mut tool_ctx = ToolContext::new(spec.cwd).with_agent_id(agent_id);
         let effective_trust = spec.trusted.or(self.trusted);
         if let Some(trusted) = effective_trust {
@@ -652,6 +671,9 @@ impl AgentSpawner {
 
         let mut agent = Agent::new(target.wire, child_tools, tool_ctx, config)
             .with_skills(Arc::clone(&self.skills));
+        if let Some(handle) = &self.session_mode {
+            agent = agent.with_session_mode_handle(Arc::clone(handle));
+        }
         if spec.fire_hooks {
             agent = agent.with_hooks(self.hooks.clone());
         }

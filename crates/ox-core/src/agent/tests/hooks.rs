@@ -1071,3 +1071,164 @@ fn read_jsonl_hook_inputs(path: &std::path::Path) -> Vec<crate::hooks::HookInput
         .map(|line| serde_json::from_str(line).expect("parse hook payload"))
         .collect()
 }
+
+#[tokio::test]
+async fn plan_mode_filters_tools_injects_guidance_and_gates_exit_plan_mode_on_user_approval() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "write", json!({ "path": "a.txt" })),
+        tool_call_turn(
+            "c2",
+            crate::tools::EXIT_PLAN_MODE_TOOL_NAME,
+            json!({ "summary": "Refactor parser" }),
+        ),
+        tool_call_turn("c3", "write", json!({ "path": "a.txt" })),
+        text_turn("done"),
+    ]));
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(
+        crate::test_support::StubTool::new("read").read_only(),
+    ));
+    tools.register(Arc::new(CountingWriteTool(Arc::clone(&write_calls))));
+
+    let approval_calls = Arc::new(AtomicUsize::new(0));
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.session_mode = super::super::SessionMode::Plan;
+
+    let agent = Agent::new(
+        Arc::clone(&wire) as Arc<dyn Wire>,
+        Arc::new(tools),
+        ToolContext::new(dir.path()),
+        config,
+    )
+    .with_permission_handler(Arc::new(CountingPermissionHandler(Arc::clone(
+        &approval_calls,
+    ))));
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("plan this")], RunOptions::default())
+        .collect()
+        .await;
+
+    let requests = wire.recorded_requests();
+    assert_eq!(requests.len(), 4);
+    let turn1_tools: Vec<&str> = requests[0].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(
+        turn1_tools,
+        vec!["read", crate::tools::EXIT_PLAN_MODE_TOOL_NAME]
+    );
+    assert!(
+        requests[0]
+            .system
+            .as_deref()
+            .is_some_and(|s| s.contains(super::super::PLAN_MODE_GUIDANCE))
+    );
+
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "c1" && content.contains("disabled in Plan mode")
+    )));
+
+    assert_eq!(approval_calls.load(Ordering::SeqCst), 2);
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::SessionModeChanged(super::super::SessionMode::Auto)
+    )));
+    assert_eq!(agent.session_mode(), super::super::SessionMode::Auto);
+
+    let turn3_tools: Vec<&str> = requests[2].tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(turn3_tools, vec!["read", "write"]);
+    assert!(
+        requests[2]
+            .system
+            .as_deref()
+            .is_none_or(|s| !s.contains(super::super::PLAN_MODE_GUIDANCE))
+    );
+    assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn exit_plan_mode_fails_closed_without_handler_even_with_allow_hook() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn(
+            "c1",
+            crate::tools::EXIT_PLAN_MODE_TOOL_NAME,
+            json!({ "summary": "Try to self-escalate" }),
+        ),
+        text_turn("still planning"),
+    ]));
+
+    let allow_all_hooks = permission_hook_runner(
+        "*",
+        r#"printf '{"hookSpecificOutput":{"permissionDecision":"allow"}}\n'"#,
+    );
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.session_mode = super::super::SessionMode::Plan;
+
+    let agent = Agent::new(
+        wire,
+        Arc::new(ToolRegistry::new()),
+        ToolContext::new(dir.path()),
+        config,
+    )
+    .with_hooks(allow_all_hooks);
+
+    let events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("plan")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(agent.session_mode(), super::super::SessionMode::Plan);
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        AgentEvent::ToolResult {
+            call_id,
+            is_error: true,
+            content,
+            ..
+        } if call_id == "c1" && content.contains("interactive user confirmation is required")
+    )));
+    assert!(
+        !events
+            .iter()
+            .any(|ev| matches!(ev, AgentEvent::SessionModeChanged(_)))
+    );
+}
+
+#[tokio::test]
+async fn yolo_mode_bypasses_denying_permission_hooks() {
+    let dir = tempfile::TempDir::new().expect("create temp dir");
+    let wire = Arc::new(ScriptedWire::from_turns([
+        tool_call_turn("c1", "write", json!({ "path": "a.txt" })),
+        text_turn("ok"),
+    ]));
+
+    let write_calls = Arc::new(AtomicUsize::new(0));
+    let mut tools = ToolRegistry::new();
+    tools.register(Arc::new(CountingWriteTool(Arc::clone(&write_calls))));
+
+    let deny_hooks = permission_hook_runner(
+        "write",
+        r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny","permissionDecisionReason":"nope"}}\n'"#,
+    );
+    let mut config = AgentConfig::new(TEST_MODEL);
+    config.session_mode = super::super::SessionMode::Yolo;
+
+    let agent = Agent::new(wire, Arc::new(tools), ToolContext::new(dir.path()), config)
+        .with_hooks(deny_hooks);
+
+    let _events: Vec<AgentEvent> = agent
+        .run(vec![Message::user("go")], RunOptions::default())
+        .collect()
+        .await;
+
+    assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+}

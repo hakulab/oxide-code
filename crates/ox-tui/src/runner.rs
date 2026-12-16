@@ -32,6 +32,7 @@ use ox_core::compaction::{
 use ox_core::hooks::{HookEvent, HookInput, HookOutcome, HookRunner, PromptWaitKind};
 use ox_core::mailbox::{PeerMessage, ROOT_PEER_ID};
 use ox_core::message::{ContentBlock, Message};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::{
     PluginClient, PluginCommandOutput, PluginError, PluginHint, PluginTaskEvent,
 };
@@ -143,6 +144,8 @@ pub struct PluginReloadOutcome {
     pub plugins: Vec<Arc<PluginClient>>,
     /// Plugins that failed to load or reload, paired with their error messages.
     pub failed: Vec<(String, String)>,
+    /// Refreshed active guard rule summaries, when provided by the host.
+    pub guard_rules: Option<Vec<String>>,
 }
 
 /// Host-provided two-phase callback that prepares plugins off the TUI event loop and swaps them
@@ -235,6 +238,8 @@ trait RunnerHost<B: Backend> {
     }
 
     fn sync_context_metadata(&self, _app: &mut App) {}
+
+    fn set_session_mode(&mut self, _mode: SessionMode) {}
 
     fn on_auto_compacted(&mut self, _app: &mut App) {}
 
@@ -394,6 +399,10 @@ impl RunnerHost<CrosstermBackend<io::Stdout>> for AgentHost {
         sync_agent_context_metadata(&self.agent, app);
     }
 
+    fn set_session_mode(&mut self, mode: SessionMode) {
+        self.agent.set_session_mode(mode);
+    }
+
     fn on_auto_compacted(&mut self, app: &mut App) {
         self.agent.refresh_system_prompt();
         sync_agent_context_metadata(&self.agent, app);
@@ -424,6 +433,7 @@ async fn reload_plugins_in_place(plugins: Vec<Arc<PluginClient>>) -> PluginReloa
     PluginReloadOutcome {
         plugins: retained,
         failed,
+        guard_rules: None,
     }
 }
 
@@ -1528,6 +1538,7 @@ fn handle_agent_event(
             | AgentEvent::Compacted { .. }
             | AgentEvent::CompactionFailed { .. }
             | AgentEvent::CompactionWarning(_)
+            | AgentEvent::SessionModeChanged(_)
             | AgentEvent::Done { .. }
             | AgentEvent::Error(_)
     );
@@ -1566,7 +1577,8 @@ fn handle_agent_event(
         | AgentEvent::Compacting { .. }
         | AgentEvent::Compacted { .. }
         | AgentEvent::CompactionFailed { .. }
-        | AgentEvent::CompactionWarning(_) => {}
+        | AgentEvent::CompactionWarning(_)
+        | AgentEvent::SessionModeChanged(_) => {}
 
         AgentEvent::Done { .. } => {
             finish_turn(app, active_turn);
@@ -1632,6 +1644,33 @@ fn sync_agent_context_metadata(agent: &Agent, app: &mut App) {
             })
             .flatten(),
     );
+    let mut policy = app.mode_policy().clone();
+    policy.hooks = summarize_hook_runner(agent.hooks());
+    app.set_mode_policy(policy);
+}
+
+fn summarize_hook_runner(hooks: &HookRunner) -> Vec<String> {
+    let mut entries = Vec::new();
+    for hook in hooks.command_hooks() {
+        let matchers = if hook.matchers.is_empty() {
+            "*".to_owned()
+        } else {
+            hook.matchers.join(", ")
+        };
+        entries.push(format!("{:?} [{matchers}]", hook.event));
+    }
+    for plugin in hooks.plugin_clients() {
+        let manifest = plugin.manifest();
+        for sub in &manifest.hooks {
+            let matchers = if sub.matchers.is_empty() {
+                "*".to_owned()
+            } else {
+                sub.matchers.join(", ")
+            };
+            entries.push(format!("{}: {:?} [{matchers}]", manifest.name, sub.event));
+        }
+    }
+    entries
 }
 
 async fn next_from_rx<T>(rx: &mut Option<mpsc::UnboundedReceiver<T>>) -> Option<T> {

@@ -16,6 +16,10 @@ use crate::message::ToolSpec;
 /// Built-in meta-tool name used by the model to load schemas for deferred tools.
 pub const LOAD_TOOL_SCHEMAS_NAME: &str = "load_tool_schemas";
 
+/// Built-in meta-tool name exposed in [`SessionMode::Plan`](crate::permissions::SessionMode::Plan)
+/// so the model can request user confirmation to leave Plan mode.
+pub const EXIT_PLAN_MODE_TOOL_NAME: &str = "exit_plan_mode";
+
 /// Error returned when a tool cannot be resolved or executed.
 #[derive(Debug, thiserror::Error)]
 pub enum ToolError {
@@ -180,16 +184,38 @@ impl ToolRegistry {
 
     /// Returns `true` if any registered tool has [`ToolSpec::deferred`] set.
     pub fn has_deferred(&self) -> bool {
-        self.tools.values().any(|tool| tool.spec().deferred)
+        self.has_deferred_for_mode(false)
+    }
+
+    /// Returns `true` if any registered tool matching `read_only` filtering has
+    /// [`ToolSpec::deferred`] set.
+    pub fn has_deferred_for_mode(&self, read_only: bool) -> bool {
+        self.tools.values().any(|tool| {
+            let spec = tool.spec();
+            spec.deferred && (!read_only || spec.read_only)
+        })
     }
 
     /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
     /// in `active_deferred`, in deterministic name order.
     pub fn active_specs(&self, active_deferred: &BTreeSet<&str>) -> Vec<ToolSpec> {
+        self.active_specs_for_mode(active_deferred, false)
+    }
+
+    /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
+    /// in `active_deferred`, restricting to `read_only` tools when `read_only` is `true`.
+    pub fn active_specs_for_mode(
+        &self,
+        active_deferred: &BTreeSet<&str>,
+        read_only: bool,
+    ) -> Vec<ToolSpec> {
         self.tools
             .values()
             .map(|tool| tool.spec())
-            .filter(|spec| !spec.deferred || active_deferred.contains(spec.name.as_str()))
+            .filter(|spec| {
+                (!read_only || spec.read_only)
+                    && (!spec.deferred || active_deferred.contains(spec.name.as_str()))
+            })
             .collect()
     }
 
@@ -234,9 +260,39 @@ struct LoadToolSchemasArgs {
     names: Vec<String>,
 }
 
+/// Returns the [`ToolSpec`] for the built-in [`EXIT_PLAN_MODE_TOOL_NAME`] meta-tool.
+pub fn exit_plan_mode_spec() -> ToolSpec {
+    ToolSpec {
+        name: EXIT_PLAN_MODE_TOOL_NAME.to_owned(),
+        description: "Request user confirmation to exit Plan mode and re-enable mutating tools. Only call this after presenting a concrete plan ready for execution.".to_owned(),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "summary": {
+                    "type": "string",
+                    "description": "Optional concise summary of the proposed plan shown in the confirmation prompt."
+                }
+            }
+        }),
+        deferred: false,
+        read_only: true,
+        display_arg: Some("summary".to_owned()),
+    }
+}
+
 /// Executes [`LOAD_TOOL_SCHEMAS_NAME`], returning the tool output and the list of valid deferred
 /// tool names that should be activated for subsequent turns.
 pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOutput, Vec<String>) {
+    execute_load_tool_schemas_filtered(args, tools, false)
+}
+
+/// Executes [`LOAD_TOOL_SCHEMAS_NAME`], optionally restricting activated schemas to `read_only`
+/// tools (used in [`SessionMode::Plan`](crate::permissions::SessionMode::Plan)).
+pub fn execute_load_tool_schemas_filtered(
+    args: &Value,
+    tools: &ToolRegistry,
+    read_only: bool,
+) -> (ToolOutput, Vec<String>) {
     let Ok(parsed) = serde_json::from_value::<LoadToolSchemasArgs>(args.clone()) else {
         return (
             ToolOutput::error("invalid arguments: `names` must be an array of tool names"),
@@ -275,6 +331,10 @@ pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOut
     for name in requested {
         if let Some(tool) = tools.get(name) {
             let spec = tool.spec();
+            if read_only && !spec.read_only {
+                missing.push(name);
+                continue;
+            }
             if spec.deferred {
                 activated.push(spec.name.clone());
             }

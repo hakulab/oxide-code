@@ -17,9 +17,9 @@ use ox_core::skills::SkillRegistry;
 use ox_core::subagent::{TeamEvent, TeamHandle};
 use ox_core::trust::TrustDecision;
 use ox_tui::{
-    App, HintStore, Keymap, PluginReloadOutcome, PluginReloader, PreparedPlugins, StatusLineConfig,
-    Theme, TuiConfig, load_builtin_tui_preset, load_tui_preset_file, parse_keybindings_table,
-    resolve_tui_config,
+    App, HintStore, Keymap, ModePolicySummary, PluginReloadOutcome, PluginReloader,
+    PreparedPlugins, StatusLineConfig, Theme, TuiConfig, load_builtin_tui_preset,
+    load_tui_preset_file, parse_keybindings_table, resolve_tui_config,
 };
 
 use crate::runtime::{
@@ -117,6 +117,7 @@ impl AcpSessionFactory {
                 model_resolver,
                 profiles: Arc::new(profiles),
                 permission_handler: Some(Arc::clone(&permission_handler)),
+                session_mode: Some(self.plugins.host_callback.session_mode_handle()),
                 mailbox: None,
                 session_store: None,
                 team: None,
@@ -143,6 +144,7 @@ impl AcpSessionFactory {
                 prompt_sections,
             })
             .with_shared_session_id(self.plugins.host_callback.session_id_handle())
+            .with_session_mode_handle(self.plugins.host_callback.session_mode_handle())
             .with_permission_handler(Arc::clone(&permission_handler));
         let session_id = req.session_id;
         agent.set_session_id(&session_id);
@@ -226,12 +228,7 @@ async fn build_chat_agent(
         team_event_tx: Some(team_event_tx),
     });
     let active_plugins: ActivePlugins = Arc::new(Mutex::new(assembled.plugins.clone()));
-    let has_plugins = ws
-        .runtime
-        .extensions
-        .plugins
-        .iter()
-        .any(PluginConfig::is_enabled);
+    let has_plugins = has_enabled_plugins(&ws);
     let receivers = ChatReceivers {
         hint: hint_rx,
         lifecycle: lifecycle_rx,
@@ -268,26 +265,117 @@ async fn build_chat_agent(
             return Err(err);
         }
     };
-    let app = attach_peer_session_handle(app, &mailbox, &ws.workdir, session_title);
+    let app = finalize_chat_app(app, &mailbox, &ws, session_title)
+        .with_plugin_reloader(Arc::new(WorkspacePluginReloader {
+            ws: Arc::new(ws),
+            host_callback: assembled.host_callback,
+            skills,
+            explicit_system,
+            permission_handler: Some(permission_handler),
+            mailbox: Some(mailbox),
+            session_store,
+            team: assembled.team,
+            lifecycle_tx: Some(lifecycle_tx),
+            active_plugins: Arc::clone(&active_plugins),
+        }))
+        .with_startup_plugin_load(has_plugins);
+    Ok((agent, app, active_plugins))
+}
 
-    let reloader: Arc<dyn PluginReloader> = Arc::new(WorkspacePluginReloader {
-        ws: Arc::new(ws),
-        host_callback: assembled.host_callback,
-        skills,
-        explicit_system,
-        permission_handler: Some(permission_handler),
-        mailbox: Some(mailbox),
-        session_store,
-        team: assembled.team,
-        lifecycle_tx: Some(lifecycle_tx),
-        active_plugins: Arc::clone(&active_plugins),
-    });
-    Ok((
-        agent,
-        app.with_plugin_reloader(reloader)
-            .with_startup_plugin_load(has_plugins),
-        active_plugins,
-    ))
+fn has_enabled_plugins(ws: &WorkspaceRuntime) -> bool {
+    ws.runtime
+        .extensions
+        .plugins
+        .iter()
+        .any(PluginConfig::is_enabled)
+}
+
+fn finalize_chat_app(
+    app: App,
+    mailbox: &Arc<AgentMailbox>,
+    ws: &WorkspaceRuntime,
+    session_title: Option<String>,
+) -> App {
+    attach_peer_session_handle(app, mailbox, &ws.workdir, session_title).with_mode_policy(
+        ModePolicySummary {
+            hooks: Vec::new(),
+            guard_rules: collect_guard_rule_summaries(ws),
+        },
+    )
+}
+
+fn collect_guard_rule_summaries(ws: &WorkspaceRuntime) -> Vec<String> {
+    let mut rules = Vec::new();
+    for plugin in &ws.runtime.extensions.plugins {
+        if !plugin.is_enabled() || !is_guard_plugin(plugin) {
+            continue;
+        }
+        if let Some(path) = extract_guard_config_path(&plugin.command, &ws.workdir)
+            && let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(table) = raw.parse::<toml::Table>()
+            && let Ok(value) = serde_json::to_value(&table)
+        {
+            extract_guard_rules_from_json(&value, &mut rules);
+        }
+        extract_guard_rules_from_json(&plugin.config, &mut rules);
+    }
+    rules
+}
+
+fn is_guard_plugin(plugin: &PluginConfig) -> bool {
+    if plugin.name == "guard" || plugin.name == "ox-plugin-guard" {
+        return true;
+    }
+    plugin
+        .command
+        .first()
+        .and_then(|bin| std::path::Path::new(bin).file_name())
+        .and_then(std::ffi::OsStr::to_str)
+        .is_some_and(|name| name == "ox-plugin-guard")
+}
+
+fn extract_guard_config_path(command: &[String], workdir: &std::path::Path) -> Option<PathBuf> {
+    let args = command.get(1..)?;
+    let mut iter = args.iter();
+    let mut raw_path = None;
+    while let Some(arg) = iter.next() {
+        if arg == "--config" || arg == "-c" {
+            raw_path = iter.next().map(String::as_str);
+        } else if let Some(rest) = arg
+            .strip_prefix("--config=")
+            .or_else(|| arg.strip_prefix("-c="))
+        {
+            raw_path = Some(rest);
+        }
+    }
+    let path = PathBuf::from(raw_path?);
+    if path.is_relative() {
+        Some(workdir.join(path))
+    } else {
+        Some(path)
+    }
+}
+
+fn extract_guard_rules_from_json(value: &serde_json::Value, out: &mut Vec<String>) {
+    let Some(entries) = value.get("rules").and_then(serde_json::Value::as_array) else {
+        return;
+    };
+    for (idx, entry) in entries.iter().enumerate() {
+        let Some(rule) = entry.as_object() else {
+            continue;
+        };
+        let label = rule
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| format!("#{}", idx + 1), str::to_owned);
+        let event = rule
+            .get("event")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("hook");
+        out.push(format!("{label} ({event})"));
+    }
 }
 
 fn attach_peer_session_handle(
@@ -514,6 +602,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     "plugins".to_owned(),
                     "internal error: mismatched prepared plugins payload".to_owned(),
                 )],
+                guard_rules: None,
             };
         };
         let old_plugins = {
@@ -549,7 +638,11 @@ impl PluginReloader for WorkspacePluginReloader {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             guard.clone_from(&plugins);
         }
-        PluginReloadOutcome { plugins, failed }
+        PluginReloadOutcome {
+            plugins,
+            failed,
+            guard_rules: Some(collect_guard_rule_summaries(&self.ws)),
+        }
     }
 }
 

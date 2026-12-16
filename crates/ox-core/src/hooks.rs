@@ -176,6 +176,18 @@ impl HookRunner {
         }
     }
 
+    /// Returns the configured command hooks in declaration order.
+    #[must_use]
+    pub fn command_hooks(&self) -> &[HookConfig] {
+        &self.hooks
+    }
+
+    /// Returns the attached plugin clients whose manifests may subscribe to hooks.
+    #[must_use]
+    pub fn plugin_clients(&self) -> &[Arc<PluginClient>] {
+        &self.plugins
+    }
+
     /// Returns `true` when neither command hooks nor plugin hook subscriptions are configured.
     pub fn is_empty(&self) -> bool {
         self.hooks.is_empty()

@@ -257,7 +257,8 @@ impl BackgroundTaskRecord {
                 AgentEvent::TurnUsage(_)
                 | AgentEvent::Compacting { .. }
                 | AgentEvent::Compacted { .. }
-                | AgentEvent::CompactionFailed { .. },
+                | AgentEvent::CompactionFailed { .. }
+                | AgentEvent::SessionModeChanged(_),
             ) => {}
             Err(AgentEvent::SteeringInjected { message, .. }) => {
                 let text = message_text(&message);

@@ -1287,3 +1287,49 @@ fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
     app.hint_engine_mut().push_dynamic(id, text, 100);
     app.evaluate_hints();
 }
+
+#[test]
+fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_picker() {
+    use ox_core::permissions::SessionMode;
+    use ratatui::style::Modifier;
+
+    use crate::ModePolicySummary;
+
+    let mut app = test_app().with_mode_policy(ModePolicySummary {
+        hooks: vec!["PermissionRequest [bash]".into()],
+        guard_rules: vec!["block-rm (PreToolUse)".into()],
+    });
+
+    let auto_screen = render_to_string(&app, 80, 16);
+    assert!(!auto_screen.contains("[PLAN]"));
+    assert!(!auto_screen.contains("YOLO"));
+
+    app.set_session_mode(SessionMode::Plan);
+    let plan_screen = render_to_string(&app, 80, 16);
+    assert!(plan_screen.contains("[PLAN]"));
+
+    app.set_session_mode(SessionMode::Manual);
+    let manual_screen = render_to_string(&app, 80, 16);
+    assert!(manual_screen.contains("[MANUAL]"));
+
+    app.set_session_mode(SessionMode::Yolo);
+    let yolo_buf = super::render_buffer(&app, 80, 16);
+    let (yolo_row_idx, yolo_col) = (0..16u16)
+        .find_map(|y| {
+            let row = crate::test_support::row_text(&yolo_buf, y);
+            row.find("YOLO")
+                .map(|byte_idx| (y, unicode_width::UnicodeWidthStr::width(&row[..byte_idx])))
+        })
+        .expect("YOLO badge in default layout");
+    let yolo_cell = &yolo_buf[(u16::try_from(yolo_col).unwrap_or(0), yolo_row_idx)];
+    assert!(yolo_cell.modifier.contains(Modifier::BOLD));
+    assert!(yolo_cell.modifier.contains(Modifier::REVERSED));
+    let yolo_screen = render_to_string(&app, 80, 16);
+    assert!(yolo_screen.contains("YOLO mode active"));
+
+    app.open_mode_picker();
+    let picker_screen = render_to_string(&app, 80, 20);
+    assert!(picker_screen.contains("Session Mode (current: YOLO)"));
+    assert!(picker_screen.contains("Active hooks: PermissionRequest [bash]"));
+    assert!(picker_screen.contains("Guard rules (1): block-rm (PreToolUse)"));
+}

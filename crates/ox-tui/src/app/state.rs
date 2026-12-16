@@ -9,13 +9,16 @@ use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
 use ox_core::config::AttachmentsConfig;
 use ox_core::message::{ContentBlock, Message};
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::session::{SessionStore, is_user_turn};
 use ox_core::skills::SkillRegistry;
 use ratatui::text::Line;
 
 use super::events::{format_attachment_label, message_text, messages_to_transcript_entries};
-use super::{AppStatus, DEFAULT_CLEAR_KEEP_TURNS, PendingAttachment, TranscriptEntry};
+use super::{
+    AppStatus, DEFAULT_CLEAR_KEEP_TURNS, ModePolicySummary, PendingAttachment, TranscriptEntry,
+};
 use crate::hints::HintStore;
 use crate::input::paste::PasteStore;
 use crate::input::text_input::TextInput;
@@ -116,6 +119,8 @@ pub(super) struct SessionMeta {
     pub(super) hint_store: Option<HintStore>,
     pub(super) plugins: Vec<Arc<PluginClient>>,
     pub(super) skills: Option<Arc<SkillRegistry>>,
+    pub(super) session_mode: SessionMode,
+    pub(super) mode_policy: ModePolicySummary,
 }
 
 impl SessionMeta {
@@ -133,6 +138,8 @@ impl SessionMeta {
             hint_store: None,
             plugins: Vec::new(),
             skills: None,
+            session_mode: SessionMode::default(),
+            mode_policy: ModePolicySummary::default(),
         }
     }
 }

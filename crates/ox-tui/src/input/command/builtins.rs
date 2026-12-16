@@ -5,6 +5,8 @@ use std::str::FromStr as _;
 
 use ox_core::client::ReasoningEffort;
 
+use ox_core::permissions::SessionMode;
+
 use super::{
     CommandContext, CommandEffect, CommandRegistry, CommandSource, CommandSpec, PluginCmd,
     SideChatCmd,
@@ -89,6 +91,13 @@ fn register_session_builtins(registry: &mut CommandRegistry) {
         "Switch active model (or open model picker)",
         Some("[name]"),
         handle_model_command,
+    );
+    register_spec(
+        registry,
+        "mode",
+        "Switch session mode or open mode picker with active hooks and guard rules",
+        Some("[auto|plan|manual|yolo]"),
+        handle_mode_command,
     );
     registry.register("palette", "Open searchable command palette", |_| {
         CommandEffect::OpenPalette
@@ -266,6 +275,17 @@ fn handle_fork_command(args: &str) -> CommandEffect {
 fn handle_model_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
     let target = (!args.is_empty()).then(|| args.to_owned());
     CommandEffect::Model(target)
+}
+
+fn handle_mode_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {
+    let trimmed = args.trim();
+    if trimmed.is_empty() {
+        return CommandEffect::OpenModePicker;
+    }
+    match trimmed.parse::<SessionMode>() {
+        Ok(mode) => CommandEffect::SetSessionMode(mode),
+        Err(err) => CommandEffect::SystemMessage(err),
+    }
 }
 
 fn handle_plugin_command(args: &str, _ctx: &CommandContext<'_>) -> CommandEffect {

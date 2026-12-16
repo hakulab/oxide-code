@@ -390,7 +390,8 @@ impl<WOut: std::io::Write, WErr: std::io::Write> StreamRenderer<WOut, WErr> {
 
             AgentEvent::ThinkingDelta(_)
             | AgentEvent::TurnUsage(_)
-            | AgentEvent::Compacting { .. } => Ok(()),
+            | AgentEvent::Compacting { .. }
+            | AgentEvent::SessionModeChanged(_) => Ok(()),
         }
     }
 

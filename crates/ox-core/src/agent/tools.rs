@@ -11,11 +11,13 @@ use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
 use crate::message::ContentBlock;
 use crate::permissions::{
-    PermissionGateContext, PermissionRequest, evaluate_tool_permission, format_permission_denied,
+    PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
+    format_permission_denied,
 };
 use crate::skills::{LOAD_SKILL_TOOL_NAME, SkillRegistry, format_skill_block};
 use crate::tools::{
-    LOAD_TOOL_SCHEMAS_NAME, ToolOutput, execute_load_tool_schemas, load_tool_schemas_spec,
+    EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME, ToolOutput,
+    execute_load_tool_schemas_filtered, exit_plan_mode_spec, load_tool_schemas_spec,
 };
 use crate::{CANCELLED_BY_USER_MESSAGE, cancelled_or_pending};
 
@@ -54,16 +56,23 @@ pub(super) async fn execute_tools(
             continue;
         }
 
-        let (pre_blocked, pre_context) = tokio::select! {
-            biased;
-            () = cancelled_or_pending(state.cancel) => {
-                (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
+        let (pre_blocked, pre_context) = if let Some(blocked) = plan_mode_blocked_output(ctx, &name)
+        {
+            (Some(blocked), None)
+        } else {
+            tokio::select! {
+                biased;
+                () = cancelled_or_pending(state.cancel) => {
+                    (Some(ToolOutput::error(CANCELLED_BY_USER_MESSAGE)), None)
+                }
+                outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
             }
-            outcome = run_pre_tool_hooks(ctx, &name, &mut arguments) => outcome,
         };
 
         let display_arg = if name == LOAD_TOOL_SCHEMAS_NAME {
             load_tool_schemas_spec().display_arg
+        } else if name == EXIT_PLAN_MODE_TOOL_NAME {
+            exit_plan_mode_spec().display_arg
         } else {
             ctx.runtime
                 .tools
@@ -216,6 +225,15 @@ async fn run_single_tool(
     summary: Option<&str>,
     pre_context: Option<String>,
 ) -> ToolOutput {
+    if name == EXIT_PLAN_MODE_TOOL_NAME {
+        return execute_exit_plan_mode(ctx, tool_call_id, arguments, summary).await;
+    }
+
+    let mode = ctx.session_mode();
+    if let Some(blocked) = plan_mode_blocked_output(ctx, name) {
+        return blocked;
+    }
+
     if let Some(out) = check_tool_permission(ctx, tool_call_id, name, arguments, summary).await {
         return out;
     }
@@ -225,7 +243,11 @@ async fn run_single_tool(
 
     let started = Instant::now();
     let mut out = if name == LOAD_TOOL_SCHEMAS_NAME {
-        let (out, activated) = execute_load_tool_schemas(arguments, &ctx.runtime.tools);
+        let (out, activated) = execute_load_tool_schemas_filtered(
+            arguments,
+            &ctx.runtime.tools,
+            mode == SessionMode::Plan,
+        );
         for tool_name in activated {
             state
                 .active_deferred_tools
@@ -292,6 +314,80 @@ async fn run_single_tool(
     out
 }
 
+fn plan_mode_blocked_output(ctx: &RunContext, name: &str) -> Option<ToolOutput> {
+    if ctx.session_mode() != SessionMode::Plan
+        || name == EXIT_PLAN_MODE_TOOL_NAME
+        || name == LOAD_TOOL_SCHEMAS_NAME
+    {
+        return None;
+    }
+    let is_read_only = ctx
+        .runtime
+        .tools
+        .get(name)
+        .is_some_and(|tool| tool.spec().read_only);
+    if is_read_only {
+        return None;
+    }
+    Some(ToolOutput::error(format!(
+        "Tool `{name}` is disabled in Plan mode (read-only tools only). Call `{EXIT_PLAN_MODE_TOOL_NAME}` to request leaving Plan mode."
+    )))
+}
+
+async fn execute_exit_plan_mode(
+    ctx: &RunContext,
+    tool_call_id: &str,
+    arguments: &Value,
+    summary: Option<&str>,
+) -> ToolOutput {
+    if !ctx.is_root_agent() {
+        return ToolOutput::error(format!(
+            "`{EXIT_PLAN_MODE_TOOL_NAME}` is only available to the root agent."
+        ));
+    }
+
+    if ctx.session_mode() != SessionMode::Plan {
+        return ToolOutput::error(format!(
+            "`{EXIT_PLAN_MODE_TOOL_NAME}` is only available while in Plan mode."
+        ));
+    }
+
+    // Mode transitions are strictly human-only: consult the interactive PermissionHandler directly
+    // (never auto-approve via PermissionRequest hooks) and fail closed when no handler is attached.
+    let Some(handler) = ctx.runtime.permission_handler.as_deref() else {
+        return ToolOutput::error(
+            "Cannot exit Plan mode: interactive user confirmation is required.",
+        );
+    };
+
+    let request = PermissionRequest::new(EXIT_PLAN_MODE_TOOL_NAME, arguments)
+        .with_tool_call_id(Some(tool_call_id))
+        .with_summary(summary)
+        .with_read_only(Some(true))
+        .with_reason(Some(
+            "Exit Plan mode and switch to Auto mode to enable mutating tools?",
+        ));
+
+    match handler.check(&request).await {
+        PermissionDecision::Allow => {
+            if ctx.session_mode() == SessionMode::Plan {
+                ctx.set_session_mode(SessionMode::Auto);
+                _ = ctx
+                    .tx
+                    .send(AgentEvent::SessionModeChanged(SessionMode::Auto));
+            }
+            let current = ctx.session_mode().display_name();
+            ToolOutput::ok(format!(
+                "Exited Plan mode. Session mode is now {current}; mutating tools are enabled."
+            ))
+        }
+
+        PermissionDecision::Deny | PermissionDecision::Ask => ToolOutput::error(
+            "User declined to exit Plan mode. Remain in Plan mode and continue planning or wait for user feedback.",
+        ),
+    }
+}
+
 async fn check_tool_permission(
     ctx: &RunContext,
     tool_call_id: &str,
@@ -304,6 +400,7 @@ async fn check_tool_permission(
         cwd: &ctx.runtime.tool_ctx.cwd,
         trusted: ctx.runtime.tool_ctx.trusted,
         session_id: session_id.as_deref(),
+        session_mode: ctx.session_mode(),
         hooks: &ctx.runtime.hooks,
         handler: ctx.runtime.permission_handler.as_deref(),
     };

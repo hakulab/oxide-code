@@ -129,6 +129,7 @@ where
         AppAction::ReloadPlugins => handle_reload_plugins(ctx),
         AppAction::SwitchModel(target) => handle_switch_model(ctx, &target),
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
+        AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
         AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
         AppAction::Suspend => {
             ctx.host.on_suspend(ctx.terminal)?;
@@ -1268,6 +1269,11 @@ pub(super) fn apply_plugin_reload_outcome(app: &mut App, outcome: PluginReloadOu
 
 fn apply_plugin_load_result(app: &mut App, outcome: PluginReloadOutcome, kind: PluginLoadKind) {
     app.replace_plugins(outcome.plugins);
+    if let Some(guard_rules) = outcome.guard_rules {
+        let mut policy = app.mode_policy().clone();
+        policy.guard_rules = guard_rules;
+        app.set_mode_policy(policy);
+    }
 
     let reloaded = app.plugins().iter().filter(|p| !p.is_unavailable()).count();
     let failed = outcome.failed;

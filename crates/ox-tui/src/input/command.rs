@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ox_core::client::ReasoningEffort;
+use ox_core::permissions::SessionMode;
 use ox_core::plugin::PluginClient;
 use ox_core::skills::SkillRegistry;
 
@@ -122,6 +123,10 @@ pub enum CommandEffect {
     Model(Option<String>),
     /// Set reasoning effort directly (`Some(level)`) or open the effort picker (`None`).
     Effort(Option<ReasoningEffort>),
+    /// Switch the active [`SessionMode`] directly (`/mode <auto|plan|manual|yolo>`).
+    SetSessionMode(SessionMode),
+    /// Open the interactive [`Overlay::Select`] mode picker showing active hooks and guard rules.
+    OpenModePicker,
     /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
     /// Open the interactive code-block picker overlay for the given extracted snippets.

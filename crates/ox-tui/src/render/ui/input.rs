@@ -7,7 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Borders, Paragraph};
 use unicode_width::UnicodeWidthStr as _;
 
-use super::bordered_block;
+use super::{bordered_block, format_session_mode_badge};
 use crate::app::{App, FocusTarget, NormalFocus, PendingAttachment};
 use crate::render::hit_map::{HitMap, HitTarget};
 use crate::render::wrapping::{wrap_lines, wrap_raw_line_ranges};
@@ -141,7 +141,9 @@ pub(super) fn render_input(
         ctx.theme.chrome.border
     };
 
-    let content_area = render_input_border(cfg.border, border_style, ascii, frame, area);
+    let mode_badge = format_session_mode_badge(app.session_mode(), ctx, ascii);
+    let content_area =
+        render_input_border(cfg.border, border_style, mode_badge, ascii, frame, area);
     let prompt_style = if focused {
         ctx.theme.message.user_prefix
     } else {
@@ -178,11 +180,12 @@ pub(super) fn render_input(
 fn render_input_border(
     border: InputBorderStyle,
     border_style: Style,
+    mode_badge: Option<(String, Style)>,
     ascii: bool,
     frame: &mut Frame,
     area: Rect,
 ) -> Rect {
-    let block = match border {
+    let mut block = match border {
         InputBorderStyle::TopBottom => bordered_block(
             Borders::TOP | Borders::BOTTOM,
             false,
@@ -193,6 +196,9 @@ fn render_input_border(
         InputBorderStyle::Rounded => bordered_block(Borders::ALL, true, border_style, ascii, 1),
         InputBorderStyle::None => return area,
     };
+    if let Some((label, style)) = mode_badge {
+        block = block.title_top(Line::from(Span::styled(label, style)).right_aligned());
+    }
     let inner = block.inner(area);
     frame.render_widget(block, area);
     inner

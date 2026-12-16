@@ -12,7 +12,7 @@ use ox_core::hooks::{HookRunner, PermissionDecision};
 use ox_core::mailbox::{AgentMailbox, MailboxError, PeerSessionRecord, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::permissions::{
-    PermissionGateContext, PermissionRequest, evaluate_permission_request,
+    PermissionGateContext, PermissionRequest, SessionMode, evaluate_permission_request,
     evaluate_tool_permission, format_permission_denied,
 };
 use ox_core::plugin::{
@@ -54,6 +54,7 @@ struct WorkspaceState {
 pub(crate) struct WorkspaceHostCallback {
     state: RwLock<WorkspaceState>,
     session_id: Arc<RwLock<Option<String>>>,
+    session_mode: Arc<RwLock<SessionMode>>,
     wire: Arc<dyn Wire>,
     model: String,
     model_resolver: Option<Arc<dyn ModelResolver>>,
@@ -82,6 +83,7 @@ impl WorkspaceHostCallback {
                 active_tasks: BTreeMap::new(),
             }),
             session_id: Arc::new(RwLock::new(None)),
+            session_mode: Arc::new(RwLock::new(SessionMode::default())),
             wire,
             model,
             model_resolver,
@@ -117,6 +119,17 @@ impl WorkspaceHostCallback {
 
     pub(crate) fn set_tools(&self, tools: Arc<ToolRegistry>) {
         self.write_state().tools = Some(tools);
+    }
+
+    pub(crate) fn session_mode_handle(&self) -> Arc<RwLock<SessionMode>> {
+        Arc::clone(&self.session_mode)
+    }
+
+    fn current_session_mode(&self) -> SessionMode {
+        *self
+            .session_mode
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(crate) fn set_base_spawner(&self, spawner: AgentSpawner) {
@@ -403,10 +416,12 @@ impl WorkspaceHostCallback {
             )
         };
         let session_id = self.current_session_id();
+        let session_mode = self.current_session_mode();
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             trusted,
             session_id: session_id.as_deref(),
+            session_mode,
             hooks: &hooks,
             handler: handler.as_deref(),
         };
@@ -452,27 +467,32 @@ impl WorkspaceHostCallback {
             )
         };
         let session_id = self.current_session_id();
+        let session_mode = self.current_session_mode();
+        let read_only = resolve_invoke_tool_read_only(&invoke.name, tools.as_deref());
+
+        if session_mode == SessionMode::Plan && read_only != Some(true) {
+            return invoke_tool_error_json(format!(
+                "Tool `{}` is disabled in Plan mode (read-only tools only).",
+                invoke.name
+            ));
+        }
 
         let gate_ctx = PermissionGateContext {
             cwd: &workdir,
             trusted,
             session_id: session_id.as_deref(),
+            session_mode,
             hooks: &hooks,
             handler: handler.as_deref(),
         };
-        let perm_request = PermissionRequest::new(&invoke.name, &invoke.arguments);
+        let perm_request =
+            PermissionRequest::new(&invoke.name, &invoke.arguments).with_read_only(read_only);
         let perm_outcome = evaluate_tool_permission(&gate_ctx, &perm_request).await;
         if perm_outcome.decision != PermissionDecision::Allow {
-            let result = HostInvokeToolResult {
-                content: format_permission_denied(
-                    perm_outcome.decision,
-                    perm_outcome.reason.as_deref(),
-                ),
-                is_error: true,
-            };
-            return serde_json::to_value(result).map_err(|err| {
-                RpcError::internal_error(format!("failed to serialize tool result: {err}"))
-            });
+            return invoke_tool_error_json(format_permission_denied(
+                perm_outcome.decision,
+                perm_outcome.reason.as_deref(),
+            ));
         }
 
         let mut ctx = ToolContext::new(workdir);
@@ -817,6 +837,25 @@ fn emit_plugin_log(params: &HostLogParams) {
         HostLogLevel::Warn => tracing::warn!(target, message = %params.message, "plugin log"),
         HostLogLevel::Error => tracing::error!(target, message = %params.message, "plugin log"),
     }
+}
+
+fn resolve_invoke_tool_read_only(name: &str, tools: Option<&ToolRegistry>) -> Option<bool> {
+    if name == INVOKE_SUBAGENT_TOOL_NAME {
+        Some(false)
+    } else {
+        tools
+            .and_then(|registry| registry.get(name))
+            .map(|tool| tool.spec().read_only)
+    }
+}
+
+fn invoke_tool_error_json(content: String) -> Result<Value, RpcError> {
+    let result = HostInvokeToolResult {
+        content,
+        is_error: true,
+    };
+    serde_json::to_value(result)
+        .map_err(|err| RpcError::internal_error(format!("failed to serialize tool result: {err}")))
 }
 
 #[cfg(test)]
@@ -2495,6 +2534,90 @@ mod tests {
     struct CountingCallbackHandler {
         decision: PermissionDecision,
         calls: Arc<AtomicUsize>,
+    }
+
+    #[tokio::test]
+    async fn host_invoke_tool_enforces_plan_manual_and_yolo_session_modes() {
+        use ox_core::permissions::SessionMode;
+
+        let dir = tempfile::TempDir::new().expect("create temp dir");
+        let cb = test_callback(dir.path());
+
+        let write_calls = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(
+            ox_core::test_support::StubTool::new("read").read_only(),
+        ));
+        registry.register(Arc::new(CountingTool {
+            name: "write",
+            calls: Arc::clone(&write_calls),
+        }));
+        cb.set_tools(Arc::new(registry));
+
+        let handler_calls = Arc::new(AtomicUsize::new(0));
+        let interactive_handler = Arc::new(InteractiveCallbackHandler {
+            decision: PermissionDecision::Allow,
+            calls: Arc::clone(&handler_calls),
+        });
+        cb.set_permission_handler(interactive_handler);
+
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Plan;
+        let blocked = invoke_tool_result(&cb, "write").await;
+        assert!(blocked.is_error);
+        assert!(blocked.content.contains("disabled in Plan mode"));
+        assert_eq!(write_calls.load(Ordering::SeqCst), 0);
+
+        let allowed_ro = invoke_tool_result(&cb, "read").await;
+        assert!(!allowed_ro.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Manual;
+        let manual_readonly = invoke_tool_result(&cb, "read").await;
+        assert!(!manual_readonly.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 0);
+
+        let manual_mutating = invoke_tool_result(&cb, "write").await;
+        assert!(!manual_mutating.is_error);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(write_calls.load(Ordering::SeqCst), 1);
+
+        let deny_hooks = HookRunner::new(vec![HookConfig {
+            event: HookEvent::PermissionRequest,
+            matchers: vec!["write".into()],
+            command: vec![
+                "sh".into(),
+                "-c".into(),
+                r#"printf '{"hookSpecificOutput":{"permissionDecision":"deny"}}\n'"#.into(),
+            ],
+            timeout_ms: Some(5_000),
+            on_error: HookErrorPolicy::default(),
+        }]);
+        cb.set_hooks(deny_hooks);
+        *cb.session_mode_handle().write().unwrap() = SessionMode::Yolo;
+        let yolo_rw = invoke_tool_result(&cb, "write").await;
+        assert!(!yolo_rw.is_error);
+        assert_eq!(write_calls.load(Ordering::SeqCst), 2);
+        assert_eq!(handler_calls.load(Ordering::SeqCst), 1);
+    }
+
+    struct InteractiveCallbackHandler {
+        decision: PermissionDecision,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ox_core::agent::PermissionHandler for InteractiveCallbackHandler {
+        fn handles_unspecified(&self) -> bool {
+            false
+        }
+
+        async fn check(
+            &self,
+            _request: &ox_core::agent::PermissionRequest<'_>,
+        ) -> PermissionDecision {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.decision
+        }
     }
 
     #[async_trait]

@@ -256,6 +256,7 @@ impl WorkspaceRuntime {
                 model_resolver,
                 profiles,
                 permission_handler: inputs.permission_handler.clone(),
+                session_mode: Some(plugins.host_callback.session_mode_handle()),
                 mailbox: inputs.mailbox,
                 session_store: inputs.session_store,
                 team: team.clone(),
@@ -274,7 +275,9 @@ impl WorkspaceRuntime {
             plugins: &plugins,
             prompt_sections: plugins.prompt_sections.clone(),
         });
-        agent = agent.with_shared_session_id(plugins.host_callback.session_id_handle());
+        agent = agent
+            .with_shared_session_id(plugins.host_callback.session_id_handle())
+            .with_session_mode_handle(plugins.host_callback.session_mode_handle());
         if let Some(handler) = inputs.permission_handler {
             agent = agent.with_permission_handler(handler);
         }
@@ -339,6 +342,7 @@ impl WorkspaceRuntime {
                 model_resolver,
                 profiles,
                 permission_handler: inputs.permission_handler,
+                session_mode: Some(inputs.host_callback.session_mode_handle()),
                 mailbox: inputs.mailbox,
                 session_store: inputs.session_store,
                 team: inputs.team.clone(),

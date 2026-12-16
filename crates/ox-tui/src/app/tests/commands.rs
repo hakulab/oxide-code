@@ -280,7 +280,7 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert!(matches!(
         app.overlay(),
-        Some(Overlay::Select { title, list })
+        Some(Overlay::Select { title, list, .. })
             if title == "Copy code block"
                 && list.items.len() == 2
                 && list.items[0].contains("[rust]")
@@ -675,7 +675,7 @@ fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
 
     assert_eq!(app.handle_key(alt(KeyCode::Char('m'))), None);
     match app.overlay() {
-        Some(Overlay::Select { title, list }) => {
+        Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Switch model");
             assert_eq!(list.items.len(), 2);
             assert_eq!(list.selected, 0);
@@ -730,7 +730,7 @@ fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning(
     app.set_input("/effort".into());
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     match app.overlay() {
-        Some(Overlay::Select { title, list }) => {
+        Some(Overlay::Select { title, list, .. }) => {
             assert_eq!(title, "Reasoning effort");
             assert_eq!(list.items, vec!["low (active)", "medium", "high"]);
             assert_eq!(list.selected, 0);
@@ -777,4 +777,112 @@ fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning(
         .expect("non-reasoning Alt+T should surface NoticeBar warning");
     assert_eq!(notice.severity, crate::notices::NoticeSeverity::Warn);
     assert!(notice.message.contains("does not support reasoning effort"));
+}
+
+#[test]
+fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
+    use crossterm::event::{KeyEvent, KeyModifiers};
+    use ox_core::agent::AgentEvent;
+    use ox_core::hooks::PermissionDecision;
+    use ox_core::permissions::SessionMode;
+    use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
+
+    use crate::ModePolicySummary;
+    use crate::permissions::PendingPermissionRequest;
+
+    let builder_app = test_app().with_session_mode(SessionMode::Plan);
+    assert_eq!(builder_app.session_mode(), SessionMode::Plan);
+    assert!(builder_app.notices().is_empty());
+
+    let mut app = test_app().with_mode_policy(ModePolicySummary {
+        hooks: vec!["PreToolUse [bash]".into(), "PermissionRequest [*]".into()],
+        guard_rules: vec!["block-rm (PreToolUse)".into()],
+    });
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        Some(AppAction::SetSessionMode(SessionMode::Plan))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Plan);
+
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::SHIFT)),
+        Some(AppAction::SetSessionMode(SessionMode::Manual))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::NONE)),
+        Some(AppAction::SetSessionMode(SessionMode::Yolo))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Yolo);
+    assert!(app.notices().get("session.mode.yolo").is_some());
+
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+        Some(AppAction::SetSessionMode(SessionMode::Auto))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Auto);
+    assert!(app.notices().get("session.mode.yolo").is_none());
+
+    app.set_input("/mode plan".into());
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetSessionMode(SessionMode::Plan))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Plan);
+
+    app.set_input("/mode invalid".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.entries().last(),
+        Some(TranscriptEntry::System(msg)) if msg.contains("unknown session mode")
+    ));
+
+    app.set_input("/mode".into());
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Select { title, list, details })
+            if title == "Session Mode (current: Plan)"
+                && list.selected == 1
+                && list.items.len() == 4
+                && details.iter().any(|line| line.contains("PreToolUse [bash]"))
+                && details.iter().any(|line| line.contains("block-rm (PreToolUse)"))
+    ));
+
+    assert_eq!(app.handle_key(key(KeyCode::Down)), None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        Some(AppAction::SetSessionMode(SessionMode::Manual))
+    );
+    assert_eq!(app.session_mode(), SessionMode::Manual);
+
+    app.set_session_mode(SessionMode::Plan);
+    let (reply_tx, mut reply_rx) = tokio::sync::oneshot::channel();
+    app.enqueue_permission_request(PendingPermissionRequest::new(
+        EXIT_PLAN_MODE_TOOL_NAME,
+        serde_json::json!({ "summary": "Implement SessionMode" }),
+        None,
+        reply_tx,
+    ));
+    assert!(matches!(
+        app.overlay(),
+        Some(Overlay::Confirm {
+            title,
+            message,
+            confirm_label,
+            cancel_label,
+            selected: false,
+        }) if title == "Exit Plan Mode"
+            && message.contains("Implement SessionMode")
+            && confirm_label == "[y] Exit Plan"
+            && cancel_label == "[n] Stay in Plan"
+    ));
+    assert_eq!(app.handle_key(key(KeyCode::Char('y'))), None);
+    assert_eq!(reply_rx.try_recv().ok(), Some(PermissionDecision::Allow));
+
+    app.apply_agent_event(AgentEvent::SessionModeChanged(SessionMode::Auto));
+    assert_eq!(app.session_mode(), SessionMode::Auto);
 }
