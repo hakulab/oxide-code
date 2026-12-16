@@ -1291,6 +1291,108 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts() {
+        let dir_a = TempDir::new().expect("dir a");
+        let dir_b = TempDir::new().expect("dir b");
+        let db_dir = TempDir::new().expect("db dir");
+        let store = Arc::new(std::sync::Mutex::new(
+            SessionStore::open(db_dir.path().join("sessions.db")).expect("open store"),
+        ));
+        store
+            .lock()
+            .expect("lock store")
+            .create_session("loaded-session", "Loaded", TEST_MODEL, "/tmp")
+            .expect("create persisted session");
+
+        let wire = Arc::new(ScriptedWire::from_turns([
+            text_turn("reply-a"),
+            text_turn("reply-b"),
+            text_turn("reply-loaded"),
+        ]));
+        let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
+        let host_callback = Arc::new(WorkspaceHostCallback::new(
+            dir_a.path().to_path_buf(),
+            Arc::clone(&wire_dyn),
+            TEST_MODEL.to_owned(),
+            None,
+            None,
+        ));
+        let factory = AcpSessionFactory {
+            ws: WorkspaceRuntime {
+                workdir: dir_a.path().to_path_buf(),
+                trust: TrustDecision::Allowed,
+                runtime: test_resolved_runtime(),
+                wire: wire_dyn,
+            },
+            plugins: WorkspacePlugins {
+                host_callback: Arc::clone(&host_callback),
+                hook_runner: HookRunner::new(Vec::new()),
+                clients: Vec::new(),
+                prompt_sections: Vec::new(),
+                attachment_resolver: None,
+            },
+            session_store: Some(store),
+            explicit_system: None,
+            cli_reasoning_effort: None,
+            max_turns: Some(DEFAULT_MAX_TURNS),
+            trust_flag: true,
+        };
+
+        let read_mode = |cb: &WorkspaceHostCallback| *cb.session_mode_handle().read().unwrap();
+        let mut client = AcpTestClient::spawn(factory);
+        let session_a = client.new_session(1, dir_a.path()).await;
+        let mode_a_handle = host_callback.session_mode_handle();
+        *mode_a_handle.write().unwrap() = ox_core::permissions::SessionMode::Plan;
+
+        let session_b = client.new_session(2, dir_b.path()).await;
+        assert_eq!(
+            *mode_a_handle.read().unwrap(),
+            ox_core::permissions::SessionMode::Plan,
+            "creating session B must not wipe session A's Plan mode"
+        );
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual,
+            "session B should start in default Manual mode"
+        );
+
+        client.load_session(3, "loaded-session", dir_b.path()).await;
+        assert_eq!(
+            *mode_a_handle.read().unwrap(),
+            ox_core::permissions::SessionMode::Plan,
+            "loading another session must not wipe session A's Plan mode"
+        );
+
+        client.prompt(4, &session_a, "from A").await;
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Plan,
+            "prompting session A must restore session A's Plan mode on host_callback"
+        );
+
+        client.prompt(5, &session_b, "from B").await;
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual,
+            "prompting session B must use session B's Manual mode without leaking Plan mode"
+        );
+
+        client.prompt(6, "loaded-session", "from loaded").await;
+        assert_eq!(
+            read_mode(&host_callback),
+            ox_core::permissions::SessionMode::Manual,
+            "loaded session should maintain its own independent mode"
+        );
+        assert_eq!(
+            *mode_a_handle.read().unwrap(),
+            ox_core::permissions::SessionMode::Plan,
+            "session A's mode must remain Plan throughout"
+        );
+
+        client.finish().await;
+    }
+
     struct AllowAllPermissionHandler;
 
     #[async_trait::async_trait]
@@ -1399,108 +1501,6 @@ mod tests {
             drop(self.tx);
             self.server.await.expect("join server").expect("server ok");
         }
-    }
-
-    #[tokio::test]
-    async fn acp_session_factory_isolates_session_mode_across_sessions_and_prompts() {
-        let dir_a = TempDir::new().expect("dir a");
-        let dir_b = TempDir::new().expect("dir b");
-        let db_dir = TempDir::new().expect("db dir");
-        let store = Arc::new(std::sync::Mutex::new(
-            SessionStore::open(db_dir.path().join("sessions.db")).expect("open store"),
-        ));
-        store
-            .lock()
-            .expect("lock store")
-            .create_session("loaded-session", "Loaded", TEST_MODEL, "/tmp")
-            .expect("create persisted session");
-
-        let wire = Arc::new(ScriptedWire::from_turns([
-            text_turn("reply-a"),
-            text_turn("reply-b"),
-            text_turn("reply-loaded"),
-        ]));
-        let wire_dyn = Arc::clone(&wire) as Arc<dyn Wire>;
-        let host_callback = Arc::new(WorkspaceHostCallback::new(
-            dir_a.path().to_path_buf(),
-            Arc::clone(&wire_dyn),
-            TEST_MODEL.to_owned(),
-            None,
-            None,
-        ));
-        let factory = AcpSessionFactory {
-            ws: WorkspaceRuntime {
-                workdir: dir_a.path().to_path_buf(),
-                trust: TrustDecision::Allowed,
-                runtime: test_resolved_runtime(),
-                wire: wire_dyn,
-            },
-            plugins: WorkspacePlugins {
-                host_callback: Arc::clone(&host_callback),
-                hook_runner: HookRunner::new(Vec::new()),
-                clients: Vec::new(),
-                prompt_sections: Vec::new(),
-                attachment_resolver: None,
-            },
-            session_store: Some(store),
-            explicit_system: None,
-            cli_reasoning_effort: None,
-            max_turns: Some(DEFAULT_MAX_TURNS),
-            trust_flag: true,
-        };
-
-        let read_mode = |cb: &WorkspaceHostCallback| *cb.session_mode_handle().read().unwrap();
-        let mut client = AcpTestClient::spawn(factory);
-        let session_a = client.new_session(1, dir_a.path()).await;
-        let mode_a_handle = host_callback.session_mode_handle();
-        *mode_a_handle.write().unwrap() = ox_core::permissions::SessionMode::Plan;
-
-        let session_b = client.new_session(2, dir_b.path()).await;
-        assert_eq!(
-            *mode_a_handle.read().unwrap(),
-            ox_core::permissions::SessionMode::Plan,
-            "creating session B must not wipe session A's Plan mode"
-        );
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Manual,
-            "session B should start in default Manual mode"
-        );
-
-        client.load_session(3, "loaded-session", dir_b.path()).await;
-        assert_eq!(
-            *mode_a_handle.read().unwrap(),
-            ox_core::permissions::SessionMode::Plan,
-            "loading another session must not wipe session A's Plan mode"
-        );
-
-        client.prompt(4, &session_a, "from A").await;
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Plan,
-            "prompting session A must restore session A's Plan mode on host_callback"
-        );
-
-        client.prompt(5, &session_b, "from B").await;
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Manual,
-            "prompting session B must use session B's Manual mode without leaking Plan mode"
-        );
-
-        client.prompt(6, "loaded-session", "from loaded").await;
-        assert_eq!(
-            read_mode(&host_callback),
-            ox_core::permissions::SessionMode::Manual,
-            "loaded session should maintain its own independent mode"
-        );
-        assert_eq!(
-            *mode_a_handle.read().unwrap(),
-            ox_core::permissions::SessionMode::Plan,
-            "session A's mode must remain Plan throughout"
-        );
-
-        client.finish().await;
     }
 
     #[tokio::test]

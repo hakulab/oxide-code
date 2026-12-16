@@ -1267,7 +1267,8 @@ mod tests {
         let table = String::from_utf8(table_out).expect("utf8");
         let lines: Vec<&str> = table.lines().collect();
         assert_eq!(lines.len(), 2);
-        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns at the same char column.
+        // "café" is 4 chars (5 bytes), matching "REPO" (4 chars), so CWD aligns
+        // at the same character column.
         let header_cwd_col = lines[0]
             .split_once("CWD")
             .expect("header has CWD")
