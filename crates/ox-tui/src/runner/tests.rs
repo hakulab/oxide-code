@@ -325,8 +325,6 @@ where
     .await
 }
 
-/// [`TestBackend`] wrapper that sends two `Ctrl+C` presses (or closes the event stream) once the
-/// rendered buffer satisfies `predicate`.
 struct QuitOnRenderBackend<P> {
     inner: TestBackend,
     predicate: P,
@@ -387,7 +385,6 @@ impl<P: Fn(&str) -> bool> Backend for QuitOnRenderBackend<P> {
 
 impl<P: Fn(&str) -> bool> super::SyncOutputBackend for QuitOnRenderBackend<P> {}
 
-/// [`TestBackend`] wrapper that emits a rendered frame snapshot on every `flush`.
 struct SnapshotBackend {
     inner: TestBackend,
     frames_tx: mpsc::UnboundedSender<String>,

@@ -12,18 +12,14 @@ use crate::render::hit_map::{
     TaskPreviewFooterAction,
 };
 
-/// Maximum interval between two left-clicks on the same target to trigger a double-click action.
 const DOUBLE_CLICK_THRESHOLD: Duration = Duration::from_millis(400);
 
 impl App {
-    /// Handles a terminal mouse event and returns any [`AppAction`] for the runner to execute.
-    ///
-    /// Events with `Shift` held are ignored so terminals can perform native text selection.
+    /// Ignores events with `Shift` held so terminals can perform native text selection.
     pub fn handle_mouse(&mut self, mouse: MouseEvent) -> Option<AppAction> {
         self.handle_mouse_at(mouse, Instant::now())
     }
 
-    /// Handles a terminal mouse event at an explicit monotonic timestamp `now`.
     pub fn handle_mouse_at(&mut self, mouse: MouseEvent, now: Instant) -> Option<AppAction> {
         if mouse.modifiers.contains(KeyModifiers::SHIFT) {
             return None;

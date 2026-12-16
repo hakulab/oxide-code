@@ -13,64 +13,48 @@ use ox_core::attachments::infer_media_type;
 /// Raw payload size threshold (75 KiB) above which some terminals truncate OSC 52 writes.
 pub const OSC52_LARGE_PAYLOAD_BYTES: usize = 75 * 1024;
 
-/// Supported clipboard image MIME types ordered by preference.
 const SUPPORTED_IMAGE_MIMES: &[&str] = &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
-/// Terminal multiplexer wrapping mode for OSC 52 passthrough.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TerminalMultiplexer {
-    /// Direct terminal output with no multiplexer wrapper.
     None,
-    /// Running inside `tmux` (`$TMUX` is set).
     Tmux,
-    /// Running inside GNU `screen` (`$STY` is set).
     Screen,
 }
 
-/// Summary of an OSC 52 clipboard write.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CopySummary {
-    /// Number of lines in the copied text.
     pub lines: usize,
-    /// Byte length of the copied text.
     pub bytes: usize,
     /// Whether the raw payload exceeds [`OSC52_LARGE_PAYLOAD_BYTES`].
     pub exceeds_limit: bool,
 }
 
-/// Content read from the local OS clipboard.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClipboardContent {
-    /// Validated image payload with its MIME media type (for example `image/png`).
     Image {
         /// MIME media type inferred from magic bytes.
         media_type: String,
-        /// Raw image bytes.
         bytes: Vec<u8>,
     },
-    /// UTF-8 plain text.
     Text(String),
 }
 
-/// Returns `true` when `SSH_CONNECTION` is set and non-empty.
-///
-/// Checking `SSH_CONNECTION` gates host-local clipboard tools inside `tmux`, where
-/// `SSH_CONNECTION` is forwarded into attached sessions.
+/// Checks `SSH_CONNECTION` only, which `tmux` forwards into attached sessions, to gate host-local
+/// clipboard tools.
 #[must_use]
 pub fn is_ssh_session() -> bool {
     let ssh_connection = env::var("SSH_CONNECTION").ok();
     is_ssh_session_from(ssh_connection.as_deref())
 }
 
-/// Pure helper backing [`is_ssh_session`].
 #[must_use]
 fn is_ssh_session_from(ssh_connection: Option<&str>) -> bool {
     ssh_connection.is_some_and(|val| !val.trim().is_empty())
 }
 
-/// Returns `true` when any of `SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` is set and non-empty.
-///
-/// Intended for UX hints (such as warning that a dragged file path looks local to the workstation).
+/// Checks `SSH_CONNECTION`, `SSH_CLIENT`, and `SSH_TTY`. Intended for UX hints rather than gating
+/// local clipboard tools.
 #[must_use]
 pub fn is_remote_session() -> bool {
     let ssh_connection = env::var("SSH_CONNECTION").ok();
@@ -83,7 +67,6 @@ pub fn is_remote_session() -> bool {
     )
 }
 
-/// Pure helper backing [`is_remote_session`].
 #[must_use]
 fn is_remote_session_from(
     ssh_connection: Option<&str>,
@@ -95,7 +78,6 @@ fn is_remote_session_from(
         .any(|var| var.is_some_and(|val| !val.trim().is_empty()))
 }
 
-/// Detects the active terminal multiplexer from the process environment.
 #[must_use]
 pub fn detect_multiplexer() -> TerminalMultiplexer {
     let tmux = env::var("TMUX").ok();
@@ -103,7 +85,6 @@ pub fn detect_multiplexer() -> TerminalMultiplexer {
     detect_multiplexer_from(tmux.as_deref(), sty.as_deref())
 }
 
-/// Detects the active terminal multiplexer from explicit `TMUX` and `STY` values.
 #[must_use]
 fn detect_multiplexer_from(tmux: Option<&str>, sty: Option<&str>) -> TerminalMultiplexer {
     if tmux.is_some_and(|val| !val.is_empty()) {
@@ -115,17 +96,13 @@ fn detect_multiplexer_from(tmux: Option<&str>, sty: Option<&str>) -> TerminalMul
     TerminalMultiplexer::None
 }
 
-/// Encodes `text` as an OSC 52 escape sequence for the current terminal environment.
 #[must_use]
 pub fn format_osc52(text: &str) -> String {
     format_osc52_for(text, detect_multiplexer())
 }
 
-/// Encodes `text` as an OSC 52 escape sequence for the given `multiplexer`.
-///
-/// Inside `tmux` (including when `LC_TERMINAL == "iTerm2"`), this uses DCS-wrapped OSC 52 with a
-/// BEL (`\x07`) inner terminator and ST (`\x1b\\`) outer terminator, which avoids doubled-ST
-/// parser issues in iTerm2.
+// Inside `tmux` (including under iTerm2), wrap OSC 52 in DCS with a BEL (`\x07`) inner terminator
+// and ST (`\x1b\\`) outer terminator to avoid doubled-ST parser issues in iTerm2.
 #[must_use]
 fn format_osc52_for(text: &str, multiplexer: TerminalMultiplexer) -> String {
     let encoded = STANDARD.encode(text.as_bytes());
@@ -138,7 +115,6 @@ fn format_osc52_for(text: &str, multiplexer: TerminalMultiplexer) -> String {
     }
 }
 
-/// Writes an OSC 52 clipboard sequence for `text` to `writer` and flushes it.
 pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<CopySummary> {
     let sequence = format_osc52(text);
     writer.write_all(sequence.as_bytes())?;
@@ -153,7 +129,7 @@ pub fn copy_to_clipboard<W: Write>(writer: &mut W, text: &str) -> io::Result<Cop
     })
 }
 
-/// Reads clipboard content from local OS clipboard tools when not in an SSH session.
+/// Errors in SSH sessions. Otherwise delegates to [`read_local_clipboard`].
 pub fn read_clipboard() -> Result<ClipboardContent> {
     read_clipboard_with(is_ssh_session(), read_local_clipboard)
 }
@@ -183,7 +159,6 @@ fn decode_clipboard_image(declared_mime: &str, bytes: Vec<u8>) -> Result<Clipboa
     })
 }
 
-/// Reads an image or plain text from the host OS clipboard using standard OS CLI tools.
 pub fn read_local_clipboard() -> Result<ClipboardContent> {
     #[cfg(target_os = "macos")]
     {
@@ -400,8 +375,8 @@ fn read_powershell_clipboard_with(
             $ms = New-Object System.IO.MemoryStream
             $img.Save($ms, [System.Drawing.Imaging.ImageFormat]::Png)
             [Convert]::ToBase64String($ms.ToArray())
-        }"
-    };
+        }
+    "};
     if let Ok((true, stdout)) = run(
         "powershell.exe",
         &["-NoProfile", "-NonInteractive", "-Command", img_script],

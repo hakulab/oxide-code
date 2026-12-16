@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
@@ -9,17 +10,23 @@ use ox_core::agent::{
 use ox_core::attachments::attachment_from_bytes;
 use ox_core::client::StopReason;
 use ox_core::message::Message;
-use ox_core::plugin::PluginLifecycleEvent;
+use ox_core::permissions::SessionMode;
+use ox_core::plugin::{PluginLifecycleEvent, PluginManifest};
 use ox_core::subagent::TeammateState;
-use ox_core::test_support::TEST_MODEL;
+use ox_core::test_support::{ScriptedPlugin, TEST_MODEL};
+use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
 use ratatui::layout::Position;
+use ratatui::style::Modifier;
 
 use super::{
     ctrl, key, render_snapshot, render_snapshot_matrix, render_snapshot_with_cursor,
     render_to_string, render_with_cursor, shift, test_app, type_text,
 };
+use crate::ModePolicySummary;
 use crate::app::App;
 use crate::input::overlay::Overlay;
+use crate::notices::{Notice, NoticeAction, NoticeSeverity};
+use crate::render::hit_map::HitTarget;
 use crate::render::statusline::{StatusLineConfig, parse_ansi_lines};
 use crate::style::config::{
     GlyphFrames, InputBorderStyle, LayoutSlot, TaskStripSegment, TuiConfig,
@@ -175,8 +182,8 @@ fn ascii_preset_renders_only_seven_bit_ascii_characters() {
 
             | A | B |
             | - | - |
-            | 1 | 2 |"
-        }
+            | 1 | 2 |
+        "}
         .into(),
     ));
     app.apply_agent_event(AgentEvent::ToolCallStart {
@@ -1028,9 +1035,6 @@ fn ctrl_c_clears_composer_without_arming_quit_then_arms_on_empty() {
 
 #[test]
 fn notice_bar_height_zero_when_empty_right_aligns_above_input_and_truncates_narrow() {
-    use crate::notices::{Notice, NoticeAction, NoticeSeverity};
-    use crate::render::hit_map::HitTarget;
-
     let mut app = test_app();
     let empty_screen = render_to_string(&app, 80, 12);
     let empty_input_y = find_row(&empty_screen, "Ask anything...");
@@ -1101,9 +1105,6 @@ fn notice_bar_height_zero_when_empty_right_aligns_above_input_and_truncates_narr
 
 #[test]
 fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narrow() {
-    use crate::notices::{Notice, NoticeAction, NoticeSeverity};
-    use crate::render::hit_map::HitTarget;
-
     let mut app = test_app();
     app.submit_user_message("check status".into(), Vec::new());
     app.notices_mut().upsert(
@@ -1159,14 +1160,6 @@ fn notice_bar_colocates_with_activity_indicator_on_wide_and_stacks_above_on_narr
 
 #[tokio::test]
 async fn replace_plugins_synthesizes_degraded_and_failed_service_notices() {
-    use std::sync::Arc;
-
-    use ox_core::plugin::PluginManifest;
-    use ox_core::test_support::ScriptedPlugin;
-    use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
-
-    use crate::notices::NoticeSeverity;
-
     let manifest = PluginManifest {
         name: "gateway".into(),
         version: "0.1.0".into(),
@@ -1290,11 +1283,6 @@ fn activate_dynamic_hint(app: &mut App, id: &str, text: &str) {
 
 #[test]
 fn render_shows_session_mode_badges_and_yolo_high_contrast_warning_and_mode_picker() {
-    use ox_core::permissions::SessionMode;
-    use ratatui::style::Modifier;
-
-    use crate::ModePolicySummary;
-
     let mut app = test_app().with_mode_policy(ModePolicySummary {
         hooks: vec!["PermissionRequest [bash]".into()],
         guard_rules: vec!["block-rm (PreToolUse)".into()],

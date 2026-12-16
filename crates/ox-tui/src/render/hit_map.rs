@@ -2,7 +2,6 @@
 
 use ratatui::layout::{Position, Rect};
 
-/// Clickable footer actions in the fullscreen `/resume` session picker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ResumeFooterAction {
     ToggleScope,
@@ -15,7 +14,6 @@ pub(crate) enum ResumeFooterAction {
     ConfirmDelete(bool),
 }
 
-/// Clickable footer actions in fullscreen `/rewind` mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RewindFooterAction {
     ToggleExpand,
@@ -24,7 +22,6 @@ pub(crate) enum RewindFooterAction {
     Cancel,
 }
 
-/// Clickable footer actions in fullscreen plugin view mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PluginViewFooterAction {
     CycleFilter,
@@ -32,7 +29,6 @@ pub(crate) enum PluginViewFooterAction {
     Close,
 }
 
-/// Clickable footer actions in fullscreen background task preview mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TaskPreviewFooterAction {
     SwitchNext,
@@ -42,7 +38,6 @@ pub(crate) enum TaskPreviewFooterAction {
     Close,
 }
 
-/// Interactive UI target mapped to a rendered screen rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HitTarget {
     OverlaySurface,
@@ -72,31 +67,28 @@ pub(crate) enum HitTarget {
     NoticeBar,
 }
 
-/// A single interactive screen region paired with its [`HitTarget`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HitRegion {
     pub(crate) area: Rect,
     pub(crate) target: HitTarget,
 }
 
-/// Painter's-order collection of [`HitRegion`]s populated on every rendered frame.
-#[derive(Debug, Default, Clone)]
+/// Painter's-order hit regions (later entries win hit-testing).
+#[derive(Debug, Clone, Default)]
 pub(crate) struct HitMap {
     regions: Vec<HitRegion>,
 }
 
 impl HitMap {
-    /// Removes all recorded regions while preserving allocated capacity.
     pub(crate) fn clear(&mut self) {
         self.regions.clear();
     }
 
-    /// Returns `true` when no regions have been recorded (for example before the first frame).
     pub(crate) fn is_empty(&self) -> bool {
         self.regions.is_empty()
     }
 
-    /// Records a hit region in painter's order, ignoring zero-width or zero-height rectangles.
+    /// Ignores zero-width or zero-height rectangles.
     pub(crate) fn push(&mut self, area: Rect, target: HitTarget) {
         if area.width == 0 || area.height == 0 {
             return;
@@ -104,8 +96,7 @@ impl HitMap {
         self.regions.push(HitRegion { area, target });
     }
 
-    /// Records a single-row hit region at `(col_offset, row_offset)` relative to `area`, clipped
-    /// to `area`.
+    /// Records a 1-row region at `(col_offset, row_offset)` relative to and clipped to `area`.
     pub(crate) fn push_row_span(
         &mut self,
         area: Rect,
@@ -132,12 +123,10 @@ impl HitMap {
         self.push(rect, target);
     }
 
-    /// Returns the topmost [`HitTarget`] covering `(col, row)` in reverse painter's order.
     pub(crate) fn hit_test(&self, col: u16, row: u16) -> Option<HitTarget> {
         self.hit_test_matching(col, row, |_| true)
     }
 
-    /// Returns the topmost [`HitTarget`] covering `(col, row)` that satisfies `predicate`.
     pub(crate) fn hit_test_matching<F>(&self, col: u16, row: u16, predicate: F) -> Option<HitTarget>
     where
         F: Fn(&HitTarget) -> bool,

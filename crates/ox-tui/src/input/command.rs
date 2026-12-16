@@ -17,147 +17,99 @@ use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::Overlay;
 use crate::render::markdown::CodeBlockSnippet;
 
-/// Origin of a registered slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandSource {
-    /// Core built-in command shipped with `ox-tui`.
     BuiltIn,
-    /// User-invocable skill discovered from the workspace or user config.
     Skill,
-    /// Slash command advertised by an active plugin (carries the plugin name).
+    /// Carries the owning plugin name.
     Plugin(String),
 }
 
-/// Metadata describing a registered slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
     /// Command name without the leading `/`.
     pub name: String,
-    /// Short one-line description shown in `/help`.
     pub description: String,
-    /// Optional argument usage hint shown in `/help`.
     pub usage: Option<String>,
-    /// Origin of this command.
     pub source: CommandSource,
 }
 
-/// Read-only application context passed to slash command handlers during dispatch.
 pub struct CommandContext<'a> {
-    /// Current conversation transcript entries.
     pub entries: &'a [TranscriptEntry],
-    /// Active model identifier or display name.
     pub model: &'a str,
-    /// Active session identifier, if any.
     pub session_id: Option<&'a str>,
-    /// Active working directory, if any.
     pub cwd: Option<&'a Path>,
-    /// Active keymap (used by `/help`).
     pub keymap: &'a Keymap,
-    /// Command registry itself (used by `/help`).
     pub registry: &'a CommandRegistry,
-    /// Current Unix timestamp in seconds (used for default export filenames).
+    /// Current Unix timestamp in seconds.
     pub now_secs: u64,
 }
 
-/// Subcommand parsed from `/side [topic | list | close]`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SideChatCmd {
-    /// Open or focus the side-chat pane, optionally forking a new titled branch.
+    /// Optional topic forks a new titled side-chat branch.
     Open(Option<String>),
-    /// List direct child side-chat branches of the active session.
     List,
-    /// Cancel any active side stream and close the side-chat pane.
     Close,
 }
 
-/// Subcommand parsed from `/diff [close | refresh]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffPaneCmd {
-    /// Toggle the right-hand git diff side pane.
     Toggle,
-    /// Close the git diff side pane.
     Close,
-    /// Refresh the git diff side pane immediately.
     Refresh,
 }
 
-/// Subcommand parsed from `/plugin [reload]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PluginCmd {
-    /// Open the inline plugin status overlay.
     Status,
-    /// Restart and reload all configured plugins.
     Reload,
 }
 
-/// Effect returned by executing a slash command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CommandEffect {
-    /// Exit the TUI cleanly.
     Quit,
-    /// Clear the transcript and conversation history.
     ClearTranscript,
-    /// Redraw the screen and hide earlier turns, keeping an optional number of recent turns.
+    /// Hides earlier turns without clearing history, keeping an optional number of recent turns.
     ClearScreen(Option<usize>),
-    /// Open the searchable command palette overlay.
     OpenPalette,
-    /// List active in-process peers and other live `ox` sessions (`/peers`).
     ListPeers,
-    /// Open the fullscreen searchable session picker, or switch directly to `Some(session_id)`.
+    /// `Some(session_id)` switches directly, and `None` opens the session picker.
     OpenResume(Option<String>),
-    /// Open the interactive rewind picker overlay.
     OpenRewind {
-        /// Whether to prefill the input composer with the rewound turn's prompt.
+        /// Prefill the input composer with the rewound turn's prompt.
         prefill: bool,
     },
-    /// Append a system message to the transcript.
     SystemMessage(String),
-    /// Append a rendered Markdown message to the transcript.
     MarkdownMessage(String),
-    /// Open an inline [`Overlay`] primitive.
     OpenOverlay(Overlay),
-    /// Submit a prompt to the agent (for example, from a user-invocable skill slash command).
     SubmitPrompt(String),
-    /// Ask an ephemeral read-only side question without modifying conversation history.
+    /// Ephemeral read-only side question that does not modify conversation history.
     AskSideQuestion(String),
-    /// Fork the active session, optionally up to a zero-based user turn index.
+    /// Optional zero-based user turn index to fork at.
     Fork(Option<usize>),
-    /// Manage side-chat session branches (`/side [topic | list | close]`).
     SideChat(SideChatCmd),
-    /// Toggle, refresh, or close the git diff side pane (`/diff [close | refresh]`).
     DiffPane(DiffPaneCmd),
-    /// Inspect or reload active plugins (`/plugin [reload]`).
     Plugin(PluginCmd),
-    /// Compact conversation history, with an optional focus instruction.
+    /// Optional focus instruction for compaction.
     Compact(Option<String>),
-    /// Open the read-only context window token breakdown overlay (`/context`).
     OpenContext,
-    /// Switch active model directly (`Some(name)`) or open the model picker (`None`).
+    /// `Some(name)` switches directly, and `None` opens the model picker.
     Model(Option<String>),
-    /// Set reasoning effort directly (`Some(level)`) or open the effort picker (`None`).
+    /// `Some(level)` sets directly, and `None` opens the effort picker.
     Effort(Option<ReasoningEffort>),
-    /// Switch the active [`SessionMode`] directly (`/mode <auto|plan|manual|yolo>`).
     SetSessionMode(SessionMode),
-    /// Open the interactive [`Overlay::Select`] mode picker showing active hooks and guard rules.
     OpenModePicker,
-    /// Copy text to the system clipboard via OSC 52.
     CopyToClipboard(String),
-    /// Open the interactive code-block picker overlay for the given extracted snippets.
     OpenCodeBlockPicker(Vec<CodeBlockSnippet>),
-    /// Write UTF-8 text content to a file on disk.
     WriteFile {
-        /// Destination file path.
         path: PathBuf,
-        /// UTF-8 file content to write.
         content: String,
     },
-    /// Invoke a plugin-provided slash command asynchronously via `command/invoke`.
     InvokePluginCommand {
-        /// Name of the plugin owning the command.
         plugin: String,
         /// Command name without the leading `/`.
         command: String,
-        /// Raw argument string passed after the command name.
         args: String,
     },
 }
@@ -178,7 +130,6 @@ impl fmt::Debug for RegisteredCommand {
     }
 }
 
-/// Registry of slash commands (`/help`, `/clear`, `/quit`, skills, and plugin commands).
 #[derive(Debug, Clone, Default)]
 pub struct CommandRegistry {
     commands: BTreeMap<String, RegisteredCommand>,
@@ -186,14 +137,12 @@ pub struct CommandRegistry {
 }
 
 impl CommandRegistry {
-    /// Creates a registry pre-populated with built-in slash commands and aliases.
     pub fn with_builtins() -> Self {
         let mut registry = Self::default();
         builtins::register_builtins(&mut registry);
         registry
     }
 
-    /// Registers or replaces a stateless slash command with [`CommandSource::BuiltIn`].
     pub fn register<F>(
         &mut self,
         name: impl Into<String>,
@@ -211,7 +160,6 @@ impl CommandRegistry {
         self.register_with_context(spec, move |args, _| handler(args));
     }
 
-    /// Registers or replaces a context-aware slash command with full [`CommandSpec`] metadata.
     pub fn register_with_context<F>(&mut self, spec: CommandSpec, handler: F)
     where
         F: Fn(&str, &CommandContext<'_>) -> CommandEffect + Send + Sync + 'static,
@@ -226,16 +174,13 @@ impl CommandRegistry {
         );
     }
 
-    /// Registers or replaces an alias pointing to a canonical command name.
     pub fn register_alias(&mut self, alias: impl Into<String>, target: impl Into<String>) {
         self.aliases.insert(alias.into(), target.into());
     }
 
-    /// Registers slash commands advertised by active plugins under their canonical
-    /// `/<plugin>:<name>` names.
+    /// Registers plugin commands under `/<plugin>:<name>`, returning the count added.
     ///
-    /// Returns the number of newly registered plugin commands. Invalid or duplicate declarations
-    /// are logged and skipped.
+    /// Invalid or duplicate declarations are logged and skipped.
     pub fn register_plugin_commands(&mut self, plugins: &[Arc<PluginClient>]) -> usize {
         let mut registered = 0;
 
@@ -302,17 +247,13 @@ impl CommandRegistry {
         registered
     }
 
-    /// Removes all registered plugin commands.
     pub fn clear_plugin_commands(&mut self) {
         self.commands
             .retain(|_, cmd| !matches!(cmd.spec.source, CommandSource::Plugin(_)));
     }
 
-    /// Registers all `user_invocable` skills from `skills` as `/<name>` slash commands.
-    ///
-    /// Skills whose name collides with an already-registered command or alias are skipped so
-    /// built-in commands and aliases cannot be shadowed. Returns the number of newly registered
-    /// skill commands.
+    /// Registers `user_invocable` skills as `/<name>`, skipping collisions with existing commands
+    /// or aliases. Returns the count added.
     pub fn register_skills(&mut self, skills: &Arc<SkillRegistry>) -> usize {
         let mut registered = 0;
         for skill in skills.user_invocable() {
@@ -359,14 +300,10 @@ impl CommandRegistry {
         self.commands.values().map(|cmd| &cmd.spec).collect()
     }
 
-    /// Dispatches a command input if `input` starts with `prefix`.
+    /// Dispatches `input` if it starts with `prefix`, returning `None` for regular prompts.
     ///
-    /// Resolution checks exact built-ins, aliases, canonical `/<plugin>:<name>` commands, and
-    /// registered skills first. When no exact match exists and the command contains no `:`, a
-    /// unique matching plugin command suffix (`<name>` after `:`) is dispatched directly, while
-    /// multiple matches return an ambiguity message.
-    ///
-    /// Returns `None` for regular prompts that do not start with `prefix`.
+    /// Resolves exact commands and aliases first, then falls back to a unique plugin suffix
+    /// (`<name>` after `:`), returning an ambiguity message if multiple plugins match.
     pub fn dispatch(
         &self,
         input: &str,
@@ -388,8 +325,6 @@ impl CommandRegistry {
         }
     }
 
-    /// Dispatches a registered command by canonical name, alias, or unique plugin suffix without
-    /// parsing a prefix.
     pub fn dispatch_by_name(
         &self,
         name: &str,
@@ -444,7 +379,6 @@ impl CommandRegistry {
         }
     }
 
-    /// Dispatches a slash command with an empty default [`CommandContext`].
     #[cfg(test)]
     fn dispatch_stateless(&self, input: &str) -> Option<CommandEffect> {
         let keymap = Keymap::default();
@@ -460,7 +394,6 @@ impl CommandRegistry {
         self.dispatch(input, '/', &ctx)
     }
 
-    /// Formats the registered slash commands and active [`Keymap`] as Markdown tables.
     #[must_use]
     pub fn format_help_markdown(&self, keymap: &Keymap) -> String {
         let mut lines = vec![

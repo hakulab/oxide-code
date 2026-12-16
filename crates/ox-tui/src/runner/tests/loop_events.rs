@@ -1,16 +1,28 @@
 use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
+use std::task::Poll;
 use std::time::Duration;
 
 use crossterm::event::{Event, KeyCode, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use crossterm::execute;
 use crossterm::terminal::{BeginSynchronizedUpdate, EndSynchronizedUpdate};
 use futures_util::{FutureExt as _, StreamExt as _, stream};
-use ox_core::agent::{AgentEvent, AgentStopReason, RunOptions, SteeringMode};
+use ox_core::agent::{
+    AgentConfig, AgentEvent, AgentStopReason, RunOptions, SteeringMode, steering_channel,
+};
 use ox_core::client::StopReason;
+use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
-use ox_core::plugin::PluginLifecycleEvent;
-use ox_core::test_support::{AgentTestBuilder, text_turn_with_usage};
+use ox_core::plugin::{
+    METHOD_TASK_CANCEL, PluginCapabilities, PluginLifecycleEvent, PluginManifest, PluginTaskEvent,
+    TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream,
+};
+use ox_core::subagent::{AgentSpawner, SpawnLifecycle, SpawnSpec, TeamHandle, TeamSpawnOptions};
+use ox_core::test_support::{
+    AgentTestBuilder, ScriptedPlugin, ScriptedReply, ScriptedWire, TEST_MODEL, text_turn_with_usage,
+};
+use ox_core::tools::ToolRegistry;
 use ratatui::backend::{Backend, CrosstermBackend, TestBackend};
 use ratatui::layout::Rect;
 use ratatui::{Terminal, TerminalOptions, Viewport};
@@ -26,6 +38,7 @@ use super::{
     run_loop_with_noop_handlers, run_test_loop,
 };
 use crate::app::{App, AppStatus, TaskState, TranscriptEntry};
+use crate::notices::{Notice, NoticeAction, NoticeSeverity};
 use crate::render::statusline::StatusLineConfig;
 use crate::test_support::{buffer_text, ctrl, key, spawn_subagent_event, test_app};
 
@@ -243,7 +256,6 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     let mut terminal = Terminal::new(backend).expect("create test terminal");
     let mut app = test_app();
 
-    // Ok path updates the input buffer with the edited text.
     let mut ok_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     run_test_loop(
         &mut terminal,
@@ -257,7 +269,6 @@ async fn run_loop_handles_open_editor_ok_and_err() {
     .expect("run_loop should handle Ok editor result");
     assert_eq!(app.input(), "from editor");
 
-    // Recoverable editor failure appends a system message without crashing.
     let mut err_app = test_app();
     let mut err_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     run_test_loop(
@@ -277,7 +288,6 @@ async fn run_loop_handles_open_editor_ok_and_err() {
         )]
     );
 
-    // Fatal terminal restore error propagates out of run_loop.
     let mut fatal_app = test_app();
     let mut fatal_events = Box::pin(stream::iter(vec![Ok(Event::Key(ctrl('g')))]));
     let fatal_err = run_test_loop(
@@ -437,14 +447,12 @@ async fn run_loop_forwards_queue_and_interrupt_steering_while_busy() {
     let backend = QuitOnRenderBackend::new(80, 12, tx.clone(), |text| text.contains("steered ok"));
     let mut terminal = Terminal::new(backend).expect("create test terminal");
 
-    // Submit initial prompt to start an in-flight turn.
     for ch in "go".chars() {
         tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
     tx.send(Ok(Event::Key(key(KeyCode::Enter))))
         .expect("send enter");
 
-    // While busy, send queued steering via Enter and interrupt steering via Ctrl+Enter.
     for ch in "q".chars() {
         tx.send(Ok(Event::Key(key(ch)))).expect("send key");
     }
@@ -1137,10 +1145,8 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     let driver = async move {
-        // Initial idle frame
         _ = frames_rx.recv().await;
 
-        // Submit a prompt to start a pending turn.
         tx.send(Ok(Event::Key(key('h')))).expect("send key");
         tx.send(Ok(Event::Key(key(KeyCode::Enter))))
             .expect("send enter");
@@ -1148,7 +1154,6 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
         let cancel = cancel_rx.await.expect("turn started with cancel token");
         assert!(!cancel.is_cancelled());
 
-        // Press Ctrl+C while busy: cancels the turn without exiting.
         tx.send(Ok(Event::Key(ctrl('c')))).expect("send ctrl+c");
         loop {
             let frame = frames_rx
@@ -1161,7 +1166,6 @@ async fn run_loop_ctrl_c_while_busy_cancels_active_turn_and_stays_running() {
         }
         assert!(cancel.is_cancelled());
 
-        // Close event stream cleanly to verify the loop stayed alive until EOF.
         drop(tx);
     };
 
@@ -1201,10 +1205,8 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
 
     let mut events = Box::pin(stream::poll_fn(move |cx| rx.poll_recv(cx)));
     let driver = async move {
-        // Initial idle frame
         _ = frames_rx.recv().await;
 
-        // Single Ctrl+C arms the quit-confirmation hint.
         tx.send(Ok(Event::Key(ctrl('c')))).expect("send ctrl+c");
         loop {
             let frame = frames_rx.recv().await.expect("armed frame");
@@ -1213,8 +1215,6 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
             }
         }
 
-        // Without any further keystroke, paused time auto-advances past QUIT_CONFIRM_WINDOW and
-        // redraws without the hint.
         loop {
             let frame = frames_rx.recv().await.expect("cleared frame");
             if !frame.contains("Press Ctrl+C again to exit") {
@@ -1237,8 +1237,6 @@ async fn run_loop_auto_clears_quit_confirm_hint_after_window_with_paused_time() 
 
 #[tokio::test(start_paused = true)]
 async fn run_loop_auto_expires_standalone_transient_notice_with_paused_time() {
-    use crate::notices::{Notice, NoticeSeverity};
-
     let mut app = test_app();
     let now = std::time::Instant::now();
     app.notices_mut().upsert(
@@ -1280,8 +1278,6 @@ async fn run_loop_auto_expires_standalone_transient_notice_with_paused_time() {
 
 #[tokio::test(start_paused = true)]
 async fn run_loop_plays_queued_toasts_sequentially_and_clears_when_finished() {
-    use crate::notices::{Notice, NoticeAction, NoticeSeverity};
-
     let mut app = test_app();
     app.notices_mut().upsert(
         Notice::new("toast.one", NoticeSeverity::Error, "First queued notice")
@@ -1520,7 +1516,6 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
     let driver = async move {
         _ = frames_rx.recv().await.expect("initial frame");
         drop(sig_tx);
-        // Yield so the loop observes the closed signal stream (`None`).
         tokio::task::yield_now().await;
 
         event_tx.send(Ok(Event::Key(key('o')))).expect("send key");
@@ -1551,8 +1546,6 @@ async fn run_loop_continues_normally_after_signal_stream_closes() {
 
 #[test]
 fn poll_unix_signals_maps_term_hup_cont_and_pending() {
-    use std::task::Poll;
-
     assert_eq!(
         poll_unix_signals(Poll::Ready(Some(())), Poll::Pending, Poll::Pending),
         Poll::Ready(Some(SignalEvent::Terminate))
@@ -1623,9 +1616,6 @@ async fn prepare_and_render_expires_stale_quit_confirm_and_redraws() {
 
 #[test]
 fn sync_agent_context_metadata_respects_compaction_enabled() {
-    use ox_core::agent::AgentConfig;
-    use ox_core::test_support::TEST_MODEL;
-
     let cases = [
         ("enabled", true, Some(80), Some(80_000)),
         ("disabled", false, None, None),
@@ -1657,8 +1647,6 @@ fn sync_agent_context_metadata_respects_compaction_enabled() {
 
 #[tokio::test]
 async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
-    use ox_core::agent::steering_channel;
-
     let peers = TwoPeerSessions::start();
     let (tx_helper, _rx_helper) = steering_channel();
     _ = peers.mailbox_a.register("helper", tx_helper);
@@ -1715,8 +1703,6 @@ async fn run_loop_peers_command_lists_in_process_and_live_sessions() {
 
 #[tokio::test]
 async fn run_loop_wakes_idle_agent_on_cross_process_peer_message() {
-    use ox_core::mailbox::ROOT_PEER_ID;
-
     let peers = TwoPeerSessions::start();
     let mut app =
         test_app().with_mailbox(Arc::clone(&peers.mailbox_b), Arc::clone(&peers.notify_b));
@@ -1788,9 +1774,6 @@ async fn run_loop_wakes_idle_agent_on_cross_process_peer_message() {
 
 #[tokio::test]
 async fn run_loop_prunes_injected_peer_mail_on_error_and_interrupt_without_replay() {
-    use ox_core::agent::steering_channel;
-    use ox_core::mailbox::{AgentMailbox, ROOT_PEER_ID};
-
     let mailbox = Arc::new(AgentMailbox::new());
     let (init_tx, _init_rx) = steering_channel();
     let notify = mailbox.register(ROOT_PEER_ID, init_tx);
@@ -1896,9 +1879,6 @@ struct TwoPeerSessions {
 
 impl TwoPeerSessions {
     fn start() -> Self {
-        use ox_core::agent::steering_channel;
-        use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
-
         let dir = tempfile::tempdir().expect("tempdir");
         let registry_dir = dir.path().join("peers");
         let repo_a = dir.path().join("repo-a");
@@ -2009,14 +1989,6 @@ async fn run_loop_renders_plugin_lifecycle_restart_and_unavailable_events() {
 
 #[tokio::test]
 async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
-    use std::path::PathBuf;
-
-    use ox_core::subagent::{
-        AgentSpawner, SpawnLifecycle, SpawnSpec, TeamHandle, TeamSpawnOptions,
-    };
-    use ox_core::test_support::{ScriptedWire, TEST_MODEL, text_turn_with_usage};
-    use ox_core::tools::ToolRegistry;
-
     let (team_tx, team_rx) = mpsc::unbounded_channel();
     let wire = Arc::new(ScriptedWire::from_turns([text_turn_with_usage(
         "ready", 2, 1,
@@ -2084,12 +2056,6 @@ async fn run_loop_streams_team_events_and_cancels_subagent_on_k() {
 
 #[tokio::test]
 async fn run_loop_streams_plugin_task_events_and_cancels_plugin_task_on_k() {
-    use ox_core::plugin::{
-        METHOD_TASK_CANCEL, PluginCapabilities, PluginManifest, PluginTaskEvent, TaskFinalState,
-        TaskFinishedParams, TaskOutputParams, TaskOutputStream,
-    };
-    use ox_core::test_support::{ScriptedPlugin, ScriptedReply};
-
     let (cancel_tx, mut cancel_rx) = mpsc::unbounded_channel::<String>();
     let manifest = PluginManifest {
         name: "tools".into(),

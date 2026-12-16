@@ -17,9 +17,7 @@ use self::table::{ParsedTable, render_table};
 use crate::render::highlight::HighlightState;
 use crate::style::theme::Theme;
 
-/// Horizontal rule glyph repeated for Markdown thematic breaks.
 const THEMATIC_BREAK_RULE: &str = "────────────────────";
-/// ASCII fallback for Markdown thematic breaks.
 const ASCII_THEMATIC_BREAK_RULE: &str = "--------------------";
 
 const fn parser_options() -> Options {
@@ -28,16 +26,13 @@ const fn parser_options() -> Options {
         .union(Options::ENABLE_TASKLISTS)
 }
 
-/// A fenced or indented code block extracted from Markdown text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeBlockSnippet {
-    /// Language tag from the code fence info string, or empty if unspecified.
+    /// Fence language tag, or empty if unspecified.
     pub lang: String,
-    /// Raw code contents inside the block.
     pub code: String,
 }
 
-/// Extracts all code blocks from `markdown` in document order.
 #[must_use]
 pub fn extract_code_blocks(markdown: &str) -> Vec<CodeBlockSnippet> {
     let mut blocks = Vec::new();
@@ -79,7 +74,6 @@ pub fn extract_code_blocks(markdown: &str) -> Vec<CodeBlockSnippet> {
     blocks
 }
 
-/// Options controlling Markdown rendering.
 #[derive(Debug, Clone, Copy)]
 pub struct MarkdownOptions<'a> {
     theme: &'a Theme,
@@ -90,8 +84,7 @@ pub struct MarkdownOptions<'a> {
 }
 
 impl<'a> MarkdownOptions<'a> {
-    /// Creates rendering options for `theme` using the assistant body style as the default base
-    /// style.
+    /// Defaults `base_style` to `theme.message.assistant_body`.
     #[must_use]
     pub const fn new(theme: &'a Theme) -> Self {
         Self {
@@ -103,28 +96,25 @@ impl<'a> MarkdownOptions<'a> {
         }
     }
 
-    /// Prepends a styled prefix to the first rendered line.
     #[must_use]
     pub const fn first_prefix(mut self, prefix: &'a str, style: Style) -> Self {
         self.first_prefix = Some((prefix, style));
         self
     }
 
-    /// Overrides the base style used for normal paragraph text.
     #[must_use]
     pub const fn base_style(mut self, style: Style) -> Self {
         self.base_style = style;
         self
     }
 
-    /// Sets the optional viewport width for horizontal rules and tables.
+    /// Viewport width for horizontal rules and tables (does not wrap text).
     #[must_use]
     pub const fn width(mut self, width: Option<u16>) -> Self {
         self.width = width;
         self
     }
 
-    /// Enables or disables 7-bit ASCII chrome fallback.
     #[must_use]
     pub const fn ascii(mut self, ascii: bool) -> Self {
         self.ascii = ascii;
@@ -132,10 +122,6 @@ impl<'a> MarkdownOptions<'a> {
     }
 }
 
-/// Renders a Markdown string into styled Ratatui lines.
-///
-/// Supports headings, ordered and unordered lists, task lists, blockquotes, thematic breaks, GFM
-/// tables, inline formatting, links, and syntax-highlighted code blocks.
 #[must_use]
 pub fn render_markdown(text: &str, opts: &MarkdownOptions<'_>) -> Vec<Line<'static>> {
     let mut renderer = MarkdownRenderer::new(text, *opts);

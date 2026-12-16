@@ -18,10 +18,7 @@ use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_line, wrap_ow
 use crate::style::config::{Density, MessagePrefix, TuiConfig};
 use crate::style::theme::RenderCtx;
 
-/// Maximum number of output lines shown for a collapsed shell transcript entry.
 const SHELL_COLLAPSED_LINES: usize = 3;
-
-/// Maximum display columns shown for a collapsed thinking preview line.
 const THINKING_PREVIEW_MAX_COLS: usize = 60;
 
 #[derive(Clone, Copy)]
@@ -184,7 +181,6 @@ pub(super) fn render_rewind_transcript(
     );
 }
 
-/// Renders `entries` as styled transcript lines for a read-only preview surface.
 pub(super) fn render_preview_entries(
     entries: &[TranscriptEntry],
     render: RenderCtx<'_>,

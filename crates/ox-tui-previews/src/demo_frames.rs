@@ -7,21 +7,19 @@ use indoc::indoc;
 use ox_core::agent::{AgentEvent, AgentStopReason};
 use ox_core::client::{StopReason, Usage};
 use ox_protocol::display::{DisplayBlock, ToolDisplay};
-use ox_tui::{ActiveTrigger, App, TriggerCandidate, render};
-use ox_tui_svg::{SvgOptions, render_buffer_to_svg};
-use ratatui::Terminal;
+use ox_tui::{ActiveTrigger, App, TriggerCandidate};
 use serde_json::json;
 use sha2::{Digest as _, Sha256};
 
-use crate::cursor_backend::CursorTrackingBackend;
-use crate::preview_scenes::{base_app, mocha_canvas, mocha_theme, open_preview_stats};
+use crate::preview_scenes::{
+    base_app, mocha_canvas, mocha_theme, open_preview_stats, render_app_svg, sha256_hex,
+};
 use crate::statusline_helper::StatuslineHelper;
 
 const COLS: u16 = 104;
 const ROWS: u16 = 30;
 const SPINNER_FRAME_MS: u32 = 120;
 
-/// Rendered demo frames and timing manifest.
 pub struct DemoFrames {
     /// `(filename, svg_content)` pairs in playback order.
     pub frames: Vec<(String, String)>,
@@ -30,7 +28,7 @@ pub struct DemoFrames {
 }
 
 impl DemoFrames {
-    /// Computes a deterministic SHA-256 hex digest over the manifest and all SVG frames.
+    /// SHA-256 hex digest over `manifest` and all `frames`.
     #[must_use]
     pub fn sha256(&self) -> String {
         let mut hasher = Sha256::new();
@@ -43,17 +41,12 @@ impl DemoFrames {
             hasher.update(svg.as_bytes());
             hasher.update(b"\0");
         }
-        let digest = hasher.finalize();
-        let mut hex = String::with_capacity(digest.len() * 2 + 1);
-        for byte in digest {
-            write!(hex, "{byte:02x}").expect("hex formatting into String cannot fail");
-        }
+        let mut hex = sha256_hex(&hasher.finalize());
         hex.push('\n');
         hex
     }
 }
 
-/// Renders all deterministic demo frames in memory.
 #[must_use]
 pub fn render_demo_frames() -> DemoFrames {
     let mut recorder = FrameRecorder::new();
@@ -85,21 +78,16 @@ impl FrameRecorder {
     }
 
     fn capture(&mut self, app: &mut App, duration_ms: u32) {
-        self.statusline.populate(app, COLS);
         let index = self.frames.len() + 1;
         let filename = format!("frame_{index:03}.svg");
-        let backend = CursorTrackingBackend::new(COLS, ROWS);
-        let mut terminal = Terminal::new(backend).expect("test terminal must initialize");
-        _ = terminal
-            .draw(|frame| render(app, frame))
-            .expect("demo frame must render");
-
-        let options = SvgOptions {
-            title: "ox - oxide-code".to_owned(),
-            canvas: mocha_canvas(),
-            cursor: terminal.backend().visible_cursor(),
-        };
-        let svg = render_buffer_to_svg(terminal.backend().buffer(), &options);
+        let svg = render_app_svg(
+            app,
+            &mut self.statusline,
+            COLS,
+            ROWS,
+            "ox - oxide-code",
+            mocha_canvas(),
+        );
         writeln!(self.manifest, "{filename} {duration_ms}").expect("manifest write must succeed");
         self.frames.push((filename, svg));
     }
@@ -130,7 +118,6 @@ impl FrameRecorder {
 }
 
 fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 1: Initial composer with rounded pill statusline (26% context).
     app.apply_agent_event(AgentEvent::TurnUsage(Usage {
         input_tokens: 52_000,
         output_tokens: 0,
@@ -142,7 +129,6 @@ fn record_scene_1_initial(app: &mut App, recorder: &mut FrameRecorder) {
 }
 
 fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder) {
-    // Scene 2: Character-by-character typing with `@` file completion.
     type_input(
         app,
         recorder,
@@ -151,7 +137,6 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
         None,
     );
 
-    // Open the `@` file trigger popup on the first match.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 24,
@@ -162,7 +147,6 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 1200);
 
-    // Move selection to `crates/ox-core/src/plugin.rs`.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '@',
         start_byte: 24,
@@ -173,7 +157,6 @@ fn record_scene_2_prompt_and_trigger(app: &mut App, recorder: &mut FrameRecorder
     }));
     recorder.capture(app, 900);
 
-    // Accept the file path, finish typing the prompt, and hold before submit.
     let completed = "Fix timeout handling in @crates/ox-core/src/plugin.rs";
     app.set_active_trigger(None);
     app.set_input(completed.to_owned());
@@ -187,7 +170,6 @@ fn record_scene_3_skill_and_tools(
     recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
 ) {
-    // Scene 3: Submit prompt, stream thinking, load `rust` skill, edit `plugin.rs`, and test.
     app.set_input(String::new());
     _ = app.submit_user_message(
         "Fix timeout handling in @crates/ox-core/src/plugin.rs and add a test".to_owned(),
@@ -352,7 +334,6 @@ fn record_scene_4_summary_and_command(
     recorder: &mut FrameRecorder,
     elapsed_ms: &mut u32,
 ) {
-    // Scene 4: Stream Markdown summary and update context usage (26% -> 32%).
     app.apply_agent_event(AgentEvent::TextDelta(
         "## Timeout Handling Fix\n\n".to_owned(),
     ));
@@ -398,7 +379,6 @@ fn record_scene_4_summary_and_command(
     });
     recorder.capture(app, 3200);
 
-    // Type `/s` and open slash-command completion.
     app.set_input("/".to_owned());
     recorder.capture(app, 140);
 
@@ -413,7 +393,6 @@ fn record_scene_4_summary_and_command(
     }));
     recorder.capture(app, 600);
 
-    // Move selection to `/stats:stats`.
     app.set_active_trigger(Some(ActiveTrigger {
         prefix: '/',
         start_byte: 0,
@@ -424,12 +403,10 @@ fn record_scene_4_summary_and_command(
     }));
     recorder.capture(app, 1000);
 
-    // Accept `/stats:stats` from the completion popup.
     app.set_active_trigger(None);
     app.set_input("/stats:stats".to_owned());
     recorder.capture(app, 750);
 
-    // Execute `/stats:stats` to open the fullscreen stats view (`1 Overview`), then switch to `4 Context`.
     app.set_input(String::new());
     open_preview_stats(app, (COLS, ROWS));
     recorder.capture(app, 4200);

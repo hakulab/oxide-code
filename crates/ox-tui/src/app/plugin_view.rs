@@ -7,7 +7,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use super::{App, AppAction, FullscreenMode, PluginViewState};
 use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab};
 
-/// Default page scroll step before the first rendered frame records the body viewport height.
 const DEFAULT_PAGE_SCROLL_STEP: u16 = 10;
 
 impl PluginViewState {
@@ -33,13 +32,11 @@ impl PluginViewState {
         }
     }
 
-    /// Returns the currently active tab, if any.
     #[must_use]
     pub fn active_tab(&self) -> Option<&CachedViewTab> {
         self.view.tabs.get(self.active_tab)
     }
 
-    /// Returns the zero-based index of the active filter within [`CachedPluginView::filters`], if any.
     #[must_use]
     pub(crate) fn active_filter_index(&self) -> Option<usize> {
         let active_id = self.view.active_filter.as_deref()?;
@@ -49,7 +46,6 @@ impl PluginViewState {
             .position(|filter| filter.id == active_id)
     }
 
-    /// Returns whether top-level filters can be cycled on the active tab.
     #[must_use]
     pub(crate) fn can_cycle_filters(&self) -> bool {
         self.active_tab().is_some_and(|tab| tab.filterable) && self.view.filters.len() > 1
@@ -170,11 +166,8 @@ impl App {
         self.plugin_view_generation
     }
 
-    /// Opens or updates a fullscreen interactive plugin view.
-    ///
-    /// If already displaying the same `(plugin_name, command_name)`, updates the payload in place
-    /// while preserving `active_tab` (clamped to the new tab count), resetting `scroll_offset` to
-    /// `0`, and advancing `generation`. Views with no tabs are ignored.
+    /// Updates in place (clamping `active_tab` and resetting scroll) when
+    /// `(plugin_name, command_name)` already matches, and ignores views with no tabs.
     pub fn open_plugin_view(
         &mut self,
         plugin_name: String,
@@ -214,11 +207,7 @@ impl App {
         )));
     }
 
-    /// Reserves a fresh monotonic generation for an outgoing resize refresh when an active plugin
-    /// view's cached viewport differs from `viewport`.
-    ///
-    /// Advancing `state.generation` at spawn time ensures overlapping resizes drop older in-flight
-    /// responses instead of letting an earlier response invalidate a newer one.
+    /// Advances `state.generation` at spawn time so overlapping resizes drop stale responses.
     pub(crate) fn begin_plugin_view_resize(
         &mut self,
         viewport: (u16, u16),
@@ -243,11 +232,8 @@ impl App {
         ))
     }
 
-    /// Applies a resize-triggered plugin view refresh if the active view still matches
-    /// `(plugin_name, command_name, expected_generation)`.
-    ///
-    /// Preserves `active_tab` and clamps `scroll_offset` to the refreshed line count.
-    /// Returns `true` when applied, or `false` if dropped as stale.
+    /// Drops stale generations or mismatched views, returning `false`. Preserves `active_tab` and
+    /// clamps `scroll_offset`.
     pub fn apply_plugin_view_resize(
         &mut self,
         plugin_name: &str,

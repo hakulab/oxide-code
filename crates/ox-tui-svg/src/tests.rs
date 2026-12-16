@@ -135,14 +135,12 @@ fn anchors_every_tspan_to_cell_grid_and_sets_text_length_on_multi_col_runs() {
         Style::default().fg(Color::Rgb(0x88, 0xaa, 0xff)),
     );
     buf.set_string(8, 0, ".", Style::default().add_modifier(Modifier::BOLD));
-    // Columns 9..11 are default-styled spaces (skipped whitespace-only run).
     buf.set_string(
         11,
         0,
         "gap",
         Style::default().fg(Color::Rgb(0xff, 0x88, 0x44)),
     );
-    // Column 14 is a box-drawing vector glyph.
     buf.set_string(14, 0, "│", Style::default());
     buf.set_string(15, 0, "end", Style::default());
 
@@ -225,9 +223,6 @@ fn cursor_none_emits_no_cursor_rect() {
 fn cursor_some_emits_beam_rect_at_cell_origin_with_canvas_fg() {
     let buf = Buffer::empty(Rect::new(0, 0, 10, 3));
 
-    // col = 4 -> x = 4 * 8.0 + 16 = 48.0
-    // row = 2 -> y = 34 + 12 + 2 * 18 + 1.0 = 83.0
-    // height = 18 - 2.0 = 16.0
     let svg = render_with_cursor(&buf, "with-cursor", Some((4, 2)));
 
     let expected = r##"    <rect x="48.0" y="83.0" width="2" height="16.0" fill="#e6e0e9"/>"##;

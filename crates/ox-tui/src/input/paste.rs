@@ -8,12 +8,9 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use ox_core::attachments::infer_media_type;
 
-/// Outcome of inserting pasted text into [`PasteStore`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PasteResult {
-    /// Short paste inserted directly into the input buffer.
     Inline(String),
-    /// Long paste folded into a compact placeholder chip.
     Folded(String),
 }
 
@@ -23,7 +20,6 @@ struct PasteChunk {
     content: String,
 }
 
-/// Session-scoped store mapping folded paste placeholder chips back to raw text.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PasteStore {
     next_id: usize,
@@ -31,7 +27,6 @@ pub(crate) struct PasteStore {
 }
 
 impl PasteStore {
-    /// Normalizes line endings and either returns inline text or stores a folded paste chip.
     pub(crate) fn insert(
         &mut self,
         text: String,
@@ -61,8 +56,7 @@ impl PasteStore {
         PasteResult::Folded(placeholder)
     }
 
-    /// Replaces every stored placeholder chip in `text` with its raw pasted content in a single
-    /// left-to-right pass so expanded content is never re-expanded by a later chunk.
+    /// Single left-to-right pass so expanded content is never re-expanded by a later chunk.
     #[must_use]
     pub(crate) fn expand_all(&self, text: &str) -> String {
         if self.chunks.is_empty() {
@@ -89,7 +83,6 @@ impl PasteStore {
         expanded
     }
 
-    /// Returns the `(start, end)` byte span of a placeholder chip ending immediately at `cursor`.
     #[must_use]
     pub(crate) fn span_ending_at(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
         let before = text.get(..cursor)?;
@@ -101,7 +94,6 @@ impl PasteStore {
         None
     }
 
-    /// Returns the `(start, end)` byte span of a placeholder chip starting immediately at `cursor`.
     #[must_use]
     pub(crate) fn span_starting_at(&self, text: &str, cursor: usize) -> Option<(usize, usize)> {
         let after = text.get(cursor..)?;
@@ -113,7 +105,6 @@ impl PasteStore {
         None
     }
 
-    /// Clears all stored paste chunks and resets the chip counter.
     pub(crate) fn clear(&mut self) {
         self.chunks.clear();
         self.next_id = 0;
@@ -127,12 +118,8 @@ fn normalize_line_endings(text: String) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Parses pasted text as one or more local media file paths (for example from drag-and-drop).
-///
-/// Supports whitespace- or newline-separated paths, single- and double-quoted paths,
-/// backslash-escaped spaces, and `file://` URIs with percent-encoding. Returns a non-empty list
-/// only when every token resolves to an existing regular file whose inferred MIME type is
-/// `image/*`, `application/pdf`, `audio/*`, or `video/*`.
+/// Returns paths only when every token resolves to an existing attachable media file (`image/*`,
+/// `application/pdf`, `audio/*`, or `video/*`).
 #[must_use]
 pub(crate) fn parse_pasted_file_paths(text: &str) -> Vec<PathBuf> {
     let Some(tokens) = tokenize_pasted_paths(text) else {
@@ -265,23 +252,17 @@ const fn hex_val(byte: u8) -> Option<u8> {
     }
 }
 
-/// Decoded image payload extracted from a pasted `data:image/...;base64,...` URI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PastedImageData {
-    /// Validated MIME media type (`image/png`, `image/jpeg`, `image/webp`, or `image/gif`).
     pub(crate) media_type: &'static str,
-    /// Suggested attachment filename matching `media_type`.
     pub(crate) filename: &'static str,
-    /// Raw decoded image bytes.
     pub(crate) bytes: Vec<u8>,
 }
 
-/// Parses a pasted `data:image/(png|jpeg|webp|gif);base64,<payload>` URI, checking `max_bytes`
-/// before allocating / decoding base64 and validating magic bytes against the declared image type.
+/// Checks `max_bytes` before decoding base64 and verifies magic bytes match the declared type.
 ///
-/// Returns `None` when `text` is not a recognized image data URI (so ordinary text or snippet
-/// examples fall through to normal text paste), `Some(Err(reason))` when the payload exceeds
-/// `max_bytes`, and `Some(Ok(data))` when decoded and validated.
+/// Returns `None` for non-matching or invalid inputs (falling through to text paste),
+/// `Some(Err(_))` when the payload exceeds `max_bytes`, and `Some(Ok(_))` when valid.
 #[must_use]
 pub(crate) fn parse_pasted_data_uri(
     text: &str,
@@ -349,8 +330,6 @@ pub(crate) fn parse_pasted_data_uri(
     }))
 }
 
-/// Parses pasted text that looks like one or more local media file paths (for example from
-/// drag-and-drop on a local workstation) that do not exist on the current host.
 #[must_use]
 pub(crate) fn parse_missing_local_media_paths(text: &str) -> Vec<PathBuf> {
     let trimmed = text.trim();
@@ -573,31 +552,25 @@ mod tests {
         std::fs::write(&audio, b"RIFF\x00\x00\x00\x00WAVE").expect("write wav");
         std::fs::write(&txt, b"plain text").expect("write txt");
 
-        // Single plain path
         assert_eq!(
             parse_pasted_file_paths(&png.display().to_string()),
             vec![png.clone()]
         );
 
-        // Quoted path with space + newline-separated second path
         let multi = format!("'{}'\n\"{}\"", pdf.display(), audio.display());
         assert_eq!(parse_pasted_file_paths(&multi), vec![pdf.clone(), audio]);
 
-        // Backslash-escaped space
         let escaped = pdf.display().to_string().replace(' ', "\\ ");
         assert_eq!(parse_pasted_file_paths(&escaped), vec![pdf.clone()]);
 
-        // file:// URI with percent-encoded space
         let uri = format!("file://{}", pdf.display().to_string().replace(' ', "%20"));
         assert_eq!(parse_pasted_file_paths(&uri), vec![pdf]);
 
-        // Text files remain normal text paste
         assert_eq!(
             parse_pasted_file_paths(&txt.display().to_string()),
             Vec::<PathBuf>::new()
         );
 
-        // Mixed media + non-media or nonexistent path returns empty
         let mixed = format!("{} {}", png.display(), txt.display());
         assert_eq!(parse_pasted_file_paths(&mixed), Vec::<PathBuf>::new());
         assert_eq!(

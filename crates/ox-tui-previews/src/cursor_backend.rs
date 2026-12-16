@@ -6,7 +6,6 @@ use ratatui::backend::{Backend, ClearType, TestBackend, WindowSize};
 use ratatui::buffer::{Buffer, Cell};
 use ratatui::layout::{Position, Size};
 
-/// Wraps [`TestBackend`] while recording Ratatui's cursor visibility and position.
 pub struct CursorTrackingBackend {
     inner: TestBackend,
     visible: bool,
@@ -14,7 +13,6 @@ pub struct CursorTrackingBackend {
 }
 
 impl CursorTrackingBackend {
-    /// Creates a tracking backend with the given terminal dimensions.
     #[must_use]
     pub fn new(width: u16, height: u16) -> Self {
         Self {
@@ -24,13 +22,12 @@ impl CursorTrackingBackend {
         }
     }
 
-    /// Returns the underlying rendered cell buffer.
     #[must_use]
     pub fn buffer(&self) -> &Buffer {
         self.inner.buffer()
     }
 
-    /// Returns the cursor `(col, row)` when Ratatui left the cursor visible on the last frame.
+    /// Cursor `(col, row)` when visible on the last frame.
     #[must_use]
     pub fn visible_cursor(&self) -> Option<(u16, u16)> {
         self.visible.then_some((self.pos.x, self.pos.y))

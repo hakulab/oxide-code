@@ -13,6 +13,7 @@ use serde_json::Value;
 use unicode_width::UnicodeWidthStr as _;
 
 use self::blocks::{is_block_empty, render_display_blocks};
+use super::fg_only;
 use crate::app::ToolCallStatus;
 use crate::render::wrapping::{WrapOptions, truncate_to_width, wrap_owned_line};
 use crate::style::config::TuiGlyphsConfig;
@@ -20,13 +21,9 @@ use crate::style::theme::{RenderCtx, Theme};
 
 mod blocks;
 
-/// Maximum number of JSON object keys inlined in a header argument summary.
 const MAX_INLINE_SUMMARY_KEYS: usize = 3;
-
-/// Minimum display width reserved for a target sharing space with a badge or duration.
 const MIN_TARGET_COLS: usize = 4;
 
-/// Borrowed view of a [`crate::app::TranscriptEntry::ToolCall`] passed to [`render_tool_call`].
 #[derive(Clone, Copy)]
 pub(super) struct ToolCallView<'a> {
     pub(super) name: &'a str,
@@ -38,7 +35,6 @@ pub(super) struct ToolCallView<'a> {
     pub(super) duration: Option<Duration>,
 }
 
-/// Rendering context needed to lay out a tool call entry.
 #[derive(Clone, Copy)]
 pub(super) struct ToolCallCtx<'a> {
     pub(super) render: RenderCtx<'a>,
@@ -48,7 +44,7 @@ pub(super) struct ToolCallCtx<'a> {
     pub(super) ascii: bool,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct DiffStats {
     pub(super) additions: Option<usize>,
     pub(super) deletions: Option<usize>,
@@ -83,8 +79,7 @@ impl DiffStats {
     }
 }
 
-/// Right-side structural metadata badge in a tool or shell header line.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HeaderBadge<'a> {
     Diff(DiffStats),
     Text(Cow<'a, str>, Style),
@@ -118,7 +113,6 @@ pub(super) struct HeaderParts<'a> {
     pub(super) duration: Option<&'a str>,
 }
 
-/// Unified normalized representation of a tool call for header, collapsed, and expanded rendering.
 struct NormalizedToolCall<'a> {
     target: Option<String>,
     badge: Option<HeaderBadge<'a>>,
@@ -160,7 +154,6 @@ impl<'a> GutterCtx<'a> {
     }
 }
 
-/// Renders a tool call header and, when expanded, its normalized display blocks into `out`.
 pub(super) fn render_tool_call(
     out: &mut Vec<Line<'static>>,
     call: ToolCallView<'_>,
@@ -215,7 +208,6 @@ pub(super) fn render_tool_call(
     );
 }
 
-/// Returns the vertical rail style for tool and shell body gutters.
 const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     if is_error {
         theme.tool.error
@@ -224,7 +216,6 @@ const fn rail_style(is_error: bool, theme: &Theme) -> Style {
     }
 }
 
-/// Expands horizontal tabs to four spaces so wrapping and highlighting use consistent widths.
 fn expand_tabs(line: &str) -> Cow<'_, str> {
     if line.contains('\t') {
         Cow::Owned(line.replace('\t', "    "))
@@ -233,8 +224,6 @@ fn expand_tabs(line: &str) -> Cow<'_, str> {
     }
 }
 
-/// Strips ANSI CSI / OSC escape sequences, stray `\r`, and C0 / C1 control characters while
-/// preserving tabs for subsequent expansion.
 fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     if line.chars().all(|c| !c.is_control() || c == '\t') {
         return Cow::Borrowed(line);
@@ -285,7 +274,6 @@ fn strip_ansi_and_controls(line: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
-/// Strips ANSI escapes and control characters, then expands tabs to four spaces.
 pub(super) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
     match strip_ansi_and_controls(line) {
         Cow::Borrowed(clean) => expand_tabs(clean),
@@ -299,7 +287,6 @@ pub(super) fn sanitize_body_line(line: &str) -> Cow<'_, str> {
     }
 }
 
-/// Formats a duration of at least one second as a compact human-readable label.
 fn format_duration(duration: Duration) -> Option<String> {
     let secs = duration.as_secs();
     if secs < 1 {
@@ -466,12 +453,6 @@ fn collect_diff_stats(display: Option<&ToolDisplay>) -> Option<DiffStats> {
         additions,
         deletions,
     })
-}
-
-fn fg_only(style: Style) -> Style {
-    style
-        .fg
-        .map_or_else(Style::default, |fg| Style::default().fg(fg))
 }
 
 fn effective_duration(call: ToolCallView<'_>) -> Option<String> {
@@ -649,7 +630,6 @@ pub(super) fn build_header_line(
     Line::from(spans)
 }
 
-/// Splits raw tool arguments into a concise header target and an optional overflow block.
 fn summarize_args(arguments: &str) -> (Option<String>, Option<DisplayBlock>) {
     let trimmed = arguments.trim();
     if trimmed.is_empty() || trimmed == "{}" {

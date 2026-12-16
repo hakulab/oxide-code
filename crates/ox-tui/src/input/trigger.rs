@@ -10,76 +10,54 @@ use crate::input::command::CommandRegistry;
 use crate::input::is_subsequence;
 use crate::style::config::TuiTriggerConfig;
 
-/// Maximum number of relative file paths collected during bounded workspace discovery.
 const MAX_FILE_WALK_ENTRIES: usize = 500;
-/// Directory names skipped during workspace file completion walks.
 const SKIPPED_DIRS: &[&str] = &[".git", "target", "node_modules"];
 
-/// Origin category of a trigger completion candidate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerSource {
-    /// Built-in or extension slash command.
     Command,
-    /// User-invocable skill from [`SkillRegistry`].
     Skill,
-    /// Workspace file path discovered under the active working directory.
     File,
 }
 
-/// Positional scope where a trigger provider is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TriggerScope {
-    /// Active only when the token starts at the beginning of the input (ignoring leading spaces).
+    /// Active only at the start of input (ignoring leading whitespace).
     LineStart,
-    /// Active anywhere a token starts at the beginning of input or after whitespace.
+    /// Active at the start of input or after whitespace.
     Inline,
 }
 
-/// Single completion candidate returned by [`TriggerRouter`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TriggerCandidate {
-    /// Display label and deduplication key (without the trigger prefix).
+    /// Without the trigger prefix, and also used as the deduplication key.
     pub label: String,
-    /// Full replacement text inserted into the composer (including the trigger prefix).
+    /// Includes the trigger prefix.
     pub insert_text: String,
-    /// Short one-line description shown beside the candidate.
     pub description: String,
-    /// Short source badge shown in the completion popup (for example `[cmd]`, `[skill]`, `[file]`).
     pub source_tag: &'static str,
 }
 
-/// Read-only context supplied to [`TriggerRouter::detect`].
 #[derive(Debug, Clone, Copy)]
 pub struct TriggerContext<'a> {
-    /// Active slash command registry.
     pub commands: &'a CommandRegistry,
-    /// Optional skill registry for inline and line-start skill completion.
     pub skills: Option<&'a SkillRegistry>,
-    /// Optional active working directory for workspace file completion.
     pub cwd: Option<&'a Path>,
-    /// Optional pre-collected workspace file list cached for the active file trigger.
     pub cached_files: Option<&'a [String]>,
 }
 
-/// Active completion popup state produced by [`TriggerRouter::detect`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ActiveTrigger {
-    /// Trigger prefix character that activated completion.
     pub prefix: char,
-    /// Inclusive byte offset where the trigger token begins in the input buffer.
     pub start_byte: usize,
-    /// Exclusive byte offset where the trigger token ends (cursor position).
     pub end_byte: usize,
-    /// Filter query typed after `prefix`.
     pub query: String,
-    /// Merged and deduplicated completion candidates.
     pub candidates: Vec<TriggerCandidate>,
-    /// Index of the currently highlighted candidate.
     pub selected: usize,
 }
 
 impl ActiveTrigger {
-    /// Moves the selection to the next candidate, wrapping around at the end.
+    /// Wraps around.
     pub const fn select_next(&mut self) {
         if self.candidates.is_empty() {
             self.selected = 0;
@@ -88,7 +66,7 @@ impl ActiveTrigger {
         self.selected = (self.selected + 1) % self.candidates.len();
     }
 
-    /// Moves the selection to the previous candidate, wrapping around at the start.
+    /// Wraps around.
     pub const fn select_prev(&mut self) {
         if self.candidates.is_empty() {
             self.selected = 0;
@@ -101,32 +79,25 @@ impl ActiveTrigger {
         };
     }
 
-    /// Returns the currently highlighted candidate, if any.
     #[must_use]
     pub fn selected_candidate(&self) -> Option<&TriggerCandidate> {
         self.candidates.get(self.selected)
     }
 }
 
-/// Routes composer trigger tokens to the built-in command, skill, and file providers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TriggerRouter {
     config: TuiTriggerConfig,
 }
 
 impl TriggerRouter {
-    /// Builds a router with the built-in command, skill, and file triggers from `cfg`.
     #[must_use]
     pub const fn from_config(cfg: &TuiTriggerConfig) -> Self {
         Self { config: *cfg }
     }
 
-    /// Detects an active trigger token ending at `cursor` in `text`.
-    ///
-    /// Scans backward from `cursor` to the start of the input or the previous whitespace character,
-    /// collects every built-in trigger matching the token's leading character and scope, and merges
-    /// their candidates while deduplicating exact `label` collisions in priority order (command,
-    /// skill, file).
+    /// Detects an active trigger token ending at `cursor`, deduplicating exact `label` collisions
+    /// in priority order (command, skill, file).
     #[must_use]
     pub fn detect(
         &self,
@@ -297,7 +268,6 @@ fn file_candidates(prefix: char, query: &str, ctx: &TriggerContext<'_>) -> Vec<T
     matches
 }
 
-/// Collects up to [`MAX_FILE_WALK_ENTRIES`] relative workspace file paths under `root`.
 #[must_use]
 pub(crate) fn collect_workspace_files(root: &Path) -> Vec<String> {
     WalkDir::new(root)
@@ -343,7 +313,6 @@ fn sort_by_prefix_then_label(candidates: &mut [TriggerCandidate], needle: &str) 
     });
 }
 
-/// Returns the byte range `(start, end)` of the whitespace-delimited token ending at `cursor`.
 pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
     let end = text.floor_char_boundary(cursor);
     let start = text[..end]
@@ -354,11 +323,8 @@ pub(crate) fn current_token_range(text: &str, cursor: usize) -> (usize, usize) {
     (start, end)
 }
 
-/// Expands all unique `<trigger><name>` skill tokens in `text` via `skills`.
-///
-/// Unknown tokens (for example `$HOME` or `$PATH`) are left untouched. When one or more
-/// `user_invocable` skills match, their `<skill name="...">` blocks are prepended to `text` in
-/// order of first appearance.
+/// Prepends `<skill>` blocks for unique `user_invocable` `<trigger><name>` tokens in order of
+/// first appearance, leaving unknown tokens untouched.
 #[must_use]
 pub fn expand_inline_skills(text: &str, trigger: char, skills: &SkillRegistry) -> String {
     let mut seen: HashSet<&str> = HashSet::new();
@@ -423,8 +389,6 @@ mod tests {
             cached_files: None,
         };
 
-        // At line start, `/rev` matches the skill `[skill]`, while `/` merges `[cmd]` + `[skill]`
-        // and deduplicates `help` in favor of `[cmd]` (priority 0 < priority 1).
         let at_start = router.detect("/", 1, &ctx).expect("trigger at line start");
         let help_entry = at_start
             .candidates
@@ -448,7 +412,6 @@ mod tests {
         assert_eq!(review_entry.source_tag, "[skill]");
         assert_eq!(review_entry.insert_text, "/review");
 
-        // Mid-prompt `please /rev` shows only `[skill]` and never `[cmd]`.
         let text = "please /rev";
         let inline = router
             .detect(text, text.len(), &ctx)

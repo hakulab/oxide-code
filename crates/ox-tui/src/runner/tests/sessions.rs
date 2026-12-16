@@ -3,8 +3,9 @@ use std::sync::Arc;
 
 use crossterm::event::{Event, KeyCode};
 use futures_util::stream;
-use ox_core::agent::{AgentEvent, AgentStopReason};
+use ox_core::agent::{AgentEvent, AgentStopReason, steering_channel};
 use ox_core::client::StopReason;
+use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
 use ox_core::message::Message;
 use ox_core::session::ForkPoint;
 use ox_core::subagent::AgentSpawner;
@@ -442,9 +443,6 @@ fn agent_session_helpers_cover_rewind_fork_switch_and_detached_paths() {
 
 #[tokio::test]
 async fn handle_switch_and_fork_session_sync_peer_session_handle_metadata() {
-    use ox_core::agent::steering_channel;
-    use ox_core::mailbox::{AgentMailbox, PeerRegistry, PeerSessionHandle, ROOT_PEER_ID};
-
     let dir = tempfile::tempdir().expect("tempdir");
     let registry = PeerRegistry::new(dir.path().join("peers"));
     let mailbox = Arc::new(AgentMailbox::new());

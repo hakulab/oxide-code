@@ -1,5 +1,3 @@
-//! Terminal color resolution into stack-allocated CSS hex strings.
-
 use std::fmt;
 
 use ratatui::style::{Color, Modifier};

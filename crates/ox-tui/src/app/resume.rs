@@ -14,59 +14,41 @@ use super::events::messages_to_transcript_entries;
 use super::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TranscriptEntry};
 use crate::input::overlay::{clamp_move, handle_text_cursor_key};
 
-/// Number of recent active messages loaded for a session in the `/resume` preview pane.
 const RESUME_PREVIEW_LIMIT: usize = 12;
 
-/// Maximum number of messages loaded for an archived epoch in the `/resume` preview pane.
 const EPOCH_PREVIEW_LIMIT: usize = 100;
 
-/// Default number of rows jumped by `PageUp` / `PageDown` in `/resume` before the first render.
 const DEFAULT_RESUME_PAGE_SIZE: usize = 5;
 
-/// A single visible row in the `/resume` collapsible history tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResumeRow<'a> {
-    /// A persisted conversation session node.
     Session {
-        /// Session summary metadata.
         summary: &'a SessionSummary,
-        /// Nesting depth (`0` for roots).
+        /// `0` for roots.
         depth: usize,
-        /// Index of the parent row in the visible list, or `None` for roots.
         parent_row: Option<usize>,
-        /// Whether this session has child sessions or compacted epochs to expand.
         expandable: bool,
-        /// Whether this session is currently expanded in the visible list.
         expanded: bool,
-        /// Total number of descendant sessions under this session in the scoped tree.
         descendant_count: usize,
         /// Vertical continuation guides for ancestors at depths `1..depth`.
         ancestor_continuations: Vec<bool>,
-        /// Whether this row is the last sibling under its parent.
         is_last_sibling: bool,
-        /// Whether this row is shown only as dimmed ancestor context for a matching descendant
-        /// during search.
+        /// Shown only as dimmed ancestor context for a matching descendant during search.
         is_search_context: bool,
     },
-    /// An archived pre-compaction epoch nested under its owning session.
     Epoch {
-        /// Owning session summary.
         session: &'a SessionSummary,
-        /// Archived epoch metadata (`!epoch.is_current`).
+        /// Archived epoch (`!epoch.is_current`).
         epoch: &'a SessionEpoch,
-        /// Nesting depth (`owning_session.depth + 1`).
         depth: usize,
-        /// Index of the owning session row in the visible list.
         parent_row: usize,
         /// Vertical continuation guides for ancestors at depths `1..depth`.
         ancestor_continuations: Vec<bool>,
-        /// Whether this epoch is the last child under its owning session.
         is_last_sibling: bool,
     },
 }
 
 impl ResumeRow<'_> {
-    /// Returns the index of this row's parent in the visible row list, if any.
     #[must_use]
     pub const fn parent_row(&self) -> Option<usize> {
         match self {
@@ -76,18 +58,14 @@ impl ResumeRow<'_> {
     }
 }
 
-/// Outcome of handling a key event or footer action inside [`ResumeState`].
 pub(super) enum ResumeOutcome {
-    /// Keep the picker open without emitting an [`AppAction`].
     Continue,
-    /// Close the picker without emitting an [`AppAction`].
     Close,
-    /// Close the picker and emit an [`AppAction`].
     Action(AppAction),
 }
 
 impl ResumeState {
-    /// Creates a new [`ResumeState`] scoped to `cwd` when known, or all projects otherwise.
+    /// Scopes to `cwd` when `Some`, or all projects when `None`.
     #[must_use]
     pub fn new(sessions: Vec<SessionSummary>, cwd: Option<&str>) -> Self {
         Self {
@@ -110,14 +88,9 @@ impl ResumeState {
         }
     }
 
-    /// Builds visible rows for the active project scope, search query, and fold state.
-    ///
-    /// When `query` is empty, sessions are arranged as a collapsible forest sorted by subtree
-    /// recency (`subtree_updated_at DESC, id ASC`), with archived pre-compaction epochs nested
-    /// under expanded compacted sessions. When `query` is non-empty, multi-token case-insensitive
-    /// substring matching is applied over `title`, `id`, `model`, and `working_dir`, including
-    /// dimmed ancestor chains for matching children without mutating [`Self::expanded_sessions`]
-    /// and omitting epoch rows.
+    /// Empty query returns a collapsible forest sorted by `(subtree_updated_at DESC, id ASC)`
+    /// with archived epochs under expanded sessions. Non-empty query applies multi-token
+    /// case-insensitive substring search with dimmed ancestors and omits epoch rows.
     #[must_use]
     pub fn visible_rows<'a>(&'a self, cwd: Option<&str>) -> Vec<ResumeRow<'a>> {
         let scoped_indices: Vec<usize> = self
@@ -179,8 +152,7 @@ impl ResumeState {
         )
     }
 
-    /// Returns visible session rows matching the active project scope and search query, excluding
-    /// nested epoch rows.
+    /// Visible session rows only, excluding nested epoch rows.
     #[must_use]
     pub fn filtered_sessions<'a>(&'a self, cwd: Option<&str>) -> Vec<&'a SessionSummary> {
         self.visible_rows(cwd)
@@ -192,7 +164,6 @@ impl ResumeState {
             .collect()
     }
 
-    /// Returns the currently highlighted visible row, if any.
     #[must_use]
     pub fn selected_row<'a>(&'a self, cwd: Option<&str>) -> Option<ResumeRow<'a>> {
         let rows = self.visible_rows(cwd);
@@ -204,8 +175,7 @@ impl ResumeState {
         }
     }
 
-    /// Returns the currently highlighted session, or `None` when the list is empty or an archived
-    /// epoch row is selected.
+    /// Returns `None` when the list is empty or an epoch row is selected.
     #[must_use]
     pub fn selected_session<'a>(&'a self, cwd: Option<&str>) -> Option<&'a SessionSummary> {
         match self.selected_row(cwd) {
@@ -489,9 +459,6 @@ impl ResumeState {
             }
 
             _ => {
-                self.query_cursor = self
-                    .query
-                    .floor_char_boundary(self.query_cursor.min(self.query.len()));
                 if handle_text_cursor_key(&mut self.query, &mut self.query_cursor, key) {
                     self.selected = 0;
                     self.refresh_preview(cwd, store);
@@ -714,15 +681,11 @@ impl ResumeState {
         let Some(id) = self.confirm_delete.take() else {
             return;
         };
-        if let Some(store) = store {
-            let result = store
-                .lock()
-                .map_err(|_| "session store lock poisoned".to_owned())
-                .and_then(|guard| guard.delete_session(&id).map_err(|err| err.to_string()));
-            if let Err(err) = result {
-                self.notice = Some(format!("Delete failed: {err}"));
-                return;
-            }
+        if let Some(store) = store
+            && let Err(err) = with_session_store(store, |s| s.delete_session(&id))
+        {
+            self.notice = Some(format!("Delete failed: {err}"));
+            return;
         }
         self.sessions.retain(|s| s.id != id);
         for session in &mut self.sessions {
@@ -878,19 +841,11 @@ impl ResumeState {
                 if title.is_empty() {
                     return;
                 }
-                if let Some(store) = store {
-                    let result = store
-                        .lock()
-                        .map_err(|_| "session store lock poisoned".to_owned())
-                        .and_then(|guard| {
-                            guard
-                                .update_title(&id, &title)
-                                .map_err(|err| err.to_string())
-                        });
-                    if let Err(err) = result {
-                        self.notice = Some(format!("Rename failed: {err}"));
-                        return;
-                    }
+                if let Some(store) = store
+                    && let Err(err) = with_session_store(store, |s| s.update_title(&id, &title))
+                {
+                    self.notice = Some(format!("Rename failed: {err}"));
+                    return;
                 }
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
                     session.title = title;
@@ -900,8 +855,6 @@ impl ResumeState {
 
             _ => {
                 if let Some((_, draft)) = self.renaming.as_mut() {
-                    self.rename_cursor =
-                        draft.floor_char_boundary(self.rename_cursor.min(draft.len()));
                     _ = handle_text_cursor_key(draft, &mut self.rename_cursor, key);
                 }
             }
@@ -1040,8 +993,17 @@ fn session_match_tier(session: &SessionSummary, tokens: &[String]) -> Option<u8>
     }
 }
 
+pub(crate) fn with_session_store<T, E: std::fmt::Display>(
+    store: &Mutex<SessionStore>,
+    op: impl FnOnce(&SessionStore) -> Result<T, E>,
+) -> Result<T, String> {
+    let guard = store
+        .lock()
+        .map_err(|_| "session store lock poisoned".to_owned())?;
+    op(&guard).map_err(|err| err.to_string())
+}
+
 impl App {
-    /// Opens fullscreen `/resume` mode with an explicit list of session summaries.
     pub fn open_resume_picker(&mut self, sessions: Vec<SessionSummary>) {
         if self.is_busy() {
             self.push_system_message("Cannot resume session while the agent is busy.");
@@ -1071,15 +1033,7 @@ impl App {
             );
             return;
         };
-        let result = store
-            .lock()
-            .map_err(|_| "session store lock poisoned".to_owned())
-            .and_then(|guard| {
-                guard
-                    .list_session_summaries()
-                    .map_err(|err| err.to_string())
-            });
-        match result {
+        match with_session_store(store, SessionStore::list_session_summaries) {
             Ok(sessions) => self.open_resume_picker(sessions),
             Err(err) => self.push_system_message(format!("failed to load sessions: {err}")),
         }

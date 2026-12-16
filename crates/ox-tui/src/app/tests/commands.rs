@@ -1,16 +1,26 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use indoc::indoc;
 use ox_core::agent::AgentEvent;
-use ox_core::message::Message;
+use ox_core::catalog::ModelCatalog;
+use ox_core::client::{ReasoningEffort, Wire};
+use ox_core::config::{ModelConfig, ProviderConfig, ProviderWire};
+use ox_core::hooks::PermissionDecision;
+use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
+use ox_core::permissions::SessionMode;
 use ox_core::skills::{SKILL_FILENAME, SkillRegistry};
-use ox_core::test_support::{TEST_MODEL, TEST_PROVIDER};
+use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+use ox_core::test_support::{ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER};
+use ox_core::tools::{EXIT_PLAN_MODE_TOOL_NAME, LOAD_TOOL_SCHEMAS_NAME};
 use tempfile::TempDir;
 
-use super::super::{AppAction, TranscriptEntry};
-use super::{key, test_app, type_text};
+use super::super::{App, AppAction, TranscriptEntry};
+use super::{alt, key, test_app, type_text};
+use crate::ModePolicySummary;
 use crate::input::overlay::Overlay;
+use crate::permissions::PendingPermissionRequest;
 use crate::style::config::TuiConfig;
 use crate::test_support::{mock_plugin, plugin_cmd};
 
@@ -51,7 +61,6 @@ fn with_skills_submits_skill_prompt_when_idle_and_ignores_when_busy() {
         })
     );
 
-    // Busy app ignores skill prompt submissions until the active turn completes.
     app.submit_user_message("in flight".into(), Vec::new());
     type_text(&mut app, "/review");
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
@@ -150,16 +159,13 @@ fn completion_popup_navigation_and_set_input_clear_trigger() {
     popup_app.handle_key(key(KeyCode::Up));
     assert_eq!(popup_app.active_trigger().unwrap().selected, first);
 
-    // Non-blocking typing narrows the popup.
     popup_app.handle_key(key('h'));
     assert_eq!(popup_app.input(), "/h");
     assert!(popup_app.active_trigger().is_some());
 
-    // Esc dismisses the popup.
     popup_app.handle_key(key(KeyCode::Esc));
     assert!(popup_app.active_trigger().is_none());
 
-    // Re-open popup then call set_input -> clears active_trigger cleanly without panic.
     popup_app.handle_key(key('e'));
     assert!(popup_app.active_trigger().is_some());
     popup_app.set_input("x".into());
@@ -291,7 +297,6 @@ fn copy_code_opens_picker_for_multiple_blocks_and_supports_direct_index() {
                 && list.items[1].contains("(2 lines)")
     ));
 
-    // Move selection to second block and confirm.
     assert_eq!(app.handle_key(key(KeyCode::Down)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
@@ -344,9 +349,6 @@ fn busy_guards_reject_mutating_slash_commands() {
 
 #[test]
 fn session_context_snapshot_breaks_down_messages_and_metadata() {
-    use ox_core::message::{AttachmentSource, ContentBlock, Message, Role};
-    use ox_core::tools::LOAD_TOOL_SCHEMAS_NAME;
-
     let mut app = test_app()
         .with_provider(TEST_PROVIDER)
         .with_session_id("session-9")
@@ -552,16 +554,8 @@ async fn enter_in_slash_popup_prefers_exact_builtin_alias_and_exact_plugin_suffi
     assert_eq!(app.handle_key(key(KeyCode::Enter)), Some(AppAction::Quit));
 }
 
-fn test_model_resolver() -> Arc<ox_core::subagent::ConfigModelResolver> {
-    use std::collections::BTreeMap;
-
-    use ox_core::catalog::ModelCatalog;
-    use ox_core::client::Wire;
-    use ox_core::config::{ModelConfig, ProviderConfig, ProviderWire};
-    use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
-    use ox_core::test_support::{ScriptedWire, TEST_MODEL_ALT};
-
-    let catalog = ModelCatalog::from_toml(indoc::indoc! {r#"
+fn test_model_resolver() -> Arc<ConfigModelResolver> {
+    let catalog = ModelCatalog::from_toml(indoc! {r#"
         [[models]]
         id = "test-model"
         name = "Test Model"
@@ -660,8 +654,6 @@ fn test_model_resolver() -> Arc<ox_core::subagent::ConfigModelResolver> {
 
 #[test]
 fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
-    use crate::test_support::alt;
-
     let mut app = test_app()
         .with_model_resolver(test_model_resolver())
         .with_active_model_key("fast");
@@ -710,12 +702,6 @@ fn model_command_and_alt_m_open_select_overlay_filter_and_emit_switch_action() {
 
 #[test]
 fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning() {
-    use ox_core::client::ReasoningEffort;
-    use ox_core::test_support::TEST_MODEL_ALT;
-
-    use crate::app::App;
-    use crate::test_support::alt;
-
     let resolver = test_model_resolver();
     let mut app = test_app()
         .with_model_resolver(Arc::clone(&resolver))
@@ -781,15 +767,6 @@ fn effort_command_and_alt_t_open_select_overlay_cycle_and_warn_on_non_reasoning(
 
 #[test]
 fn shift_tab_and_mode_command_manage_session_mode_and_policy_picker() {
-    use crossterm::event::{KeyEvent, KeyModifiers};
-    use ox_core::agent::AgentEvent;
-    use ox_core::hooks::PermissionDecision;
-    use ox_core::permissions::SessionMode;
-    use ox_core::tools::EXIT_PLAN_MODE_TOOL_NAME;
-
-    use crate::ModePolicySummary;
-    use crate::permissions::PendingPermissionRequest;
-
     let builder_app = test_app().with_session_mode(SessionMode::Plan);
     assert_eq!(builder_app.session_mode(), SessionMode::Plan);
     assert!(builder_app.notices().is_empty());

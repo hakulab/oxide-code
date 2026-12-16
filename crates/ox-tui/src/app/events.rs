@@ -12,7 +12,6 @@ use ox_protocol::display::ToolDisplay;
 use super::{App, AppStatus, ToolCallStatus, TranscriptEntry};
 use crate::hints::HintContext;
 
-/// Status update produced when a streaming [`AgentEvent`] is applied to transcript entries.
 pub(super) enum StreamEntryUpdate {
     Streaming,
     Thinking,
@@ -21,8 +20,6 @@ pub(super) enum StreamEntryUpdate {
 }
 
 impl App {
-    /// Records a submitted user prompt and attachments, transitions to thinking, and returns the
-    /// conversation messages to send to the agent.
     pub fn submit_user_message(
         &mut self,
         text: String,
@@ -34,7 +31,6 @@ impl App {
         self.transcript.messages.clone()
     }
 
-    /// Applies an incremental [`AgentEvent`] to the UI state.
     pub fn apply_agent_event(&mut self, event: AgentEvent) {
         match apply_stream_event_to_entries(&mut self.transcript.entries, event) {
             Ok(StreamEntryUpdate::Streaming) => self.activity.set_busy(AppStatus::Streaming),
@@ -73,11 +69,7 @@ impl App {
             Err(AgentEvent::CompactionWarning(warning)) => {
                 self.transcript.push_system_message(warning);
             }
-            Err(AgentEvent::SessionModeChanged(mode)) => {
-                self.set_session_mode(mode);
-                self.transcript
-                    .push_system_message(format!("Session mode: {}", mode.display_name()));
-            }
+            Err(AgentEvent::SessionModeChanged(mode)) => self.apply_session_mode(mode),
             Err(AgentEvent::Done {
                 reason,
                 turns,
@@ -155,10 +147,8 @@ impl App {
         self.evaluate_hints();
     }
 
-    /// Cancels the active agent turn in UI state without exiting the TUI.
-    ///
-    /// Transitions activity back to idle, marks any in-flight tool calls as cancelled so spinners
-    /// stop cleanly, appends an `"Interrupted."` system notice, and re-evaluates contextual hints.
+    /// Transitions to idle, denies pending permissions, cancels running tool calls, and appends
+    /// an `"Interrupted."` notice.
     pub fn interrupt_active_turn(&mut self) {
         self.activity.clear_busy();
         self.cancel_pending_permissions();
@@ -167,23 +157,18 @@ impl App {
         self.evaluate_hints();
     }
 
-    /// Replaces conversation history and rebuilds transcript entries from `messages`.
     pub fn replace_messages(&mut self, messages: Vec<Message>) {
         self.transcript.replace_messages(messages);
     }
 
-    /// Appends a system notice to the transcript and scrolls to the bottom.
     pub fn push_system_message(&mut self, msg: impl Into<String>) {
         self.transcript.push_system_message(msg);
     }
 
-    /// Appends a Markdown document to the transcript and scrolls to the bottom.
     pub fn push_markdown_message(&mut self, msg: impl Into<String>) {
         self.transcript.push_markdown_message(msg);
     }
 
-    /// Records the result of a local `!` / `!!` shell command in the transcript and optionally
-    /// injects its output into conversation history.
     pub fn record_shell_result(
         &mut self,
         command: String,
@@ -196,17 +181,12 @@ impl App {
     }
 
     /// Hides earlier turns above a visual divider without mutating session history.
-    ///
-    /// Keeps the most recent `keep_turns` user turns visible (or [`Self::clear_keep_turns`] when
-    /// `None`) and resets the transcript scroll offset to the bottom.
     pub fn clear_screen(&mut self, keep_turns: Option<usize>) {
         self.transcript.clear_screen(keep_turns);
     }
 
-    /// Rewinds the conversation history and transcript to before the zero-based `turn_index`.
-    ///
-    /// When `prefill` is `true`, the input composer is populated with the rewound turn's user
-    /// prompt. Returns the removed user prompt text if `turn_index` matched a user turn.
+    /// Rewinds history to before zero-based `turn_index`, returning the removed user prompt if
+    /// found.
     pub fn apply_rewind(&mut self, turn_index: usize, prefill: bool) -> Option<String> {
         let prompt = self.transcript.rewind_before_turn(turn_index)?;
         if prefill {
@@ -216,7 +196,6 @@ impl App {
         Some(prompt)
     }
 
-    /// Validates, sanitizes, and queues a dynamic plugin hint for the next evaluation.
     pub fn push_plugin_hint(
         &mut self,
         plugin_name: &str,
@@ -225,7 +204,6 @@ impl App {
         self.hint_engine.push_plugin_hint(plugin_name, hint)
     }
 
-    /// Evaluates contextual hints against the current TUI state.
     pub fn evaluate_hints(&mut self) {
         let turn_count = self
             .transcript
@@ -266,8 +244,6 @@ impl App {
             .evaluate(&ctx, self.session.hint_store.as_mut());
     }
 
-    /// Dismisses the currently active contextual hint, persisting the dismissal if a store is
-    /// attached.
     pub fn dismiss_active_hint(&mut self) -> bool {
         self.hint_engine
             .dismiss_active(self.session.hint_store.as_mut())

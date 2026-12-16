@@ -1,17 +1,26 @@
+use std::collections::BTreeMap;
 use std::io;
 use std::sync::Arc;
 use std::time::Duration;
 
 use indoc::indoc;
-use ox_core::agent::{AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver};
-use ox_core::client::Usage;
+use ox_core::agent::{
+    Agent, AgentConfig, AgentEvent, AgentEventStream, CancellationToken, SteeringReceiver,
+};
+use ox_core::catalog::{ModelCatalog, ModelPricing};
+use ox_core::client::{ReasoningEffort, Usage, Wire};
 use ox_core::compaction::{CompactionError, CompactionOutcome, CompactionTrigger};
+use ox_core::config::ProviderWire;
 use ox_core::message::Message;
 use ox_core::plugin::{
     NoopHostCallback, PluginClient, PluginCommand, PluginCommandOutput, PluginCommandOutputMode,
     PluginError, PluginManifest,
 };
-use ox_core::test_support::{RestartPluginFixture, TEST_MODEL, TEST_PROVIDER, fixture_script};
+use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
+use ox_core::test_support::{
+    RestartPluginFixture, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, TEST_PROVIDER, fixture_script,
+};
+use ox_core::tools::{ToolContext, ToolRegistry};
 use ratatui::backend::TestBackend;
 use rustix::io::Errno;
 use rustix::process::{Pid, test_kill_process};
@@ -108,7 +117,6 @@ async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop
 
     let fixture = fixture_script("spawn_grandchild.sh");
 
-    // Cancellation kills grandchild.
     let cancel_pid_file = dir.path().join("shell-cancel.pid");
     let cancel_cmd = format!("sh '{}' '{}'", fixture.display(), cancel_pid_file.display());
     let cancel = CancellationToken::new();
@@ -154,7 +162,6 @@ async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop
         "cancelling local shell command should kill grandchild {cancel_raw}"
     );
 
-    // Dropping the future mid-flight kills grandchild.
     let drop_pid_file = dir.path().join("shell-drop.pid");
     let drop_cmd = format!("sh '{}' '{}'", fixture.display(), drop_pid_file.display());
     let mut fut = Box::pin(run_local_shell_command_with_cancel(
@@ -205,8 +212,6 @@ async fn run_local_shell_command_with_cancel_kills_grandchild_on_cancel_and_drop
 
 #[test]
 fn format_shell_output_truncates_on_utf8_char_boundary() {
-    // Multi-byte UTF-8 char ('é' = 2 bytes) straddling the 64 KiB boundary must not emit Unicode
-    // replacement characters.
     let mut payload = vec![b'a'; MAX_SHELL_OUTPUT_BYTES - 1];
     payload.extend_from_slice("é tail".as_bytes());
     let formatted = format_shell_output(&payload, b"");
@@ -1019,20 +1024,7 @@ const TEST_SWITCHING_CATALOG: &str = indoc::indoc! {r#"
     supports_reasoning = false
 "#};
 
-fn test_switching_fixture() -> (
-    ox_core::agent::Agent,
-    Arc<ox_core::subagent::ConfigModelResolver>,
-) {
-    use std::collections::BTreeMap;
-
-    use ox_core::agent::{Agent, AgentConfig};
-    use ox_core::catalog::{ModelCatalog, ModelPricing};
-    use ox_core::client::{ReasoningEffort, Wire};
-    use ox_core::config::ProviderWire;
-    use ox_core::subagent::{ConfigModelResolver, ResolvedModelTarget};
-    use ox_core::test_support::{ScriptedWire, TEST_MODEL_ALT};
-    use ox_core::tools::{ToolContext, ToolRegistry};
-
+fn test_switching_fixture() -> (Agent, Arc<ConfigModelResolver>) {
     let catalog = ModelCatalog::from_toml(TEST_SWITCHING_CATALOG).expect("parse catalog");
 
     let providers = BTreeMap::from([
@@ -1234,10 +1226,6 @@ impl super::super::RunnerHost<ratatui::backend::TestBackend> for SwitchingHost {
 
 #[test]
 fn switch_agent_model_and_effort_rebuild_wire_clamp_and_preserve_on_error() {
-    use ox_core::catalog::ModelPricing;
-    use ox_core::client::ReasoningEffort;
-    use ox_core::test_support::TEST_MODEL_ALT;
-
     let (mut agent, resolver) = test_switching_fixture();
 
     let outcome = super::super::actions::switch_agent_model(
@@ -1304,9 +1292,6 @@ fn switch_agent_model_and_effort_rebuild_wire_clamp_and_preserve_on_error() {
 
 #[tokio::test]
 async fn run_loop_model_and_effort_commands_update_state_and_notice_bar() {
-    use ox_core::client::ReasoningEffort;
-    use ox_core::test_support::TEST_MODEL_ALT;
-
     let (agent, resolver) = test_switching_fixture();
     let mut app = App::new(TEST_MODEL)
         .with_provider("openai")

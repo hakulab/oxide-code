@@ -72,7 +72,6 @@ impl ContextBreakdown {
     }
 }
 
-/// Renders a [`SessionContextSnapshot`] as a Markdown breakdown for the `/context` overlay.
 pub(crate) fn format_context_breakdown_markdown(snapshot: &SessionContextSnapshot) -> String {
     let breakdown = ContextBreakdown::from_snapshot(snapshot);
     let mut out = String::new();

@@ -12,7 +12,6 @@ use ratatui::text::Line;
 
 const PLUGIN_BINARY_BASE: &str = "ox-plugin-statusline";
 
-/// Long-lived private stdio `ox-plugin-statusline` child shared across preview scenes.
 pub struct StatuslineHelper {
     child: Child,
     stdin: Option<ChildStdin>,
@@ -21,12 +20,8 @@ pub struct StatuslineHelper {
 }
 
 impl StatuslineHelper {
-    /// Spawns a private stdio `ox-plugin-statusline` child process.
-    ///
-    /// # Panics
-    ///
-    /// Panics if `ox-plugin-statusline` cannot be found or spawned. Build it first with
-    /// `cargo build -p ox-plugin-statusline`.
+    /// Panics if `ox-plugin-statusline` cannot be found or spawned (build it first with
+    /// `cargo build -p ox-plugin-statusline`).
     pub fn spawn() -> Self {
         let bin = locate_statusline_binary().unwrap_or_else(|| {
             panic!(
@@ -50,14 +45,12 @@ impl StatuslineHelper {
         }
     }
 
-    /// Renders the statusline for `app` at `width` and stores the resulting lines on `app`.
     pub fn populate(&mut self, app: &mut App, width: u16) {
         let input = app.statusline_input(width);
         let lines = self.render_lines(&input);
         app.set_statusline_lines(lines);
     }
 
-    /// Sends one `render` JSON-RPC request and parses the returned ANSI lines.
     pub fn render_lines(&mut self, input: &StatusLineInput) -> Vec<Line<'static>> {
         let id = self.next_id;
         self.next_id += 1;

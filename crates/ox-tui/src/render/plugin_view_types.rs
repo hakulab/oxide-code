@@ -11,63 +11,36 @@ use serde_json::Value;
 
 use crate::render::plugin_render::parse_single_ansi_line;
 
-/// Maximum number of tabs retained in a [`CachedPluginView`].
 pub const MAX_VIEW_TABS: usize = 8;
-
-/// Maximum number of top-level filters retained in a [`CachedPluginView`].
 pub const MAX_VIEW_FILTERS: usize = 8;
-
-/// Maximum number of ANSI lines retained per tab.
 pub const MAX_VIEW_LINES_PER_TAB: usize = 2_000;
-
-/// Maximum UTF-8 byte length retained per raw ANSI line before parsing.
 pub const MAX_VIEW_LINE_BYTES: usize = 4_096;
-
-/// Maximum cumulative UTF-8 bytes retained across all ANSI lines in a view.
 pub const MAX_VIEW_TOTAL_BYTES: usize = 512 * 1024;
-
-/// Maximum Unicode scalar values retained in single-line chrome labels.
 pub const MAX_VIEW_LABEL_CHARS: usize = 120;
 
-/// Pre-parsed tab inside a [`CachedPluginView`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CachedViewTab {
-    /// Stable tab identifier.
     pub id: String,
-    /// Short display label for the tab.
     pub label: String,
-    /// Optional secondary scope label (for example `"Last 7 days"` or `"Current session"`).
     pub scope_label: Option<String>,
-    /// Whether top-level view filters apply to this tab.
     pub filterable: bool,
-    /// Pre-parsed Ratatui lines ready for `O(viewport_height)` slicing.
     pub lines: Vec<Line<'static>>,
 }
 
-/// Sanitized and pre-parsed fullscreen plugin view ready for rendering.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CachedPluginView {
-    /// Human-readable view title.
     pub title: String,
-    /// Optional secondary subtitle displayed alongside the title.
     pub subtitle: Option<String>,
-    /// Optional filter presets that re-invoke the command with [`ViewFilter::args`].
     pub filters: Vec<ViewFilter>,
-    /// Identifier of the currently active filter, if any.
     pub active_filter: Option<String>,
-    /// Optional custom footer note displayed in the footer chrome.
     pub footer: Option<String>,
-    /// Ordered content tabs rendered in the view.
     pub tabs: Vec<CachedViewTab>,
-    /// Whether this view was parsed from the minimal single-tab `{ title?, lines }` shorthand.
     pub single_tab_shorthand: bool,
 }
 
 impl CachedPluginView {
-    /// Parses, validates, clamps, and ANSI-decodes a raw JSON `view` payload in a single pass.
-    ///
-    /// Supports both multi-tab views (`tabs: [{ label, lines, ... }]`) and minimal single-tab
-    /// shorthand (`{ title?, lines: [...] }`).
+    /// Accepts either multi-tab (`tabs`) or single-tab shorthand (`{ title?, lines }`) payloads,
+    /// clamping to `MAX_VIEW_*` limits.
     pub fn from_value(raw: Value) -> Result<Self> {
         let parsed: PluginViewPayload =
             serde_json::from_value(raw).context("invalid plugin view payload")?;

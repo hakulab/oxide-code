@@ -35,8 +35,6 @@ struct PluginWorkerRequest {
     reply_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
 }
 
-/// Manages asynchronous statusline rendering with dirty-key deduplication, single-in-flight
-/// coalescing, and resize debouncing.
 pub(super) struct StatuslineRefresher {
     result_tx: mpsc::UnboundedSender<Vec<Line<'static>>>,
     pub(super) result_rx: mpsc::UnboundedReceiver<Vec<Line<'static>>>,

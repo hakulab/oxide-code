@@ -9,8 +9,6 @@ pub(crate) mod paste;
 pub(crate) mod text_input;
 pub(crate) mod trigger;
 
-/// Returns the character for a plain printable key press (allowing `Shift`, excluding `Ctrl`,
-/// `Alt`, and `Super`).
 pub(crate) fn plain_char(key: KeyEvent) -> Option<char> {
     match key.code {
         KeyCode::Char(ch)
@@ -24,7 +22,6 @@ pub(crate) fn plain_char(key: KeyEvent) -> Option<char> {
     }
 }
 
-/// Returns `true` when every character of `needle` appears in `haystack` in order.
 pub(crate) fn is_subsequence(haystack: &str, needle: &str) -> bool {
     let mut chars = haystack.chars();
     needle.chars().all(|target| chars.any(|ch| ch == target))

@@ -11,8 +11,9 @@ use unicode_width::UnicodeWidthStr as _;
 use super::hint_bar::{HintItem, hint_separator, render_interactive_hint_bar};
 use super::transcript::render_preview_entries;
 use super::{
-    WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix, render_divider, search_icon_prefix,
-    split_fullscreen_content, visible_window,
+    DraftOverflow, InlineDraftFooter, WIDE_SPLIT_MIN_WIDTH, bordered_block, list_item_prefix,
+    render_divider, render_inline_draft_footer, search_icon_prefix, split_fullscreen_content,
+    visible_window,
 };
 use crate::app::{App, ResumeRow, ResumeState};
 use crate::render::hit_map::{HitMap, HitTarget, ResumeFooterAction};
@@ -28,7 +29,6 @@ pub(super) struct ResumeRenderCtx<'a> {
     pub(super) config: &'a TuiConfig,
 }
 
-/// Renders the fullscreen `/resume` session picker into `content_area` and `footer_area`.
 pub(super) fn render_resume(
     view: ResumeRenderCtx<'_>,
     frame: &mut Frame,
@@ -732,34 +732,19 @@ fn render_resume_footer(
     }
 
     if let Some((_, draft)) = &view.state.renaming {
-        let prefix = "Rename: ";
-        let cursor = draft.floor_char_boundary(view.state.rename_cursor.min(draft.len()));
-        let draft_text = format!("{}_{}", &draft[..cursor], &draft[cursor..]);
-        let sep = hint_separator(ascii);
-        let suffix = format!("  (Enter save{sep}Esc cancel)");
-        let full_w = prefix.width() + draft_text.width() + suffix.width();
-        let line = if full_w <= width {
-            Line::from(vec![
-                Span::styled(prefix, view.render.theme.overlay.title),
-                Span::styled(draft_text, view.render.theme.overlay.selected),
-                Span::styled(suffix, view.render.theme.chrome.muted),
-            ])
-        } else if prefix.width() < width {
-            let rem = width - prefix.width();
-            Line::from(vec![
-                Span::styled(prefix, view.render.theme.overlay.title),
-                Span::styled(
-                    truncate_to_width(&draft_text, rem, ascii),
-                    view.render.theme.overlay.selected,
-                ),
-            ])
-        } else {
-            Line::from(Span::styled(
-                truncate_to_width(prefix, width, ascii),
-                view.render.theme.overlay.title,
-            ))
-        };
-        frame.render_widget(Paragraph::new(line), area);
+        render_inline_draft_footer(
+            InlineDraftFooter {
+                prefix: "Rename: ",
+                draft,
+                cursor: view.state.rename_cursor,
+                submit_verb: "save",
+                overflow: DraftOverflow::Truncate,
+            },
+            view.render,
+            ascii,
+            frame,
+            area,
+        );
         return;
     }
 

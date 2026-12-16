@@ -26,18 +26,17 @@ use crate::input::trigger::ActiveTrigger;
 use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::StatusLineConfig;
 
-/// Default number of lines scrolled by `PageUp` and `PageDown` before a frame is rendered.
 pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
 
-/// Shared bottom-anchored vertical scroll state with interior mutability for render-time clamping.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+/// Bottom-anchored vertical scroll state (`0` = bottom) with interior mutability for render-time
+/// clamping.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScrollState {
     scroll: Cell<u16>,
     viewport_height: Cell<u16>,
 }
 
 impl ScrollState {
-    /// Creates a new [`ScrollState`] positioned at the bottom with an unmeasured viewport.
     #[must_use]
     pub const fn new() -> Self {
         Self {
@@ -46,30 +45,25 @@ impl ScrollState {
         }
     }
 
-    /// Returns the current scroll offset in lines from the bottom (`0` = bottom).
     #[must_use]
     pub fn offset(&self) -> u16 {
         self.scroll.get()
     }
 
-    /// Sets the raw scroll offset in lines from the bottom.
     pub fn set_offset(&self, offset: u16) {
         self.scroll.set(offset);
     }
 
-    /// Returns the inner height in lines of the last rendered viewport, or `0` before the first
-    /// frame.
+    /// Last rendered viewport inner height in lines, or `0` before the first frame.
     #[must_use]
     pub fn viewport_height(&self) -> u16 {
         self.viewport_height.get()
     }
 
-    /// Records the rendered viewport height in lines.
     pub fn set_viewport_height(&self, height: u16) {
         self.viewport_height.set(height);
     }
 
-    /// Adjusts the scroll offset by `lines` (`up = true` scrolls toward older content).
     pub fn scroll_by(&self, lines: u16, up: bool) {
         let current = self.scroll.get();
         let next = if up {
@@ -80,19 +74,16 @@ impl ScrollState {
         self.scroll.set(next);
     }
 
-    /// Clamps the stored scroll offset to at most `max_scroll` and returns the clamped value.
     pub fn clamp(&self, max_scroll: u16) -> u16 {
         let clamped = self.scroll.get().min(max_scroll);
         self.scroll.set(clamped);
         clamped
     }
 
-    /// Resets the scroll offset back to the bottom (`0`).
     pub fn reset(&self) {
         self.scroll.set(0);
     }
 
-    /// Returns the page scroll step derived from the last rendered viewport height.
     #[must_use]
     pub fn page_scroll_step(&self) -> u16 {
         let height = self.viewport_height.get();
@@ -104,7 +95,6 @@ impl ScrollState {
     }
 }
 
-/// Session identity, persistence, and extension handles.
 #[derive(Debug)]
 pub(super) struct SessionMeta {
     pub(super) model: String,
@@ -144,7 +134,6 @@ impl SessionMeta {
     }
 }
 
-/// Conversation transcript, message history, scroll, and Markdown render cache.
 #[derive(Debug)]
 pub(super) struct TranscriptState {
     pub(super) entries: Vec<TranscriptEntry>,
@@ -297,7 +286,6 @@ impl TranscriptState {
     }
 }
 
-/// Input composer buffer, paste folding, staged attachments, prompt history, and triggers.
 #[derive(Debug)]
 pub(super) struct ComposerState {
     pub(super) input: TextInput,
@@ -457,14 +445,12 @@ impl ComposerState {
     }
 }
 
-/// Statusline configuration and cached pre-parsed ANSI lines.
 #[derive(Debug, Default)]
 pub(super) struct StatuslineState {
     pub(super) config: StatusLineConfig,
     pub(super) cached_lines: Vec<Line<'static>>,
 }
 
-/// Cumulative token usage, cost estimation, throughput, and context window fill tracking.
 #[derive(Debug, Default)]
 pub(super) struct UsageState {
     pub(super) usage: Usage,
@@ -532,7 +518,6 @@ impl UsageState {
     }
 }
 
-/// Active turn status, elapsed-time tracking, spinner animation, and steering queue handle.
 #[derive(Debug)]
 pub(super) struct ActivityState {
     status: AppStatus,

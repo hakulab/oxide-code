@@ -5,41 +5,34 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, AppAction, FocusTarget, NormalFocus, PendingChord};
+use super::dispatch::ChordStep;
+use super::{App, AppAction, FocusTarget, NormalFocus};
 use crate::diff::{DiffFile, DiffScope, DiffSnapshot};
-use crate::input::keymap::{CommandId, KeyChord, KeyMatch};
+use crate::input::keymap::CommandId;
 use crate::notices::{Notice, NoticeSeverity};
 
 const DIFF_PANE_NOTICE_KEY: &str = "diff.pane";
 const DIFF_NOTICE_TTL: Duration = Duration::from_secs(4);
 const DEFAULT_DIFF_PAGE_STEP: u16 = 10;
 
-/// State of the right-hand `/diff` git inspector sidebar.
 #[derive(Debug, Default)]
 pub struct DiffPaneState {
-    /// Active comparison scope (`WorkingTree` or `BranchVsMain`).
     pub scope: DiffScope,
-    /// Most recently loaded Git diff snapshot, if any.
     pub snapshot: Option<DiffSnapshot>,
-    /// Most recent Git diff error message, if any.
     pub error: Option<String>,
-    /// Whether an asynchronous Git refresh is currently in flight.
     pub loading: bool,
-    /// Zero-based index of the selected file in `snapshot.files`.
     pub selected_file: usize,
-    /// Top-anchored vertical scroll offset in lines for the selected file's unified diff.
+    /// Top-anchored vertical scroll offset in lines (`0` = top).
     pub scroll_offset: u16,
     pub(crate) max_scroll: Cell<u16>,
     pub(crate) viewport_height: Cell<u16>,
     pub(crate) last_render_wide: Cell<bool>,
-    /// Monotonic generation incremented on each refresh request to drop stale results.
+    /// Monotonic generation incremented on each refresh to drop stale results.
     pub generation: u64,
-    /// Whether the `/diff` side pane is currently open.
     pub visible: bool,
 }
 
 impl DiffPaneState {
-    /// Returns the currently selected [`DiffFile`], if any.
     #[must_use]
     pub fn selected_diff_file(&self) -> Option<&DiffFile> {
         self.snapshot
@@ -47,13 +40,12 @@ impl DiffPaneState {
             .and_then(|snap| snap.files.get(self.selected_file))
     }
 
-    /// Returns the number of changed files in the current snapshot.
     #[must_use]
     pub fn file_count(&self) -> usize {
         self.snapshot.as_ref().map_or(0, |snap| snap.files.len())
     }
 
-    /// Selects a file by zero-based index, resetting diff body scroll when it changes.
+    /// Resets `scroll_offset` when the selected file changes.
     pub fn select_file(&mut self, index: usize) -> bool {
         let count = self.file_count();
         if count == 0 || index >= count {
@@ -66,7 +58,7 @@ impl DiffPaneState {
         true
     }
 
-    /// Steps file selection forward (`forward = true`) or backward (`forward = false`), wrapping around.
+    /// Wraps around at both ends.
     pub fn step_file(&mut self, forward: bool) -> bool {
         let count = self.file_count();
         if count == 0 {
@@ -80,7 +72,6 @@ impl DiffPaneState {
         self.select_file(next)
     }
 
-    /// Scrolls the unified diff body up (`up = true`) or down (`up = false`) by `lines`.
     pub fn scroll_by(&mut self, lines: u16, up: bool) {
         let max = self.max_scroll.get();
         if up {
@@ -90,17 +81,14 @@ impl DiffPaneState {
         }
     }
 
-    /// Scrolls the unified diff body to the top (`0`).
     pub fn scroll_to_top(&mut self) {
         self.scroll_offset = 0;
     }
 
-    /// Scrolls the unified diff body to the bottom (`max_scroll`).
     pub fn scroll_to_bottom(&mut self) {
         self.scroll_offset = self.max_scroll.get();
     }
 
-    /// Records the rendered viewport bounds for scrolling.
     pub(crate) fn record_viewport(&self, viewport_height: u16, max_scroll: u16) {
         self.viewport_height.set(viewport_height);
         self.max_scroll.set(max_scroll);
@@ -119,16 +107,13 @@ impl DiffPaneState {
         }
     }
 
-    /// Advances the refresh generation counter and marks the pane as loading.
     pub(crate) fn begin_refresh(&mut self) -> u64 {
         self.generation = self.generation.wrapping_add(1);
         self.loading = true;
         self.generation
     }
 
-    /// Applies an asynchronous Git refresh result if its generation matches the latest request.
-    ///
-    /// Returns `true` if the result was applied and `false` if it was stale.
+    /// Applies `result` if `generation` matches the latest request, returning `false` if stale.
     pub fn apply_refresh_result(
         &mut self,
         generation: u64,
@@ -173,7 +158,6 @@ impl DiffPaneState {
 }
 
 impl App {
-    /// Returns the `/diff` side pane state when it is open.
     #[must_use]
     pub const fn diff_pane(&self) -> Option<&DiffPaneState> {
         if self.diff_pane.visible {
@@ -183,19 +167,16 @@ impl App {
         }
     }
 
-    /// Returns `true` when the `/diff` side pane is currently open.
     #[must_use]
     pub const fn is_diff_pane_open(&self) -> bool {
         self.diff_pane.visible
     }
 
-    /// Returns `true` when the `/diff` side pane is the active keyboard focus target.
     #[must_use]
     pub fn is_diff_pane_focused(&self) -> bool {
         self.focus_target() == FocusTarget::Normal(NormalFocus::DiffPane)
     }
 
-    /// Opens the `/diff` side pane, optionally focusing it, and returns an initial refresh action.
     pub fn open_diff_pane(&mut self, focus: bool) -> AppAction {
         if let Some(side) = self.side_chat.as_mut() {
             side.visible = false;
@@ -209,7 +190,6 @@ impl App {
         self.request_diff_refresh(false)
     }
 
-    /// Focuses the `/diff` side pane if it is open, returning `true` on success.
     pub const fn focus_diff_pane(&mut self) -> bool {
         if !self.diff_pane.visible {
             return false;
@@ -218,24 +198,20 @@ impl App {
         true
     }
 
-    /// Returns keyboard focus from the `/diff` side pane to the main composer.
     pub const fn unfocus_diff_pane(&mut self) {
         if matches!(self.normal_focus, NormalFocus::DiffPane) {
             self.normal_focus = NormalFocus::Composer;
         }
     }
 
-    /// Closes the `/diff` side pane and returns focus to the main composer.
     pub const fn close_diff_pane(&mut self) {
         self.diff_pane.visible = false;
         self.diff_pane.loading = false;
         self.unfocus_diff_pane();
     }
 
-    /// Toggles the `/diff` side pane open (and focused) or closed.
-    ///
-    /// On narrow terminals where the pane was hidden via `Esc` while remaining open, re-focuses
-    /// and refreshes the fullscreen view on the first toggle instead of silently closing it.
+    /// On narrow terminals where the pane was unfocused via `Esc`, the first toggle refocuses and
+    /// refreshes it before a subsequent toggle closes it.
     pub fn toggle_diff_pane(&mut self) -> Option<AppAction> {
         if self.diff_pane.visible {
             if !self.diff_pane.last_render_wide.get() && !self.is_diff_pane_focused() {
@@ -249,7 +225,6 @@ impl App {
         }
     }
 
-    /// Switches between [`DiffScope::WorkingTree`] and [`DiffScope::BranchVsMain`] and refreshes.
     pub fn toggle_diff_scope(&mut self) -> AppAction {
         self.diff_pane.scope = self.diff_pane.scope.toggled();
         self.diff_pane.selected_file = 0;
@@ -257,7 +232,6 @@ impl App {
         self.request_diff_refresh(true)
     }
 
-    /// Starts a new asynchronous Git diff refresh and returns the [`AppAction`] to spawn it.
     pub fn request_diff_refresh(&mut self, manual: bool) -> AppAction {
         let generation = self.diff_pane.begin_refresh();
         AppAction::RefreshDiff {
@@ -267,8 +241,7 @@ impl App {
         }
     }
 
-    /// Applies an asynchronous Git diff refresh outcome to [`App`] and queues a transient notice
-    /// via [`Notice::queued_for`] when a manual refresh fails.
+    /// Drops stale generations and queues a transient notice when a `manual` refresh fails.
     pub fn apply_diff_refresh_result(
         &mut self,
         generation: u64,
@@ -295,7 +268,6 @@ impl App {
         }
     }
 
-    /// Directly populates a [`DiffSnapshot`] in tests or synchronous callers.
     pub fn set_diff_snapshot(&mut self, snapshot: DiffSnapshot) {
         let generation = self.diff_pane.begin_refresh();
         self.diff_pane
@@ -320,29 +292,16 @@ impl App {
         key: KeyEvent,
         now: Instant,
     ) -> Option<AppAction> {
-        let chord = KeyChord::from(&key);
-        let mut candidate = self
-            .pending_chord
-            .take()
-            .map_or_else(Vec::new, |pending| pending.chords);
-        candidate.push(chord);
-
-        match self.keymap.resolve_sequence(&candidate) {
-            KeyMatch::Exact(CommandId::ToggleDiffPane) => {
+        match self.resolve_chord_step(key, now) {
+            ChordStep::Exact(CommandId::ToggleDiffPane) => {
                 self.close_diff_pane();
                 return None;
             }
-            KeyMatch::Exact(CommandId::ToggleSideChat) => {
+            ChordStep::Exact(CommandId::ToggleSideChat) => {
                 return self.toggle_side_chat();
             }
-            KeyMatch::Prefix => {
-                self.pending_chord = Some(PendingChord {
-                    chords: candidate,
-                    started_at: now,
-                });
-                return None;
-            }
-            KeyMatch::Exact(_) | KeyMatch::ExactAndPrefix(_) | KeyMatch::None => {}
+            ChordStep::Prefix => return None,
+            ChordStep::Exact(_) | ChordStep::ExactAndPrefix { .. } | ChordStep::None { .. } => {}
         }
 
         self.handle_diff_pane_single_key(key)

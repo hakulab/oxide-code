@@ -2,6 +2,7 @@ use indoc::indoc;
 use ox_core::agent::AgentEvent;
 use ox_core::catalog::ModelPricing;
 use ox_core::client::{ReasoningEffort, Usage};
+use ox_core::subagent::TeammateState;
 use ox_core::test_support::TEST_MODEL;
 use ox_protocol::tui::GlyphsInput;
 use ratatui::Terminal;
@@ -16,13 +17,10 @@ use super::{
     ThemeInput, parse_ansi_lines, parse_single_ansi_line, render_statusline,
     run_statusline_command, statusline_height, theme_input_from_theme,
 };
-use ox_core::subagent::TeammateState;
-
 use crate::render::plugin_render::theme_style_from_style;
 use crate::style::config::{load_builtin_tui_preset, resolve_tui_config};
 use crate::style::theme::Theme;
-use crate::test_support::spawn_subagent_event;
-use crate::test_support::{line_text, test_app};
+use crate::test_support::{line_text, spawn_subagent_event, test_app};
 
 fn sample_input(cwd: impl Into<String>) -> StatusLineInput {
     StatusLineInput {

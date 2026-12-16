@@ -6,11 +6,6 @@ use ratatui::text::Line;
 use super::{MarkdownOptions, render_markdown};
 use crate::style::theme::Theme;
 
-/// Incremental Markdown block cache for streaming assistant responses.
-///
-/// Caches rendered lines for closed top-level blocks (blank-line boundaries outside open fenced
-/// code blocks and plain paragraph lines without inline syntax delimiters) and the trailing
-/// unclosed block so unchanged frames skip re-parsing and syntax highlighting.
 #[derive(Debug, Clone, Default)]
 pub struct MarkdownCache {
     cached_prefix: String,
@@ -25,7 +20,6 @@ pub struct MarkdownCache {
 }
 
 impl MarkdownCache {
-    /// Creates an empty incremental Markdown cache.
     pub const fn new() -> Self {
         Self {
             cached_prefix: String::new(),
@@ -40,7 +34,6 @@ impl MarkdownCache {
         }
     }
 
-    /// Clears all cached blocks.
     pub fn clear(&mut self) {
         self.cached_prefix.clear();
         self.cached_lines.clear();
@@ -53,16 +46,14 @@ impl MarkdownCache {
         self.ascii = false;
     }
 
-    /// Returns the byte length of the cached closed-block prefix.
+    /// Byte length of the cached closed-block prefix.
     pub const fn cached_len(&self) -> usize {
         self.cached_prefix.len()
     }
 }
 
-/// Incrementally renders a Markdown string using `cache`, reusing closed top-level blocks.
-///
-/// Produces output identical to [`super::render_markdown`] while avoiding re-parsing closed blocks
-/// during streaming updates.
+/// Renders `text` incrementally with `cache`, producing output identical to
+/// [`super::render_markdown`].
 #[must_use]
 pub fn render_markdown_incremental(
     cache: &mut MarkdownCache,
@@ -145,11 +136,8 @@ fn assemble_lines(
     out
 }
 
-/// Returns the byte length of the longest prefix of `text` whose top-level blocks are closed.
-///
-/// Commits at top-level blank-line boundaries (`\n\n` outside open fenced code blocks) and after
-/// plain paragraph lines whose following line cannot retroactively turn them into a Setext heading
-/// or GFM table.
+/// Byte length of the longest closed-block prefix, stopping before lines a follower could turn
+/// into a Setext heading or GFM table.
 pub(super) fn complete_blocks_len(text: &str) -> usize {
     let mut fence: Option<(u8, usize)> = None;
     let mut last_closed = 0;

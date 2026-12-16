@@ -260,8 +260,8 @@ fn render_assistant_prefix_styles_gutter_wraps_markdown_and_invalidates_cache() 
 
             ```rust
             let x = 1;
-            ```"
-        }
+            ```
+        "}
         .into(),
     ));
     app.apply_agent_event(AgentEvent::Done {

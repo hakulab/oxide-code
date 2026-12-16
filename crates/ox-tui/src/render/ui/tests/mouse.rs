@@ -10,12 +10,12 @@ use ox_core::test_support::{SessionSeed, TEST_MODEL};
 use ratatui::buffer::Buffer;
 use serde_json::json;
 
-use super::{key, render_buffer, test_app, type_text};
+use super::{ctrl, key, render_buffer, test_app, type_text};
 use crate::app::{App, AppAction, FullscreenMode, ResumePreviewTarget, ResumeState, TaskId};
 use crate::input::overlay::{Overlay, OverlayOutcome};
+use crate::notices::{Notice, NoticeSeverity};
 use crate::render::statusline::parse_ansi_lines;
-use crate::test_support::buffer_text;
-use crate::test_support::spawn_subagent_event;
+use crate::test_support::{buffer_text, spawn_subagent_event};
 
 #[test]
 fn confirm_overlay_clicks_buttons_ignores_wheel_and_dismisses_without_click_through() {
@@ -1214,8 +1214,6 @@ fn clicking_notice_bar_opens_plugin_status_overlay_and_wheel_scrolls_it() {
 
 #[test]
 fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_overlay() {
-    use crate::notices::{Notice, NoticeSeverity};
-
     let mut app = test_app();
     app.notices_mut().upsert(
         Notice::new(
@@ -1258,8 +1256,6 @@ fn clicking_dismissible_notice_dismisses_and_advances_queue_without_opening_over
 
 #[test]
 fn clicking_quit_pending_notice_dismisses_only_quit_without_triggering_underlying_toast() {
-    use crate::test_support::ctrl;
-
     let mut app = test_app();
     app.mark_plugin_unavailable("broken");
     assert_eq!(app.handle_key(ctrl('c')), None);

@@ -1,7 +1,4 @@
 //! Deterministic [`ratatui::buffer::Buffer`] to SVG terminal window renderer.
-//!
-//! Renders terminal cells onto a fixed monospace grid with crisp vector primitives for box-drawing
-//! and vertical-bar glyphs so tables, borders, and gutters align cleanly across every SVG viewer.
 
 mod color;
 #[cfg(test)]
@@ -30,29 +27,21 @@ const BASELINE_OFFSET: u32 = 13;
 const FONT_FAMILY: &str =
     "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace";
 
-/// Window chrome and default foreground / background colors for an SVG terminal snapshot.
+/// CSS hex colors for window chrome and default terminal foreground / background.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CanvasPalette {
-    /// Default terminal background color (CSS hex, e.g. `#141218`).
     pub bg: &'static str,
-    /// Default terminal foreground color (CSS hex, e.g. `#e6e0e9`).
     pub fg: &'static str,
-    /// Title bar background color.
     pub chrome_bg: &'static str,
-    /// Outer window frame and title bar divider stroke color.
     pub border: &'static str,
-    /// Title bar label text color.
     pub title_fg: &'static str,
 }
 
-/// Configuration for rendering a [`Buffer`] into an SVG terminal window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SvgOptions {
-    /// Window title displayed in the title bar and `aria-label`.
     pub title: String,
-    /// Window chrome and default cell colors.
     pub canvas: CanvasPalette,
-    /// Optional visible terminal cursor position `(col, row)` rendered as a 2px vertical beam.
+    /// `(col, row)` cursor position, rendered as a 2px vertical beam.
     pub cursor: Option<(u16, u16)>,
 }
 
@@ -70,7 +59,6 @@ struct TextRun {
     text: String,
 }
 
-/// Renders a Ratatui [`Buffer`] into a deterministic, self-contained SVG string.
 #[must_use]
 pub fn render_buffer_to_svg(buffer: &Buffer, options: &SvgOptions) -> String {
     let area = buffer.area;

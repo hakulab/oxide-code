@@ -12,18 +12,16 @@ const MAX_UNTRACKED_FILE_BYTES: u64 = 64 * 1024;
 const GIT_COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 const BASE_BRANCH_CANDIDATES: &[&str] = &["main", "origin/main", "master", "origin/master"];
 
-/// Which Git diff comparison the `/diff` side pane displays.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum DiffScope {
-    /// Uncommitted working-tree changes (staged, unstaged, and untracked files).
+    /// Staged, unstaged, and untracked working-tree changes.
     #[default]
     WorkingTree,
-    /// Committed changes on the current branch relative to the merge-base with `main` / `master`.
+    /// Committed changes relative to the merge-base with `main` / `master`.
     BranchVsMain,
 }
 
 impl DiffScope {
-    /// Toggles between [`Self::WorkingTree`] and [`Self::BranchVsMain`].
     #[must_use]
     pub const fn toggled(self) -> Self {
         match self {
@@ -32,7 +30,6 @@ impl DiffScope {
         }
     }
 
-    /// Returns a compact label for the pane header badge.
     #[must_use]
     pub fn short_label(self, base_branch: Option<&str>) -> String {
         match self {
@@ -42,23 +39,16 @@ impl DiffScope {
     }
 }
 
-/// Change status of a single file in a [`DiffSnapshot`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffFileStatus {
-    /// Existing tracked file modified.
     Modified,
-    /// Newly added file.
     Added,
-    /// Deleted tracked file.
     Deleted,
-    /// Renamed tracked file.
     Renamed,
-    /// Untracked file in the working tree.
     Untracked,
 }
 
 impl DiffFileStatus {
-    /// Returns a single-letter Git status indicator.
     #[must_use]
     pub const fn indicator(self) -> char {
         match self {
@@ -71,42 +61,31 @@ impl DiffFileStatus {
     }
 }
 
-/// Parsed unified diff and line-count stats for a single file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffFile {
-    /// Repository-relative file path.
     pub path: String,
-    /// Change kind (`M`, `A`, `D`, `R`, `?`).
     pub status: DiffFileStatus,
-    /// Added line count in this file's patch.
     pub additions: usize,
-    /// Removed line count in this file's patch.
     pub deletions: usize,
-    /// Unified diff body lines (starting from `@@` / header lines), or empty for binary/mode-only.
+    /// Unified diff hunks starting from the first `@@` header, or empty for binary / mode-only
+    /// changes.
     pub patch: String,
 }
 
-/// Snapshot of Git diff state rendered by the `/diff` side pane.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffSnapshot {
     /// Active branch name, or detached commit label (e.g. `detached@abc1234`).
     pub branch: String,
-    /// Resolved base branch when [`Self::scope`] is [`DiffScope::BranchVsMain`].
+    /// Set when `scope` is [`DiffScope::BranchVsMain`].
     pub base_branch: Option<String>,
-    /// Comparison scope that produced this snapshot.
     pub scope: DiffScope,
-    /// Changed files in deterministic order.
     pub files: Vec<DiffFile>,
-    /// Total added lines across [`Self::files`].
     pub total_additions: usize,
-    /// Total removed lines across [`Self::files`].
     pub total_deletions: usize,
-    /// Whether the raw diff output exceeded the byte cap and was truncated.
     pub truncated: bool,
 }
 
 impl DiffSnapshot {
-    /// Constructs a [`DiffSnapshot`] and computes aggregate `+/-` totals from `files`.
     #[must_use]
     pub fn from_files(
         branch: String,
@@ -129,10 +108,8 @@ impl DiffSnapshot {
     }
 }
 
-/// Loads a [`DiffSnapshot`] for `cwd` and `scope` asynchronously using `git`.
-///
-/// Returns an error string when `cwd` is not a Git repository, when no base branch exists for
-/// [`DiffScope::BranchVsMain`], or when `git` fails or times out.
+/// Errors when `cwd` is not a Git repository, no base branch exists for
+/// [`DiffScope::BranchVsMain`], or `git` fails or times out.
 pub async fn load_diff_snapshot(cwd: &Path, scope: DiffScope) -> Result<DiffSnapshot, String> {
     let (branch, has_head) = resolve_branch_and_head(cwd).await?;
 
@@ -395,7 +372,6 @@ fn clamp_utf8_output(raw: &str, max_bytes: usize) -> (&str, bool) {
     (&raw[..cut], true)
 }
 
-/// Parses standard `git diff` unified output into per-file [`DiffFile`] entries.
 #[must_use]
 pub fn parse_unified_diff(raw: &str) -> Vec<DiffFile> {
     let mut files = Vec::new();
@@ -530,16 +506,16 @@ mod tests {
 
     #[test]
     fn parse_unified_diff_extracts_modified_added_deleted_and_renamed_files() {
-        let raw = indoc! {"
+        let raw = indoc! {r#"
             diff --git a/src/lib.rs b/src/lib.rs
             index 1111111..2222222 100644
             --- a/src/lib.rs
             +++ b/src/lib.rs
             @@ -1,3 +1,4 @@
              pub fn hello() {
-            -    println!(\"old\");
-            +    println!(\"new\");
-            +    println!(\"extra\");
+            -    println!("old");
+            +    println!("new");
+            +    println!("extra");
              }
             diff --git a/src/new.rs b/src/new.rs
             new file mode 100644
@@ -559,7 +535,7 @@ mod tests {
             similarity index 100%
             rename from src/old_name.rs
             rename to src/new_name.rs
-        "};
+        "#};
 
         let files = parse_unified_diff(raw);
         assert_eq!(files.len(), 4);

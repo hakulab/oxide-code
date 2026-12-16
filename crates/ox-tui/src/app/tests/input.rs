@@ -26,7 +26,6 @@ use crate::style::config::resolve_tui_config;
 fn handle_key_edits_input_and_submits() {
     let mut app = test_app();
 
-    // Ignore non-press events
     let release = KeyEvent {
         code: KeyCode::Char('x'),
         modifiers: KeyModifiers::NONE,
@@ -36,7 +35,6 @@ fn handle_key_edits_input_and_submits() {
     assert_eq!(app.handle_key(release), None);
     assert_eq!(app.input(), "");
 
-    // Edit UTF-8 input
     app.handle_key(key('h'));
     app.handle_key(key('é'));
     app.handle_key(key(KeyCode::Left));
@@ -56,7 +54,6 @@ fn handle_key_edits_input_and_submits() {
     app.handle_key(key('2'));
     assert_eq!(app.input(), "é\n2");
 
-    // Submit clears input and returns Submit action
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
         Some(AppAction::Submit {
@@ -67,7 +64,6 @@ fn handle_key_edits_input_and_submits() {
     assert_eq!(app.input(), "");
     assert_eq!(app.cursor(), 0);
 
-    // Empty or whitespace-only input does not submit
     app.handle_key(key(' '));
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
 }
@@ -126,19 +122,16 @@ fn ctrl_d_deletes_at_cursor_when_non_empty_and_quits_on_double_press_when_empty(
     let mut app = test_app();
     type_text(&mut app, "ab");
 
-    // Move cursor onto `'b'` and press Ctrl+D.
     app.handle_key(key(KeyCode::Left));
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert_eq!(app.input(), "a");
     assert!(!app.should_quit());
 
-    // Move cursor onto `'a'` and press Ctrl+D to empty the buffer without quitting.
     app.handle_key(key(KeyCode::Left));
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert_eq!(app.input(), "");
     assert!(!app.should_quit());
 
-    // First Ctrl+D on an empty buffer arms exit confirmation, and a second Ctrl+D quits.
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert_eq!(app.quit_confirm_hint(), Some("Press Ctrl+D again to exit"));
     assert!(!app.should_quit());
@@ -197,12 +190,10 @@ fn execute_input_command_dispatches_editing_commands() {
 fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
     let mut app = test_app();
 
-    // Empty history ignores Ctrl+P and Ctrl+N.
     app.handle_key(ctrl('p'));
     app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "");
 
-    // Submit prompts with a consecutive duplicate.
     for prompt in ["first", "second", "second"] {
         type_text(&mut app, prompt);
         assert_eq!(
@@ -215,7 +206,6 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
     }
     assert_eq!(app.history(), &["first", "second"]);
 
-    // Type a draft, navigate back and forth, and verify draft restoration.
     type_text(&mut app, "my draft");
     app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "second");
@@ -229,7 +219,6 @@ fn history_navigation_preserves_draft_deduplicates_and_resets_on_edit() {
     app.handle_key(ctrl('n'));
     assert_eq!(app.input(), "my draft");
 
-    // Editing a recalled entry resets history browsing so Ctrl+N does not overwrite it.
     app.handle_key(ctrl('p'));
     assert_eq!(app.input(), "second");
     app.handle_key(key('!'));
@@ -301,7 +290,6 @@ fn undo_and_redo_chords_restore_and_reapply_input_edits() {
 fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
     let mut app = test_app();
 
-    // Empty history does not open reverse search.
     app.handle_key(ctrl('r'));
     assert!(app.overlay().is_none());
 
@@ -316,7 +304,6 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
         );
     }
 
-    // Open reverse search and verify newest-first order.
     type_text(&mut app, "untouched");
     app.handle_key(ctrl('r'));
     assert_eq!(
@@ -324,7 +311,6 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
         Some(vec!["alpha three", "beta two", "alpha one"])
     );
 
-    // Filter to "alpha", cycle with Ctrl+R, and accept with Enter.
     type_text(&mut app, "alpha");
     assert_eq!(
         app.overlay().map(Overlay::filtered_items),
@@ -335,7 +321,6 @@ fn reverse_search_opens_newest_first_filters_cycles_and_applies_or_discards() {
     assert!(app.overlay().is_none());
     assert_eq!(app.input(), "alpha one");
 
-    // Opening reverse search and pressing Esc leaves input untouched.
     app.handle_key(ctrl('r'));
     assert!(app.overlay().is_some());
     app.handle_key(key(KeyCode::Esc));
@@ -378,7 +363,6 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
     });
     assert_eq!(app.scroll(), 5);
 
-    // Zero scroll_lines is clamped to 1.
     let clamped_table: toml::Table = toml::from_str(indoc! {"
         [input.mouse]
         scroll_lines = 0
@@ -392,17 +376,14 @@ fn tui_config_overrides_mouse_capture_and_scroll_lines() {
 fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     let mut app = test_app();
 
-    // Ctrl+Enter while idle does nothing.
     type_text(&mut app, "idle");
     assert_eq!(app.handle_key(ctrl(KeyCode::Enter)), None);
     assert_eq!(app.input(), "idle");
 
-    // Start a turn so the app becomes busy.
     app.set_input(String::new());
     app.submit_user_message("initial".into(), Vec::new());
     assert!(app.is_busy());
 
-    // Enter while busy emits queued steering.
     type_text(&mut app, "follow up");
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
@@ -413,7 +394,6 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     );
     assert_eq!(app.input(), "");
 
-    // Ctrl+Enter while busy emits interrupt steering.
     type_text(&mut app, "stop and switch");
     assert_eq!(
         app.handle_key(ctrl(KeyCode::Enter)),
@@ -424,7 +404,6 @@ fn submit_while_busy_emits_queue_steering_and_ctrl_enter_emits_interrupt() {
     );
     assert_eq!(app.input(), "");
 
-    // SteeringInjected appends the user entry to the transcript and messages.
     app.apply_agent_event(AgentEvent::SteeringInjected {
         message: Message::user("stop and switch"),
         mode: SteeringMode::Interrupt,
@@ -571,12 +550,10 @@ fn up_arrow_recalls_queued_steering_atomically_when_composer_empty() {
 fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     let mut app = test_app();
 
-    // Short paste inserts inline with normalized line endings.
     app.handle_paste("hello\r\nworld\r!".into());
     assert_eq!(app.input(), "hello\nworld\n!");
     app.set_input(String::new());
 
-    // Long paste folds into a chip and expands on submit.
     let long_paste = (1..=10)
         .map(|i| format!("row {i}"))
         .collect::<Vec<_>>()
@@ -591,11 +568,9 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     assert_eq!(app.input(), "see: [Pasted text #1 +10 lines]");
     assert_eq!(app.expanded_input(), format!("see: {expected_expanded}"));
 
-    // Atomic Backspace removes the entire folded chip in one keystroke.
     assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
     assert_eq!(app.input(), "see: ");
 
-    // Atomic Delete removes the entire folded chip when cursor is at its start.
     app.handle_paste(long_paste.clone());
     assert_eq!(app.input(), "see: [Pasted text #2 +10 lines]");
     for _ in 0.."[Pasted text #2 +10 lines]".len() {
@@ -604,13 +579,11 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     assert_eq!(app.handle_key(key(KeyCode::Delete)), None);
     assert_eq!(app.input(), "see: ");
 
-    // Paste is ignored while an inline overlay is open.
     app.open_palette();
     app.handle_paste("ignored while overlay open".into());
     assert_eq!(app.input(), "see: ");
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
 
-    // Re-paste and submit -> expands folded chip and clears paste store.
     app.handle_paste(long_paste.clone());
     assert_eq!(app.input(), "see: [Pasted text #3 +10 lines]");
     assert_eq!(
@@ -622,7 +595,6 @@ fn bracketed_paste_inline_folded_atomic_backspace_expand_and_clear() {
     );
     assert_eq!(app.input(), "");
 
-    // set_input resets paste store and chip counter.
     app.handle_paste(long_paste);
     assert_eq!(app.input(), "[Pasted text #1 +10 lines]");
     app.set_input(String::new());
@@ -650,11 +622,9 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
         "[application/pdf: spec.pdf]"
     );
 
-    // Ctrl+D must not quit while pending attachments remain.
     assert_eq!(app.handle_key(ctrl('d')), None);
     assert!(!app.should_quit());
 
-    // Backspace at cursor 0 pops the last pending attachment.
     assert_eq!(app.handle_key(key(KeyCode::Backspace)), None);
     assert_eq!(app.pending_attachments().len(), 1);
     assert_eq!(
@@ -662,7 +632,6 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
         "[image/png: diagram.png]"
     );
 
-    // Attachment-only submit is allowed and clears pending attachments.
     let action = app.handle_key(key(KeyCode::Enter));
     let Some(AppAction::Submit { text, attachments }) = action else {
         panic!("expected attachment-only Submit action");
@@ -678,7 +647,6 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
         &[TranscriptEntry::User("[image/png: diagram.png]".into())]
     );
 
-    // Submitting while busy with pending attachments emits a queued Steer action and clears chips.
     app.handle_paste(pdf.display().to_string());
     assert_eq!(app.pending_attachments().len(), 1);
     let Some(AppAction::Steer { message, mode }) = app.handle_key(key(KeyCode::Enter)) else {
@@ -689,14 +657,12 @@ fn paste_media_file_stages_removes_and_submits_attachments() {
     assert_eq!(message.attachments.len(), 1);
     assert_eq!(app.pending_attachments(), []);
 
-    // Resumed sessions format attachment labels in transcript entries.
     app.replace_messages(messages);
     assert_eq!(
         app.entries(),
         &[TranscriptEntry::User("[image/png: diagram.png]".into())]
     );
 
-    // Oversized media paste surfaces a system error without staging a chip.
     let big_png = dir.path().join("huge.png");
     let mut big_bytes = b"\x89PNG\r\n\x1a\n".to_vec();
     big_bytes.resize(2048, 0);
@@ -723,7 +689,6 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
     assert_eq!(app.handle_key_at(key(KeyCode::Esc), t0), None);
     assert!(app.fullscreen().is_none());
 
-    // Second Esc within timeout opens fullscreen rewind mode.
     assert_eq!(
         app.handle_key_at(
             key(KeyCode::Esc),
@@ -733,7 +698,6 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
     );
     assert!(matches!(app.fullscreen(), Some(FullscreenMode::Rewind(_))));
 
-    // Single Esc dismisses fullscreen rewind immediately with zero delay.
     assert_eq!(
         app.handle_key_at(
             key(KeyCode::Esc),
@@ -743,7 +707,6 @@ fn chord_sequence_esc_esc_opens_rewind_within_timeout_and_expires_after() {
     );
     assert!(app.fullscreen().is_none());
 
-    // First Esc followed by another Esc past timeout does not open rewind.
     let t1 = t0 + std::time::Duration::from_secs(2);
     assert_eq!(app.handle_key_at(key(KeyCode::Esc), t1), None);
     assert_eq!(
@@ -761,14 +724,12 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
     let mut app = test_app();
     let t0 = std::time::Instant::now();
 
-    // Ctrl+X Ctrl+E opens the external editor.
     assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
     assert_eq!(
         app.handle_key_at(ctrl('e'), t0 + std::time::Duration::from_millis(100)),
         Some(AppAction::OpenEditor)
     );
 
-    // Failed prefix Esc + 'a' replays 'a' into the input buffer.
     assert_eq!(app.handle_key_at(key(KeyCode::Esc), t0), None);
     assert_eq!(
         app.handle_key_at(key('a'), t0 + std::time::Duration::from_millis(50)),
@@ -776,7 +737,6 @@ fn chord_sequence_ctrl_x_ctrl_e_opens_editor_and_replays_mistyped_prefix() {
     );
     assert_eq!(app.input(), "a");
 
-    // Failed prefix Ctrl+X + Ctrl+A replays Ctrl+A (MoveLineStart).
     assert_eq!(app.handle_key_at(ctrl('x'), t0), None);
     assert_eq!(
         app.handle_key_at(ctrl('a'), t0 + std::time::Duration::from_millis(50)),
@@ -790,15 +750,12 @@ fn chord_sequence_trigger_esc_is_zero_latency_and_ctrl_c_fast_paths() {
     let mut app = test_app();
     let t0 = std::time::Instant::now();
 
-    // Typing '/' opens the slash-command trigger popup.
     app.handle_key_at(key('/'), t0);
     assert!(app.active_trigger().is_some());
 
-    // Single Esc dismisses the trigger immediately with zero delay.
     app.handle_key_at(key(KeyCode::Esc), t0 + std::time::Duration::from_millis(10));
     assert!(app.active_trigger().is_none());
 
-    // Pending prefix is cleared by paste and Ctrl+C fast-paths immediately.
     app.handle_key_at(ctrl('x'), t0);
     app.handle_paste("hi".into());
     assert_eq!(
@@ -860,21 +817,18 @@ fn esc_closes_overlay_and_trigger_before_dismissing_active_hint() {
     app.evaluate_hints();
     assert!(app.active_hint().is_some());
 
-    // Open an overlay: Esc closes the overlay without dismissing the active hint.
     app.open_palette();
     assert!(app.overlay().is_some());
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.overlay().is_none());
     assert!(app.active_hint().is_some());
 
-    // Activate a completion trigger: Esc closes the trigger without dismissing the active hint.
     type_text(&mut app, "/he");
     assert!(app.active_trigger().is_some());
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_trigger().is_none());
     assert!(app.active_hint().is_some());
 
-    // With neither overlay nor trigger active, Esc dismisses the active hint.
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.active_hint().is_none());
 }
@@ -1160,14 +1114,12 @@ fn quit_confirm_clears_on_input_paste_or_mouse_and_ignores_busy_ctrl_d() {
 fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
     let mut app = test_app();
 
-    // Idle state: clears any armed quit confirmation and suspends.
     assert_eq!(app.handle_key(ctrl('c')), None);
     assert!(app.quit_confirm_hint().is_some());
     assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
     assert_eq!(app.quit_confirm_hint(), None);
     assert!(!app.should_quit());
 
-    // Active inline overlay: suspends without dismissing the overlay.
     app.open_palette();
     assert!(app.overlay().is_some());
     assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
@@ -1175,7 +1127,6 @@ fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.overlay().is_none());
 
-    // Active fullscreen rewind mode: suspends without leaving fullscreen mode.
     app.submit_user_message("turn 1".into(), Vec::new());
     app.apply_agent_event(AgentEvent::Done {
         reason: AgentStopReason::Completed(StopReason::EndTurn),
@@ -1190,13 +1141,11 @@ fn ctrl_z_suspends_globally_including_overlay_fullscreen_and_busy() {
     assert_eq!(app.handle_key(key(KeyCode::Esc)), None);
     assert!(app.fullscreen().is_none());
 
-    // Busy state: suspends without interrupting the turn.
     app.submit_user_message("working".into(), Vec::new());
     assert!(app.is_busy());
     assert_eq!(app.handle_key(ctrl('z')), Some(AppAction::Suspend));
     assert!(app.is_busy());
 
-    // Command palette execution dispatches CommandId::Suspend -> AppAction::Suspend.
     app.open_palette();
     type_text(&mut app, "suspend");
     assert_eq!(
