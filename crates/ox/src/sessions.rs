@@ -203,21 +203,6 @@ fn load_hydrated_active_messages(store: &SessionStore, session_id: &str) -> Resu
         .with_context(|| format!("failed to load active messages for session {session_id}"))
 }
 
-/// Appends newly produced messages (user prompt, assistant turns, and tool results) to `store`.
-#[cfg(test)]
-fn persist_new_messages(
-    store: &SessionStore,
-    session_id: &str,
-    new_messages: &[Message],
-) -> Result<()> {
-    for message in new_messages {
-        store
-            .append_message(session_id, message)
-            .with_context(|| format!("failed to persist message to session {session_id}"))?;
-    }
-    Ok(())
-}
-
 /// Lists persisted sessions as a parent-child tree ordered by subtree recency descending.
 pub(crate) fn run_sessions_list(store: &SessionStore, mut stdout: impl Write) -> Result<()> {
     let sessions = store
@@ -527,10 +512,21 @@ mod tests {
 
     use super::{
         ActiveSession, SessionContext, SessionMode, derive_session_title, format_timestamp_millis,
-        persist_new_messages, prepare_session, resolve_session_db_path, run_sessions_delete,
-        run_sessions_list, run_sessions_live_in, run_sessions_show,
+        prepare_session, resolve_session_db_path, run_sessions_delete, run_sessions_list,
+        run_sessions_live_in, run_sessions_show,
     };
     use crate::SessionShowArgs;
+
+    fn persist_new_messages(
+        store: &SessionStore,
+        session_id: &str,
+        new_messages: &[Message],
+    ) -> anyhow::Result<()> {
+        for message in new_messages {
+            store.append_message(session_id, message)?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn resolve_session_db_path_honors_override_and_env_default() {

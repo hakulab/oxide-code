@@ -447,9 +447,9 @@ impl SessionStore {
 
     /// Appends newly produced messages from a turn into `session_id`.
     ///
-    /// When `compacted` is `true`, skips the currently active persisted prefix (such as the
-    /// recorded compaction summary and any retained prior messages) instead of
-    /// `persisted_prefix_len` so post-compaction messages are neither dropped nor duplicated.
+    /// When `compacted` is `true`, skips the currently active persisted prefix (the recorded
+    /// compaction summary and any retained prior messages) instead of `persisted_prefix_len` so
+    /// post-compaction messages are neither dropped nor duplicated.
     pub fn append_turn_messages(
         &self,
         session_id: &str,

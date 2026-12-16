@@ -1449,7 +1449,7 @@ async fn persistent_server_persists_turns_replays_on_session_load_and_continues(
     assert_eq!(done1["result"]["stopReason"], "end_turn");
     harness1.finish().await?;
 
-    // Verify the session is visible to other frontends (such as TUI /resume and `ox sessions`).
+    // Verify the session is visible to other frontends (TUI `/resume` and `ox sessions`).
     {
         let guard = store.lock().expect("lock store");
         let sessions = guard.list_sessions()?;
@@ -1665,6 +1665,7 @@ async fn session_cancel_persists_completed_turns_and_submitted_prompt_dropping_p
     let wire = Arc::new(TwoPhaseWire {
         first_reply: Mutex::new(Some("completed reply".to_owned())),
         second_rx: Mutex::new(Some(event_rx)),
+        third_reply: Mutex::new(Some("after cancel reply".to_owned())),
     });
     let mut harness =
         TestHarness::spawn_with_store(Arc::clone(&store), wire, dir.path().to_path_buf());
@@ -1708,6 +1709,34 @@ async fn session_cancel_persists_completed_turns_and_submitted_prompt_dropping_p
             Message::user("turn 1"),
             Message::assistant("completed reply"),
             Message::user("turn 2 cancelled"),
+        ]
+    );
+
+    // Follow-up prompt after cancel appends cleanly without duplicating the prior user prompt.
+    harness
+        .send_prompt(5, &session_id, json!("turn 3 follow up"))
+        .await?;
+    let chunk3 = harness.read().await?;
+    assert_eq!(
+        chunk3["params"]["update"]["content"]["text"],
+        "after cancel reply"
+    );
+    let done3 = harness.read().await?;
+    assert_eq!(done3["id"], 5);
+    assert_eq!(done3["result"]["stopReason"], "end_turn");
+
+    let persisted_after = store
+        .lock()
+        .expect("lock store")
+        .load_hydrated_active_messages(&session_id)?;
+    assert_eq!(
+        persisted_after,
+        vec![
+            Message::user("turn 1"),
+            Message::assistant("completed reply"),
+            Message::user("turn 2 cancelled"),
+            Message::user("turn 3 follow up"),
+            Message::assistant("after cancel reply"),
         ]
     );
 
@@ -1984,6 +2013,7 @@ impl Wire for ChannelWire {
 struct TwoPhaseWire {
     first_reply: Mutex<Option<String>>,
     second_rx: Mutex<Option<tokio::sync::mpsc::Receiver<ResponseEvent>>>,
+    third_reply: Mutex<Option<String>>,
 }
 
 #[async_trait]
@@ -1995,16 +2025,22 @@ impl Wire for TwoPhaseWire {
                 Ok(ResponseEvent::Done(StopReason::EndTurn)),
             ])));
         }
-        let rx = self
-            .second_rx
+        if let Some(rx) = self.second_rx.lock().expect("lock second").take() {
+            let stream = stream::unfold(rx, |mut rx| async move {
+                rx.recv().await.map(|ev| (Ok(ev), rx))
+            });
+            return Ok(Box::pin(stream));
+        }
+        let reply = self
+            .third_reply
             .lock()
-            .expect("lock second")
+            .expect("lock third")
             .take()
-            .expect("second turn");
-        let stream = stream::unfold(rx, |mut rx| async move {
-            rx.recv().await.map(|ev| (Ok(ev), rx))
-        });
-        Ok(Box::pin(stream))
+            .expect("third turn");
+        Ok(Box::pin(stream::iter(vec![
+            Ok(ResponseEvent::TextDelta(reply)),
+            Ok(ResponseEvent::Done(StopReason::EndTurn)),
+        ])))
     }
 }
 

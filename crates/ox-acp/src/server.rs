@@ -423,45 +423,37 @@ where
         }
 
         match outcome? {
-            PromptOutcome::Error(err) => {
-                _ = self.write_error(id, RpcError::internal_error(err)).await?;
+            PromptOutcome::Error { message, compacted } => {
+                if compacted {
+                    self.reload_session_messages(&session_id);
+                }
+                _ = self
+                    .write_error(id, RpcError::internal_error(message))
+                    .await?;
                 Ok(self.output_closed)
             }
 
-            PromptOutcome::Done {
-                stop_reason,
-                final_messages,
-                compacted,
-                control,
-            } => {
-                self.finish_prompt_turn(
-                    id,
-                    &session_id,
-                    persisted_len,
-                    stop_reason,
-                    final_messages,
-                    compacted,
-                    control,
-                )
-                .await
+            PromptOutcome::Done(done) => {
+                self.finish_prompt_turn(id, &session_id, persisted_len, done)
+                    .await
             }
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "collects the completed prompt turn outcome and persistence context"
-    )]
     async fn finish_prompt_turn(
         &mut self,
         id: Option<Value>,
         session_id: &str,
         persisted_len: usize,
-        stop_reason: &'static str,
-        final_messages: Option<Vec<Message>>,
-        compacted: bool,
-        control: LoopControl,
+        done: CompletedPromptTurn,
     ) -> Result<bool> {
+        let CompletedPromptTurn {
+            stop_reason,
+            final_messages,
+            compacted,
+            control,
+        } = done;
+
         if let Some(updated) = final_messages {
             let persist_err = self.session_store.as_ref().and_then(|store| {
                 lock_unpoisoned(store)
@@ -490,12 +482,8 @@ where
             if let Some(session) = self.sessions.get_mut(session_id) {
                 session.messages = updated;
             }
-        } else if compacted
-            && let Some(store) = &self.session_store
-            && let Ok(reloaded) = lock_unpoisoned(store).load_hydrated_active_messages(session_id)
-            && let Some(session) = self.sessions.get_mut(session_id)
-        {
-            session.messages = reloaded;
+        } else if compacted {
+            self.reload_session_messages(session_id);
         }
 
         if matches!(control, LoopControl::OutputClosed) {
@@ -522,6 +510,15 @@ where
                 }
                 Ok(true)
             }
+        }
+    }
+
+    fn reload_session_messages(&mut self, session_id: &str) {
+        if let Some(store) = &self.session_store
+            && let Ok(reloaded) = lock_unpoisoned(store).load_hydrated_active_messages(session_id)
+            && let Some(session) = self.sessions.get_mut(session_id)
+        {
+            session.messages = reloaded;
         }
     }
 
@@ -779,28 +776,28 @@ where
                 event = stream.next() => {
                     let Some(event) = event else {
                         deny_all_pending(&mut pending_permissions);
-                        return Ok(PromptOutcome::Done {
+                        return Ok(PromptOutcome::Done(CompletedPromptTurn {
                             stop_reason: "end_turn",
                             final_messages: None,
                             compacted,
                             control: LoopControl::Continue,
-                        });
+                        }));
                     };
 
                     match event {
                         AgentEvent::Done { reason, messages, .. } => {
                             deny_all_pending(&mut pending_permissions);
-                            return Ok(PromptOutcome::Done {
+                            return Ok(PromptOutcome::Done(CompletedPromptTurn {
                                 stop_reason: map_stop_reason(&reason),
                                 final_messages: Some(messages),
                                 compacted,
                                 control: LoopControl::Continue,
-                            });
+                            }));
                         }
 
-                        AgentEvent::Error(err) => {
+                        AgentEvent::Error(message) => {
                             deny_all_pending(&mut pending_permissions);
-                            return Ok(PromptOutcome::Error(err));
+                            return Ok(PromptOutcome::Error { message, compacted });
                         }
 
                         other => {
@@ -1407,14 +1404,16 @@ enum LoopControl {
     OutputClosed,
 }
 
+struct CompletedPromptTurn {
+    stop_reason: &'static str,
+    final_messages: Option<Vec<Message>>,
+    compacted: bool,
+    control: LoopControl,
+}
+
 enum PromptOutcome {
-    Done {
-        stop_reason: &'static str,
-        final_messages: Option<Vec<Message>>,
-        compacted: bool,
-        control: LoopControl,
-    },
-    Error(String),
+    Done(CompletedPromptTurn),
+    Error { message: String, compacted: bool },
 }
 
 async fn cancel_and_drain(
@@ -1463,12 +1462,12 @@ async fn cancel_and_drain(
         tracing::debug!("timed out draining agent stream after cancellation");
     }
 
-    PromptOutcome::Done {
+    PromptOutcome::Done(CompletedPromptTurn {
         stop_reason: "cancelled",
         final_messages,
         compacted,
         control,
-    }
+    })
 }
 
 fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
