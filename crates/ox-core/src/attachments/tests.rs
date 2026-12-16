@@ -622,6 +622,19 @@ async fn blob_ref_passes_through_natively_and_errors_when_conversion_needed() {
         resolver.resolve_block(&pdf_blob).await,
         Err(AttachmentError::BlobRefUnresolved { ref sha256 }) if sha256 == "def456"
     ));
+
+    let text_blob = ContentBlock::Attachment {
+        media_type: "text/plain".into(),
+        filename: Some("notes.txt".into()),
+        source: AttachmentSource::BlobRef {
+            sha256: "ghi789".into(),
+            size_bytes: 64,
+        },
+    };
+    assert!(matches!(
+        resolver.resolve_block(&text_blob).await,
+        Err(AttachmentError::BlobRefUnresolved { ref sha256 }) if sha256 == "ghi789"
+    ));
 }
 
 #[tokio::test]

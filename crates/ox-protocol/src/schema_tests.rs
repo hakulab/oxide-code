@@ -241,6 +241,14 @@ fn plugin_wire_types_tolerate_unknown_fields() {
     );
     assert_tolerates_unknown::<TaskCancelParams>("TaskCancelParams", json!({ "task_id": "t1" }));
     assert_tolerates_unknown::<TaskCancelResult>("TaskCancelResult", json!({ "cancelled": true }));
+    assert_tolerates_unknown::<ServiceRestartParams>(
+        "ServiceRestartParams",
+        json!({ "name": "srv" }),
+    );
+    assert_tolerates_unknown::<ServiceRestartResult>(
+        "ServiceRestartResult",
+        json!({ "service": { "name": "srv", "state": "ready" } }),
+    );
 }
 
 #[test]
@@ -394,7 +402,7 @@ fn check_schema_compatibility_allows_additive_and_rejects_breaking_changes() {
     let mut removed_prop = golden.clone();
     _ = removed_prop["Demo"]["properties"]
         .as_object_mut()
-        .unwrap()
+        .expect("properties should be a JSON object")
         .remove("mode");
     let mut newly_required = golden.clone();
     newly_required["Demo"]["required"] = json!(["name", "mode"]);

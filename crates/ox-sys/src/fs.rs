@@ -9,16 +9,6 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{Mode, OFlags};
 use tempfile::NamedTempFile;
 
-/// Creates missing parent directories for `path`.
-pub fn ensure_parent_dir(path: &Path) -> io::Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent)?;
-    }
-    Ok(())
-}
-
 /// Ensures `dir` exists as a private (`0o700`) directory.
 ///
 /// Creates missing directories with mode `0o700`. If `dir` already exists, rejects non-directories
@@ -75,6 +65,9 @@ enum AtomicWriteMode {
 }
 
 /// Writes `contents` to `path` atomically via a temporary file in the same directory and rename.
+///
+/// Preserves the permissions of an existing file at `path`. When creating a new file, retains the
+/// temporary file's `0o600` mode.
 pub fn atomic_write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     atomic_write_with_mode(path, contents.as_ref(), AtomicWriteMode::PreserveExisting)
 }
@@ -93,12 +86,10 @@ fn atomic_write_with_mode(path: &Path, contents: &[u8], mode: AtomicWriteMode) -
             match mode {
                 AtomicWriteMode::PreserveExisting => fs::create_dir_all(parent)?,
                 AtomicWriteMode::Private => {
-                    if !parent.exists() {
-                        DirBuilder::new()
-                            .recursive(true)
-                            .mode(0o700)
-                            .create(parent)?;
-                    }
+                    DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(parent)?;
                 }
             }
             parent
@@ -192,31 +183,9 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{
-        atomic_write, atomic_write_private, ensure_parent_dir, ensure_private_dir,
-        ensure_private_parent_dir, list_files_with_extension, open_regular_nonblocking,
-        read_optional, set_private_file_mode,
+        atomic_write, atomic_write_private, ensure_private_dir, ensure_private_parent_dir,
+        list_files_with_extension, open_regular_nonblocking, read_optional, set_private_file_mode,
     };
-
-    #[test]
-    fn ensure_parent_dir_creates_nested_parents_and_handles_bare_filename() {
-        let dir = TempDir::new().expect("tempdir");
-        let target = dir.path().join("a").join("b").join("file.txt");
-
-        ensure_parent_dir(&target).expect("create nested parent dirs");
-        assert!(dir.path().join("a").join("b").is_dir());
-
-        ensure_parent_dir(Path::new("bare.txt")).expect("bare filename is a no-op");
-    }
-
-    #[test]
-    fn ensure_parent_dir_errors_when_parent_is_a_file() {
-        let dir = TempDir::new().expect("tempdir");
-        let blocker = dir.path().join("blocker");
-        fs::write(&blocker, b"data").expect("write blocker");
-
-        let err = ensure_parent_dir(&blocker.join("child.txt")).expect_err("parent is a file");
-        assert_eq!(err.kind(), ErrorKind::AlreadyExists);
-    }
 
     #[test]
     fn ensure_private_dir_creates_0700_and_tightens_existing_0755() {

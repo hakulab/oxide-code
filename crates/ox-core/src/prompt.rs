@@ -4,12 +4,13 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub use ox_protocol::plugin::PromptSection;
 use ox_sys::fs as ox_fs;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::compaction::estimate_text_tokens;
+
+pub use ox_protocol::plugin::PromptSection;
 
 /// Filename searched for instruction documents at package, config, and workspace roots.
 pub const AGENTS_FILENAME: &str = "AGENTS.md";
@@ -158,11 +159,11 @@ impl SystemPromptBuilder {
         true
     }
 
-    /// Applies declarative `<section-name>.md` overrides from `dir`.
+    /// Applies declarative `<section-name>.md` overrides from `dir` with per-file fault isolation.
     ///
     /// Behavior:
     ///
-    /// - Missing directories are ignored and return `Ok(0)`.
+    /// - Missing directories are ignored and return `0` applied overrides.
     /// - Non-`.md` files and subdirectories are skipped.
     /// - Files whose trimmed content is empty remove the matching registered section, or are
     ///   skipped when no section with that name exists.
@@ -170,42 +171,8 @@ impl SystemPromptBuilder {
     ///   with `{{default}}` bound to the existing section content alongside `vars`.
     /// - Non-empty files whose stem does not match a registered section register a new section
     ///   with `{{default}}` bound to `""` alongside `vars`.
-    ///
-    /// Returns the number of sections updated or registered.
-    pub fn apply_overrides_from_dir(
-        &mut self,
-        dir: impl AsRef<Path>,
-        vars: &[(&str, &str)],
-    ) -> Result<usize, PromptError> {
-        let dir = dir.as_ref();
-        let paths =
-            ox_fs::list_files_with_extension(dir, "md").map_err(|source| PromptError::ReadDir {
-                path: dir.to_path_buf(),
-                source,
-            })?;
-
-        let mut applied = 0;
-        for path in paths {
-            let Some(name) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let content = fs::read_to_string(&path).map_err(|source| PromptError::ReadFile {
-                path: path.clone(),
-                source,
-            })?;
-
-            if self.apply_override_file(name, &content, vars) {
-                applied += 1;
-            }
-        }
-
-        Ok(applied)
-    }
-
-    /// Applies declarative `<section-name>.md` overrides from `dir` with per-file fault isolation.
-    ///
-    /// Unreadable or non-UTF-8 `.md` files are recorded in [`PromptOverridesResult::errors`] while
-    /// valid sibling overrides in the same directory continue applying.
+    /// - Unreadable or non-UTF-8 `.md` files are recorded in [`PromptOverridesResult::errors`]
+    ///   while valid sibling overrides in the same directory continue applying.
     pub fn apply_overrides_from_dir_fault_isolated(
         &mut self,
         dir: impl AsRef<Path>,

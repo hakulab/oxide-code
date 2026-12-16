@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use futures_util::StreamExt as _;
 use tokio::sync::{Notify, mpsc};
@@ -162,7 +162,7 @@ impl TeamHandle {
 
     /// Replaces the default [`AgentSpawner`] for future spawns.
     pub fn set_spawner(&self, spawner: AgentSpawner) {
-        *self.spawner.write().unwrap_or_else(PoisonError::into_inner) = spawner;
+        *crate::write_unpoisoned(&self.spawner) = spawner;
     }
 
     /// Returns the shared [`AgentMailbox`] connecting all agents in this team.
@@ -198,12 +198,9 @@ impl TeamHandle {
             ensure_mailbox_tools_allowed(&mut spec.allowed_tools);
         }
 
-        let base_spawner = options.spawner_override.unwrap_or_else(|| {
-            self.spawner
-                .read()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-        });
+        let base_spawner = options
+            .spawner_override
+            .unwrap_or_else(|| crate::read_unpoisoned(&self.spawner).clone());
         let agent_spawner = match lifecycle {
             SpawnLifecycle::OneShot => base_spawner,
             SpawnLifecycle::Persistent => {
@@ -361,24 +358,6 @@ impl TeamHandle {
             },
         );
         Ok((name, prev))
-    }
-
-    /// Spawns a persistent teammate registered under `name` with [`SendMessageTool`] and
-    /// [`ListPeersTool`] injected into its tool registry.
-    pub fn spawn_teammate(
-        &self,
-        name: impl Into<String>,
-        mut spec: SpawnSpec,
-    ) -> Result<(), SpawnError> {
-        spec.lifecycle = SpawnLifecycle::Persistent;
-        self.spawn_agent(
-            TeamSpawnOptions {
-                name: Some(name.into()),
-                ..TeamSpawnOptions::default()
-            },
-            spec,
-        )?;
-        Ok(())
     }
 
     /// Cancels a single active agent by `name`. Returns `true` if the agent existed and was

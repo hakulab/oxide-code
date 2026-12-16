@@ -36,6 +36,19 @@ const fn default_max_attempts() -> u32 {
     DEFAULT_MAX_ATTEMPTS
 }
 
+fn deserialize_auto_compact_pct<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let value = u8::deserialize(deserializer)?;
+    if value > 100 {
+        return Err(de::Error::custom(
+            "auto_compact_pct must be between 0 and 100",
+        ));
+    }
+    Ok(value)
+}
+
 fn deserialize_max_attempts<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: Deserializer<'de>,
@@ -55,7 +68,10 @@ pub struct CompactionConfig {
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     /// Percentage of the model context window (`0..=100`) that triggers automatic compaction.
-    #[serde(default = "default_auto_compact_pct")]
+    #[serde(
+        default = "default_auto_compact_pct",
+        deserialize_with = "deserialize_auto_compact_pct"
+    )]
     pub auto_compact_pct: u8,
     /// Minimum token headroom reserved below the model context window.
     #[serde(default = "default_reserve_tokens")]
@@ -183,6 +199,13 @@ mod tests {
         );
 
         for (label, invalid) in [
+            (
+                "auto_compact_pct > 100",
+                indoc! {"
+                    [compaction]
+                    auto_compact_pct = 101
+                "},
+            ),
             (
                 "zero max_attempts",
                 indoc! {"

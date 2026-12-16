@@ -193,7 +193,7 @@ impl ToolRegistry {
     /// unknown.
     #[must_use]
     pub fn is_read_only(&self, name: &str) -> Option<bool> {
-        if name == LOAD_TOOL_SCHEMAS_NAME {
+        if matches!(name, LOAD_TOOL_SCHEMAS_NAME | EXIT_PLAN_MODE_TOOL_NAME) {
             Some(true)
         } else {
             self.get(name).map(|tool| tool.spec().read_only)
@@ -205,11 +205,6 @@ impl ToolRegistry {
         self.tools.values().map(|tool| tool.spec()).collect()
     }
 
-    /// Returns `true` if any registered tool has [`ToolSpec::deferred`] set.
-    pub fn has_deferred(&self) -> bool {
-        self.has_deferred_for_mode(false)
-    }
-
     /// Returns `true` if any registered tool matching `read_only` filtering has
     /// [`ToolSpec::deferred`] set.
     pub fn has_deferred_for_mode(&self, read_only: bool) -> bool {
@@ -217,12 +212,6 @@ impl ToolRegistry {
             let spec = tool.spec();
             spec.deferred && (!read_only || spec.read_only)
         })
-    }
-
-    /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
-    /// in `active_deferred`, in deterministic name order.
-    pub fn active_specs(&self, active_deferred: &BTreeSet<&str>) -> Vec<ToolSpec> {
-        self.active_specs_for_mode(active_deferred, false)
     }
 
     /// Returns [`ToolSpec`] entries for all eager tools plus any deferred tools whose names appear
@@ -301,12 +290,6 @@ pub fn exit_plan_mode_spec() -> ToolSpec {
         read_only: true,
         display_arg: Some("summary".to_owned()),
     }
-}
-
-/// Executes [`LOAD_TOOL_SCHEMAS_NAME`], returning the tool output and the list of valid deferred
-/// tool names that should be activated for subsequent turns.
-pub fn execute_load_tool_schemas(args: &Value, tools: &ToolRegistry) -> (ToolOutput, Vec<String>) {
-    execute_load_tool_schemas_filtered(args, tools, false)
 }
 
 /// Executes [`LOAD_TOOL_SCHEMAS_NAME`], optionally limiting schemas to `read_only` tools.
@@ -428,6 +411,9 @@ mod tests {
         assert_eq!(names, vec!["alpha", "zeta"]);
         assert!(registry.get("alpha").is_some());
         assert!(registry.get("missing").is_none());
+        assert_eq!(registry.is_read_only(LOAD_TOOL_SCHEMAS_NAME), Some(true));
+        assert_eq!(registry.is_read_only(EXIT_PLAN_MODE_TOOL_NAME), Some(true));
+        assert_eq!(registry.is_read_only("missing"), None);
     }
 
     #[tokio::test]
@@ -455,14 +441,14 @@ mod tests {
     fn registry_has_deferred_and_active_specs_filter_correctly() {
         let mut registry = ToolRegistry::new();
         registry.register(Arc::new(StubTool::new("eager")));
-        assert!(!registry.has_deferred());
+        assert!(!registry.has_deferred_for_mode(false));
 
         registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
         registry.register(Arc::new(StubTool::new("mcp__beta").deferred()));
-        assert!(registry.has_deferred());
+        assert!(registry.has_deferred_for_mode(false));
 
         let active_none: Vec<String> = registry
-            .active_specs(&BTreeSet::new())
+            .active_specs_for_mode(&BTreeSet::new(), false)
             .into_iter()
             .map(|s| s.name)
             .collect();
@@ -470,7 +456,7 @@ mod tests {
 
         let active_alpha = BTreeSet::from(["mcp__alpha"]);
         let active_some: Vec<String> = registry
-            .active_specs(&active_alpha)
+            .active_specs_for_mode(&active_alpha, false)
             .into_iter()
             .map(|s| s.name)
             .collect();
@@ -483,9 +469,10 @@ mod tests {
         registry.register(Arc::new(StubTool::new("eager")));
         registry.register(Arc::new(StubTool::new("mcp__alpha").deferred()));
 
-        let (out, activated) = execute_load_tool_schemas(
+        let (out, activated) = execute_load_tool_schemas_filtered(
             &json!({ "names": ["mcp__alpha", "mcp__alpha", "eager", "missing"] }),
             &registry,
+            false,
         );
         assert!(!out.is_error);
         assert_eq!(activated, vec!["mcp__alpha"]);
@@ -522,7 +509,7 @@ mod tests {
             ),
         ];
         for (label, args, expected_substr) in error_cases {
-            let (out, activated) = execute_load_tool_schemas(&args, &registry);
+            let (out, activated) = execute_load_tool_schemas_filtered(&args, &registry, false);
             assert!(out.is_error, "case `{label}` expected error output");
             assert_eq!(activated, Vec::<String>::new(), "case `{label}`");
             if let Some(substr) = expected_substr {

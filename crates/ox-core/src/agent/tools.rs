@@ -8,6 +8,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{AgentEvent, RunContext, append_system_context};
 use crate::hooks::{HookInput, HookOutcome, PermissionDecision};
+use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::ContentBlock;
 use crate::permissions::{
     PermissionGateContext, PermissionRequest, SessionMode, evaluate_tool_permission,
@@ -307,6 +308,7 @@ fn plan_mode_blocked_output(ctx: &RunContext, name: &str) -> Option<ToolOutput> 
     if ctx.session_mode() != SessionMode::Plan
         || name == EXIT_PLAN_MODE_TOOL_NAME
         || name == LOAD_TOOL_SCHEMAS_NAME
+        || (name == SEND_MESSAGE_TOOL_NAME && ctx.is_teammate())
     {
         return None;
     }

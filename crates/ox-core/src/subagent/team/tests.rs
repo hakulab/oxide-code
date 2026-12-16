@@ -11,6 +11,7 @@ use super::*;
 use crate::client::{ClientError, EventStream, Request, Wire};
 use crate::hooks::{HookConfig, HookErrorPolicy, HookEvent, HookRunner};
 use crate::message::ContentBlock;
+use crate::permissions::SessionMode;
 use crate::session::SessionStore;
 use crate::test_support::{
     ScriptedTurn, ScriptedWire, TEST_MODEL, error_turn, text_turn_with_usage, tool_call_turn,
@@ -54,7 +55,7 @@ async fn teammates_exchange_messages_and_wake_idle_peer() {
 
     let mut bob_spec = SpawnSpec::new("wait for tasks", dir.path());
     bob_spec.system_prompt = Some("bob".to_owned());
-    team.spawn_teammate("bob", bob_spec).unwrap();
+    spawn_teammate(&team, "bob", bob_spec).unwrap();
 
     let bob_idle = wait_for_snapshot(&team, "bob", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
@@ -64,7 +65,7 @@ async fn teammates_exchange_messages_and_wake_idle_peer() {
 
     let mut alice_spec = SpawnSpec::new("coordinate with bob", dir.path());
     alice_spec.system_prompt = Some("alice".to_owned());
-    team.spawn_teammate("alice", alice_spec).unwrap();
+    spawn_teammate(&team, "alice", alice_spec).unwrap();
 
     let bob_done = wait_for_snapshot(&team, "bob", |s| {
         s.state == TeammateState::Waiting && s.turns == 3
@@ -119,7 +120,7 @@ async fn external_mailbox_send_wakes_waiting_teammate_with_injected_tools() {
 
     let mut spec = SpawnSpec::new("start worker", dir.path());
     spec.allowed_tools = Some(Vec::new());
-    team.spawn_teammate("worker", spec).unwrap();
+    spawn_teammate(&team, "worker", spec).unwrap();
 
     _ = wait_for_snapshot(&team, "worker", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
@@ -161,26 +162,25 @@ async fn spawn_teammate_rejects_invalid_and_duplicate_names() {
     let team = TeamHandle::new(spawner);
 
     assert_eq!(
-        team.spawn_teammate("   ", SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, "   ", SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName("   ".to_owned()))
     );
     assert_eq!(
-        team.spawn_teammate(ROOT_PEER_ID, SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, ROOT_PEER_ID, SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName(ROOT_PEER_ID.to_owned()))
     );
     assert_eq!(
-        team.spawn_teammate("*", SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, "*", SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName("*".to_owned()))
     );
     assert_eq!(
-        team.spawn_teammate("session:abc123", SpawnSpec::new("hi", dir.path())),
+        spawn_teammate(&team, "session:abc123", SpawnSpec::new("hi", dir.path())),
         Err(SpawnError::InvalidTeammateName("session:abc123".to_owned()))
     );
 
-    team.spawn_teammate("alice", SpawnSpec::new("hi", dir.path()))
-        .unwrap();
+    spawn_teammate(&team, "alice", SpawnSpec::new("hi", dir.path())).unwrap();
     assert_eq!(
-        team.spawn_teammate("alice", SpawnSpec::new("hi again", dir.path())),
+        spawn_teammate(&team, "alice", SpawnSpec::new("hi again", dir.path())),
         Err(SpawnError::DuplicateTeammate("alice".to_owned()))
     );
 
@@ -201,8 +201,7 @@ async fn teammate_wire_error_transitions_to_failed_and_unregisters() {
     let spawner = AgentSpawner::new(wire, Arc::new(ToolRegistry::new()), TEST_MODEL);
     let team = TeamHandle::new(spawner);
 
-    team.spawn_teammate("worker", SpawnSpec::new("run", dir.path()))
-        .unwrap();
+    spawn_teammate(&team, "worker", SpawnSpec::new("run", dir.path())).unwrap();
 
     let failed = wait_for_snapshot(&team, "worker", |s| {
         matches!(s.state, TeammateState::Failed(_))
@@ -236,8 +235,7 @@ async fn mid_turn_steering_deduplicates_without_losing_follow_up_mail() {
     let spawner = AgentSpawner::new(wire.clone(), Arc::new(ToolRegistry::new()), TEST_MODEL);
     let team = TeamHandle::new(spawner);
 
-    team.spawn_teammate("worker", SpawnSpec::new("start task", dir.path()))
-        .unwrap();
+    spawn_teammate(&team, "worker", SpawnSpec::new("start task", dir.path())).unwrap();
 
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
@@ -302,7 +300,7 @@ async fn persistent_teammate_persists_new_session_and_attaches_across_wake_ups()
         parent_session_id: None,
         title: Some("worker session".to_owned()),
     };
-    team.spawn_teammate("worker", spec).unwrap();
+    spawn_teammate(&team, "worker", spec).unwrap();
 
     let first_idle = wait_for_snapshot(&team, "worker", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
@@ -464,8 +462,7 @@ async fn cancel_agent_cancels_single_agent_without_stopping_siblings_and_set_spa
         Arc::new(ToolRegistry::new()),
         TEST_MODEL,
     ));
-    team.spawn_teammate("sibling", SpawnSpec::new("stay alive", dir.path()))
-        .unwrap();
+    spawn_teammate(&team, "sibling", SpawnSpec::new("stay alive", dir.path())).unwrap();
     _ = wait_for_snapshot(&team, "sibling", |s| {
         s.state == TeammateState::Waiting && s.turns == 1
     })
@@ -494,6 +491,102 @@ async fn cancel_agent_cancels_single_agent_without_stopping_siblings_and_set_spa
     assert_eq!(final_snapshots[0].state, TeammateState::Completed);
     assert_eq!(final_snapshots[1].name, "slow");
     assert_eq!(final_snapshots[1].state, TeammateState::Cancelled);
+}
+
+#[tokio::test]
+async fn persistent_read_only_and_plan_mode_teammates_retain_send_message() {
+    let dir = tempdir().expect("create tempdir");
+
+    for (label, read_only, session_mode) in [
+        ("read_only", true, SessionMode::Auto),
+        ("plan_mode", false, SessionMode::Plan),
+    ] {
+        let wire = Arc::new(ScriptedWire::from_turns([
+            tool_call_turn(
+                "send_1",
+                SEND_MESSAGE_TOOL_NAME,
+                json!({ "to": "lead", "body": format!("report from {label}") }),
+            ),
+            text_turn_with_usage("done", 4, 2),
+        ]));
+
+        let mut tools = ToolRegistry::new();
+        tools.register(Arc::new(crate::test_support::StubTool::new("write_file")));
+        let mode_handle = Arc::new(std::sync::RwLock::new(session_mode));
+        let spawner = AgentSpawner::new(
+            Arc::clone(&wire) as Arc<dyn Wire>,
+            Arc::new(tools),
+            TEST_MODEL,
+        )
+        .with_session_mode_handle(mode_handle);
+        let team = TeamHandle::new(spawner);
+
+        let (lead_tx, _lead_rx) = crate::agent::steering_channel();
+        _ = team.mailbox().register("lead", lead_tx);
+
+        let mut spec = SpawnSpec::new("inspect and report", dir.path());
+        spec.lifecycle = SpawnLifecycle::Persistent;
+        spec.read_only = read_only;
+        spec.allowed_tools = Some(vec!["write_file".into()]);
+
+        _ = team
+            .spawn_agent(
+                TeamSpawnOptions {
+                    name: Some("reviewer".into()),
+                    ..TeamSpawnOptions::default()
+                },
+                spec,
+            )
+            .expect("spawn persistent teammate");
+
+        let snap = wait_for_snapshot(&team, "reviewer", |s| {
+            s.state == TeammateState::Waiting && s.turns == 2
+        })
+        .await;
+        assert_eq!(snap.turns, 2, "case `{label}`");
+
+        let requests = wire.recorded_requests();
+        assert_eq!(requests.len(), 2, "case `{label}`");
+        let tool_names: Vec<&str> = requests[0]
+            .tools
+            .iter()
+            .map(|spec| spec.name.as_str())
+            .collect();
+        assert!(
+            tool_names.contains(&SEND_MESSAGE_TOOL_NAME),
+            "case `{label}` must expose send_message, got {tool_names:?}"
+        );
+        assert!(
+            tool_names.contains(&LIST_PEERS_TOOL_NAME),
+            "case `{label}` must expose list_peers, got {tool_names:?}"
+        );
+        assert!(
+            !tool_names.contains(&"write_file"),
+            "case `{label}` must still filter mutating tools, got {tool_names:?}"
+        );
+
+        let inbox = team.mailbox().drain_inbox("lead");
+        assert_eq!(inbox.len(), 1, "case `{label}` must deliver peer message");
+        assert_eq!(inbox[0].body, format!("report from {label}"));
+
+        _ = team.shutdown().await;
+    }
+}
+
+fn spawn_teammate(
+    team: &TeamHandle,
+    name: impl Into<String>,
+    mut spec: SpawnSpec,
+) -> Result<(), SpawnError> {
+    spec.lifecycle = SpawnLifecycle::Persistent;
+    _ = team.spawn_agent(
+        TeamSpawnOptions {
+            name: Some(name.into()),
+            ..TeamSpawnOptions::default()
+        },
+        spec,
+    )?;
+    Ok(())
 }
 
 /// Deterministic multi-peer wire that routes scripted turns by [`Request::system`] peer key.

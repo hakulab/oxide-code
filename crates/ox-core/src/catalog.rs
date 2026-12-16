@@ -3,13 +3,14 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub use ox_protocol::plugin::InputModality;
 use ox_sys::fs::read_optional;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::client::{ReasoningEffort, Usage};
 use crate::config::ProviderWire;
+
+pub use ox_protocol::plugin::InputModality;
 
 const BUILTIN_CATALOG_TOML: &str = include_str!("../catalog/models.toml");
 
@@ -130,6 +131,27 @@ impl ModelPricing {
         reason = "f64 token cost arithmetic rounds to micro-dollars and saturates at i64::MAX"
     )]
     pub fn estimate_cost_micros(&self, usage: &Usage) -> Option<i64> {
+        let rounded = self.estimate_cost_micros_f64(usage)?.round();
+        if rounded >= i64::MAX as f64 {
+            Some(i64::MAX)
+        } else {
+            Some(rounded as i64)
+        }
+    }
+
+    /// Estimates the cost in USD for `usage`, rounded to micro-dollar resolution.
+    ///
+    /// Returns `None` when any rate is invalid or the total is non-finite or negative.
+    #[must_use]
+    pub fn estimate_cost_usd(&self, usage: &Usage) -> Option<f64> {
+        Some(self.estimate_cost_micros_f64(usage)?.round() / 1_000_000.0)
+    }
+
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "token counts convert to f64 for floating-point USD cost estimation"
+    )]
+    fn estimate_cost_micros_f64(&self, usage: &Usage) -> Option<f64> {
         if !self.is_valid() {
             return None;
         }
@@ -137,15 +159,7 @@ impl ModelPricing {
             + (usage.output_tokens as f64) * self.output
             + (usage.cache_read_tokens as f64) * self.cache_read
             + (usage.cache_write_tokens as f64) * self.cache_write;
-        if !total.is_finite() || total < 0.0 {
-            return None;
-        }
-        let rounded = total.round();
-        if rounded >= i64::MAX as f64 {
-            Some(i64::MAX)
-        } else {
-            Some(rounded as i64)
-        }
+        (total.is_finite() && total >= 0.0).then_some(total)
     }
 }
 

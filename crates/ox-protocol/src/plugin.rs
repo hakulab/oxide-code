@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
 
-use ox_jsonrpc::RpcError;
-pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
+use ox_jsonrpc::{RpcError, parse_optional_params, parse_params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use ox_jsonrpc::{CANCEL_REQUEST_METHOD, CancelRequestParams, REQUEST_CANCELLED};
 
 /// Plugin protocol version negotiated during `initialize`.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -1596,15 +1597,6 @@ impl HostRequest {
     /// Returns `Ok(None)` for methods outside the standardized `host/*` set, or `Err(RpcError)`
     /// with [`ox_jsonrpc::INVALID_PARAMS`] when a known method receives invalid params.
     pub fn parse(method: &str, params: Value) -> Result<Option<Self>, RpcError> {
-        fn parse_params<T: serde::de::DeserializeOwned>(
-            method: &str,
-            params: Value,
-        ) -> Result<T, RpcError> {
-            serde_json::from_value(params).map_err(|err| {
-                RpcError::invalid_params(format!("invalid `{method}` params: {err}"))
-            })
-        }
-
         match method {
             HOST_METHOD_LOG => parse_params(method, params).map(|parsed| Some(Self::Log(parsed))),
 
@@ -1628,8 +1620,9 @@ impl HostRequest {
                 parse_params(method, params).map(|parsed| Some(Self::SendMessage(parsed)))
             }
 
-            HOST_METHOD_LIST_PEERS => ox_jsonrpc::parse_optional_params(method, params)
-                .map(|parsed| Some(Self::ListPeers(parsed))),
+            HOST_METHOD_LIST_PEERS => {
+                parse_optional_params(method, params).map(|parsed| Some(Self::ListPeers(parsed)))
+            }
 
             _ => Ok(None),
         }
@@ -1638,10 +1631,26 @@ impl HostRequest {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+    use std::str::FromStr as _;
+    use std::time::Duration;
+
     use ox_jsonrpc::INVALID_PARAMS;
     use serde_json::{Value, json};
 
-    use super::*;
+    use super::{
+        CommandInvokeParams, DEFAULT_PLUGIN_TIMEOUT_MS, HOST_METHOD_ASK_PERMISSION,
+        HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT, HOST_METHOD_INVOKE_TOOL,
+        HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE, HostAskPermissionParams,
+        HostCompleteParams, HostInvokeToolParams, HostListPeersParams, HostListPeersResult,
+        HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams, HostSendMessageResult,
+        PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommandContext, PluginConfig,
+        PluginHint, PluginManifest, PluginServiceState, PluginServiceStatus, ReasoningEffort,
+        ServiceRestartParams, ServiceRestartResult, TaskCancelParams, TaskCancelResult,
+        TaskFinalState, TaskFinishedParams, TaskOutputParams, TaskOutputStream, TaskStartedParams,
+        ToolCallParams,
+    };
 
     #[test]
     fn tool_call_params_round_trip_and_legacy_deserialization() {
@@ -2044,6 +2053,149 @@ mod tests {
             serde_json::from_value::<ServiceRestartResult>(full_json)
                 .expect("deserialize full result"),
             with_manifest
+        );
+    }
+
+    #[test]
+    fn reasoning_effort_display_and_from_str_round_trip() {
+        for &effort in ReasoningEffort::ALL {
+            let label = effort.to_string();
+            assert_eq!(
+                ReasoningEffort::from_str(&label).expect("parse effort"),
+                effort
+            );
+            assert_eq!(
+                ReasoningEffort::from_str(&format!("  {}  ", label.to_ascii_uppercase()))
+                    .expect("parse padded uppercase effort"),
+                effort
+            );
+        }
+
+        let err = ReasoningEffort::from_str("turbo").expect_err("unknown effort must fail");
+        assert!(err.contains("invalid reasoning effort `turbo`"));
+    }
+
+    #[test]
+    fn plugin_config_enabled_and_timeout_defaults_and_overrides() {
+        let base = PluginConfig {
+            name: "demo".into(),
+            command: Vec::new(),
+            enabled: None,
+            timeout_ms: None,
+            env: BTreeMap::new(),
+            config: Value::Null,
+        };
+        assert!(base.is_enabled());
+        assert_eq!(
+            base.timeout(),
+            Some(Duration::from_millis(DEFAULT_PLUGIN_TIMEOUT_MS))
+        );
+
+        let disabled_unbounded = PluginConfig {
+            enabled: Some(false),
+            timeout_ms: Some(0),
+            ..base.clone()
+        };
+        assert!(!disabled_unbounded.is_enabled());
+        assert_eq!(disabled_unbounded.timeout(), None);
+
+        let custom = PluginConfig {
+            enabled: Some(true),
+            timeout_ms: Some(2_500),
+            ..base
+        };
+        assert!(custom.is_enabled());
+        assert_eq!(custom.timeout(), Some(Duration::from_millis(2_500)));
+    }
+
+    #[test]
+    fn peer_session_info_repo_name_extracts_basename() {
+        let with_repo = PeerSessionInfo {
+            peer_id: "session:1".into(),
+            session_id: "1".into(),
+            pid: 100,
+            cwd: PathBuf::from("/workspace/demo/crates"),
+            repo_root: Some(PathBuf::from("/workspace/demo")),
+            title: None,
+        };
+        assert_eq!(with_repo.repo_name(), Some("demo"));
+
+        let without_repo = PeerSessionInfo {
+            repo_root: None,
+            ..with_repo
+        };
+        assert_eq!(without_repo.repo_name(), None);
+    }
+
+    #[test]
+    fn host_request_parse_handles_remaining_variants_and_unknown_methods() {
+        assert_eq!(
+            HostRequest::parse(
+                HOST_METHOD_LOG,
+                json!({ "level": "warn", "message": "heads up" }),
+            )
+            .expect("parse host/log"),
+            Some(HostRequest::Log(HostLogParams {
+                level: HostLogLevel::Warn,
+                message: "heads up".into(),
+                target: None,
+            }))
+        );
+
+        assert_eq!(
+            HostRequest::parse(
+                HOST_METHOD_ASK_PERMISSION,
+                json!({ "tool_name": "bash", "arguments": { "cmd": "ls" }, "reason": "inspect" }),
+            )
+            .expect("parse host/ask_permission"),
+            Some(HostRequest::AskPermission(HostAskPermissionParams {
+                tool_name: "bash".into(),
+                arguments: json!({ "cmd": "ls" }),
+                reason: Some("inspect".into()),
+            }))
+        );
+
+        assert_eq!(
+            HostRequest::parse(
+                HOST_METHOD_INVOKE_TOOL,
+                json!({ "name": "read", "arguments": { "path": "a.rs" } }),
+            )
+            .expect("parse host/invoke_tool"),
+            Some(HostRequest::InvokeTool(HostInvokeToolParams {
+                name: "read".into(),
+                arguments: json!({ "path": "a.rs" }),
+            }))
+        );
+
+        assert_eq!(
+            HostRequest::parse(
+                HOST_METHOD_COMPLETE,
+                json!({ "prompt": "summarize", "max_tokens": 64 }),
+            )
+            .expect("parse host/complete"),
+            Some(HostRequest::Complete(HostCompleteParams {
+                prompt: "summarize".into(),
+                system: None,
+                model: None,
+                profile: None,
+                reasoning_effort: None,
+                max_tokens: Some(64),
+            }))
+        );
+
+        assert_eq!(
+            HostRequest::parse(HOST_METHOD_EMIT_HINT, json!({ "id": "h1", "text": "tip" }),)
+                .expect("parse host/emit_hint"),
+            Some(HostRequest::EmitHint(PluginHint {
+                id: "h1".into(),
+                text: "tip".into(),
+                priority: 0,
+            }))
+        );
+
+        assert_eq!(
+            HostRequest::parse("custom/unknown", json!({})).expect("unknown method"),
+            None
         );
     }
 }

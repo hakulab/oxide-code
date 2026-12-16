@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::stream;
-pub use ox_sys::process::{assert_process_exits, wait_for_pid_file};
 use serde_json::{Value, json};
 use tokio::io::{AsyncWriteExt as _, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
@@ -25,6 +24,8 @@ use crate::plugin::{
 };
 use crate::session::{SessionRecord, SessionStore};
 use crate::tools::{Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
+
+pub use ox_sys::process::{assert_process_exits, wait_for_pid_file};
 
 /// Synthetic model identifier for model-agnostic tests.
 pub const TEST_MODEL: &str = "test-model";

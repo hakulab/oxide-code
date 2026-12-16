@@ -13,8 +13,8 @@ use tokio::io::{
 };
 
 pub use server::{
-    ConcurrentAction, DispatchAction, NotificationSender, parse_optional_params, serve_ndjson,
-    serve_ndjson_concurrent,
+    ConcurrentAction, DispatchAction, NotificationSender, parse_optional_params, parse_params,
+    serve_ndjson, serve_ndjson_concurrent,
 };
 
 /// JSON-RPC protocol version string (`"2.0"`).
@@ -233,32 +233,36 @@ impl Response {
     }
 }
 
-/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON or a
-/// non-`"2.0"` `jsonrpc` version.
-#[expect(
-    clippy::result_large_err,
-    reason = "Response is serialized directly to the wire and is comparable in size to Request"
-)]
-pub fn parse_request(line: &str) -> Result<Request, Response> {
-    let request = match serde_json::from_str::<Request>(line) {
-        Ok(request) => request,
-        Err(err) => {
-            return Err(Response::err(
-                Value::Null,
-                RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
-            ));
-        }
-    };
+/// Parses a single JSON-RPC 2.0 request line, returning an error [`Response`] on invalid JSON
+/// (`-32700`), an invalid request object (`-32600`), or a non-`"2.0"` `jsonrpc` version (`-32600`).
+pub fn parse_request(line: &str) -> Result<Request, Box<Response>> {
+    let value: Value = serde_json::from_str(line).map_err(|err| {
+        Box::new(Response::err(
+            Value::Null,
+            RpcError::parse_error(format!("invalid JSON-RPC request: {err}")),
+        ))
+    })?;
+    parse_request_value(value)
+}
+
+pub(crate) fn parse_request_value(value: Value) -> Result<Request, Box<Response>> {
+    let id = value.get("id").cloned().unwrap_or(Value::Null);
+    let request: Request = serde_json::from_value(value).map_err(|err| {
+        Box::new(Response::err(
+            id,
+            RpcError::invalid_request(format!("invalid JSON-RPC request: {err}")),
+        ))
+    })?;
 
     if !request.is_valid_version() {
         let id = request.id.unwrap_or(Value::Null);
         let version = &request.jsonrpc;
-        return Err(Response::err(
+        return Err(Box::new(Response::err(
             id,
             RpcError::invalid_request(format!(
                 "unsupported jsonrpc version: expected {JSONRPC_VERSION:?}, got {version:?}"
             )),
-        ));
+        )));
     }
 
     Ok(request)
@@ -457,22 +461,31 @@ where
     }
 }
 
+pub(crate) fn is_response_value(val: &Value) -> bool {
+    val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
+}
+
 /// Returns `true` when `line` parses as a JSON-RPC 2.0 response frame (no `method` field, with
 /// `result` or `error`).
 #[must_use]
 pub fn is_response_frame(line: &str) -> bool {
-    serde_json::from_str::<Value>(line).is_ok_and(|val| {
-        val.get("method").is_none() && (val.get("result").is_some() || val.get("error").is_some())
-    })
+    serde_json::from_str::<Value>(line).is_ok_and(|val| is_response_value(&val))
 }
 
 #[cfg(test)]
 mod tests {
-    use indoc::indoc;
-    use serde_json::json;
-    use tokio::io::BufReader;
+    use std::io;
 
-    use super::*;
+    use indoc::indoc;
+    use serde::{Deserialize, Serialize};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncWriteExt as _, BufReader};
+
+    use super::{
+        CANCEL_REQUEST_METHOD, CancelRequestParams, INTERNAL_ERROR, INVALID_PARAMS,
+        INVALID_REQUEST, JSONRPC_VERSION, LineReader, Notification, PARSE_ERROR, Request, Response,
+        RpcError, call_peer, parse_request, read_line, read_line_into, send_request, write_message,
+    };
 
     #[test]
     fn rpc_error_and_cancel_wire_contracts_use_standard_codes() {
@@ -648,6 +661,21 @@ mod tests {
         let bad_json = parse_request("not json").expect_err("parse error");
         assert_eq!(bad_json.id, Value::Null);
         assert_eq!(bad_json.error.as_ref().map(|e| e.code), Some(PARSE_ERROR));
+
+        let missing_method =
+            parse_request(r#"{"jsonrpc":"2.0","id":5}"#).expect_err("missing method");
+        assert_eq!(missing_method.id, json!(5));
+        assert_eq!(
+            missing_method.error.as_ref().map(|e| e.code),
+            Some(INVALID_REQUEST)
+        );
+
+        let non_object = parse_request("[1, 2, 3]").expect_err("non-object json");
+        assert_eq!(non_object.id, Value::Null);
+        assert_eq!(
+            non_object.error.as_ref().map(|e| e.code),
+            Some(INVALID_REQUEST)
+        );
 
         let bad_version = parse_request(r#"{"jsonrpc":"1.0","id":9,"method":"ping"}"#)
             .expect_err("invalid version");

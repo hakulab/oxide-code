@@ -1,24 +1,6 @@
-//! Plugin protocol re-exports from [`ox_protocol::plugin`] and host-side [`PluginError`].
+//! Host-side [`PluginError`] and [`CompactionRpcParams`] specialization.
 
-pub use ox_protocol::plugin::{
-    AttachmentConvertParams, AttachmentConvertResult, CANCEL_REQUEST_METHOD, CancelRequestParams,
-    CommandInvokeParams, CommandListResult, CompactionRpcResult, DEFAULT_PLUGIN_TIMEOUT_MS,
-    HOST_METHOD_ASK_PERMISSION, HOST_METHOD_COMPLETE, HOST_METHOD_EMIT_HINT,
-    HOST_METHOD_INVOKE_TOOL, HOST_METHOD_LIST_PEERS, HOST_METHOD_LOG, HOST_METHOD_SEND_MESSAGE,
-    HostAskPermissionParams, HostAskPermissionResult, HostCapabilities, HostCompleteParams,
-    HostCompleteResult, HostInvokeToolParams, HostInvokeToolResult, HostListPeersParams,
-    HostListPeersResult, HostLogLevel, HostLogParams, HostRequest, HostSendMessageParams,
-    HostSendMessageResult, InitializeParams, METHOD_SERVICE_RESTART, METHOD_TASK_CANCEL,
-    METHOD_TASK_FINISHED, METHOD_TASK_OUTPUT, METHOD_TASK_STARTED, NegotiatedProtocol,
-    PROTOCOL_VERSION, PeerSessionInfo, PluginCapabilities, PluginCommand, PluginCommandArg,
-    PluginCommandContext, PluginCommandOutput, PluginCommandOutputMode, PluginConfig, PluginHint,
-    PluginHookResult, PluginHookSubscription, PluginManifest, PromptSectionsParams,
-    PromptSectionsResult, ProtocolVersionMismatch, REQUEST_CANCELLED, ReasoningEffort,
-    SUPPORTED_PROTOCOL_VERSIONS, ServiceRestartParams, ServiceRestartResult,
-    SessionContextSnapshot, TaskCancelParams, TaskCancelResult, TaskFinalState, TaskFinishedParams,
-    TaskOutputParams, TaskOutputStream, TaskStartedParams, ToolCallParams, ToolCallResult,
-    ToolDefinition, negotiate_protocol,
-};
+use ox_protocol::plugin::ProtocolVersionMismatch;
 use thiserror::Error;
 
 use crate::message::Message;
@@ -91,9 +73,8 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::*;
+    use super::super::*;
     use crate::hooks::{HookErrorPolicy, HookEvent};
-    use crate::plugin::RPC_INVALID_PARAMS;
     use crate::test_support::{TEST_MODEL, TEST_PROVIDER};
 
     #[test]

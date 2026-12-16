@@ -8,7 +8,7 @@ mod turn;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 
 use async_trait::async_trait;
@@ -16,7 +16,6 @@ use futures_util::Stream;
 use indoc::indoc;
 use serde_json::Value;
 use tokio::sync::mpsc;
-pub use tokio_util::sync::CancellationToken;
 
 use self::compaction::AutoCompactionGuard;
 use self::hooks::{
@@ -24,9 +23,6 @@ use self::hooks::{
     run_turn_end_hook,
 };
 use self::steering::inject_steering;
-pub use self::steering::{
-    SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
-};
 use self::tools::{execute_tools, inject_pinned_skills, preloaded_skills};
 use self::turn::{TurnResult, run_turn};
 use crate::attachments::AttachmentResolver;
@@ -35,8 +31,8 @@ use crate::client::{ReasoningEffort, Request, StopReason, Usage, Wire};
 use crate::compaction::CompactionTrigger;
 use crate::config::CompactionConfig;
 use crate::hooks::{HookOutcome, HookRunner, HookUsage, PermissionDecision};
+use crate::mailbox::SEND_MESSAGE_TOOL_NAME;
 use crate::message::{Message, Role, ToolSpec};
-pub use crate::permissions::{PermissionRequest, SessionMode};
 use crate::plugin::PluginManager;
 use crate::prompt::PromptTokenBreakdown;
 use crate::session::SessionStore;
@@ -44,15 +40,22 @@ use crate::skills::SkillRegistry;
 use crate::subagent::ResolvedModelTarget;
 use crate::tools::{ToolContext, ToolRegistry, exit_plan_mode_spec, load_tool_schemas_spec};
 
+pub use self::steering::{
+    SteeringMessage, SteeringMode, SteeringReceiver, SteeringSender, steering_channel,
+};
+pub use crate::permissions::{PermissionRequest, SessionMode};
+pub use tokio_util::sync::CancellationToken;
+
 /// Guidance appended to the system prompt while [`SessionMode::Plan`] is active.
-pub const PLAN_MODE_GUIDANCE: &str = indoc! {
-    "## Plan Mode
+pub const PLAN_MODE_GUIDANCE: &str = indoc! {"
+    ## Plan Mode
 
     You are currently in Plan mode (read-only). Inspect the codebase, analyze requirements, and \
     formulate a concrete implementation plan without modifying files or executing mutating \
     commands. When your plan is ready for user review, call `exit_plan_mode` with a concise \
-    summary to request user confirmation before leaving Plan mode."
-};
+    summary to request user confirmation before leaving Plan mode.
+"}
+.trim_ascii_end();
 
 /// Default maximum number of model turns before an [`Agent`] stops.
 pub const DEFAULT_MAX_TURNS: usize = 32;
@@ -367,7 +370,7 @@ impl Agent {
     /// parent or host.
     #[must_use]
     pub fn with_session_mode_handle(mut self, handle: Arc<RwLock<SessionMode>>) -> Self {
-        let current = *handle.read().unwrap_or_else(PoisonError::into_inner);
+        let current = *crate::read_unpoisoned(&handle);
         self.config.session_mode = current;
         self.runtime.session_mode = handle;
         self
@@ -377,7 +380,7 @@ impl Agent {
     #[must_use]
     pub fn with_shared_session_id(mut self, handle: Arc<RwLock<Option<String>>>) -> Self {
         let current = self.runtime.tool_ctx.session_id.clone();
-        *handle.write().unwrap_or_else(PoisonError::into_inner) = current;
+        *crate::write_unpoisoned(&handle) = current;
         self.runtime.shared_session_id = Some(handle);
         self
     }
@@ -407,7 +410,7 @@ impl Agent {
         let id = session_id.into();
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
-            *shared.write().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
+            *crate::write_unpoisoned(shared) = Some(id.clone());
         }
         self.runtime.session = Some((store, id));
     }
@@ -472,21 +475,13 @@ impl Agent {
     /// Returns the active [`SessionMode`] for this agent.
     #[must_use]
     pub fn session_mode(&self) -> SessionMode {
-        *self
-            .runtime
-            .session_mode
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        *crate::read_unpoisoned(&self.runtime.session_mode)
     }
 
     /// Updates the active [`SessionMode`] from direct human input.
     pub fn set_session_mode(&mut self, mode: SessionMode) {
         self.config.session_mode = mode;
-        *self
-            .runtime
-            .session_mode
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = mode;
+        *crate::write_unpoisoned(&self.runtime.session_mode) = mode;
     }
 
     /// Returns a shared read / write handle tracking the live [`SessionMode`] for host callbacks.
@@ -558,7 +553,7 @@ impl Agent {
         let id = session_id.into();
         self.runtime.tool_ctx.session_id = Some(id.clone());
         if let Some(shared) = &self.runtime.shared_session_id {
-            *shared.write().unwrap_or_else(PoisonError::into_inner) = Some(id.clone());
+            *crate::write_unpoisoned(shared) = Some(id.clone());
         }
         if let Some((_, active_id)) = &mut self.runtime.session {
             *active_id = id;
@@ -622,23 +617,23 @@ impl RunContext {
     }
 
     pub(super) fn session_mode(&self) -> SessionMode {
-        *self
-            .runtime
-            .session_mode
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+        *crate::read_unpoisoned(&self.runtime.session_mode)
     }
 
     pub(super) fn set_session_mode(&self, mode: SessionMode) {
-        *self
-            .runtime
-            .session_mode
-            .write()
-            .unwrap_or_else(PoisonError::into_inner) = mode;
+        *crate::write_unpoisoned(&self.runtime.session_mode) = mode;
     }
 
     pub(super) fn is_root_agent(&self) -> bool {
         self.runtime.tool_ctx.agent_id.as_deref() == Some(ROOT_AGENT_ID)
+    }
+
+    pub(super) fn is_teammate(&self) -> bool {
+        self.runtime
+            .tool_ctx
+            .agent_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("teammate:"))
     }
 }
 
@@ -747,6 +742,13 @@ impl LoopState {
             .runtime
             .tools
             .active_specs_for_mode(&active_names, read_only);
+        if mode == SessionMode::Plan
+            && self.ctx.is_teammate()
+            && !specs.iter().any(|spec| spec.name == SEND_MESSAGE_TOOL_NAME)
+            && let Some(tool) = self.ctx.runtime.tools.get(SEND_MESSAGE_TOOL_NAME)
+        {
+            specs.push(tool.spec());
+        }
         if self.ctx.runtime.tools.has_deferred_for_mode(read_only) {
             specs.push(load_tool_schemas_spec());
         }
@@ -954,14 +956,8 @@ fn is_cancelled(token: Option<&CancellationToken>) -> bool {
     token.is_some_and(CancellationToken::is_cancelled)
 }
 
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "converting micro-dollar integer to USD f64 preserves precision for all realistic costs"
-)]
 fn build_hook_usage(usage: Usage, pricing: Option<ModelPricing>) -> HookUsage {
-    let cost_usd = pricing
-        .and_then(|rates| rates.estimate_cost_micros(&usage))
-        .map(|micros| micros as f64 / 1_000_000.0);
+    let cost_usd = pricing.and_then(|rates| rates.estimate_cost_usd(&usage));
     HookUsage {
         input_tokens: usage.input_tokens,
         output_tokens: usage.output_tokens,

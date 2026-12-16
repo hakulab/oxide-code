@@ -148,8 +148,9 @@ fn parse_compaction_summary_handles_plain_archived_and_non_summary_text() {
         <compaction-summary>
         ## Goal
         Ship compaction epochs.
-        </compaction-summary>"
-    };
+        </compaction-summary>
+    "}
+    .trim_end_matches('\n');
     assert_eq!(
         parse_compaction_summary(plain),
         Some(CompactionSummaryView {
@@ -226,8 +227,9 @@ fn extract_active_skills_skips_always_and_respects_budget() {
                 content: indoc! {r#"
                     <skill name="on-demand">
                     On-demand body.
-                    </skill>"#
-                }
+                    </skill>
+                "#}
+                .trim_end_matches('\n')
                 .into(),
                 is_error: false,
             }],
@@ -393,8 +395,9 @@ async fn compact_messages_wraps_bare_plugin_summary() {
             {SUMMARY_OPEN_TAG}
             ## Goal
             Plain body
-            {SUMMARY_CLOSE_TAG}"
-        }
+            {SUMMARY_CLOSE_TAG}
+        "}
+        .trim_end_matches('\n')
     );
 }
 
@@ -405,14 +408,17 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
     write_skill(&skills_dir, "rust-style", "Rust style", "", "Use indoc.");
     let skills = SkillRegistry::discover(&[skills_dir]);
 
-    let (plugins, captured) = capturing_compactor_plugin(indoc! {"
-        ## Goal
-        Merged summary
+    let (plugins, captured) = capturing_compactor_plugin(
+        indoc! {"
+            ## Goal
+            Merged summary
 
-        <modified-files>
-        src/main.rs
-        </modified-files>"
-    })
+            <modified-files>
+            src/main.rs
+            </modified-files>
+        "}
+        .trim_end_matches('\n'),
+    )
     .await;
 
     let cfg = CompactionConfig {
@@ -434,30 +440,33 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
         hook_guidance: Some("preserve paths"),
     };
 
-    let prior_msg = Message::user(indoc! {r#"
-        <compaction-summary>
-        ## Goal
-        Initial summary
+    let prior_msg = Message::user(
+        indoc! {r#"
+            <compaction-summary>
+            ## Goal
+            Initial summary
 
-        <modified-files>
-        src/lib.rs
-        </modified-files>
+            <modified-files>
+            src/lib.rs
+            </modified-files>
 
-        <active-skills>
-        <skill name="rust-style">
-        Use indoc.
-        </skill>
-        </active-skills>
+            <active-skills>
+            <skill name="rust-style">
+            Use indoc.
+            </skill>
+            </active-skills>
 
-        <subagent-outputs>
-        <subagent profile="reviewer" task="Initial audit">
-        Prior finding.
-        </subagent>
-        </subagent-outputs>
+            <subagent-outputs>
+            <subagent profile="reviewer" task="Initial audit">
+            Prior finding.
+            </subagent>
+            </subagent-outputs>
 
-        <archived-transcript session="s1" seq="0..=2" command="ox sessions show s1 --full" />
-        </compaction-summary>"#
-    });
+            <archived-transcript session="s1" seq="0..=2" command="ox sessions show s1 --full" />
+            </compaction-summary>
+        "#}
+        .trim_end_matches('\n'),
+    );
     let messages = vec![
         prior_msg,
         Message::assistant("checked src/main.rs"),
@@ -493,8 +502,9 @@ async fn compact_messages_unwraps_prior_envelope_and_rewraps_preserved_blocks() 
             Prior finding.
             </subagent>
             </subagent-outputs>
-            </compaction-summary>"#
-        }
+            </compaction-summary>
+        "#}
+        .trim_end_matches('\n')
     );
 
     let sent = captured
@@ -533,8 +543,9 @@ fn assert_incremental_rpc_params(sent: &Value, cwd: &Path) {
 
             <modified-files>
             src/lib.rs
-            </modified-files>"
-        }
+            </modified-files>
+        "}
+        .trim_end_matches('\n')
     );
     assert!(sent.get("active_skills").is_none());
     assert!(sent.get("subagent_outputs").is_none());
@@ -590,15 +601,18 @@ async fn compact_messages_returns_errors_for_single_turn_unavailable_empty_and_p
     assert!(matches!(err, Err(CompactionError::EmptySummary)));
 
     let envelope_only_prior = vec![
-        Message::user(indoc! {r#"
-            <compaction-summary>
-            <active-skills>
-            <skill name="rust">
-            Use indoc.
-            </skill>
-            </active-skills>
-            </compaction-summary>"#
-        }),
+        Message::user(
+            indoc! {r#"
+                <compaction-summary>
+                <active-skills>
+                <skill name="rust">
+                Use indoc.
+                </skill>
+                </active-skills>
+                </compaction-summary>
+            "#}
+            .trim_end_matches('\n'),
+        ),
         Message::user("next turn"),
     ];
     let err = compact_messages(&empty_req, &envelope_only_prior).await;
@@ -652,8 +666,9 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
                 <archived-transcript session="s1" seq="0..=4" command="ox sessions show s1 --full" />
 
                 ## Remaining
-                Final section."#
-            },
+                Final section.
+            "#}
+            .trim_end_matches('\n'),
             indoc! {"
                 ## Goal
                 First section.
@@ -662,8 +677,9 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
                 Middle section.
 
                 ## Remaining
-                Final section."
-            },
+                Final section.
+            "}
+            .trim_end_matches('\n'),
         ),
         (
             "preserves_file_lists",
@@ -683,8 +699,9 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
                 <skill name="rust">
                 Keep it clean.
                 </skill>
-                </active-skills>"#
-            },
+                </active-skills>
+            "#}
+            .trim_end_matches('\n'),
             indoc! {"
                 ## Goal
                 Ship it.
@@ -695,8 +712,9 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
 
                 <read-files>
                 Cargo.toml
-                </read-files>"
-            },
+                </read-files>
+            "}
+            .trim_end_matches('\n'),
         ),
         (
             "unclosed_tag_left_intact",
@@ -705,15 +723,17 @@ fn strip_envelope_blocks_handles_interleaved_prose_file_lists_and_unclosed_tags(
                 Keep going.
 
                 <active-skills>
-                unclosed body"
-            },
+                unclosed body
+            "}
+            .trim_end_matches('\n'),
             indoc! {"
                 ## Goal
                 Keep going.
 
                 <active-skills>
-                unclosed body"
-            },
+                unclosed body
+            "}
+            .trim_end_matches('\n'),
         ),
     ];
 
@@ -929,8 +949,9 @@ async fn compact_messages_wraps_active_skills_and_subagent_outputs_in_host_envel
             All checks passed.
             </subagent>
             </subagent-outputs>
-            </compaction-summary>"#
-        }
+            </compaction-summary>
+        "#}
+        .trim_end_matches('\n')
     );
 
     let sent = captured

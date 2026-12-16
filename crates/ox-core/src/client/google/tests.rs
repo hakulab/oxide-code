@@ -118,12 +118,15 @@ async fn supports_bearer_auth_header() {
 
     let wire = GoogleWire::new(ProviderConfig {
         base_url: Some(format!("{}/v1beta", server.uri())),
-        api_key: Some("dynamic-token".into()),
+        auth_command: Some(vec![
+            "sh".into(),
+            "-c".into(),
+            "printf dynamic-token".into(),
+        ]),
         no_proxy: true,
         ..test_provider_config(ProviderWire::Google)
     })
-    .unwrap()
-    .with_auth_style(GoogleAuthStyle::Bearer);
+    .unwrap();
 
     let req = Request {
         model: "gemini-4-neon".into(),

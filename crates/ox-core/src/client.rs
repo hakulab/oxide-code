@@ -15,7 +15,6 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures_util::{Stream, StreamExt as _, stream};
-pub use ox_protocol::plugin::ReasoningEffort;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -26,6 +25,8 @@ use thiserror::Error;
 use self::auth::{CredentialCache, WireAuthSpec};
 use crate::config::{ConfigError, ProviderConfig, ProviderWire};
 use crate::message::{AttachmentSource, Message, ToolSpec};
+
+pub use ox_protocol::plugin::ReasoningEffort;
 
 /// Errors produced while building a client or streaming a response.
 #[derive(Debug, Error)]

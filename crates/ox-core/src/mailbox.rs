@@ -12,6 +12,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::Notify;
 
+use crate::agent::{SteeringMode, SteeringSender};
+
 pub use self::ipc::{
     PeerBridge, PeerList, PeerRegistry, PeerSenderMeta, PeerSessionHandle, PeerSessionRecord,
     detect_repo_root,
@@ -20,7 +22,6 @@ pub use self::tools::{
     BROADCAST_RECIPIENT, LIST_PEERS_TOOL_NAME, ListPeersTool, SEND_MESSAGE_TOOL_NAME,
     SendMessageTool,
 };
-use crate::agent::{SteeringMode, SteeringSender};
 
 /// Prefix identifying cross-process `ox` session peers (`session:<session_id>`).
 pub const SESSION_PEER_PREFIX: &str = "session:";
@@ -189,18 +190,6 @@ impl AgentMailbox {
             );
             notify
         }
-    }
-
-    /// Atomically replaces `peer_id`'s [`SteeringSender`] and drains any unread inbox messages
-    /// under a single lock.
-    #[must_use]
-    pub fn rebind_and_drain(&self, peer_id: &str, steering: SteeringSender) -> Vec<PeerMessage> {
-        let mut inner = crate::lock_unpoisoned(&self.inner);
-        let Some(slot) = inner.peers.get_mut(peer_id) else {
-            return Vec::new();
-        };
-        slot.steering = steering;
-        slot.inbox.drain(..).collect()
     }
 
     /// Atomically replaces `peer_id`'s [`SteeringSender`] and replays any unread inbox messages
