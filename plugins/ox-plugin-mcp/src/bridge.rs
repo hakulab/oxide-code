@@ -399,6 +399,13 @@ impl McpBridge {
         let outcome = initialize_server(&params.name, &server_config, deferred).await;
 
         let mut guard = bridge.lock().await;
+        if guard.shutting_down {
+            drop(guard);
+            if let Ok(output) = outcome {
+                output.client.shutdown().await;
+            }
+            return RpcResponse::err(id, RpcError::invalid_request("bridge is shutting down"));
+        }
         let service = guard.apply_restart_outcome(params.name, outcome);
         let result = ServiceRestartResult {
             service,

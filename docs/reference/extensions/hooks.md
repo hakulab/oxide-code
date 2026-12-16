@@ -97,7 +97,7 @@ Optional and event-specific fields are omitted when absent:
 - **`session_mode`**: Active session permission posture (`"auto"`, `"plan"`, `"manual"`, or `"yolo"`) when set.
 - **`prompt`**: User prompt text on `UserPromptSubmit`.
 - **`tool_name`** and **`tool_input`**: Tool name and JSON arguments on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
-- **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, `PostToolUse`, and `PromptWait` (`"permission_confirm"`).
+- **`tool_read_only`**: Whether the invoked tool is declared read-only (`true` or `false`) on `PreToolUse`, `PermissionRequest`, and `PostToolUse`.
 - **`tool_output`** and **`tool_is_error`**: Tool output string and error flag on `PostToolUse`.
 - **`reason`**: Optional reason string on `PermissionRequest` and `PromptWait` (`"permission_confirm"`).
 - **`trigger`** and **`custom_instructions`**: Compaction trigger (`"manual"` or `"auto"`) and optional focus instructions on `PreCompact`.
