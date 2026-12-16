@@ -33,6 +33,15 @@ pub(super) struct SidePaneFrame<'a> {
     pub(super) ascii: bool,
 }
 
+#[derive(Clone, Copy)]
+struct PaneContentCtx<'a> {
+    pane: SidePane,
+    app: &'a App,
+    render: RenderCtx<'a>,
+    config: &'a TuiConfig,
+    wide: bool,
+}
+
 pub(super) fn render_side_pane_frame<'a>(
     pane: SidePane,
     app: &App,
@@ -186,15 +195,6 @@ pub(super) fn render_side_pane_layout(
         }
         SidePane::Chat | SidePane::Diff => false,
     }
-}
-
-#[derive(Clone, Copy)]
-struct PaneContentCtx<'a> {
-    pane: SidePane,
-    app: &'a App,
-    render: RenderCtx<'a>,
-    config: &'a TuiConfig,
-    wide: bool,
 }
 
 fn render_narrow_fullscreen(

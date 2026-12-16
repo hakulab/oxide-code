@@ -16,7 +16,7 @@ config:
     wrappingWidth: 360
 ---
 flowchart TD
-  Send["SteeringSender.send()<br/>(Queue or Interrupt)"] --> Pending["Shared queue<br/>(snapshot / pop_last)"]
+  Send["SteeringSender::send()<br/>(Queue or Interrupt)"] --> Pending["Shared queue<br/>(snapshot / pop_last)"]
   Pending -->|"Up (empty composer)"| Recall(["Atomic recall into composer"])
   Pending -->|"SteeringMode::Queue"| Boundary["Next tool-loop boundary<br/>or pre-completion check"]
   Pending -->|"SteeringMode::Interrupt"| Cancel["Cancel active stream<br/>or tool batch"]

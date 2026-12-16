@@ -131,14 +131,19 @@ Inline overlays and trigger completion popups handle their own navigation keys w
 
 ### Plugin Status
 
-| Key         | Description                                           |
-| ----------- | ----------------------------------------------------- |
-| `Up`, `k`   | Scroll plugin and child-service rows up by 1 line     |
-| `Down`, `j` | Scroll plugin and child-service rows down by 1 line   |
-| `PageUp`    | Scroll plugin and child-service rows up by one page   |
-| `PageDown`  | Scroll plugin and child-service rows down by one page |
-| `r`         | Trigger a non-blocking plugin reload                  |
-| `Esc`, `q`  | Close the plugin status overlay                       |
+| Key              | Description                                      |
+| ---------------- | ------------------------------------------------ |
+| `Up`, `k`        | Move selection up by 1 row                       |
+| `Down`, `j`      | Move selection down by 1 row                     |
+| `PageUp`         | Scroll up by one page                            |
+| `PageDown`       | Scroll down by one page                          |
+| `Enter`, `Space` | Toggle expand or collapse on the selected row    |
+| `Right`, `l`     | Expand the selected row                          |
+| `Left`, `h`      | Collapse the selected row, or jump to its parent |
+| `r`              | Restart the selected plugin or service when idle |
+| `R`              | Reload all configured plugins when idle          |
+| `c`              | Copy the inspector report to the clipboard       |
+| `Esc`, `q`       | Close the plugin status overlay                  |
 
 ## Background Task Strip
 
