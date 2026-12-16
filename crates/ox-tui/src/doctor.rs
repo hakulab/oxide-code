@@ -3,34 +3,23 @@
 use anyhow::Result;
 use async_trait::async_trait;
 
-/// Outcome severity for a single diagnostic check rendered by `/doctor`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DoctorCheckStatus {
-    /// Check passed with no issues.
     Pass,
-    /// Check completed with non-fatal warnings.
     Warn,
-    /// Check failed and requires attention.
     Fail,
 }
 
-/// Result of a single diagnostic check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DoctorCheck {
-    /// Stable identifier for this check (e.g. `"config"`, `"environment"`).
     pub name: String,
-    /// Overall check status.
     pub status: DoctorCheckStatus,
-    /// One-line summary of the check outcome.
     pub summary: String,
-    /// Supporting detail lines shown when expanded.
     pub details: Vec<String>,
 }
 
-/// Complete diagnostic report displayed inside the `/doctor` inspector overlay.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DoctorReport {
-    /// Ordered list of diagnostic check results.
     pub checks: Vec<DoctorCheck>,
 }
 

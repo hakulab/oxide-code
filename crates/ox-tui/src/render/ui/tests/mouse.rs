@@ -426,16 +426,16 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
     let state = resume_state(&app);
     assert_eq!(state.selected, selected_beta);
     assert!(
-        state.preview_scroll.get() > 0,
+        state.preview_scroll.offset() > 0,
         "wheel over preview pane should scroll preview"
     );
 
-    let scrolled_preview = state.preview_scroll.get();
+    let scrolled_preview = state.preview_scroll.offset();
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollUp, preview_col, preview_row)),
         None
     );
-    assert!(resume_state(&app).preview_scroll.get() < scrolled_preview);
+    assert!(resume_state(&app).preview_scroll.offset() < scrolled_preview);
 
     assert_eq!(
         app.handle_mouse(wheel(MouseEventKind::ScrollDown, preview_col, preview_row)),
@@ -454,7 +454,7 @@ fn resume_picker_independent_pane_wheel_scroll_and_reset_on_selection_change() {
     let state = resume_state(&app);
     assert_ne!(state.selected, selected_beta);
     assert_eq!(
-        state.preview_scroll.get(),
+        state.preview_scroll.offset(),
         0,
         "changing selection via list wheel must reset preview_scroll to 0"
     );
@@ -673,13 +673,7 @@ fn rewind_mode_clicks_turns_toggles_collapsible_blocks_and_footer_hints() {
         left_click(turn_col, turn_row),
         base + Duration::from_millis(200),
     );
-    assert_eq!(
-        rewind_action,
-        Some(AppAction::Rewind {
-            turn_index: 1,
-            prefill: true,
-        })
-    );
+    assert_eq!(rewind_action, Some(AppAction::Rewind(1)));
     assert!(app.fullscreen().is_none());
 
     app.set_input(String::new());

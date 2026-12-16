@@ -118,10 +118,7 @@ impl App {
         self.last_click = None;
         self.transcript.expanded = state.saved_expanded;
         self.apply_rewind(state.selected_turn, state.prefill);
-        Some(AppAction::Rewind {
-            turn_index: state.selected_turn,
-            prefill: state.prefill,
-        })
+        Some(AppAction::Rewind(state.selected_turn))
     }
 
     pub(super) fn fork_rewind(&mut self) -> Option<AppAction> {

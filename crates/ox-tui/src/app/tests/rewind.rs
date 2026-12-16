@@ -115,10 +115,7 @@ fn rewind_picker_confirm_truncates_and_prefills_composer() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind {
-            turn_index: 1,
-            prefill: true,
-        })
+        Some(AppAction::Rewind(1))
     );
     assert!(app.fullscreen().is_none());
     assert_eq!(app.messages().len(), 2);
@@ -140,10 +137,7 @@ fn rewind_picker_no_prefill_truncates_without_overwriting_composer() {
     assert_eq!(app.handle_key(key(KeyCode::Enter)), None);
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind {
-            turn_index: 0,
-            prefill: false,
-        })
+        Some(AppAction::Rewind(0))
     );
     assert!(app.fullscreen().is_none());
     assert_eq!(app.messages(), []);
@@ -405,10 +399,7 @@ fn steering_injected_followed_by_error_keeps_messages_and_rewind_in_sync() {
     }
     assert_eq!(
         app.handle_key(key(KeyCode::Enter)),
-        Some(AppAction::Rewind {
-            turn_index: 1,
-            prefill: true,
-        })
+        Some(AppAction::Rewind(1))
     );
     assert_eq!(app.input(), "steered turn");
     assert_eq!(app.messages(), &[Message::user("initial turn")]);

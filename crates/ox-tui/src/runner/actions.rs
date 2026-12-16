@@ -7,7 +7,8 @@ use std::time::Duration;
 
 use anyhow::Result;
 use ox_core::agent::{
-    Agent, AgentEvent, CancellationToken, SteeringReceiver, SteeringSender, steering_channel,
+    Agent, AgentEvent, CancellationToken, SteeringMessage, SteeringMode, SteeringReceiver,
+    SteeringSender, steering_channel,
 };
 use ox_core::client::ReasoningEffort;
 use ox_core::compaction::CompactionError;
@@ -21,12 +22,12 @@ use ratatui::backend::Backend;
 use tokio::sync::mpsc;
 
 use super::{
-    ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, ClipboardPasteOutcome, CompactResult,
-    DiffRefreshOutcome, DoctorRunOutcome, EditorOutcome, LoopContext, LoopControl,
-    ModelSwitchOutcome, PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome,
-    PreparedPluginPayload, RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome,
-    ShellCommandOutcome, SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome,
-    cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
+    ActiveBtw, ActivePluginLoad, ActiveSideTurn, ActiveTurn, BackgroundEvent,
+    ClipboardPasteOutcome, CompactResult, DiffRefreshOutcome, DoctorRunOutcome, EditorOutcome,
+    LoopContext, LoopControl, ModelSwitchOutcome, PluginCommandOutcome, PluginLoadOutcome,
+    PluginReloadOutcome, PreparedPluginPayload, RunnerHost, ServiceRestartOutcome,
+    ServiceRestartTaskOutcome, ShellCommandOutcome, SinglePluginPayload, SinglePluginReloadOutcome,
+    SinglePluginTaskOutcome, cancel_all_active, prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
@@ -42,10 +43,6 @@ pub(super) const MAX_SHELL_OUTPUT_BYTES: usize = 64 * 1024;
 const CLIPBOARD_NOTICE_TTL: Duration = Duration::from_secs(4);
 const CLIPBOARD_COPY_NOTICE_KEY: &str = "clipboard.copy";
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "central exhaustive AppAction dispatch table routing each variant to a dedicated helper"
-)]
 pub(super) async fn handle_app_action<B, H>(
     action: AppAction,
     ctx: &mut LoopContext<'_, B, H>,
@@ -57,36 +54,15 @@ where
 {
     match action {
         AppAction::Submit { text, attachments } => handle_submit_action(ctx, text, attachments),
-
-        AppAction::Steer { message, mode } => {
-            if let Some(ref tx) = ctx.active_turn.steering
-                && tx.send(message, mode).is_err()
-            {
-                ctx.app
-                    .push_system_message("failed to send steering message: agent turn ended");
-            }
-        }
-
+        AppAction::Steer { message, mode } => handle_steer_action(ctx, message, mode),
         AppAction::AskSideQuestion(question) => {
             start_btw_question(ctx.app, &question, ctx.active_btw, ctx.host);
         }
         AppAction::CancelSideQuestion => ctx.active_btw.cancel_and_clear(),
-        AppAction::Rewind { turn_index, .. } => {
-            if let Err(err) = ctx.host.on_rewind(turn_index) {
-                ctx.app
-                    .push_system_message(format!("failed to rewind session: {err}"));
-            }
-        }
+        AppAction::Rewind(turn_index) => handle_rewind_action(ctx, turn_index),
         AppAction::OpenEditor => handle_open_editor(ctx)?,
         AppAction::ClearScreen => ctx.terminal.clear()?,
-        AppAction::Fork(turn) => fork_and_switch_session(
-            ctx.app,
-            None,
-            turn.map_or(ForkPoint::Head, ForkPoint::UserTurn),
-            None,
-            turn.is_some(),
-            ctx.host,
-        ),
+        AppAction::Fork(turn) => handle_fork_action(ctx, turn),
         AppAction::OpenSideChat { topic, session_id } => handle_open_side_chat(
             ctx.app,
             topic.as_deref(),
@@ -102,16 +78,8 @@ where
             scope,
             generation,
             manual,
-        } => spawn_diff_refresh(
-            ctx.app,
-            scope,
-            generation,
-            manual,
-            &ctx.background_tx.diff_refresh,
-        ),
-        AppAction::CancelTask(task_id) => {
-            handle_cancel_task(ctx.app, task_id, &ctx.background_tx.task_cancel_notice);
-        }
+        } => spawn_diff_refresh(ctx.app, scope, generation, manual, ctx.background_tx),
+        AppAction::CancelTask(task_id) => handle_cancel_task(ctx.app, task_id, ctx.background_tx),
         AppAction::SendSubagentMessage { to, body } => {
             handle_send_subagent_message(ctx.app, &to, &body);
         }
@@ -128,13 +96,13 @@ where
         AppAction::Compact(focus) => handle_compact(ctx, focus).await,
         AppAction::RunShell { command, inject } => spawn_shell_command(
             ctx.app,
-            &ctx.background_tx.shell_cmd,
+            ctx.background_tx,
             ctx.shell_cancel.child_token(),
             command,
             inject,
         ),
         AppAction::CopyToClipboard(text) => copy_and_report(ctx.app, &text),
-        AppAction::PasteClipboard => spawn_clipboard_paste(&ctx.background_tx.clipboard_paste),
+        AppAction::PasteClipboard => spawn_clipboard_paste(ctx.background_tx),
         AppAction::WriteFile { path, content } => write_file_and_report(ctx.app, &path, &content),
         AppAction::InvokePluginCommand {
             plugin,
@@ -142,7 +110,7 @@ where
             args,
         } => spawn_plugin_command(
             ctx.app,
-            &ctx.background_tx.plugin_cmd,
+            ctx.background_tx,
             plugin,
             command,
             args,
@@ -158,24 +126,73 @@ where
         AppAction::SetReasoningEffort(requested) => handle_set_reasoning_effort(ctx, requested),
         AppAction::SetSessionMode(mode) => ctx.host.set_session_mode(mode),
         AppAction::InterruptTurn => handle_interrupt_turn(ctx.app, ctx.active_turn),
-        AppAction::Suspend => {
-            ctx.host.on_suspend(ctx.terminal)?;
-            let size = ctx.terminal.size()?;
-            *ctx.terminal_size = (size.width, size.height);
-        }
-        AppAction::Quit => {
-            cancel_all_active(
-                ctx.active_turn,
-                ctx.active_btw,
-                ctx.active_side,
-                ctx.active_plugin_load,
-                ctx.shell_cancel,
-            );
-            return Ok(LoopControl::Break);
-        }
+        AppAction::Suspend => handle_suspend_action(ctx)?,
+        AppAction::Quit => return Ok(handle_quit_action(ctx)),
     }
 
     Ok(LoopControl::Continue)
+}
+
+fn handle_steer_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    message: SteeringMessage,
+    mode: SteeringMode,
+) {
+    if let Some(ref tx) = ctx.active_turn.steering
+        && tx.send(message, mode).is_err()
+    {
+        ctx.app
+            .push_system_message("failed to send steering message: agent turn ended");
+    }
+}
+
+fn handle_rewind_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn_index: usize,
+) {
+    if let Err(err) = ctx.host.on_rewind(turn_index) {
+        ctx.app
+            .push_system_message(format!("failed to rewind session: {err}"));
+    }
+}
+
+fn handle_fork_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+    turn: Option<usize>,
+) {
+    fork_and_switch_session(
+        ctx.app,
+        None,
+        turn.map_or(ForkPoint::Head, ForkPoint::UserTurn),
+        None,
+        turn.is_some(),
+        ctx.host,
+    );
+}
+
+fn handle_suspend_action<B, H>(ctx: &mut LoopContext<'_, B, H>) -> Result<()>
+where
+    B: Backend,
+    B::Error: Send + Sync + 'static,
+    H: RunnerHost<B>,
+{
+    ctx.host.on_suspend(ctx.terminal)?;
+    let size = ctx.terminal.size()?;
+    *ctx.terminal_size = (size.width, size.height);
+    Ok(())
+}
+
+fn handle_quit_action<B: Backend, H: RunnerHost<B>>(
+    ctx: &mut LoopContext<'_, B, H>,
+) -> LoopControl {
+    cancel_all_active(
+        ctx.active_turn,
+        ctx.active_btw,
+        ctx.active_side,
+        ctx.active_plugin_load,
+        ctx.shell_cancel,
+    );
+    LoopControl::Break
 }
 
 fn handle_submit_action<B, H>(
@@ -403,7 +420,7 @@ pub(super) fn spawn_diff_refresh(
     scope: DiffScope,
     generation: u64,
     manual: bool,
-    tx: &mpsc::UnboundedSender<DiffRefreshOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) {
     let cwd = app
         .cwd()
@@ -415,15 +432,15 @@ pub(super) fn spawn_diff_refresh(
             Some(dir) => load_diff_snapshot(&dir, scope).await,
             None => Err("working directory is unavailable".to_owned()),
         };
-        _ = tx.send(DiffRefreshOutcome {
+        _ = tx.send(BackgroundEvent::DiffRefresh(DiffRefreshOutcome {
             generation,
             manual,
             result,
-        });
+        }));
     });
 }
 
-fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::UnboundedSender<String>) {
+fn handle_cancel_task(app: &mut App, target: TaskId, tx: &mpsc::UnboundedSender<BackgroundEvent>) {
     match target {
         TaskId::Subagent(name) => {
             if let Some(team) = app.team() {
@@ -448,7 +465,7 @@ fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::Unbounded
                 ));
                 return;
             };
-            let notice_tx = notice_tx.clone();
+            let tx = tx.clone();
             tokio::spawn(async move {
                 if let Err(err) = client.cancel_task(&task_id).await {
                     tracing::warn!(
@@ -457,7 +474,9 @@ fn handle_cancel_task(app: &mut App, target: TaskId, notice_tx: &mpsc::Unbounded
                         error = %err,
                         "failed to cancel plugin background task"
                     );
-                    _ = notice_tx.send(format!("Failed to cancel task: {err}"));
+                    _ = tx.send(BackgroundEvent::TaskCancelNotice(format!(
+                        "Failed to cancel task: {err}"
+                    )));
                 }
             });
         }
@@ -721,7 +740,7 @@ pub(super) fn apply_compact_result(app: &mut App, result: CompactResult) {
 
 fn spawn_shell_command(
     app: &App,
-    tx: &mpsc::UnboundedSender<ShellCommandOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     cancel: CancellationToken,
     command: String,
     inject: bool,
@@ -731,12 +750,12 @@ fn spawn_shell_command(
     tokio::spawn(async move {
         let (output, exit_code) =
             run_local_shell_command_with_cancel(&command, cwd.as_deref(), cancel).await;
-        _ = tx.send(ShellCommandOutcome {
+        _ = tx.send(BackgroundEvent::ShellCommand(ShellCommandOutcome {
             command,
             output,
             exit_code,
             inject,
-        });
+        }));
     });
 }
 
@@ -839,14 +858,12 @@ pub(super) fn copy_and_report_to<W: io::Write>(app: &mut App, writer: &mut W, te
     }
 }
 
-fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>) {
+fn spawn_clipboard_paste(tx: &mpsc::UnboundedSender<BackgroundEvent>) {
     spawn_clipboard_paste_with(tx, read_clipboard);
 }
 
-pub(super) fn spawn_clipboard_paste_with<F>(
-    tx: &mpsc::UnboundedSender<ClipboardPasteOutcome>,
-    read_fn: F,
-) where
+pub(super) fn spawn_clipboard_paste_with<F>(tx: &mpsc::UnboundedSender<BackgroundEvent>, read_fn: F)
+where
     F: FnOnce() -> Result<ClipboardContent> + Send + 'static,
 {
     let tx = tx.clone();
@@ -856,7 +873,7 @@ pub(super) fn spawn_clipboard_paste_with<F>(
             Ok(Err(err)) => Err(format!("{err:#}")),
             Err(err) => Err(err.to_string()),
         };
-        _ = tx.send(outcome);
+        _ = tx.send(BackgroundEvent::ClipboardPaste(outcome));
     });
 }
 
@@ -905,7 +922,7 @@ pub(super) fn write_file_and_report(app: &mut App, path: &Path, content: &str) {
 
 pub(super) fn spawn_plugin_command(
     app: &mut App,
-    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     plugin: String,
     command: String,
     args: String,
@@ -916,7 +933,7 @@ pub(super) fn spawn_plugin_command(
 
 pub(super) fn spawn_plugin_view_resize_refresh(
     app: &mut App,
-    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     plugin: String,
     command: String,
     args: String,
@@ -936,7 +953,7 @@ pub(super) fn spawn_plugin_view_resize_refresh(
 
 fn spawn_plugin_command_inner(
     app: &mut App,
-    tx: &mpsc::UnboundedSender<PluginCommandOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     plugin: String,
     command: String,
     args: String,
@@ -976,15 +993,17 @@ fn spawn_plugin_command_inner(
             }
             Err(_) => None,
         };
-        _ = tx.send(PluginCommandOutcome {
-            plugin,
-            command,
-            args,
-            viewport,
-            resize_generation,
-            parsed_view,
-            result,
-        });
+        _ = tx.send(BackgroundEvent::PluginCommand(Box::new(
+            PluginCommandOutcome {
+                plugin,
+                command,
+                args,
+                viewport,
+                resize_generation,
+                parsed_view,
+                result,
+            },
+        )));
     });
 }
 
@@ -1061,7 +1080,7 @@ where
     _ = spawn_plugin_load(
         ctx.app,
         ctx.host,
-        &ctx.background_tx.plugin_load,
+        ctx.background_tx,
         ctx.active_plugin_load,
         PluginLoadKind::Reload,
     );
@@ -1072,12 +1091,7 @@ where
     B: Backend,
     H: RunnerHost<B>,
 {
-    spawn_single_plugin_reload(
-        ctx.app,
-        ctx.host,
-        &ctx.background_tx.plugin_reload_one,
-        name,
-    );
+    spawn_single_plugin_reload(ctx.app, ctx.host, ctx.background_tx, name);
 }
 
 fn handle_restart_plugin_service<B, H>(
@@ -1088,20 +1102,13 @@ fn handle_restart_plugin_service<B, H>(
     B: Backend,
     H: RunnerHost<B>,
 {
-    spawn_service_restart(
-        ctx.app,
-        ctx.host,
-        &ctx.background_tx.service_restart,
-        &ctx.background_tx.plugin_reload_one,
-        plugin,
-        service,
-    );
+    spawn_service_restart(ctx.app, ctx.host, ctx.background_tx, plugin, service);
 }
 
 pub(super) fn spawn_plugin_load<B, H>(
     app: &mut App,
     host: &H,
-    tx: &mpsc::UnboundedSender<PluginLoadOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     active_plugin_load: &mut ActivePluginLoad,
     kind: PluginLoadKind,
 ) -> bool
@@ -1134,19 +1141,19 @@ where
     let handle = if let Some(reloader) = reloader {
         tokio::spawn(async move {
             let prepared = reloader.prepare().await;
-            _ = tx.send(PluginLoadOutcome {
+            _ = tx.send(BackgroundEvent::PluginLoad(PluginLoadOutcome {
                 kind,
                 payload: PreparedPluginPayload::Prepared(prepared),
-            });
+            }));
         })
     } else {
         let current_plugins = app.plugins().to_vec();
         tokio::spawn(async move {
             let outcome = reload_plugins_in_place(current_plugins).await;
-            _ = tx.send(PluginLoadOutcome {
+            _ = tx.send(BackgroundEvent::PluginLoad(PluginLoadOutcome {
                 kind,
                 payload: PreparedPluginPayload::InPlace(outcome),
-            });
+            }));
         })
     };
     active_plugin_load.set(handle);
@@ -1259,12 +1266,23 @@ where
         Ok(outcome) => {
             let display = outcome.target.display_model().to_owned();
             let resolved_effort = outcome.target.reasoning_effort;
+            let persist_value = outcome
+                .active_model_key
+                .as_deref()
+                .unwrap_or(target)
+                .to_owned();
             ctx.app
                 .apply_model_switch(&outcome.target, outcome.active_model_key);
             ctx.host.sync_context_metadata(ctx.app);
             let (severity, message) =
                 format_model_switch_notice(&display, outcome.requested_effort, resolved_effort);
-            upsert_model_notice(ctx.app, MODEL_SWITCH_NOTICE_KEY, severity, message);
+            ctx.app.notify_session_only_switch(
+                MODEL_SWITCH_NOTICE_KEY,
+                severity,
+                message,
+                Some(("default_model", persist_value.as_str())),
+                None,
+            );
         }
         Err(err) => {
             upsert_model_notice(
@@ -1334,7 +1352,16 @@ where
     ctx.app.set_reasoning_effort(clamped);
     let display = ctx.app.model_display_name().to_owned();
     let (severity, message) = format_effort_switch_notice(&display, requested, clamped);
-    upsert_model_notice(ctx.app, EFFORT_SWITCH_NOTICE_KEY, severity, message);
+    let persist_value = clamped.map(|level| level.to_string());
+    ctx.app.notify_session_only_switch(
+        EFFORT_SWITCH_NOTICE_KEY,
+        severity,
+        message,
+        persist_value
+            .as_deref()
+            .map(|value| ("reasoning_effort", value)),
+        None,
+    );
 }
 
 fn format_effort_switch_notice(
@@ -1388,7 +1415,7 @@ fn handle_interrupt_turn(app: &mut App, active_turn: &mut ActiveTurn) {
 pub(super) fn spawn_single_plugin_reload<B, H>(
     app: &mut App,
     host: &H,
-    tx: &mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     target: String,
 ) where
     B: Backend,
@@ -1414,10 +1441,10 @@ pub(super) fn spawn_single_plugin_reload<B, H>(
     if let Some(reloader) = reloader {
         tokio::spawn(async move {
             let prepared = reloader.prepare_one(&target).await;
-            _ = tx.send(SinglePluginTaskOutcome {
+            _ = tx.send(BackgroundEvent::SinglePluginTask(SinglePluginTaskOutcome {
                 target,
                 payload: SinglePluginPayload::Prepared(prepared),
-            });
+            }));
         });
     } else if let Some(client) = existing {
         tokio::spawn(async move {
@@ -1426,10 +1453,10 @@ pub(super) fn spawn_single_plugin_reload<B, H>(
                 .await
                 .map(|()| client)
                 .map_err(|err| err.to_string());
-            _ = tx.send(SinglePluginTaskOutcome {
+            _ = tx.send(BackgroundEvent::SinglePluginTask(SinglePluginTaskOutcome {
                 target,
                 payload: SinglePluginPayload::InPlace(result),
-            });
+            }));
         });
     }
 }
@@ -1479,8 +1506,7 @@ pub(super) fn apply_single_plugin_task_outcome<B, H>(
 pub(super) fn spawn_service_restart<B, H>(
     app: &mut App,
     host: &H,
-    service_tx: &mpsc::UnboundedSender<ServiceRestartTaskOutcome>,
-    plugin_tx: &mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
     plugin: String,
     service: String,
 ) where
@@ -1496,16 +1522,16 @@ pub(super) fn spawn_service_restart<B, H>(
     }
 
     let Some(client) = app.plugin_by_name(&plugin) else {
-        spawn_single_plugin_reload(app, host, plugin_tx, plugin);
+        spawn_single_plugin_reload(app, host, tx, plugin);
         return;
     };
     if !client.negotiated_protocol().capabilities.service_restart {
-        spawn_single_plugin_reload(app, host, plugin_tx, plugin);
+        spawn_single_plugin_reload(app, host, tx, plugin);
         return;
     }
 
     app.begin_service_restart(plugin.clone(), service.clone());
-    let service_tx = service_tx.clone();
+    let tx = tx.clone();
     tokio::spawn(async move {
         let outcome = match client.restart_service(&service).await {
             Ok(_) => ServiceRestartOutcome::Completed(Ok(())),
@@ -1515,11 +1541,11 @@ pub(super) fn spawn_service_restart<B, H>(
             }) => ServiceRestartOutcome::FallbackToPluginReload,
             Err(err) => ServiceRestartOutcome::Completed(Err(err.to_string())),
         };
-        _ = service_tx.send(ServiceRestartTaskOutcome {
+        _ = tx.send(BackgroundEvent::ServiceRestart(ServiceRestartTaskOutcome {
             plugin,
             service,
             outcome,
-        });
+        }));
     });
 }
 
@@ -1527,7 +1553,7 @@ pub(super) fn apply_service_restart_outcome<B, H>(
     outcome: ServiceRestartTaskOutcome,
     app: &mut App,
     host: &mut H,
-    plugin_tx: &mpsc::UnboundedSender<SinglePluginTaskOutcome>,
+    tx: &mpsc::UnboundedSender<BackgroundEvent>,
 ) where
     B: Backend,
     H: RunnerHost<B>,
@@ -1535,7 +1561,7 @@ pub(super) fn apply_service_restart_outcome<B, H>(
     match outcome.outcome {
         ServiceRestartOutcome::FallbackToPluginReload => {
             app.finish_service_restart(&outcome.plugin, &outcome.service);
-            spawn_single_plugin_reload(app, host, plugin_tx, outcome.plugin);
+            spawn_single_plugin_reload(app, host, tx, outcome.plugin);
         }
 
         ServiceRestartOutcome::Completed(Ok(())) => {
@@ -1566,9 +1592,12 @@ where
         );
         return;
     };
-    let doctor_tx = ctx.background_tx.doctor.clone();
+    let tx = ctx.background_tx.clone();
     tokio::spawn(async move {
         let result = runner.run().await.map_err(|err| format!("{err:#}"));
-        _ = doctor_tx.send(DoctorRunOutcome { generation, result });
+        _ = tx.send(BackgroundEvent::Doctor(DoctorRunOutcome {
+            generation,
+            result,
+        }));
     });
 }

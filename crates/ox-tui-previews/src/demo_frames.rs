@@ -159,7 +159,11 @@ fn scene_3_tool_calls() -> [DemoToolCall<'static>; 4] {
                 "path": "crates/ox-core/src/plugin.rs",
                 "edits": [{
                     "old_text": "let resp = transport.request(req).await?;",
-                    "new_text": "let resp = tokio::time::timeout(self.timeout, transport.request(req))\n    .await\n    .map_err(|_| PluginError::Timeout(self.timeout))??;",
+                    "new_text": indoc! {"
+                        let resp = tokio::time::timeout(self.timeout, transport.request(req))
+                            .await
+                            .map_err(|_| PluginError::Timeout(self.timeout))??;"
+                    },
                 }],
             }),
             summary: "crates/ox-core/src/plugin.rs",

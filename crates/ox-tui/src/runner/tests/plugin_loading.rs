@@ -29,7 +29,7 @@ use super::super::actions::{
     spawn_single_plugin_reload,
 };
 use super::super::{
-    PluginReloadOutcome, PluginReloader, PreparedPlugins, ServiceRestartOutcome,
+    BackgroundEvent, PluginReloadOutcome, PluginReloader, PreparedPlugins, ServiceRestartOutcome,
     ServiceRestartTaskOutcome, SinglePluginPayload, SinglePluginReloadOutcome,
     SinglePluginTaskOutcome, run_loop,
 };
@@ -932,42 +932,42 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
         Arc::clone(&rpc_err_plugin),
     ]);
     let mut host = TestHost::<TestBackend>::default();
-    let (plugin_tx, mut plugin_rx) = mpsc::unbounded_channel();
-    let (service_tx, mut service_rx) = mpsc::unbounded_channel();
+    let (bg_tx, mut bg_rx) = mpsc::unbounded_channel();
 
-    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "missing".into());
-    assert!(plugin_rx.try_recv().is_err());
+    spawn_single_plugin_reload(&mut app, &host, &bg_tx, "missing".into());
+    assert!(bg_rx.try_recv().is_err());
 
-    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "alpha".into());
+    spawn_single_plugin_reload(&mut app, &host, &bg_tx, "alpha".into());
     assert!(app.is_reloading_plugin("alpha"));
-    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "alpha".into());
-    let outcome = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, plugin_rx.recv())
-        .await
-        .expect("in-place reload completes")
-        .expect("outcome");
+    spawn_single_plugin_reload(&mut app, &host, &bg_tx, "alpha".into());
+    let BackgroundEvent::SinglePluginTask(outcome) =
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, bg_rx.recv())
+            .await
+            .expect("in-place reload completes")
+            .expect("outcome")
+    else {
+        panic!("expected BackgroundEvent::SinglePluginTask");
+    };
     apply_single_plugin_task_outcome(outcome, &mut app, &mut host);
     assert!(!app.is_reloading_plugin("alpha"));
     assert!(app.unavailable_plugins().contains("alpha"));
 
-    spawn_service_restart(
-        &mut app,
-        &host,
-        &service_tx,
-        &plugin_tx,
-        "bridge".into(),
-        "gh".into(),
-    );
+    spawn_service_restart(&mut app, &host, &bg_tx, "bridge".into(), "gh".into());
     assert!(app.has_restarting_service_for_plugin("bridge"));
-    spawn_single_plugin_reload(&mut app, &host, &plugin_tx, "bridge".into());
-    let svc_outcome = tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, service_rx.recv())
-        .await
-        .expect("service restart completes")
-        .expect("svc outcome");
+    spawn_single_plugin_reload(&mut app, &host, &bg_tx, "bridge".into());
+    let BackgroundEvent::ServiceRestart(svc_outcome) =
+        tokio::time::timeout(RUN_LOOP_TEST_TIMEOUT, bg_rx.recv())
+            .await
+            .expect("service restart completes")
+            .expect("svc outcome")
+    else {
+        panic!("expected BackgroundEvent::ServiceRestart");
+    };
     assert!(matches!(
         svc_outcome.outcome,
         ServiceRestartOutcome::FallbackToPluginReload
     ));
-    apply_service_restart_outcome(svc_outcome, &mut app, &mut host, &plugin_tx);
+    apply_service_restart_outcome(svc_outcome, &mut app, &mut host, &bg_tx);
     assert!(!app.has_restarting_service_for_plugin("bridge"));
     assert!(app.is_reloading_plugin("bridge"));
 
@@ -980,7 +980,7 @@ async fn single_reload_and_service_restart_guards_fallback_and_errors() {
         },
         &mut app,
         &mut host,
-        &plugin_tx,
+        &bg_tx,
     );
     assert!(!app.has_restarting_service_for_plugin("bridge"));
 

@@ -19,14 +19,14 @@ fn open_plugin_view_updates_in_place_preserving_clamped_tab_and_resetting_scroll
         (104, 25),
     );
     assert_eq!(plugin_state(&app).active_tab, 0);
-    assert_eq!(plugin_state(&app).scroll_offset, 0);
+    assert_eq!(plugin_state(&app).scroll.offset(), 0);
     assert_eq!(plugin_state(&app).generation, 1);
 
     app.handle_key(key('3'));
     app.handle_key(key('j'));
     app.handle_key(key('j'));
     assert_eq!(plugin_state(&app).active_tab, 2);
-    assert_eq!(plugin_state(&app).scroll_offset, 2);
+    assert_eq!(plugin_state(&app).scroll.offset(), 2);
 
     app.open_plugin_view(
         "ox-stats".into(),
@@ -37,7 +37,7 @@ fn open_plugin_view_updates_in_place_preserving_clamped_tab_and_resetting_scroll
     );
     let state = plugin_state(&app);
     assert_eq!(state.active_tab, 1);
-    assert_eq!(state.scroll_offset, 0);
+    assert_eq!(state.scroll.offset(), 0);
     assert_eq!(state.generation, 2);
     assert_eq!(state.view.active_filter.as_deref(), Some("all"));
 
@@ -75,14 +75,13 @@ fn resize_refresh_preserves_tab_and_clamped_scroll_and_drops_stale_generations()
         "week".into(),
         (104, 25),
     );
-    plugin_state(&app).viewport_height.set(10);
-    plugin_state(&app).max_scroll.set(10);
+    _ = plugin_state(&app).scroll.record_viewport(10, 10);
     app.handle_key(key('2'));
     app.handle_key(key('j'));
     app.handle_key(key('j'));
     app.handle_key(key('j'));
     assert_eq!(plugin_state(&app).active_tab, 1);
-    assert_eq!(plugin_state(&app).scroll_offset, 3);
+    assert_eq!(plugin_state(&app).scroll.offset(), 3);
 
     let (_, _, _, gen_a) = app
         .begin_plugin_view_resize((90, 22))
@@ -112,7 +111,7 @@ fn resize_refresh_preserves_tab_and_clamped_scroll_and_drops_stale_generations()
     ));
     let state = plugin_state(&app);
     assert_eq!(state.active_tab, 1);
-    assert_eq!(state.scroll_offset, 3);
+    assert_eq!(state.scroll.offset(), 3);
     assert_eq!(state.rendered_viewport, (80, 20));
     assert_eq!(state.generation, gen_b);
 
@@ -156,11 +155,11 @@ fn tab_navigation_keys_cycle_wrap_jump_and_reset_scroll() {
     );
 
     app.handle_key(key('j'));
-    assert_eq!(plugin_state(&app).scroll_offset, 1);
+    assert_eq!(plugin_state(&app).scroll.offset(), 1);
 
     app.handle_key(key(KeyCode::Tab));
     assert_eq!(plugin_state(&app).active_tab, 1);
-    assert_eq!(plugin_state(&app).scroll_offset, 0);
+    assert_eq!(plugin_state(&app).scroll.offset(), 0);
 
     app.handle_key(key('l'));
     assert_eq!(plugin_state(&app).active_tab, 2);
@@ -254,25 +253,24 @@ fn scrolling_and_close_keys_update_state_cleanly() {
         (104, 25),
     );
 
-    plugin_state(&app).viewport_height.set(12);
-    plugin_state(&app).max_scroll.set(20);
+    _ = plugin_state(&app).scroll.record_viewport(12, 20);
 
     app.handle_key(key('j'));
-    assert_eq!(plugin_state(&app).scroll_offset, 1);
+    assert_eq!(plugin_state(&app).scroll.offset(), 1);
     app.handle_key(key(KeyCode::Down));
-    assert_eq!(plugin_state(&app).scroll_offset, 2);
+    assert_eq!(plugin_state(&app).scroll.offset(), 2);
     app.handle_key(key(KeyCode::PageDown));
-    assert_eq!(plugin_state(&app).scroll_offset, 12);
+    assert_eq!(plugin_state(&app).scroll.offset(), 12);
     app.handle_key(key(KeyCode::End));
-    assert_eq!(plugin_state(&app).scroll_offset, 20);
+    assert_eq!(plugin_state(&app).scroll.offset(), 20);
     app.handle_key(key('k'));
-    assert_eq!(plugin_state(&app).scroll_offset, 19);
+    assert_eq!(plugin_state(&app).scroll.offset(), 19);
     app.handle_key(key(KeyCode::Up));
-    assert_eq!(plugin_state(&app).scroll_offset, 18);
+    assert_eq!(plugin_state(&app).scroll.offset(), 18);
     app.handle_key(key(KeyCode::PageUp));
-    assert_eq!(plugin_state(&app).scroll_offset, 8);
+    assert_eq!(plugin_state(&app).scroll.offset(), 8);
     app.handle_key(key(KeyCode::Home));
-    assert_eq!(plugin_state(&app).scroll_offset, 0);
+    assert_eq!(plugin_state(&app).scroll.offset(), 0);
 
     assert_eq!(app.handle_key(key('q')), None);
     assert!(app.fullscreen().is_none());
@@ -308,8 +306,7 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
         "week".into(),
         (104, 25),
     );
-    plugin_state(&app).viewport_height.set(10);
-    plugin_state(&app).max_scroll.set(15);
+    _ = plugin_state(&app).scroll.record_viewport(10, 15);
 
     let mut hits = HitMap::default();
     hits.push(Rect::new(0, 0, 10, 1), HitTarget::PluginViewTab(0));
@@ -330,9 +327,9 @@ fn mouse_clicks_and_wheel_dispatch_tabs_filters_footer_and_scroll() {
     app.set_hit_map(hits);
 
     assert_eq!(app.handle_mouse(mouse_scroll(false)), None);
-    assert_eq!(plugin_state(&app).scroll_offset, 3);
+    assert_eq!(plugin_state(&app).scroll.offset(), 3);
     assert_eq!(app.handle_mouse(mouse_scroll(true)), None);
-    assert_eq!(plugin_state(&app).scroll_offset, 0);
+    assert_eq!(plugin_state(&app).scroll.offset(), 0);
 
     assert_eq!(app.handle_mouse(mouse_click(12, 0)), None);
     assert_eq!(plugin_state(&app).active_tab, 1);

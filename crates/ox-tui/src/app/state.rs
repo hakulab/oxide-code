@@ -27,6 +27,7 @@ use crate::render::markdown::MarkdownCache;
 use crate::render::statusline::StatusLineConfig;
 
 pub(crate) const DEFAULT_PAGE_SCROLL_STEP: u16 = 5;
+const DEFAULT_TOP_PAGE_SCROLL_STEP: u16 = 10;
 
 /// Bottom-anchored vertical scroll state (`0` = bottom) with interior mutability for render-time
 /// clamping.
@@ -89,6 +90,104 @@ impl ScrollState {
         let height = self.viewport_height.get();
         if height == 0 {
             DEFAULT_PAGE_SCROLL_STEP
+        } else {
+            height.saturating_sub(2).max(1)
+        }
+    }
+}
+
+/// Top-anchored vertical scroll state (`0` = top) with interior mutability for render-time
+/// viewport tracking and clamping.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TopScrollState {
+    offset: Cell<u16>,
+    max_scroll: Cell<u16>,
+    viewport_height: Cell<u16>,
+}
+
+impl TopScrollState {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            offset: Cell::new(0),
+            max_scroll: Cell::new(0),
+            viewport_height: Cell::new(0),
+        }
+    }
+
+    #[must_use]
+    pub fn offset(&self) -> u16 {
+        self.offset.get()
+    }
+
+    #[must_use]
+    pub fn max_scroll(&self) -> u16 {
+        self.max_scroll.get()
+    }
+
+    /// Last rendered viewport inner height in lines, or `0` before the first frame.
+    #[must_use]
+    pub fn viewport_height(&self) -> u16 {
+        self.viewport_height.get()
+    }
+
+    pub fn scroll_by(&self, lines: u16, up: bool) {
+        let has_layout = self.viewport_height.get() > 0;
+        let max_scroll = self.max_scroll.get();
+        let current = if has_layout {
+            self.offset.get().min(max_scroll)
+        } else {
+            self.offset.get()
+        };
+        let next = if up {
+            current.saturating_sub(lines)
+        } else {
+            let next = current.saturating_add(lines);
+            if has_layout {
+                next.min(max_scroll)
+            } else {
+                next
+            }
+        };
+        self.offset.set(next);
+    }
+
+    pub fn scroll_to_top(&self) {
+        self.offset.set(0);
+    }
+
+    pub fn scroll_to_bottom(&self) {
+        let target = if self.viewport_height.get() > 0 {
+            self.max_scroll.get()
+        } else {
+            u16::MAX
+        };
+        self.offset.set(target);
+    }
+
+    pub fn clamp(&self, max_scroll: u16) -> u16 {
+        let clamped = self.offset.get().min(max_scroll);
+        self.offset.set(clamped);
+        clamped
+    }
+
+    /// Records the rendered viewport height and maximum scroll offset, clamping and returning the
+    /// effective offset.
+    pub fn record_viewport(&self, viewport_height: u16, max_scroll: u16) -> u16 {
+        self.viewport_height.set(viewport_height);
+        self.max_scroll.set(max_scroll);
+        self.clamp(max_scroll)
+    }
+
+    pub fn reset(&self) {
+        self.offset.set(0);
+    }
+
+    #[must_use]
+    pub fn page_scroll_step(&self) -> u16 {
+        let height = self.viewport_height.get();
+        if height == 0 {
+            DEFAULT_TOP_PAGE_SCROLL_STEP
         } else {
             height.saturating_sub(2).max(1)
         }

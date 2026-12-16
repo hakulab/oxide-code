@@ -162,6 +162,9 @@ pub(super) fn render_side_pane_layout(
     };
 
     let is_wide = frame_area.width >= WIDE_SPLIT_MIN_WIDTH;
+    if let Some(diff) = app.diff_pane() {
+        diff.record_layout_wide(is_wide);
+    }
     let pane_ctx = PaneContentCtx {
         pane,
         app,

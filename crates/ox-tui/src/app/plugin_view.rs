@@ -1,13 +1,9 @@
 //! Fullscreen interactive plugin view state and keyboard dispatch.
 
-use std::cell::Cell;
-
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use super::{App, AppAction, FullscreenMode, PluginViewState};
+use super::{App, AppAction, FullscreenMode, PluginViewState, TopScrollState};
 use crate::render::plugin_view_types::{CachedPluginView, CachedViewTab};
-
-const DEFAULT_PAGE_SCROLL_STEP: u16 = 10;
 
 impl PluginViewState {
     pub(crate) fn new(
@@ -26,9 +22,7 @@ impl PluginViewState {
             rendered_viewport,
             generation,
             active_tab: 0,
-            scroll_offset: 0,
-            max_scroll: Cell::new(0),
-            viewport_height: Cell::new(0),
+            scroll: TopScrollState::new(),
         }
     }
 
@@ -57,7 +51,7 @@ impl PluginViewState {
         }
         if self.active_tab != idx {
             self.active_tab = idx;
-            self.scroll_offset = 0;
+            self.scroll.reset();
         }
         true
     }
@@ -68,7 +62,7 @@ impl PluginViewState {
             return;
         }
         self.active_tab = (self.active_tab + 1) % count;
-        self.scroll_offset = 0;
+        self.scroll.reset();
     }
 
     pub(crate) fn prev_tab(&mut self) {
@@ -77,7 +71,7 @@ impl PluginViewState {
             return;
         }
         self.active_tab = (self.active_tab + count - 1) % count;
-        self.scroll_offset = 0;
+        self.scroll.reset();
     }
 
     pub(crate) fn cycle_filter_action(&self, forward: bool) -> Option<AppAction> {
@@ -110,45 +104,20 @@ impl PluginViewState {
         self.invoke_action(args)
     }
 
-    pub(crate) fn scroll_by(&mut self, lines: u16, up: bool) {
-        let has_layout = self.viewport_height.get() > 0;
-        let max_scroll = self.max_scroll.get();
-        let current = if has_layout {
-            self.scroll_offset.min(max_scroll)
-        } else {
-            self.scroll_offset
-        };
-        self.scroll_offset = if up {
-            current.saturating_sub(lines)
-        } else {
-            let next = current.saturating_add(lines);
-            if has_layout {
-                next.min(max_scroll)
-            } else {
-                next
-            }
-        };
+    pub(crate) fn scroll_by(&self, lines: u16, up: bool) {
+        self.scroll.scroll_by(lines, up);
     }
 
     pub(crate) fn page_step(&self) -> u16 {
-        let height = self.viewport_height.get();
-        if height > 0 {
-            height.saturating_sub(2).max(1)
-        } else {
-            DEFAULT_PAGE_SCROLL_STEP
-        }
+        self.scroll.page_scroll_step()
     }
 
-    pub(crate) fn scroll_to_top(&mut self) {
-        self.scroll_offset = 0;
+    pub(crate) fn scroll_to_top(&self) {
+        self.scroll.scroll_to_top();
     }
 
-    pub(crate) fn scroll_to_bottom(&mut self) {
-        self.scroll_offset = if self.viewport_height.get() > 0 {
-            self.max_scroll.get()
-        } else {
-            u16::MAX
-        };
+    pub(crate) fn scroll_to_bottom(&self) {
+        self.scroll.scroll_to_bottom();
     }
 
     fn invoke_action(&self, args: String) -> AppAction {
@@ -189,7 +158,7 @@ impl App {
             state.last_args = args;
             state.rendered_viewport = viewport;
             state.generation = generation;
-            state.scroll_offset = 0;
+            state.scroll.reset();
             return;
         }
         if self.active_permission.is_none() {
@@ -257,13 +226,13 @@ impl App {
         }
         state.active_tab = state.active_tab.min(view.tabs.len() - 1);
         let new_line_count = view.tabs[state.active_tab].lines.len();
-        let vh = usize::from(state.viewport_height.get());
+        let vh = usize::from(state.scroll.viewport_height());
         let max_scroll = if vh > 0 {
             u16::try_from(new_line_count.saturating_sub(vh)).unwrap_or(u16::MAX)
         } else {
             u16::try_from(new_line_count.saturating_sub(1)).unwrap_or(u16::MAX)
         };
-        state.scroll_offset = state.scroll_offset.min(max_scroll);
+        _ = state.scroll.clamp(max_scroll);
         state.view = view;
         state.last_args = args;
         state.rendered_viewport = viewport;

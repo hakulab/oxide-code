@@ -12,7 +12,7 @@ use ox_core::permissions::SessionMode;
 use ox_core::session::{ForkPoint, SessionEpoch, SessionSummary};
 use ox_protocol::display::ToolDisplay;
 
-use super::state::ScrollState;
+use super::state::{ScrollState, TopScrollState};
 use crate::diff::DiffScope;
 use crate::input::keymap::KeyChord;
 use crate::input::overlay::Overlay;
@@ -157,11 +157,8 @@ pub enum AppAction {
     },
     AskSideQuestion(String),
     CancelSideQuestion,
-    Rewind {
-        /// Zero-based user turn index.
-        turn_index: usize,
-        prefill: bool,
-    },
+    /// Zero-based user turn index to rewind before.
+    Rewind(usize),
     OpenEditor,
     ClearScreen,
     /// Optional zero-based user turn index to fork up to.
@@ -302,8 +299,7 @@ pub struct ResumeState {
     pub cached_epochs: HashMap<String, Vec<SessionEpoch>>,
     pub preview_target: Option<ResumePreviewTarget>,
     pub preview_entries: Vec<TranscriptEntry>,
-    /// Lines scrolled from the top (`0` = top).
-    pub preview_scroll: Cell<u16>,
+    pub preview_scroll: TopScrollState,
     pub list_page_size: Cell<usize>,
     pub confirm_delete: Option<String>,
     /// `(session_id, draft_title)` while an inline rename is active.
@@ -326,10 +322,7 @@ pub struct PluginViewState {
     pub generation: u64,
     /// Zero-based index into `view.tabs`.
     pub active_tab: usize,
-    /// Lines scrolled from the top (`0` = top).
-    pub scroll_offset: u16,
-    pub(crate) max_scroll: Cell<u16>,
-    pub(crate) viewport_height: Cell<u16>,
+    pub scroll: TopScrollState,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

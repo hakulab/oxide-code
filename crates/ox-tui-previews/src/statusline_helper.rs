@@ -85,7 +85,7 @@ impl StatuslineHelper {
 
 impl Drop for StatuslineHelper {
     fn drop(&mut self) {
-        self.stdin.take();
+        _ = self.stdin.take();
         _ = self.child.kill();
         _ = self.child.wait();
     }
@@ -119,10 +119,10 @@ fn locate_statusline_binary() -> Option<PathBuf> {
         }
     }
 
-    ensure_workspace_statusline_binary(PLUGIN_BINARY_BASE)
+    ensure_workspace_statusline_binary()
 }
 
-fn ensure_workspace_statusline_binary(bin_name: &str) -> Option<PathBuf> {
+fn ensure_workspace_statusline_binary() -> Option<PathBuf> {
     static BUILT_BIN: OnceLock<Option<PathBuf>> = OnceLock::new();
     BUILT_BIN
         .get_or_init(|| {
@@ -130,13 +130,13 @@ fn ensure_workspace_statusline_binary(bin_name: &str) -> Option<PathBuf> {
                 .parent()
                 .and_then(Path::parent)?;
 
-            let default_bin = workspace_root.join("target/debug").join(bin_name);
+            let default_bin = workspace_root.join("target/debug").join(PLUGIN_BINARY_BASE);
             if default_bin.is_file() {
                 return Some(default_bin);
             }
 
             let target_dir = workspace_root.join("target/statusline-test-bin");
-            let built_bin = target_dir.join("debug").join(bin_name);
+            let built_bin = target_dir.join("debug").join(PLUGIN_BINARY_BASE);
             if built_bin.is_file() {
                 return Some(built_bin);
             }
