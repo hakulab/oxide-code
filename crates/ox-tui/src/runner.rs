@@ -137,10 +137,24 @@ pub struct PluginReloadOutcome {
 }
 
 /// Result of reloading a single plugin in place.
-#[derive(Debug, Default)]
-pub struct SinglePluginReloadOutcome {
-    pub client: Option<Arc<PluginClient>>,
-    pub error: Option<String>,
+#[derive(Debug)]
+pub enum SinglePluginReloadOutcome {
+    /// Replaced or removed only the targeted plugin.
+    Single {
+        client: Option<Arc<PluginClient>>,
+        error: Option<String>,
+    },
+    /// Host fell back to reloading all configured plugins.
+    Full(PluginReloadOutcome),
+}
+
+impl Default for SinglePluginReloadOutcome {
+    fn default() -> Self {
+        Self::Single {
+            client: None,
+            error: None,
+        }
+    }
 }
 
 /// Two-phase plugin reloader: `prepare` runs off the TUI event loop without borrowing [`Agent`],
@@ -160,20 +174,10 @@ pub trait PluginReloader: Send + Sync {
     fn apply_one(
         &self,
         agent: &mut Agent,
-        name: &str,
+        _name: &str,
         prepared: PreparedPlugins,
     ) -> SinglePluginReloadOutcome {
-        let outcome = self.apply(agent, prepared);
-        let client = outcome
-            .plugins
-            .into_iter()
-            .find(|client| client.manifest().name == name);
-        let error = outcome
-            .failed
-            .into_iter()
-            .find(|(failed_name, _)| failed_name == name)
-            .map(|(_, err)| err);
-        SinglePluginReloadOutcome { client, error }
+        SinglePluginReloadOutcome::Full(self.apply(agent, prepared))
     }
 
     /// Rebuilds agent tools, hooks, attachments, and system prompt synchronously after a plugin

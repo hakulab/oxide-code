@@ -18,7 +18,7 @@ use ox_core::plugin::{
     ServiceRestartResult,
 };
 use ox_core::test_support::{AgentTestBuilder, ScriptedPlugin, ScriptedReply, TEST_MODEL};
-use ox_protocol::plugin::{PluginServiceState, PluginServiceStatus};
+use ox_protocol::plugin::{PROTOCOL_VERSION, PluginServiceState, PluginServiceStatus};
 use ratatui::Terminal;
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -694,7 +694,7 @@ impl PluginReloader for FallbackReloader {
         let client = prepared
             .downcast::<Arc<PluginClient>>()
             .expect("downcast replacement");
-        SinglePluginReloadOutcome {
+        SinglePluginReloadOutcome::Single {
             client: Some(client),
             error: None,
         }
@@ -709,7 +709,7 @@ fn service_manifest(
     PluginManifest {
         name: name.into(),
         version: "0.1.0".into(),
-        protocol_version: Some(ox_protocol::plugin::PROTOCOL_VERSION),
+        protocol_version: Some(PROTOCOL_VERSION),
         supported_protocol_versions: Vec::new(),
         capabilities: PluginCapabilities {
             service_restart,

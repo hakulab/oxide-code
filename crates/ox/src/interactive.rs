@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{Context as _, Result, bail};
 use async_trait::async_trait;
@@ -573,6 +573,12 @@ fn attach_chat_session(
     Ok((app, agent, Some(active.title)))
 }
 
+fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 struct WorkspacePluginReloader {
     ws: Arc<WorkspaceRuntime>,
     host_callback: Arc<WorkspaceHostCallback>,
@@ -634,10 +640,7 @@ impl WorkspacePluginReloader {
     }
 
     fn collect_cached_prompt_sections(&self, clients: &[Arc<PluginClient>]) -> Vec<PromptSection> {
-        let sections = self
-            .plugin_prompt_sections
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sections = lock_unpoisoned(&self.plugin_prompt_sections);
         clients
             .iter()
             .flat_map(|client| {
@@ -672,13 +675,7 @@ impl PluginReloader for WorkspacePluginReloader {
                 guard_rules: None,
             };
         };
-        let old_plugins = {
-            let mut guard = self
-                .active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
+        let old_plugins = std::mem::take(&mut *lock_unpoisoned(&self.active_plugins));
         if !old_plugins.is_empty() {
             self.host_callback.fail_all_tasks("plugin reloaded");
             tokio::spawn(async move {
@@ -686,32 +683,17 @@ impl PluginReloader for WorkspacePluginReloader {
             });
         }
         {
-            let mut map = self
-                .manifest_to_config
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut map = lock_unpoisoned(&self.manifest_to_config);
             map.clear();
             for (manifest_name, config_name) in &prepared.config_names {
                 map.insert(manifest_name.clone(), config_name.clone());
             }
         }
-        {
-            let mut sections = self
-                .plugin_prompt_sections
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sections.clone_from(&prepared.plugin_prompt_sections);
-        }
+        lock_unpoisoned(&self.plugin_prompt_sections).clone_from(&prepared.plugin_prompt_sections);
         let (plugins, failed) =
             self.ws
                 .apply_prepared_plugins(agent, prepared, self.apply_inputs());
-        {
-            let mut guard = self
-                .active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            guard.clone_from(&plugins);
-        }
+        lock_unpoisoned(&self.active_plugins).clone_from(&plugins);
         PluginReloadOutcome {
             plugins,
             failed,
@@ -720,13 +702,7 @@ impl PluginReloader for WorkspacePluginReloader {
     }
 
     async fn prepare_one(&self, name: &str) -> Result<PreparedPlugins> {
-        let config_override = {
-            self.manifest_to_config
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(name)
-                .cloned()
-        };
+        let config_override = lock_unpoisoned(&self.manifest_to_config).get(name).cloned();
         let prepared = self
             .ws
             .prepare_single_plugin(
@@ -746,7 +722,7 @@ impl PluginReloader for WorkspacePluginReloader {
         prepared: PreparedPlugins,
     ) -> SinglePluginReloadOutcome {
         let Ok(prepared) = prepared.downcast::<PreparedSinglePlugin>() else {
-            return SinglePluginReloadOutcome {
+            return SinglePluginReloadOutcome::Single {
                 client: None,
                 error: Some("internal error: mismatched prepared single plugin payload".to_owned()),
             };
@@ -762,26 +738,15 @@ impl PluginReloader for WorkspacePluginReloader {
                     self.host_callback
                         .fail_plugin_tasks(&new_name, "plugin reloaded");
                 }
+                lock_unpoisoned(&self.manifest_to_config)
+                    .insert(new_name.clone(), prepared.config_name);
                 {
-                    let mut map = self
-                        .manifest_to_config
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    map.insert(new_name.clone(), prepared.config_name);
-                }
-                {
-                    let mut sections = self
-                        .plugin_prompt_sections
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut sections = lock_unpoisoned(&self.plugin_prompt_sections);
                     _ = sections.remove(name);
                     sections.insert(new_name.clone(), prepared.prompt_sections);
                 }
                 let (old_client, clients) = {
-                    let mut guard = self
-                        .active_plugins
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = lock_unpoisoned(&self.active_plugins);
                     let mut replaced = None;
                     if let Some(slot) = guard.iter_mut().find(|existing| {
                         let existing_name = existing.manifest().name.clone();
@@ -805,25 +770,16 @@ impl PluginReloader for WorkspacePluginReloader {
                     prompt_sections,
                     self.apply_inputs(),
                 );
-                SinglePluginReloadOutcome {
+                SinglePluginReloadOutcome::Single {
                     client: Some(new_client),
                     error: None,
                 }
             }
 
             Err(err) => {
-                {
-                    let mut sections = self
-                        .plugin_prompt_sections
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    _ = sections.remove(name);
-                }
+                _ = lock_unpoisoned(&self.plugin_prompt_sections).remove(name);
                 let (removed, clients) = {
-                    let mut guard = self
-                        .active_plugins
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut guard = lock_unpoisoned(&self.active_plugins);
                     let removed = guard
                         .iter()
                         .position(|existing| existing.manifest().name == name)
@@ -842,7 +798,7 @@ impl PluginReloader for WorkspacePluginReloader {
                     prompt_sections,
                     self.apply_inputs(),
                 );
-                SinglePluginReloadOutcome {
+                SinglePluginReloadOutcome::Single {
                     client: None,
                     error: Some(err),
                 }
@@ -851,21 +807,12 @@ impl PluginReloader for WorkspacePluginReloader {
     }
 
     fn apply_service_restart(&self, agent: &mut Agent, plugin_name: &str) {
-        let clients = {
-            self.active_plugins
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
-        };
+        let clients = lock_unpoisoned(&self.active_plugins).clone();
         if let Some(client) = clients
             .iter()
             .find(|client| client.manifest().name == plugin_name)
         {
-            let mut sections = self
-                .plugin_prompt_sections
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            sections.insert(
+            lock_unpoisoned(&self.plugin_prompt_sections).insert(
                 plugin_name.to_owned(),
                 client.manifest().prompt_sections.clone(),
             );
@@ -895,7 +842,7 @@ mod tests {
         AgentTestBuilder, ScriptedWire, TEST_MODEL, TEST_MODEL_ALT, text_turn,
     };
     use ox_core::trust::TrustDecision;
-    use ox_tui::{App, Theme};
+    use ox_tui::{App, SinglePluginReloadOutcome, Theme};
     use tempfile::{NamedTempFile, TempDir};
 
     use super::{
@@ -1785,8 +1732,13 @@ mod tests {
 
         let prepared_one = reloader.prepare_one("plugin-a").await.expect("prepare_one");
         let single = reloader.apply_one(&mut agent, "plugin-a", prepared_one);
-        assert!(single.error.is_none());
-        assert!(single.client.is_some());
+        assert!(matches!(
+            single,
+            SinglePluginReloadOutcome::Single {
+                client: Some(_),
+                error: None,
+            }
+        ));
 
         let latest = active_plugins.lock().expect("lock active plugins").clone();
         assert_eq!(latest.len(), 2);

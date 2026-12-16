@@ -690,6 +690,9 @@ fn format_inspector_footer(state: &InspectorState, ascii: bool) -> String {
         }
     }
     for action in &state.global_actions {
+        if action.id == "copy" && state.items.is_empty() {
+            continue;
+        }
         parts.push(format!("{} {}", action.key_label, action.label));
     }
     parts.push("Esc close".to_owned());

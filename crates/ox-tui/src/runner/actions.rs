@@ -25,8 +25,8 @@ use super::{
     DiffRefreshOutcome, EditorOutcome, LoopContext, LoopControl, ModelSwitchOutcome,
     PluginCommandOutcome, PluginLoadOutcome, PluginReloadOutcome, PreparedPluginPayload,
     RunnerHost, ServiceRestartOutcome, ServiceRestartTaskOutcome, ShellCommandOutcome,
-    SinglePluginPayload, SinglePluginTaskOutcome, cancel_all_active, prune_injected_peer_mail,
-    reload_plugins_in_place,
+    SinglePluginPayload, SinglePluginReloadOutcome, SinglePluginTaskOutcome, cancel_all_active,
+    prune_injected_peer_mail, reload_plugins_in_place,
 };
 use crate::app::{
     App, AppAction, EFFORT_SWITCH_NOTICE_KEY, MODEL_NOTICE_TTL, MODEL_SWITCH_NOTICE_KEY,
@@ -1397,7 +1397,7 @@ pub(super) fn spawn_single_plugin_reload<B, H>(
         app.push_system_message("Plugins are currently loading.");
         return;
     }
-    if app.is_reloading_plugin(&target) {
+    if app.is_reloading_plugin(&target) || app.has_restarting_service_for_plugin(&target) {
         return;
     }
 
@@ -1443,23 +1443,34 @@ pub(super) fn apply_single_plugin_task_outcome<B, H>(
 {
     match outcome.payload {
         SinglePluginPayload::Prepared(Ok(prepared)) => {
-            let res = host.apply_prepared_single_plugin(&outcome.target, prepared);
-            app.apply_single_plugin_reload(&outcome.target, res.client, res.error.as_deref());
+            match host.apply_prepared_single_plugin(&outcome.target, prepared) {
+                SinglePluginReloadOutcome::Single { client, error } => {
+                    app.apply_single_plugin_reload(
+                        &outcome.target,
+                        client,
+                        error.as_deref(),
+                        false,
+                    );
+                }
+                SinglePluginReloadOutcome::Full(full) => {
+                    apply_plugin_load_result(app, full, PluginLoadKind::Reload);
+                }
+            }
             host.sync_context_metadata(app);
         }
 
         SinglePluginPayload::Prepared(Err(err)) => {
             let msg = format!("{err:#}");
-            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg));
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&msg), false);
         }
 
         SinglePluginPayload::InPlace(Ok(client)) => {
-            app.apply_single_plugin_reload(&outcome.target, Some(client), None);
+            app.apply_single_plugin_reload(&outcome.target, Some(client), None, true);
             host.sync_context_metadata(app);
         }
 
         SinglePluginPayload::InPlace(Err(err)) => {
-            app.apply_single_plugin_reload(&outcome.target, None, Some(&err));
+            app.apply_single_plugin_reload(&outcome.target, None, Some(&err), true);
         }
     }
 }

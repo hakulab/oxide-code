@@ -340,16 +340,24 @@ pub(super) fn find_plugin_config<'a>(
     target: &str,
     config_name_override: Option<&str>,
 ) -> Option<&'a PluginConfig> {
-    plugins.iter().find(|cfg| {
-        if !cfg.is_enabled() {
-            return false;
-        }
-        if config_name_override.is_some_and(|name| cfg.name == name) || cfg.name == target {
-            return true;
-        }
-        OFFICIAL_PLUGINS
+    if let Some(override_name) = config_name_override
+        && let Some(found) = plugins
             .iter()
-            .any(|spec| spec.name == cfg.name && spec.binary == target)
+            .find(|cfg| cfg.is_enabled() && cfg.name == override_name)
+    {
+        return Some(found);
+    }
+    if let Some(found) = plugins
+        .iter()
+        .find(|cfg| cfg.is_enabled() && cfg.name == target)
+    {
+        return Some(found);
+    }
+    plugins.iter().find(|cfg| {
+        cfg.is_enabled()
+            && OFFICIAL_PLUGINS
+                .iter()
+                .any(|spec| spec.name == cfg.name && spec.binary == target)
     })
 }
 

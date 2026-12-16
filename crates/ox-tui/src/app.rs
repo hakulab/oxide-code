@@ -70,6 +70,7 @@ pub use self::types::{
 };
 use crate::hints::{ActiveHint, HintEngine, HintStore};
 use crate::input::command::CommandRegistry;
+use crate::input::inspector::InspectorStatus;
 use crate::input::keymap::{CommandId, Keymap};
 use crate::input::overlay::{Overlay, OverlayOutcome, PaletteEntry, PaletteTarget};
 use crate::input::trigger::ActiveTrigger;
@@ -470,7 +471,6 @@ impl App {
     }
 
     pub fn replace_plugins(&mut self, plugins: Vec<Arc<PluginClient>>) {
-        self.reregister_plugin_commands_and_hints(&plugins);
         self.restarting_plugins.clear();
         self.reloading_plugins.clear();
         self.restarting_services.clear();
@@ -481,6 +481,7 @@ impl App {
             .filter(|client| client.is_unavailable())
             .map(|client| client.manifest().name.clone())
             .collect();
+        self.reregister_plugin_commands_and_hints(&plugins);
         self.session.plugins = plugins;
         self.sync_unavailable_plugins_notice();
         self.sync_plugin_service_notices();
@@ -488,9 +489,17 @@ impl App {
     }
 
     fn reregister_plugin_commands_and_hints(&mut self, plugins: &[Arc<PluginClient>]) {
+        let healthy: Vec<Arc<PluginClient>> = plugins
+            .iter()
+            .filter(|client| {
+                !client.is_unavailable()
+                    && !self.unavailable_plugins.contains(&client.manifest().name)
+            })
+            .cloned()
+            .collect();
         self.commands.clear_plugin_commands();
-        _ = self.commands.register_plugin_commands(plugins);
-        for client in plugins {
+        _ = self.commands.register_plugin_commands(&healthy);
+        for client in &healthy {
             let manifest = client.manifest();
             for hint in &manifest.hints {
                 if let Err(reason) = self.hint_engine.register_plugin_hint(&manifest.name, hint) {
@@ -821,6 +830,10 @@ impl App {
             .any(|(p, s)| p == plugin && s == service)
     }
 
+    pub(crate) fn has_restarting_service_for_plugin(&self, plugin: &str) -> bool {
+        self.restarting_services.iter().any(|(p, _)| p == plugin)
+    }
+
     pub(crate) fn has_active_single_restarts(&self) -> bool {
         !self.reloading_plugins.is_empty() || !self.restarting_services.is_empty()
     }
@@ -848,6 +861,7 @@ impl App {
         target: &str,
         client: Option<Arc<PluginClient>>,
         error: Option<&str>,
+        retain_existing_on_error: bool,
     ) {
         _ = self.reloading_plugins.remove(target);
         self.restarting_plugins
@@ -871,6 +885,10 @@ impl App {
             _ = self.unavailable_plugins.remove(&new_name);
             _ = self.unavailable_plugin_reasons.remove(target);
             _ = self.unavailable_plugin_reasons.remove(&new_name);
+        } else if error.is_some() && !retain_existing_on_error {
+            self.session
+                .plugins
+                .retain(|existing| existing.manifest().name != target);
         }
 
         if let Some(err) = error {
@@ -1471,11 +1489,11 @@ impl App {
                     if state
                         .banner
                         .as_ref()
-                        .is_some_and(|(status, _)| *status == crate::input::inspector::InspectorStatus::Pending)
+                        .is_some_and(|(status, _)| *status == InspectorStatus::Pending)
                         || state
                             .items
                             .iter()
-                            .any(|item| item.status == crate::input::inspector::InspectorStatus::Pending)
+                            .any(|item| item.status == InspectorStatus::Pending)
             )
             || self.has_active_single_restarts()
             || self.side_chat.as_ref().is_some_and(|side| side.streaming)

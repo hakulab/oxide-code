@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 
 use super::{
     CompactFuture, EditorOutcome, PluginReloadOutcome, PluginReloader, PreparedPlugins, RunnerHost,
-    SyncOutputBackend,
+    SinglePluginReloadOutcome, SyncOutputBackend,
 };
 use crate::app::App;
 use crate::test_support::{buffer_text, ctrl};
@@ -109,7 +109,7 @@ type BoxedSwitch<'a> = Box<dyn FnMut(&str) -> anyhow::Result<Vec<Message>> + 'a>
 type BoxedCompact<'a> = Box<dyn FnMut(Option<String>, Vec<Message>) -> CompactFuture<'a> + 'a>;
 type BoxedApplyPlugins<'a> = Box<dyn FnMut(PreparedPlugins) -> PluginReloadOutcome + 'a>;
 type BoxedApplySinglePlugin<'a> =
-    Box<dyn FnMut(&str, PreparedPlugins) -> super::SinglePluginReloadOutcome + 'a>;
+    Box<dyn FnMut(&str, PreparedPlugins) -> SinglePluginReloadOutcome + 'a>;
 type BoxedApplyServiceRestart<'a> = Box<dyn FnMut(&str) + 'a>;
 type BoxedTerminalHook<'a, B> = Box<dyn FnMut(&mut Terminal<B>) -> anyhow::Result<()> + 'a>;
 type BoxedPromptWait<'a> = Box<dyn FnMut(HookInput) + 'a>;
@@ -153,7 +153,7 @@ impl<B: Backend> Default for TestHost<'_, B> {
             on_compact: Box::new(|_, _| Box::pin(async { Err(CompactionError::NothingToCompact) })),
             plugin_reloader: None,
             on_apply_prepared_plugins: Box::new(|_| PluginReloadOutcome::default()),
-            on_apply_single_plugin: Box::new(|_, _| super::SinglePluginReloadOutcome::default()),
+            on_apply_single_plugin: Box::new(|_, _| SinglePluginReloadOutcome::default()),
             on_apply_service_restart: Box::new(|_| {}),
             on_suspend: Box::new(|_| Ok(())),
             on_resume: Box::new(|_| Ok(())),
@@ -242,7 +242,7 @@ impl<B: Backend> RunnerHost<B> for TestHost<'_, B> {
         &mut self,
         name: &str,
         prepared: PreparedPlugins,
-    ) -> super::SinglePluginReloadOutcome {
+    ) -> SinglePluginReloadOutcome {
         (self.on_apply_single_plugin)(name, prepared)
     }
 

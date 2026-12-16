@@ -3,9 +3,10 @@
 use std::collections::HashSet;
 
 use crossterm::event::KeyCode;
+use ox_core::plugin::PluginClient;
 use ox_protocol::plugin::{PluginManifest, PluginServiceState, PluginServiceStatus};
 
-use super::{App, PluginLoadKind, first_line_compact};
+use super::{ActiveOverlay, App, OverlayKind, PluginLoadKind, first_line_compact};
 use crate::input::inspector::{InspectorAction, InspectorItem, InspectorState, InspectorStatus};
 use crate::input::overlay::Overlay;
 
@@ -55,18 +56,18 @@ impl App {
     pub(crate) fn sync_plugin_inspector(&mut self) {
         let is_plugin_inspector = matches!(
             self.overlay.as_ref(),
-            Some(super::ActiveOverlay {
+            Some(ActiveOverlay {
                 overlay: Overlay::Inspector(_),
-                kind: super::OverlayKind::PluginInspector,
+                kind: OverlayKind::PluginInspector,
             })
         );
         if !is_plugin_inspector {
             return;
         }
         let (items, banner) = self.build_plugin_inspector_items();
-        if let Some(super::ActiveOverlay {
+        if let Some(ActiveOverlay {
             overlay: Overlay::Inspector(state),
-            kind: super::OverlayKind::PluginInspector,
+            kind: OverlayKind::PluginInspector,
         }) = self.overlay.as_mut()
         {
             state.update_items(items, banner);
@@ -125,7 +126,7 @@ impl App {
 
     fn push_plugin_client_items(
         &self,
-        client: &ox_core::plugin::PluginClient,
+        client: &PluginClient,
         manifest: &PluginManifest,
         items: &mut Vec<InspectorItem>,
     ) {

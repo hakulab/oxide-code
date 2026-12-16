@@ -393,6 +393,38 @@ impl App {
         action_id: &'static str,
         item_id: Option<&str>,
     ) -> Option<AppAction> {
+        let requires_idle = match self.overlay() {
+            Some(Overlay::Inspector(state)) => {
+                if let Some(id) = item_id {
+                    state
+                        .items
+                        .iter()
+                        .find(|item| item.id == id)
+                        .and_then(|item| item.actions.iter().find(|a| a.id == action_id))
+                        .is_some_and(|a| a.requires_idle)
+                } else {
+                    state
+                        .global_actions
+                        .iter()
+                        .find(|a| a.id == action_id)
+                        .is_some_and(|a| a.requires_idle)
+                }
+            }
+            _ => false,
+        };
+        if requires_idle && self.is_busy() {
+            let busy_msg = match action_id {
+                "reload_all" => "Cannot reload plugins while the agent is busy.",
+                "restart" if item_id.is_some_and(|id| id.starts_with("service:")) => {
+                    "Cannot restart plugin services while the agent is busy."
+                }
+                "restart" => "Cannot restart plugins while the agent is busy.",
+                _ => "Cannot run this action while the agent is busy.",
+            };
+            self.push_system_message(busy_msg);
+            return None;
+        }
+
         match action_id {
             "copy" => {
                 let Overlay::Inspector(state) = self.overlay()? else {
@@ -403,29 +435,20 @@ impl App {
                     .map(AppAction::CopyToClipboard)
             }
 
-            "reload_all" => self.guard_idle(
-                "Cannot reload plugins while the agent is busy.",
-                AppAction::ReloadPlugins,
-            ),
+            "reload_all" => Some(AppAction::ReloadPlugins),
 
             "restart" => {
                 let id = item_id?;
                 if let Some(plugin) = id.strip_prefix("plugin:") {
-                    return self.guard_idle(
-                        "Cannot restart plugins while the agent is busy.",
-                        AppAction::ReloadPlugin(plugin.to_owned()),
-                    );
+                    return Some(AppAction::ReloadPlugin(plugin.to_owned()));
                 }
                 if let Some(rest) = id.strip_prefix("service:")
                     && let Some((plugin, service)) = rest.split_once(':')
                 {
-                    return self.guard_idle(
-                        "Cannot restart plugin services while the agent is busy.",
-                        AppAction::RestartPluginService {
-                            plugin: plugin.to_owned(),
-                            service: service.to_owned(),
-                        },
-                    );
+                    return Some(AppAction::RestartPluginService {
+                        plugin: plugin.to_owned(),
+                        service: service.to_owned(),
+                    });
                 }
                 None
             }

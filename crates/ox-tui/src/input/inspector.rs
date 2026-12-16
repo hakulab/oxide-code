@@ -167,8 +167,10 @@ impl InspectorState {
         } else if let Some(prev) = prev_idx {
             let clamped = prev.min(self.items.len() - 1);
             self.selected_id = Some(self.items[clamped].id.clone());
+            self.follow_selection.set(true);
         } else {
             self.selected_id = pick_initial_selection(&self.items);
+            self.follow_selection.set(true);
         }
     }
 
