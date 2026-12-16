@@ -58,13 +58,13 @@ pub fn parse_verdict(raw: &str) -> Result<GuardVerdict> {
         return Ok(verdict);
     }
 
-    for block in extract_fenced_blocks(trimmed) {
+    for block in extract_fenced_blocks(trimmed).into_iter().rev() {
         if let Ok(verdict) = serde_json::from_str::<GuardVerdict>(block.trim()) {
             return Ok(verdict);
         }
     }
 
-    for (start, _) in trimmed.match_indices('{') {
+    for (start, _) in trimmed.match_indices('{').rev() {
         if let Some(Ok(verdict)) = serde_json::Deserializer::from_str(&trimmed[start..])
             .into_iter::<GuardVerdict>()
             .next()
@@ -151,6 +151,35 @@ mod tests {
                 GuardVerdict {
                     ok: false,
                     reason: Some("Bad diff".to_owned()),
+                    system_message: None,
+                    additional_context: None,
+                },
+            ),
+            (
+                "inline object takes last valid verdict after earlier example",
+                r#"If tests pass I would return {"ok": true}, but tests failed: {"ok": false, "reason": "Tests failed"}."#,
+                GuardVerdict {
+                    ok: false,
+                    reason: Some("Tests failed".to_owned()),
+                    system_message: None,
+                    additional_context: None,
+                },
+            ),
+            (
+                "fenced blocks take last valid verdict",
+                indoc! {r#"
+                    Example allow format:
+                    ```json
+                    {"ok": true}
+                    ```
+                    Actual verdict:
+                    ```json
+                    {"ok": false, "reason": "Blocked by policy"}
+                    ```
+                "#},
+                GuardVerdict {
+                    ok: false,
+                    reason: Some("Blocked by policy".to_owned()),
                     system_message: None,
                     additional_context: None,
                 },

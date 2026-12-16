@@ -48,6 +48,12 @@ impl Perform for SpanCollector {
         self.buf.push(c);
     }
 
+    fn execute(&mut self, byte: u8) {
+        if byte == b'\t' {
+            self.buf.push(' ');
+        }
+    }
+
     fn csi_dispatch(&mut self, params: &Params, intermediates: &[u8], ignore: bool, action: u8) {
         if action == b'm' && intermediates.is_empty() && !ignore {
             self.flush();
@@ -276,6 +282,7 @@ mod tests {
             ),
             ("non-sgr ESC", "a\x1bMb", "ab"),
             ("SOS string", concat!("a\x1bX", "ignored", "\x1b\\b"), "ab"),
+            ("tab becomes space", "a\tb", "a b"),
         ];
 
         for (label, input, expected) in cases {

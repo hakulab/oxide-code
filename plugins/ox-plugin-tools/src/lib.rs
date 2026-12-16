@@ -18,11 +18,13 @@ mod write;
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use globset::{GlobBuilder, GlobMatcher};
 use ox_jsonrpc::NotificationSender;
 use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
 use tokio::io::{AsyncWriteExt as _, BufWriter};
 use tokio_util::sync::CancellationToken;
 
@@ -150,6 +152,16 @@ impl ToolContext {
     pub(crate) fn resolve_path(&self, path: &str) -> PathBuf {
         self.cwd.join(path)
     }
+}
+
+/// Deserializes tool arguments, mapping serde errors to [`ToolError::InvalidArgs`].
+pub(crate) fn parse_args<T: DeserializeOwned>(args: Value) -> Result<T, ToolError> {
+    serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))
+}
+
+/// Acquires a [`Mutex`] lock, recovering the inner value if a previous holder panicked.
+pub(crate) fn lock_unpoisoned<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Validates that `path` is non-empty and resolves it against `ctx.cwd`.

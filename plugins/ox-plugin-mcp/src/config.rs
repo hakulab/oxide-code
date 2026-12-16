@@ -167,16 +167,12 @@ impl StdioServerConfig {
 
     /// Returns the effective timeout duration for this server.
     pub fn timeout(&self) -> Duration {
-        Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
+        resolve_timeout(self.timeout_ms)
     }
 
     /// Returns the effective startup timeout duration for this server.
     pub fn startup_timeout(&self) -> Duration {
-        Duration::from_millis(
-            self.startup_timeout_ms
-                .or(self.timeout_ms)
-                .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS),
-        )
+        resolve_startup_timeout(self.startup_timeout_ms, self.timeout_ms)
     }
 }
 
@@ -246,17 +242,25 @@ impl fmt::Debug for HttpServerConfig {
 impl HttpServerConfig {
     /// Returns the effective timeout duration for this server.
     pub fn timeout(&self) -> Duration {
-        Duration::from_millis(self.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
+        resolve_timeout(self.timeout_ms)
     }
 
     /// Returns the effective startup timeout duration for this server.
     pub fn startup_timeout(&self) -> Duration {
-        Duration::from_millis(
-            self.startup_timeout_ms
-                .or(self.timeout_ms)
-                .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS),
-        )
+        resolve_startup_timeout(self.startup_timeout_ms, self.timeout_ms)
     }
+}
+
+fn resolve_timeout(timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS))
+}
+
+fn resolve_startup_timeout(startup_timeout_ms: Option<u64>, timeout_ms: Option<u64>) -> Duration {
+    Duration::from_millis(
+        startup_timeout_ms
+            .or(timeout_ms)
+            .unwrap_or(DEFAULT_STARTUP_TIMEOUT_MS),
+    )
 }
 
 impl McpConfig {

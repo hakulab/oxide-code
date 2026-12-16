@@ -21,7 +21,7 @@ use crate::display::clamped_text_block;
 use crate::tasks::SpawnTaskRequest;
 use crate::{
     BoundedLogWriter, DisplayBlock, DisplayField, MAX_OUTPUT_BYTES, TRUNCATION_NOTICE, ToolContext,
-    ToolDisplay, ToolError, ToolOutput, sanitize_single_line,
+    ToolDisplay, ToolError, ToolOutput, parse_args, sanitize_single_line,
 };
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -92,8 +92,7 @@ pub(crate) fn build_shell_command(command: &str, cwd: &Path) -> Command {
 /// Runs a shell command in its own Unix process group rooted at `ctx.cwd`, terminating the entire
 /// process group on timeout, cancellation, or dropped execution.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: BashArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: BashArgs = parse_args(args)?;
 
     if args.timeout_secs == Some(0) {
         return Err(ToolError::InvalidArgs(
@@ -562,11 +561,7 @@ fn build_bash_display(input: &BashDisplayInput<'_>) -> ToolDisplay {
             }
         }
         Termination::Exited(code) => format!("exit {code}"),
-        Termination::Signaled(sig) => match signal_name(sig) {
-            Some(name) => name.to_owned(),
-            None if sig > 0 => format!("signal {sig}"),
-            None => "signaled".to_owned(),
-        },
+        Termination::Signaled(sig) => format_signal_summary(sig),
         Termination::TimedOut(secs) => format!("timed out after {secs}s"),
         Termination::Cancelled => "cancelled".to_owned(),
     };
@@ -748,6 +743,14 @@ fn format_signal_status(sig: i32) -> String {
     }
 }
 
+pub(crate) fn format_signal_summary(sig: i32) -> String {
+    match signal_name(sig) {
+        Some(name) => name.to_owned(),
+        None if sig > 0 => format!("signal {sig}"),
+        None => "signaled".to_owned(),
+    }
+}
+
 pub(crate) fn signal_name(sig: i32) -> Option<&'static str> {
     match sig {
         1 => Some("SIGHUP"),
@@ -772,7 +775,7 @@ fn append_footer_line(body: &mut String, line: Option<&str>) {
     }
 }
 
-fn truncate_utf8(input: &str, max_bytes: usize) -> String {
+pub(crate) fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     if input.len() <= max_bytes {
         return input.to_owned();
     }
@@ -783,7 +786,7 @@ fn truncate_utf8(input: &str, max_bytes: usize) -> String {
     truncated
 }
 
-fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) -> String {
+pub(crate) fn truncate_utf8_tail(input: &str, max_bytes: usize, already_truncated: bool) -> String {
     if !already_truncated && input.len() <= max_bytes {
         return input.to_owned();
     }

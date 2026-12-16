@@ -21,7 +21,8 @@ const USAGE: &str = indoc! {"
           --idle-timeout <SECONDS>  Exit socket server after inactivity (requires --socket)
       -h, --help                    Print help
       -V, --version                 Print version
-"};
+"
+};
 
 #[derive(Debug, PartialEq, Eq)]
 enum Mode {

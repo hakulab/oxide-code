@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context as _, Result, bail};
-use globset::Glob;
+use globset::{Glob, GlobSet, GlobSetBuilder};
 use ox_protocol::plugin::{HookErrorPolicy, HookEvent, PluginHookSubscription, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +24,7 @@ pub enum GuardKind {
 
 /// Declarative guard rule evaluated when a matching lifecycle hook fires.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GuardRule {
     /// Optional human-readable identifier used in diagnostics and error messages.
     pub name: Option<String>,
@@ -67,15 +68,78 @@ impl GuardRule {
             .filter(|name| !name.is_empty())
             .map_or_else(|| format!("#{}", index + 1), str::to_owned)
     }
+}
+
+/// Guard rule paired with its precompiled tool-name glob matcher.
+#[derive(Debug, Clone)]
+pub struct CompiledGuardRule {
+    /// Underlying validated guard rule configuration.
+    pub rule: GuardRule,
+    matcher: Option<GlobSet>,
+}
+
+impl CompiledGuardRule {
+    fn compile(rule: GuardRule, index: usize) -> Result<Self> {
+        let matcher = if rule.matchers.is_empty() || rule.matchers.iter().any(|p| p == "*") {
+            None
+        } else {
+            let label = rule.label(index);
+            let mut builder = GlobSetBuilder::new();
+            for pattern in &rule.matchers {
+                let glob = Glob::new(pattern).with_context(|| {
+                    format!("guard rule `{label}` has invalid matcher glob `{pattern}`")
+                })?;
+                builder.add(glob);
+            }
+            Some(
+                builder
+                    .build()
+                    .with_context(|| format!("guard rule `{label}` failed to build matcher set"))?,
+            )
+        };
+
+        Ok(Self { rule, matcher })
+    }
 
     /// Returns `true` when this rule applies to `event` and optional `tool_name`.
     pub fn matches(&self, event: HookEvent, tool_name: Option<&str>) -> bool {
-        self.event == event && matches_tool_matchers(&self.matchers, tool_name)
+        if self.rule.event != event {
+            return false;
+        }
+        let Some(matcher) = &self.matcher else {
+            return true;
+        };
+        tool_name.is_some_and(|name| matcher.is_match(name))
+    }
+}
+
+/// Validated guard configuration with precompiled rule glob matchers.
+#[derive(Debug, Default, Clone)]
+pub struct CompiledGuardConfig {
+    config: GuardConfig,
+    rules: Vec<CompiledGuardRule>,
+}
+
+impl CompiledGuardConfig {
+    /// Returns the underlying validated [`GuardConfig`].
+    pub fn config(&self) -> &GuardConfig {
+        &self.config
+    }
+
+    /// Returns the precompiled rules in declaration order.
+    pub fn rules(&self) -> &[CompiledGuardRule] {
+        &self.rules
+    }
+
+    /// Aggregates subscriptions from the underlying configuration.
+    pub fn subscriptions(&self) -> Vec<PluginHookSubscription> {
+        self.config.subscriptions()
     }
 }
 
 /// Top-level configuration loaded from `guard.toml` or `[[plugins]].config`.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GuardConfig {
     /// Ordered list of guard rules evaluated in declaration order.
     #[serde(default)]
@@ -111,6 +175,21 @@ impl GuardConfig {
             if rule.profile.is_some() && rule.model.is_some() {
                 bail!("guard rule `{label}` cannot specify both `profile` and `model`");
             }
+            match rule.kind {
+                GuardKind::Prompt => {
+                    if rule.allowed_tools.is_some() {
+                        bail!("guard rule `{label}` cannot set `allowed_tools` on a `prompt` rule");
+                    }
+                    if rule.max_turns.is_some() {
+                        bail!("guard rule `{label}` cannot set `max_turns` on a `prompt` rule");
+                    }
+                }
+                GuardKind::Agent => {
+                    if rule.max_tokens.is_some() {
+                        bail!("guard rule `{label}` cannot set `max_tokens` on an `agent` rule");
+                    }
+                }
+            }
             for pattern in &rule.matchers {
                 Glob::new(pattern).with_context(|| {
                     format!("guard rule `{label}` has invalid matcher glob `{pattern}`")
@@ -118,6 +197,21 @@ impl GuardConfig {
             }
         }
         Ok(())
+    }
+
+    /// Validates this configuration and precompiles each rule's glob matchers once.
+    pub fn compile(self) -> Result<CompiledGuardConfig> {
+        self.validate()?;
+        let rules = self
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(idx, rule)| CompiledGuardRule::compile(rule.clone(), idx))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(CompiledGuardConfig {
+            config: self,
+            rules,
+        })
     }
 
     /// Aggregates rule declarations into at most one [`PluginHookSubscription`] per [`HookEvent`].
@@ -179,20 +273,6 @@ impl GuardConfig {
             })
             .collect()
     }
-}
-
-fn matches_tool_matchers(matchers: &[String], tool_name: Option<&str>) -> bool {
-    if matchers.is_empty() || matchers.iter().any(|pattern| pattern == "*") {
-        return true;
-    }
-    let Some(name) = tool_name else {
-        return false;
-    };
-    matchers.iter().any(|pattern| glob_matches(pattern, name))
-}
-
-fn glob_matches(pattern: &str, text: &str) -> bool {
-    Glob::new(pattern).is_ok_and(|glob| glob.compile_matcher().is_match(text))
 }
 
 #[cfg(test)]
@@ -317,6 +397,72 @@ mod tests {
     }
 
     #[test]
+    fn rejects_unknown_and_kind_mismatched_fields() {
+        let cases = [
+            (
+                "allowed_tools on prompt rule",
+                indoc! {r#"
+                    [[rules]]
+                    name = "prompt-tools"
+                    event = "Stop"
+                    kind = "prompt"
+                    allowed_tools = ["read"]
+                    prompt = "Check."
+                "#},
+                "cannot set `allowed_tools` on a `prompt` rule",
+            ),
+            (
+                "max_turns on prompt rule",
+                indoc! {r#"
+                    [[rules]]
+                    name = "prompt-turns"
+                    event = "Stop"
+                    kind = "prompt"
+                    max_turns = 2
+                    prompt = "Check."
+                "#},
+                "cannot set `max_turns` on a `prompt` rule",
+            ),
+            (
+                "max_tokens on agent rule",
+                indoc! {r#"
+                    [[rules]]
+                    name = "agent-tokens"
+                    event = "Stop"
+                    kind = "agent"
+                    max_tokens = 256
+                    prompt = "Check."
+                "#},
+                "cannot set `max_tokens` on an `agent` rule",
+            ),
+            (
+                "unknown top-level field",
+                "extra = true\n",
+                "invalid TOML guard configuration",
+            ),
+            (
+                "unknown rule field",
+                indoc! {r#"
+                    [[rules]]
+                    event = "Stop"
+                    prompt = "Check."
+                    unknown_field = 1
+                "#},
+                "invalid TOML guard configuration",
+            ),
+        ];
+
+        for (label, input, expected_err) in cases {
+            let err = GuardConfig::from_toml_str(input)
+                .expect_err(&format!("case `{label}` should fail validation"));
+            assert!(
+                err.to_string().contains(expected_err),
+                "case `{label}` error `{err}` did not contain `{expected_err}`"
+            );
+        }
+    }
+
+    #[test]
     fn aggregates_subscriptions_to_at_most_one_per_event() {
         let toml = indoc! {r#"
             [[rules]]
@@ -373,8 +519,11 @@ mod tests {
             prompt = "Check."
         "#};
 
-        let cfg = GuardConfig::from_toml_str(toml).expect("valid config");
-        let rule = &cfg.rules[0];
+        let compiled = GuardConfig::from_toml_str(toml)
+            .expect("valid config")
+            .compile()
+            .expect("compile matchers");
+        let rule = &compiled.rules()[0];
 
         assert!(rule.matches(HookEvent::PreToolUse, Some("write")));
         assert!(rule.matches(HookEvent::PreToolUse, Some("mcp__github__push")));

@@ -8,7 +8,8 @@ use similar::{ChangeTag, TextDiff};
 
 use crate::display::build_diff_display;
 use crate::{
-    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, resolve_non_empty_path,
+    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, parse_args,
+    resolve_non_empty_path,
 };
 
 const DIFF_CONTEXT_LINES: usize = 3;
@@ -84,8 +85,7 @@ pub(crate) fn spec() -> ToolDefinition {
 /// Applies an atomic batch of non-overlapping edits to a tracked file, preserving BOM and line
 /// endings, then updates `ctx.file_tracker`.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: EditArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: EditArgs = parse_args(args)?;
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
     validate_edits(&args.edits)?;

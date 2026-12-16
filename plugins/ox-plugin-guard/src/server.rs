@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use ox_jsonrpc::{
-    DispatchAction, LineReader, Request, Response, RpcError, call_peer, parse_optional_params,
+    DispatchAction, LineReader, Notification, Response, RpcError, call_peer, parse_optional_params,
     serve_ndjson, write_message,
 };
 use ox_protocol::plugin::{
@@ -16,7 +16,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::config::{DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardKind, GuardRule};
+use crate::config::{
+    CompiledGuardConfig, DEFAULT_AGENT_MAX_TURNS, GuardConfig, GuardKind, GuardRule,
+};
 use crate::render::{DEFAULT_SYSTEM_PROMPT, render_template};
 use crate::verdict::parse_verdict;
 
@@ -41,7 +43,7 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let mut active_config = initial_config;
+    let mut active_config = initial_config.compile()?;
     let mut next_callback_id: u64 = 1;
 
     serve_ndjson(reader, writer, async move |lines, writer, req| {
@@ -78,17 +80,17 @@ where
 
 fn handle_initialize(
     params: Value,
-    active_config: &mut GuardConfig,
+    active_config: &mut CompiledGuardConfig,
 ) -> std::result::Result<PluginManifest, RpcError> {
     let parsed: InitializeParams = parse_optional_params("initialize", params)?;
 
     if !parsed.config.rules.is_empty() {
-        active_config.rules.extend(parsed.config.rules);
+        let mut candidate = active_config.config().clone();
+        candidate.rules.extend(parsed.config.rules);
+        *active_config = candidate
+            .compile()
+            .map_err(|err| RpcError::invalid_params(err.to_string()))?;
     }
-
-    active_config
-        .validate()
-        .map_err(|err| RpcError::invalid_params(err.to_string()))?;
 
     Ok(PluginManifest {
         hooks: active_config.subscriptions(),
@@ -98,7 +100,7 @@ fn handle_initialize(
 
 async fn handle_hook_invoke<R, W>(
     params: Value,
-    config: &GuardConfig,
+    config: &CompiledGuardConfig,
     lines: &mut LineReader<R>,
     writer: &mut W,
     next_callback_id: &mut u64,
@@ -113,11 +115,12 @@ where
     let mut system_messages = Vec::new();
     let mut additional_contexts = Vec::new();
 
-    for (idx, rule) in config.rules.iter().enumerate() {
-        if !rule.matches(meta.event, meta.tool_name.as_deref()) {
+    for (idx, compiled) in config.rules().iter().enumerate() {
+        if !compiled.matches(meta.event, meta.tool_name.as_deref()) {
             continue;
         }
 
+        let rule = &compiled.rule;
         let label = rule.label(idx);
         let outcome = evaluate_rule(rule, &params, lines, writer, next_callback_id).await;
 
@@ -296,7 +299,7 @@ where
         target: Some(PLUGIN_NAME.to_owned()),
     };
     if let Ok(params_val) = serde_json::to_value(params) {
-        let notification = Request::notification(HOST_METHOD_LOG, params_val);
+        let notification = Notification::new(HOST_METHOD_LOG, params_val);
         _ = write_message(writer, &notification).await;
     }
 }
@@ -647,6 +650,57 @@ mod tests {
         assert_eq!(second_result.reason.as_deref(), Some("Blocked on retry"));
 
         send_json(&mut host_out, &Request::new(4, "shutdown", json!({}))).await;
+        _ = read_json(&mut host_in).await;
+        server.await.expect("join").expect("clean shutdown");
+    }
+
+    #[tokio::test]
+    async fn invalid_initialize_does_not_mutate_active_config() {
+        let initial = GuardConfig::from_toml_str(indoc! {r#"
+            [[rules]]
+            name = "existing"
+            event = "Stop"
+            prompt = "Check."
+        "#})
+        .expect("valid initial config");
+
+        let (host_tx, plugin_rx) = tokio::io::duplex(16 * 1024);
+        let (plugin_tx, host_rx) = tokio::io::duplex(16 * 1024);
+        let server = tokio::spawn(serve(plugin_rx, plugin_tx, initial));
+
+        let mut host_in = BufReader::new(host_rx);
+        let mut host_out = host_tx;
+
+        send_json(
+            &mut host_out,
+            &Request::new(
+                1,
+                "initialize",
+                json!({
+                    "config": {
+                        "rules": [{
+                            "name": "bad",
+                            "event": "PreToolUse",
+                            "prompt": "   "
+                        }]
+                    }
+                }),
+            ),
+        )
+        .await;
+        let bad_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("bad init response");
+        assert!(bad_resp.error.is_some());
+
+        send_json(&mut host_out, &Request::new(2, "initialize", json!({}))).await;
+        let ok_resp: Response =
+            serde_json::from_value(read_json(&mut host_in).await).expect("ok init response");
+        let manifest: PluginManifest =
+            serde_json::from_value(ok_resp.into_result().expect("init ok")).expect("manifest");
+        assert_eq!(manifest.hooks.len(), 1);
+        assert_eq!(manifest.hooks[0].event, HookEvent::Stop);
+
+        send_json(&mut host_out, &Request::new(3, "shutdown", json!({}))).await;
         _ = read_json(&mut host_in).await;
         server.await.expect("join").expect("clean shutdown");
     }

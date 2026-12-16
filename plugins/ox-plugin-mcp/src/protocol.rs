@@ -1,43 +1,21 @@
 //! `oxide-code` stdio JSON-RPC 2.0 plugin protocol re-exports and MCP-specific helpers.
 
-use std::collections::BTreeMap;
-
 pub(crate) use ox_jsonrpc::{Request as RpcRequest, Response as RpcResponse, RpcError};
 pub(crate) use ox_protocol::display::{
     DisplayBlock, MAX_DISPLAY_BYTES, MAX_DISPLAY_LINES, ToolDisplay, truncate_display_text,
 };
 pub(crate) use ox_protocol::plugin::{
-    METHOD_SERVICE_RESTART, PluginCommand, PluginCommandArg, PluginManifest, PluginServiceState,
-    PluginServiceStatus, PromptSection, ServiceRestartParams, ServiceRestartResult, ToolCallParams,
-    ToolCallResult, ToolDefinition,
+    CommandInvokeParams, METHOD_SERVICE_RESTART, PluginCapabilities, PluginCommand,
+    PluginCommandArg, PluginCommandOutput, PluginCommandOutputMode, PluginManifest,
+    PluginServiceState, PluginServiceStatus, PromptSection, ServiceRestartParams,
+    ServiceRestartResult, ToolCallParams, ToolCallResult, ToolDefinition,
 };
-use serde::{Deserialize, Serialize};
 
 /// Separator placed between the MCP server name and the MCP tool name.
 pub(crate) const TOOL_NAME_SEPARATOR: &str = "__";
 
 /// Separator placed between the MCP server name and the MCP prompt name.
 pub(crate) const COMMAND_NAME_SEPARATOR: &str = ":";
-
-/// Parameters for the `command/invoke` host request.
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct CommandInvokeParams {
-    /// Qualified command name (`<server>:<prompt>`).
-    pub(crate) name: String,
-    /// Named string arguments passed to the prompt template.
-    #[serde(default)]
-    pub(crate) arguments: BTreeMap<String, String>,
-}
-
-/// Result payload for the `command/invoke` host request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct CommandInvokeResult {
-    /// Rendered prompt text returned to the host.
-    pub(crate) content: String,
-    /// Optional short description returned by the MCP prompt.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) description: Option<String>,
-}
 
 /// Namespaces an MCP tool name under its server identifier (`<server>__<tool>`).
 pub(crate) fn qualify_tool_name(server: &str, tool: &str) -> String {

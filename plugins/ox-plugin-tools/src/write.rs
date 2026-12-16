@@ -6,7 +6,8 @@ use serde_json::{Value, json};
 
 use crate::display::clamped_code_block;
 use crate::{
-    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, resolve_non_empty_path,
+    ToolContext, ToolDisplay, ToolError, ToolOutput, commit_tracked_write, parse_args,
+    resolve_non_empty_path,
 };
 
 #[derive(Debug, Deserialize)]
@@ -45,8 +46,7 @@ pub(crate) fn spec() -> ToolDefinition {
 /// Atomically writes a file after verifying that any existing target is tracked and unchanged,
 /// then records the new metadata stamp in `ctx.file_tracker`.
 pub(crate) async fn execute(ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-    let args: WriteArgs =
-        serde_json::from_value(args).map_err(|err| ToolError::InvalidArgs(err.to_string()))?;
+    let args: WriteArgs = parse_args(args)?;
 
     let resolved = resolve_non_empty_path(ctx, &args.path)?;
     let existed = tokio::fs::try_exists(&resolved).await?;
